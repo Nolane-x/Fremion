@@ -1,0 +1,394 @@
+/**
+ * Scene Graph Node Base Class
+ * Deterministic scene-scoped IDs, deep initial state snapshotting,
+ * full 2D homogeneous affine transforms & bounds, and render state isolation.
+ */
+
+import { LAYOUT } from './palette.js';
+
+export function mulMatrix(m1, m2) {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+}
+
+export function transformPoint(m, x, y) {
+  return {
+    x: m[0] * x + m[2] * y + m[4],
+    y: m[1] * x + m[3] * y + m[5],
+  };
+}
+
+export function invertMatrix(m) {
+  const [a, b, c, d, e, f] = m;
+  const det = a * d - b * c;
+  if (Math.abs(det) < 1e-12) return null;
+  const invDet = 1 / det;
+  return [
+    d * invDet,
+    -b * invDet,
+    -c * invDet,
+    a * invDet,
+    (c * f - d * e) * invDet,
+    (b * e - a * f) * invDet,
+  ];
+}
+
+function isDomNode(val) {
+  if (!val || typeof val !== 'object') return false;
+  if (typeof Element !== 'undefined' && val instanceof Element) return true;
+  return typeof val.nodeType === 'number' && typeof val.nodeName === 'string';
+}
+
+export function isPlainObject(val) {
+  if (!val || typeof val !== 'object') return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+export function deepClone(val, seen = new WeakMap()) {
+  if (val === null || val === undefined) return val;
+  const t = typeof val;
+  if (t === 'number' || t === 'boolean' || t === 'string' || t === 'bigint' || t === 'symbol') {
+    return val;
+  }
+  if (t === 'function' || isDomNode(val)) return undefined;
+  if (ArrayBuffer.isView(val) && !(val instanceof DataView)) {
+    return new val.constructor(val);
+  }
+  if (val instanceof Date) {
+    return new Date(val.getTime());
+  }
+  if (seen.has(val)) return seen.get(val);
+  if (Array.isArray(val)) {
+    const out = new Array(val.length);
+    seen.set(val, out);
+    for (let i = 0; i < val.length; i++) {
+      const cloned = deepClone(val[i], seen);
+      out[i] = cloned === undefined && val[i] !== undefined ? null : cloned;
+    }
+    return out;
+  }
+  if (isPlainObject(val)) {
+    const out = {};
+    seen.set(val, out);
+    for (const [k, v] of Object.entries(val)) {
+      if (typeof v === 'function' || isDomNode(v)) continue;
+      const cloned = deepClone(v, seen);
+      if (cloned !== undefined || v === undefined) {
+        out[k] = cloned;
+      }
+    }
+    return out;
+  }
+  // Non-plain class instances are not cloned into state snapshots
+  return undefined;
+}
+
+export function normalizeClipRect(cr) {
+  if (!cr || typeof cr !== 'object') return null;
+  return {
+    x: cr.x ?? 0,
+    y: cr.y ?? 0,
+    width: cr.width ?? cr.w ?? 0,
+    height: cr.height ?? cr.h ?? 0,
+  };
+}
+
+export class Node {
+  constructor(opts = {}) {
+    this._explicitId = opts.id != null;
+    this._stage = opts.stage ?? null;
+    this._idPrefix = opts.idPrefix || 'node';
+    this._localChildSeq = 0;
+
+    if (this._explicitId) {
+      this.id = String(opts.id);
+    } else if (this._stage && typeof this._stage.allocateId === 'function') {
+      this.id = this._stage.allocateId(this._idPrefix);
+    } else {
+      this.id = opts.fallbackId ? String(opts.fallbackId) : this._idPrefix;
+    }
+
+    this.type = this.constructor.name;
+    this.x = opts.x ?? 0;
+    this.y = opts.y ?? 0;
+    this.scaleX = opts.scaleX ?? opts.scale ?? 1;
+    this.scaleY = opts.scaleY ?? opts.scale ?? 1;
+    this.rotation = opts.rotation ?? 0; // radians
+    this.opacity = opts.opacity ?? 1;
+    this.visible = opts.visible ?? true;
+
+    // Parallax factor: 1.0 = world plane, < 1 = distant background, 0 = screen-locked HUD
+    this.parallax = opts.parallax ?? 1;
+    this.zIndex = opts.zIndex ?? 0;
+
+    // Visual styling hooks
+    this.glowColor = opts.glowColor ?? null;
+    this.glowBlur = opts.glowBlur ?? 0;
+    this.blendMode = opts.blendMode ?? 'source-over';
+
+    // Clipping mask (optional local rect { x, y, width, height } or { x, y, w, h })
+    this.clipRect = opts.clipRect ? normalizeClipRect(opts.clipRect) : null;
+
+    // Hierarchy
+    this.parent = null;
+    this.children = [];
+
+    // Metadata for VisualAuditor
+    this.meta = opts.meta ? { ...opts.meta } : {};
+
+    // Snapshot of initial animatable props for deterministic reset on seek
+    this._initialState = null;
+  }
+
+  get scale() {
+    return (this.scaleX + this.scaleY) * 0.5;
+  }
+
+  set scale(v) {
+    this.scaleX = v;
+    this.scaleY = v;
+  }
+
+  _attachStage(stage) {
+    if (!stage) return;
+    if (this._stage !== stage) {
+      this._stage = stage;
+      if (!this._explicitId && typeof stage.allocateId === 'function') {
+        this.id = stage.allocateId(this._idPrefix);
+      }
+    }
+    for (const child of this.children) {
+      child._attachStage(stage);
+    }
+  }
+
+  add(...nodes) {
+    for (const child of nodes) {
+      if (!child) continue;
+      if (child.parent) child.parent.remove(child);
+      child.parent = this;
+      this.children.push(child);
+      if (this._stage) {
+        child._attachStage(this._stage);
+      } else if (!child._explicitId && !child._stage) {
+        child.id = `${this.id}_c${++this._localChildSeq}`;
+      }
+    }
+    return this;
+  }
+
+  remove(child) {
+    const idx = this.children.indexOf(child);
+    if (idx !== -1) {
+      this.children.splice(idx, 1);
+      child.parent = null;
+    }
+    return this;
+  }
+
+  /**
+   * Deep-snapshot initial properties (primitives, arrays, typed arrays, plain objects)
+   * so timeline can deterministically reset state before evaluating any frame.
+   */
+  captureInitialState() {
+    this._initialState = {};
+    for (const [k, v] of Object.entries(this)) {
+      if (k.startsWith('_') || k === 'parent' || k === 'children' || k === 'meta') continue;
+      if (typeof v === 'function' || isDomNode(v)) continue;
+      if (v === null || v === undefined || typeof v !== 'object') {
+        this._initialState[k] = v;
+      } else {
+        const cloned = deepClone(v);
+        if (cloned !== undefined) {
+          this._initialState[k] = cloned;
+        }
+      }
+    }
+    for (const c of this.children) c.captureInitialState();
+    return this;
+  }
+
+  resetToInitialState() {
+    if (this._initialState) {
+      for (const [k, v] of Object.entries(this._initialState)) {
+        if (v === null || v === undefined || typeof v !== 'object') {
+          this[k] = v;
+        } else {
+          this[k] = deepClone(v);
+        }
+      }
+    }
+    for (const c of this.children) c.resetToInitialState();
+  }
+
+  /**
+   * Local bounding box { x, y, width, height } centered on node origin.
+   * Subclasses override this for accurate camera focus & visual layout audits.
+   */
+  getLocalBounds() {
+    return { x: 0, y: 0, width: 0, height: 0 };
+  }
+
+  /**
+   * Local 2D homogeneous affine matrix T(x, y) * R(rotation) * S(scaleX, scaleY)
+   * stored in Canvas2D order [a, b, c, d, e, f].
+   */
+  getLocalMatrix() {
+    const cos = Math.cos(this.rotation);
+    const sin = Math.sin(this.rotation);
+    return [
+      this.scaleX * cos,
+      this.scaleX * sin,
+      -this.scaleY * sin,
+      this.scaleY * cos,
+      this.x,
+      this.y,
+    ];
+  }
+
+  getWorldMatrix() {
+    const local = this.getLocalMatrix();
+    if (!this.parent) return local;
+    return mulMatrix(this.parent.getWorldMatrix(), local);
+  }
+
+  getWorldPosition() {
+    const m = this.getWorldMatrix();
+    return { x: m[4], y: m[5] };
+  }
+
+  getWorldBounds() {
+    const lb = this.getLocalBounds();
+    const m = this.getWorldMatrix();
+    const lx = lb.x ?? 0;
+    const ly = lb.y ?? 0;
+    const lw = lb.width ?? 0;
+    const lh = lb.height ?? 0;
+
+    const p1 = transformPoint(m, lx, ly);
+    const p2 = transformPoint(m, lx + lw, ly);
+    const p3 = transformPoint(m, lx + lw, ly + lh);
+    const p4 = transformPoint(m, lx, ly + lh);
+
+    const minX = Math.min(p1.x, p2.x, p3.x, p4.x);
+    const minY = Math.min(p1.y, p2.y, p3.y, p4.y);
+    const maxX = Math.max(p1.x, p2.x, p3.x, p4.x);
+    const maxY = Math.max(p1.y, p2.y, p3.y, p4.y);
+
+    return {
+      x: minX,
+      y: minY,
+      width: maxX - minX,
+      height: maxY - minY,
+    };
+  }
+
+  getEffectiveParallax() {
+    let curr = this;
+    let topWorldNode = this;
+    while (curr) {
+      if (curr === this._stage?.hud || curr.id === 'stage_hud' || curr.parent?.id === 'stage_hud') {
+        return 0;
+      }
+      if (curr.parent && curr.parent.id === 'stage_root') {
+        topWorldNode = curr;
+        break;
+      }
+      if (!curr.parent) {
+        topWorldNode = curr;
+      }
+      curr = curr.parent;
+    }
+    return topWorldNode.parallax ?? 1;
+  }
+
+  getScreenBounds(camera, width = LAYOUT.width, height = LAYOUT.height, t = 0) {
+    const effectiveParallax = this.getEffectiveParallax();
+    const camMat = camera
+      ? camera.getTransformMatrix(width, height, t, effectiveParallax)
+      : [1, 0, 0, 1, width * 0.5, height * 0.5];
+    const screenMat = mulMatrix(camMat, this.getWorldMatrix());
+
+    const lb = this.getLocalBounds();
+    const lx = lb.x ?? 0;
+    const ly = lb.y ?? 0;
+    const lw = lb.width ?? 0;
+    const lh = lb.height ?? 0;
+
+    const p1 = transformPoint(screenMat, lx, ly);
+    const p2 = transformPoint(screenMat, lx + lw, ly);
+    const p3 = transformPoint(screenMat, lx + lw, ly + lh);
+    const p4 = transformPoint(screenMat, lx, ly + lh);
+
+    const minX = Math.min(p1.x, p2.x, p3.x, p4.x);
+    const minY = Math.min(p1.y, p2.y, p3.y, p4.y);
+    const maxX = Math.max(p1.x, p2.x, p3.x, p4.x);
+    const maxY = Math.max(p1.y, p2.y, p3.y, p4.y);
+
+    return {
+      x: minX,
+      y: minY,
+      width: maxX - minX,
+      height: maxY - minY,
+    };
+  }
+
+  /**
+   * Render node and its sorted children onto Canvas2D context.
+   * Isolates blendMode and glowColor/glowBlur to this.draw() via an inner save/restore.
+   */
+  render(ctx, t, stage) {
+    if (!this.visible || this.opacity <= 0.001) return;
+
+    ctx.save();
+    ctx.globalAlpha *= Math.max(0, Math.min(1, this.opacity));
+
+    ctx.translate(this.x, this.y);
+    if (this.rotation !== 0) ctx.rotate(this.rotation);
+    if (this.scaleX !== 1 || this.scaleY !== 1) ctx.scale(this.scaleX, this.scaleY);
+
+    if (this.clipRect) {
+      const cr = normalizeClipRect(this.clipRect);
+      ctx.beginPath();
+      ctx.rect(cr.x, cr.y, cr.width, cr.height);
+      ctx.clip();
+    }
+
+    // Isolate node-own blendMode & shadow glow from children
+    ctx.save();
+    if (this.blendMode && this.blendMode !== 'source-over') {
+      ctx.globalCompositeOperation = this.blendMode;
+    }
+    if (this.glowColor && this.glowBlur > 0) {
+      ctx.shadowColor = this.glowColor;
+      ctx.shadowBlur = this.glowBlur;
+    }
+    this.draw(ctx, t, stage);
+    ctx.restore();
+
+    if (this.children.length > 0) {
+      const sorted = this.children.slice().sort((a, b) => a.zIndex - b.zIndex);
+      for (const child of sorted) {
+        child.render(ctx, t, stage);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  /** Override in subclasses */
+  draw(_ctx, _t, _stage) {}
+}
+
+export class Group extends Node {
+  constructor(opts = {}) {
+    super({ idPrefix: 'group', ...opts });
+  }
+}

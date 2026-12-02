@@ -1,0 +1,591 @@
+/**
+ * NFC Vietnamese + English Canvas2D TextNode Primitive
+ * - Mandatory `.normalize('NFC')` & `vi-VN` locale uppercase
+ * - Uses M2 `TYPOGRAPHY` & `PALETTE` tokens (strictly strips/excludes `'Georgia'`)
+ * - Grapheme-safe `Intl.Segmenter('vi', { granularity: 'grapheme' })` wrap & reveal
+ * - Stable `getLocalBounds()` across `wordReveal` / `charReveal` / `revealProgress`
+ * - Exact Canvas2D `measureText` in browser + deterministic Node fallback
+ */
+
+import { Node } from '../core/node.js';
+import { PALETTE, TYPOGRAPHY } from '../core/palette.js';
+import { clamp } from '../core/easing.js';
+
+const GRAPHEME_SEGMENTER = new Intl.Segmenter('vi', { granularity: 'grapheme' });
+const WORD_SEGMENTER = typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter('vi', { granularity: 'word' })
+  : null;
+const ZERO_WIDTH_GRAPHEME_RE = /^[\u200B-\u200D\uFEFF]+$/;
+
+function normZero(v) {
+  return v === 0 ? 0 : v;
+}
+
+function getDocumentFontStateKey() {
+  if (typeof document === 'undefined' || !document.fonts) return 'node';
+  let loaded = 0;
+  if (typeof document.fonts[Symbol.iterator] === 'function') {
+    for (const face of document.fonts) {
+      if (face && face.status === 'loaded') loaded++;
+    }
+  }
+  return `${document.fonts.status}:${loaded}`;
+}
+
+export function normalizeNfc(str) {
+  return String(str ?? '').normalize('NFC');
+}
+
+export function segmentGraphemes(str) {
+  const nfc = normalizeNfc(str);
+  if (!nfc) return [];
+  return Array.from(GRAPHEME_SEGMENTER.segment(nfc), (s) => s.segment);
+}
+
+export function resolveFontFamily(fontFamily = 'sans') {
+  if (!fontFamily || typeof fontFamily !== 'string') return TYPOGRAPHY.sans;
+  const trimmed = fontFamily.trim();
+  if (trimmed === 'sans') return TYPOGRAPHY.sans;
+  if (trimmed === 'math') return TYPOGRAPHY.math;
+  if (trimmed === 'mono') return TYPOGRAPHY.mono;
+
+  const filtered = trimmed
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0 && !/^['"]?georgia['"]?$/i.test(part));
+
+  return filtered.length > 0 ? filtered.join(', ') : TYPOGRAPHY.sans;
+}
+
+function isMonoStack(fontFamily) {
+  return /JetBrains Mono|Cascadia Code|Consolas|Courier New|\bmonospace\b/i.test(fontFamily);
+}
+
+function estimateGraphemeWidth(grapheme, fontSize, fontFamily, fontWeight) {
+  if (!grapheme || ZERO_WIDTH_GRAPHEME_RE.test(grapheme)) return 0;
+  const weightScale = (typeof fontWeight === 'number' ? fontWeight >= 600 : /bold|[6-9]00/i.test(String(fontWeight)))
+    ? 1.04
+    : 1.0;
+
+  if (isMonoStack(fontFamily)) {
+    return fontSize * 0.6 * weightScale;
+  }
+
+  const base = grapheme.normalize('NFD')[0] || grapheme[0];
+  let factor;
+  if (grapheme === ' ') {
+    factor = 0.28;
+  } else if (grapheme === '\t') {
+    factor = 1.12;
+  } else if ("ilIjtfr.,;:'\"!|()[]".includes(base)) {
+    factor = 0.31;
+  } else if ('mwMW@#%&QOGĐ'.includes(base)) {
+    factor = 0.82;
+  } else if (base >= 'A' && base <= 'Z' || base === 'Đ' || base === 'Ă' || base === 'Â' || base === 'Ê' || base === 'Ô' || base === 'Ơ' || base === 'Ư') {
+    factor = 0.64;
+  } else if (base >= '0' && base <= '9') {
+    factor = 0.56;
+  } else {
+    factor = 0.54;
+  }
+  return fontSize * factor * weightScale;
+}
+
+function tokenizeLineForWrap(line) {
+  const tokens = [];
+  const matches = line.matchAll(/(\s+|\S+)/g);
+  for (const m of matches) {
+    tokens.push(m[0]);
+  }
+  return tokens;
+}
+
+function countRevealWords(line) {
+  if (!line) return 0;
+  if (WORD_SEGMENTER) {
+    let count = 0;
+    for (const seg of WORD_SEGMENTER.segment(line)) {
+      if (seg.isWordLike) count++;
+    }
+    if (count > 0) return count;
+  }
+  const parts = line.trim().split(/\s+/).filter(Boolean);
+  return parts.length;
+}
+
+function sliceLineByWords(line, wordLimit) {
+  if (wordLimit <= 0) return '';
+  if (WORD_SEGMENTER) {
+    let seen = 0;
+    let endIdx = 0;
+    for (const seg of WORD_SEGMENTER.segment(line)) {
+      if (seg.isWordLike) {
+        seen++;
+        if (seen > wordLimit) break;
+        endIdx = seg.index + seg.segment.length;
+      } else if (seen > 0 && seen <= wordLimit) {
+        endIdx = seg.index + seg.segment.length;
+      }
+    }
+    return line.slice(0, endIdx).replace(/\s+$/, '');
+  }
+  const parts = line.match(/(\S+\s*)/g) || [];
+  return parts.slice(0, wordLimit).join('').replace(/\s+$/, '');
+}
+
+export class TextNode extends Node {
+  constructor(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    super({ idPrefix: 'text', ...safeOpts });
+
+    this.text = normalizeNfc(safeOpts.text ?? '');
+    this.fontSize = safeOpts.fontSize ?? 36;
+    this.fontFamily = resolveFontFamily(safeOpts.fontFamily ?? 'sans');
+    this.fontWeight = safeOpts.fontWeight ?? 400;
+    this.fontStyle = safeOpts.fontStyle ?? 'normal';
+    this.color = safeOpts.color ?? PALETTE.inkPure;
+    this.strokeColor = safeOpts.strokeColor ?? null;
+    this.strokeWidth = safeOpts.strokeWidth ?? 0;
+
+    this.align = safeOpts.align ?? 'center';
+    this.verticalAlign = safeOpts.verticalAlign ?? safeOpts.vAlign ?? 'middle';
+    this.lineHeight = safeOpts.lineHeight ?? 1.35;
+    this.tracking = safeOpts.tracking ?? 0; // em units
+    this.letterSpacing = safeOpts.letterSpacing ?? 0; // px units
+    this.maxWidth = safeOpts.maxWidth ?? null;
+    this.uppercase = Boolean(safeOpts.uppercase ?? false);
+    this.padding = safeOpts.padding ?? 0;
+
+    this.wordReveal = safeOpts.wordReveal ?? null;
+    this.charReveal = safeOpts.charReveal ?? null;
+    this.revealProgress = safeOpts.revealProgress ?? 1;
+    this.revealMode = safeOpts.revealMode ?? 'all'; // 'all' | 'wipe' | 'word' | 'char'
+
+    this._measureCtx = safeOpts.measureCtx ?? null;
+    this._lazyCanvasCtx = null;
+    this._layoutCache = null;
+    this._layoutSignature = '';
+    this._renderGate = safeOpts.renderGate ?? null;
+    if (this._renderGate) {
+      this.registerWithRenderGate(this._renderGate);
+    }
+  }
+
+  registerWithRenderGate(renderGate) {
+    if (!renderGate || typeof renderGate.delayRender !== 'function') return this;
+    this._renderGate = renderGate;
+    if (typeof document !== 'undefined' && document.fonts) {
+      const handle = renderGate.delayRender(`text_${this.id}`);
+      const fontSpec = this._getFontString();
+      const loadPromise = typeof document.fonts.load === 'function'
+        ? document.fonts.load(fontSpec, this.text || 'a')
+        : document.fonts.ready;
+      Promise.resolve(loadPromise)
+        .then(() => document.fonts.ready)
+        .then(
+          () => {
+            this._layoutCache = null;
+            this._layoutSignature = '';
+            renderGate.continueRender(handle);
+          },
+          (err) => renderGate.cancelRender(err)
+        );
+    }
+    return this;
+  }
+
+  _getFontString() {
+    this.fontFamily = resolveFontFamily(this.fontFamily);
+    return `${this.fontStyle} ${this.fontWeight} ${this.fontSize}px ${this.fontFamily}`;
+  }
+
+  _getTrackingPx() {
+    return (Number(this.letterSpacing) || 0) + (Number(this.tracking) || 0) * this.fontSize;
+  }
+
+  _resolveMeasureCtx(passedCtx) {
+    if (passedCtx && typeof passedCtx.measureText === 'function') {
+      return passedCtx;
+    }
+    if (this._measureCtx && typeof this._measureCtx.measureText === 'function') {
+      return this._measureCtx;
+    }
+    if (this._lazyCanvasCtx) {
+      return this._lazyCanvasCtx;
+    }
+    if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      const c = document.createElement('canvas');
+      const g = c?.getContext?.('2d');
+      if (g && typeof g.measureText === 'function') {
+        this._lazyCanvasCtx = g;
+        return g;
+      }
+    }
+    if (typeof OffscreenCanvas !== 'undefined') {
+      try {
+        const c = new OffscreenCanvas(1, 1);
+        const g = c?.getContext?.('2d');
+        if (g && typeof g.measureText === 'function') {
+          this._lazyCanvasCtx = g;
+          return g;
+        }
+      } catch {
+        // Ignore OffscreenCanvas construction failure
+      }
+    }
+    return null;
+  }
+
+  _measureString(str, measureCtx, trackingPx) {
+    const graphemes = segmentGraphemes(str);
+    if (graphemes.length === 0) {
+      return { width: 0, ascent: this.fontSize * 0.8, descent: this.fontSize * 0.2, graphemes };
+    }
+
+    let visibleGraphemeCount = 0;
+    for (let i = 0; i < graphemes.length; i++) {
+      if (!ZERO_WIDTH_GRAPHEME_RE.test(graphemes[i])) {
+        visibleGraphemeCount++;
+      }
+    }
+
+    if (measureCtx && typeof measureCtx.measureText === 'function') {
+      measureCtx.font = this._getFontString();
+      if ('letterSpacing' in measureCtx) {
+        measureCtx.letterSpacing = '0px';
+      }
+      const metrics = measureCtx.measureText(str);
+      const baseWidth = Number.isFinite(metrics?.width) ? metrics.width : 0;
+      const width = Math.max(0, baseWidth + Math.max(0, visibleGraphemeCount - 1) * trackingPx);
+      const ascent = Number.isFinite(metrics?.fontBoundingBoxAscent)
+        ? metrics.fontBoundingBoxAscent
+        : Number.isFinite(metrics?.actualBoundingBoxAscent)
+          ? metrics.actualBoundingBoxAscent
+          : this.fontSize * 0.8;
+      const descent = Number.isFinite(metrics?.fontBoundingBoxDescent)
+        ? metrics.fontBoundingBoxDescent
+        : Number.isFinite(metrics?.actualBoundingBoxDescent)
+          ? metrics.actualBoundingBoxDescent
+          : this.fontSize * 0.2;
+      return { width, ascent, descent, graphemes };
+    }
+
+    let width = 0;
+    let visibleSeen = 0;
+    for (let i = 0; i < graphemes.length; i++) {
+      const g = graphemes[i];
+      if (ZERO_WIDTH_GRAPHEME_RE.test(g)) continue;
+      width += estimateGraphemeWidth(g, this.fontSize, this.fontFamily, this.fontWeight);
+      if (visibleSeen > 0) width += trackingPx;
+      visibleSeen++;
+    }
+    return {
+      width: Math.max(0, width),
+      ascent: this.fontSize * 0.8,
+      descent: this.fontSize * 0.2,
+      graphemes,
+    };
+  }
+
+  _ensureLayout(passedCtx = null) {
+    const normalizedText = normalizeNfc(this.text);
+    if (this.text !== normalizedText) {
+      this.text = normalizedText;
+    }
+    this.fontFamily = resolveFontFamily(this.fontFamily);
+
+    const measureCtx = this._resolveMeasureCtx(passedCtx);
+    const hasMeasureCtx = Boolean(measureCtx && typeof measureCtx.measureText === 'function');
+    const fontKeyBefore = getDocumentFontStateKey();
+
+    const sig = [
+      normalizedText,
+      this.fontSize,
+      this.fontFamily,
+      this.fontWeight,
+      this.fontStyle,
+      this.align,
+      this.verticalAlign,
+      this.lineHeight,
+      this.letterSpacing,
+      this.tracking,
+      this.maxWidth,
+      this.uppercase,
+      this.padding,
+      fontKeyBefore,
+      hasMeasureCtx ? 'ctx' : 'node',
+    ].join('|');
+
+    if (this._layoutCache && this._layoutSignature === sig) {
+      return this._layoutCache;
+    }
+
+    const displayRaw = this.uppercase
+      ? normalizedText.toLocaleUpperCase('vi-VN').normalize('NFC')
+      : normalizedText;
+
+    const trackingPx = this._getTrackingPx();
+    const paragraphs = displayRaw.split(/\r\n|\r|\n/);
+    const maxW = this.maxWidth != null && Number.isFinite(this.maxWidth) && this.maxWidth > 0
+      ? this.maxWidth
+      : null;
+
+    if (measureCtx && typeof measureCtx.save === 'function') {
+      measureCtx.save();
+    }
+
+    const lines = [];
+    let maxAscent = this.fontSize * 0.8;
+    let maxDescent = this.fontSize * 0.2;
+
+    try {
+      for (const para of paragraphs) {
+        if (!para) {
+          lines.push({ text: '', width: 0, graphemes: [], wordCount: 0 });
+          continue;
+        }
+        if (maxW === null) {
+          const m = this._measureString(para, measureCtx, trackingPx);
+          maxAscent = Math.max(maxAscent, m.ascent);
+          maxDescent = Math.max(maxDescent, m.descent);
+          lines.push({
+            text: para,
+            width: m.width,
+            graphemes: m.graphemes,
+            wordCount: countRevealWords(para),
+          });
+          continue;
+        }
+
+        const tokens = tokenizeLineForWrap(para);
+        let current = '';
+
+        const pushWrappedLine = (lineStr) => {
+          const trimmed = lineStr.replace(/\s+$/, '');
+          const m = this._measureString(trimmed, measureCtx, trackingPx);
+          maxAscent = Math.max(maxAscent, m.ascent);
+          maxDescent = Math.max(maxDescent, m.descent);
+          lines.push({
+            text: trimmed,
+            width: m.width,
+            graphemes: m.graphemes,
+            wordCount: countRevealWords(trimmed),
+          });
+        };
+
+        for (const tok of tokens) {
+          const isWs = /^\s+$/.test(tok);
+          if (current === '' && isWs) continue;
+          const candidate = current + tok;
+          const candMetrics = this._measureString(candidate.replace(/\s+$/, ''), measureCtx, trackingPx);
+
+          if (candMetrics.width <= maxW + 1e-6) {
+            current = candidate;
+            continue;
+          }
+
+          if (current !== '') {
+            pushWrappedLine(current);
+            current = '';
+            if (isWs) continue;
+          }
+
+          // Single token wider than maxWidth: break at grapheme boundaries
+          const tokMetrics = this._measureString(tok, measureCtx, trackingPx);
+          if (tokMetrics.width <= maxW + 1e-6) {
+            current = tok;
+          } else {
+            let chunk = '';
+            for (const g of tokMetrics.graphemes) {
+              const nextChunk = chunk + g;
+              const nextM = this._measureString(nextChunk, measureCtx, trackingPx);
+              if (chunk !== '' && nextM.width > maxW + 1e-6) {
+                pushWrappedLine(chunk);
+                chunk = g;
+              } else {
+                chunk = nextChunk;
+              }
+            }
+            current = chunk;
+          }
+        }
+
+        if (current !== '') {
+          pushWrappedLine(current);
+        }
+      }
+    } finally {
+      if (measureCtx && typeof measureCtx.restore === 'function') {
+        measureCtx.restore();
+      }
+    }
+
+    const lineHeightPx = this.lineHeight > 4 ? this.lineHeight : this.fontSize * this.lineHeight;
+    const contentWidth = lines.reduce((acc, l) => Math.max(acc, l.width), 0);
+    const hasText = displayRaw.length > 0;
+    const contentHeight = hasText ? lines.length * lineHeightPx : 0;
+
+    const pad = Math.max(0, Number(this.padding) || 0);
+    const totalW = contentWidth + pad * 2;
+    const totalH = contentHeight + pad * 2;
+
+    const boxX = this.align === 'left'
+      ? -pad
+      : this.align === 'right'
+        ? -(totalW - pad)
+        : -totalW * 0.5;
+    const boxY = this.verticalAlign === 'top'
+      ? -pad
+      : this.verticalAlign === 'bottom'
+        ? -(totalH - pad)
+        : -totalH * 0.5;
+
+    const contentLeft = boxX + pad;
+    const contentTop = boxY + pad;
+
+    let totalGraphemes = 0;
+    let totalWords = 0;
+    const positionedLines = lines.map((line, idx) => {
+      const leftX = this.align === 'left'
+        ? contentLeft
+        : this.align === 'right'
+          ? contentLeft + (contentWidth - line.width)
+          : contentLeft + (contentWidth - line.width) * 0.5;
+      const baselineY = contentTop + idx * lineHeightPx + (lineHeightPx - (maxAscent + maxDescent)) * 0.5 + maxAscent;
+      const graphemeStart = totalGraphemes;
+      const wordStart = totalWords;
+      totalGraphemes += line.graphemes.length;
+      totalWords += line.wordCount;
+      return {
+        ...line,
+        leftX,
+        baselineY,
+        graphemeStart,
+        wordStart,
+      };
+    });
+
+    const fontKeyAfter = getDocumentFontStateKey();
+    const isFontsLoading = typeof document !== 'undefined' && document.fonts?.status === 'loading';
+    this._layoutSignature = (!isFontsLoading && fontKeyAfter === fontKeyBefore) ? sig : '';
+    this._layoutCache = {
+      usedMeasureText: hasMeasureCtx,
+      trackingPx,
+      lineHeightPx,
+      lines: positionedLines,
+      totalGraphemes,
+      totalWords,
+      bounds: {
+        x: normZero(boxX),
+        y: normZero(boxY),
+        width: normZero(totalW),
+        height: normZero(totalH),
+      },
+    };
+    return this._layoutCache;
+  }
+
+  invalidateBounds() {
+    this._layoutCache = null;
+    this._layoutSignature = '';
+    return this;
+  }
+
+  getLocalBounds() {
+    const b = this._ensureLayout().bounds;
+    return { x: b.x, y: b.y, width: b.width, height: b.height };
+  }
+
+  draw(ctx) {
+    const layout = this._ensureLayout(ctx);
+    if (layout.lines.length === 0) return;
+
+    const useWordReveal = this.wordReveal !== null && this.wordReveal !== undefined || this.revealMode === 'word';
+    const useCharReveal = !useWordReveal && ((this.charReveal !== null && this.charReveal !== undefined) || this.revealMode === 'char');
+    const useWipeReveal = !useWordReveal && !useCharReveal && this.revealMode === 'wipe';
+
+    const progress = clamp(Number(this.revealProgress ?? 1), 0, 1);
+    const wordBudget = useWordReveal
+      ? Math.floor(clamp(Number(this.wordReveal ?? progress), 0, 1) * layout.totalWords + 1e-9)
+      : Infinity;
+    const charBudget = useCharReveal
+      ? Math.floor(clamp(Number(this.charReveal ?? progress), 0, 1) * layout.totalGraphemes + 1e-9)
+      : Infinity;
+
+    if (useWordReveal && wordBudget <= 0 && layout.totalWords > 0) return;
+    if (useCharReveal && charBudget <= 0 && layout.totalGraphemes > 0) return;
+    if (!useWordReveal && !useCharReveal && progress <= 0.001) return;
+
+    ctx.save();
+    if (!useWordReveal && !useCharReveal && !useWipeReveal && progress < 1) {
+      ctx.globalAlpha *= progress;
+    }
+
+    if (useWipeReveal && progress < 1) {
+      const b = layout.bounds;
+      ctx.beginPath();
+      ctx.rect(b.x, b.y, b.width * progress, b.height);
+      ctx.clip();
+    }
+
+    ctx.font = this._getFontString();
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+
+    const trackingPx = layout.trackingPx;
+    const hasNativeLetterSpacing = 'letterSpacing' in ctx;
+    if (hasNativeLetterSpacing) {
+      ctx.letterSpacing = `${trackingPx}px`;
+    }
+
+    const drawTextAt = (str, x, y) => {
+      if (!str) return;
+      if (this.strokeColor && this.strokeWidth > 0 && typeof ctx.strokeText === 'function') {
+        ctx.strokeStyle = this.strokeColor;
+        ctx.lineWidth = this.strokeWidth;
+        ctx.strokeText(str, x, y);
+      }
+      if (this.color && typeof ctx.fillText === 'function') {
+        ctx.fillStyle = this.color;
+        ctx.fillText(str, x, y);
+      }
+    };
+
+    for (const line of layout.lines) {
+      if (!line.text) continue;
+
+      let visibleStr = line.text;
+      if (useWordReveal) {
+        const remaining = wordBudget - line.wordStart;
+        if (remaining <= 0) continue;
+        if (remaining < line.wordCount) {
+          visibleStr = sliceLineByWords(line.text, remaining);
+        }
+      } else if (useCharReveal) {
+        const remaining = charBudget - line.graphemeStart;
+        if (remaining <= 0) continue;
+        if (remaining < line.graphemes.length) {
+          visibleStr = line.graphemes.slice(0, remaining).join('');
+        }
+      }
+
+      if (!visibleStr) continue;
+
+      if (trackingPx !== 0 && !hasNativeLetterSpacing && typeof ctx.measureText === 'function') {
+        let cursorX = line.leftX;
+        const gs = segmentGraphemes(visibleStr);
+        for (let i = 0; i < gs.length; i++) {
+          const g = gs[i];
+          if (ZERO_WIDTH_GRAPHEME_RE.test(g)) continue;
+          drawTextAt(g, cursorX, line.baselineY);
+          const gw = ctx.measureText(g)?.width ?? estimateGraphemeWidth(g, this.fontSize, this.fontFamily, this.fontWeight);
+          cursorX += gw + trackingPx;
+        }
+      } else {
+        drawTextAt(visibleStr, line.leftX, line.baselineY);
+      }
+    }
+
+    ctx.restore();
+  }
+}

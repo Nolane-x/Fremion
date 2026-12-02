@@ -1,0 +1,738 @@
+/**
+ * Deterministic Timeline & Motion-Coupled SFX Choreography Engine
+ * Canonical integer-frame evaluation, dirty-flag bake(), frozen tween `from` baselines,
+ * typed/CSS-color/discrete interpolation, unified chronological op ordering, and AudioEventGraph export.
+ */
+
+import { clamp, lerp, resolveEasing } from './easing.js';
+import { deriveSeed } from './prng.js';
+import { deepClone, Node } from './node.js';
+
+const TIME_EPS = 1e-9;
+
+function hasScaleAccessor(target) {
+  if (!target || typeof target !== 'object') return false;
+  if (target instanceof Node && !Object.hasOwn(target, 'scale')) return true;
+  if (typeof target.scaleX === 'number' && typeof target.scaleY === 'number') {
+    const desc = Object.getOwnPropertyDescriptor(target, 'scale')
+      || Object.getOwnPropertyDescriptor(Object.getPrototypeOf(target) || {}, 'scale');
+    return !!(desc && typeof desc.get === 'function' && typeof desc.set === 'function');
+  }
+  return false;
+}
+
+function normalizeTweenProps(target, props) {
+  if (!props || typeof props !== 'object') return {};
+  const out = { ...props };
+  if (Object.hasOwn(out, 'scale') && hasScaleAccessor(target)) {
+    const s = out.scale;
+    delete out.scale;
+    if (!Object.hasOwn(out, 'scaleX')) out.scaleX = s;
+    if (!Object.hasOwn(out, 'scaleY')) out.scaleY = s;
+  }
+  return out;
+}
+
+function parseCssColor(str) {
+  if (typeof str !== 'string') return null;
+  const s = str.trim();
+  if (s.startsWith('#')) {
+    const hex = s.slice(1);
+    if (hex.length === 3 || hex.length === 4) {
+      const r = parseInt(hex[0] + hex[0], 16);
+      const g = parseInt(hex[1] + hex[1], 16);
+      const b = parseInt(hex[2] + hex[2], 16);
+      const a = hex.length === 4 ? parseInt(hex[3] + hex[3], 16) / 255 : 1;
+      if ([r, g, b, a].some(Number.isNaN)) return null;
+      return { r, g, b, a };
+    }
+    if (hex.length === 6 || hex.length === 8) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1;
+      if ([r, g, b, a].some(Number.isNaN)) return null;
+      return { r, g, b, a };
+    }
+    return null;
+  }
+  const rgbMatch = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+  if (rgbMatch) {
+    const r = clamp(Number(rgbMatch[1]), 0, 255);
+    const g = clamp(Number(rgbMatch[2]), 0, 255);
+    const b = clamp(Number(rgbMatch[3]), 0, 255);
+    const a = rgbMatch[4] !== undefined ? clamp(Number(rgbMatch[4]), 0, 1) : 1;
+    if ([r, g, b, a].some(Number.isNaN)) return null;
+    return { r, g, b, a };
+  }
+  return null;
+}
+
+function formatCssColor({ r, g, b, a }) {
+  const ri = Math.round(clamp(r, 0, 255));
+  const gi = Math.round(clamp(g, 0, 255));
+  const bi = Math.round(clamp(b, 0, 255));
+  if (a >= 0.9999) {
+    const hex = (n) => n.toString(16).padStart(2, '0');
+    return `#${hex(ri)}${hex(gi)}${hex(bi)}`;
+  }
+  const alpha = Number(clamp(a, 0, 1).toFixed(4));
+  return `rgba(${ri}, ${gi}, ${bi}, ${alpha})`;
+}
+
+function interpolateProp(startVal, endVal, rawP, eased) {
+  if (typeof endVal === 'number' && typeof startVal === 'number') {
+    return lerp(startVal, endVal, eased);
+  }
+  if (typeof endVal === 'string' && typeof startVal === 'string') {
+    const c0 = parseCssColor(startVal);
+    const c1 = parseCssColor(endVal);
+    if (c0 && c1) {
+      return formatCssColor({
+        r: lerp(c0.r, c1.r, eased),
+        g: lerp(c0.g, c1.g, eased),
+        b: lerp(c0.b, c1.b, eased),
+        a: lerp(c0.a, c1.a, eased),
+      });
+    }
+  }
+  return rawP >= 0.5 ? endVal : startVal;
+}
+
+function normalizeSfx(sfx, startTime, duration, label = '', fallbackSeed = 1) {
+  if (!sfx) return null;
+  if (typeof sfx === 'string') {
+    return {
+      preset: sfx,
+      id: sfx,
+      sampleId: undefined,
+      time: Math.max(0, startTime),
+      volume: 0.75,
+      gain: 0.75,
+      pitch: 1.0,
+      pan: 0,
+      seed: fallbackSeed,
+      duration,
+      label,
+    };
+  }
+  const offset = sfx.at === 'end' ? duration : (sfx.offset ?? 0);
+  const sampleId = sfx.sampleId ?? undefined;
+  const preset = sfx.preset ?? (sampleId ? 'sample' : (sfx.id ?? 'click'));
+  const volume = sfx.volume ?? sfx.gain ?? 0.75;
+  return {
+    preset,
+    id: sfx.id ?? preset,
+    sampleId,
+    time: Math.max(0, startTime + offset),
+    volume,
+    gain: volume,
+    pitch: sfx.pitch ?? 1.0,
+    pan: clamp(sfx.pan ?? 0, -1, 1),
+    seed: sfx.seed ?? fallbackSeed,
+    duration: sfx.duration ?? duration,
+    label: sfx.label || label,
+  };
+}
+
+export class Timeline {
+  constructor(opts = {}) {
+    this.fps = opts.fps ?? 60;
+    this.seed = opts.seed ?? 1337;
+    this.cursor = 0;          // Current insertion playhead (seconds)
+    this.tweens = [];         // Deterministic property interpolations
+    this.actions = [];        // Continuous evaluator callbacks (fn(localProgress, t))
+    this.sfxEvents = [];      // Motion-coupled SFX cue log
+    this.beats = new Map();   // Named script beats: name -> { id, start, end, duration, text, chapter }
+    this.chapters = [];       // YouTube / Studio chapter markers { title, time }
+    this.voiceTracks = [];    // Voiceover audio cues
+    this.bgmTracks = [];      // Background music tracks
+    this.durationOverride = opts.duration ?? null;
+
+    this._rootNodes = new Set();
+    this._cameras = new Set();
+    this._targets = new Set();
+    this._plainSnapshots = new Map();
+    this._ops = [];
+    this._opSeq = 0;
+    this._sfxSeq = 0;
+    this._baked = false;
+  }
+
+  registerRoot(node) {
+    if (node) {
+      this._rootNodes.add(node);
+      this._baked = false;
+    }
+    return this;
+  }
+
+  registerCamera(camera) {
+    if (camera) {
+      this._cameras.add(camera);
+      this._baked = false;
+    }
+    return this;
+  }
+
+  registerTarget(target) {
+    if (target && typeof target === 'object') {
+      this._targets.add(target);
+      this._baked = false;
+    }
+    return this;
+  }
+
+  /**
+   * Load narration script beats (array or DirectorBrief `{ beats, chapters }`).
+   * Normalizes text with `.normalize('NFC')` and resolves chapter IDs once per chapter.
+   */
+  loadBeats(beatsOrBrief = [], chaptersMeta = null) {
+    const isBrief = beatsOrBrief && !Array.isArray(beatsOrBrief) && Array.isArray(beatsOrBrief.beats);
+    const beatsArray = isBrief ? beatsOrBrief.beats : (Array.isArray(beatsOrBrief) ? beatsOrBrief : []);
+    const resolvedChapters = chaptersMeta ?? (isBrief ? beatsOrBrief.chapters : null);
+
+    const chapterById = new Map();
+    if (Array.isArray(resolvedChapters)) {
+      for (const ch of resolvedChapters) {
+        if (!ch) continue;
+        const chId = ch.id != null ? String(ch.id).normalize('NFC') : null;
+        const title = String(ch.title ?? ch.id ?? '').normalize('NFC');
+        const chTime = ch.startSec ?? ch.time ?? 0;
+        if (chId) chapterById.set(chId, { title, time: chTime });
+        if (title) this.addChapter(title, chTime);
+      }
+    } else if (resolvedChapters && typeof resolvedChapters === 'object') {
+      const entries = resolvedChapters instanceof Map ? resolvedChapters.entries() : Object.entries(resolvedChapters);
+      for (const [k, v] of entries) {
+        const chKey = String(k).normalize('NFC');
+        const title = String((typeof v === 'string' ? v : v?.title) ?? chKey).normalize('NFC');
+        const chTime = typeof v === 'object' ? (v?.startSec ?? v?.time ?? 0) : 0;
+        if (chKey) chapterById.set(chKey, { title, time: chTime });
+        if (title) this.addChapter(title, chTime);
+      }
+    }
+
+    const inlineSeen = new Set();
+    for (const b of beatsArray) {
+      if (!b || b.id == null) continue;
+      const beatId = typeof b.id === 'string' ? b.id.normalize('NFC') : b.id;
+      const text = String(b.narration ?? b.text ?? '').normalize('NFC');
+      const chapter = b.chapter != null ? String(b.chapter).normalize('NFC') : null;
+      this.beats.set(beatId, {
+        id: beatId,
+        start: b.start,
+        end: b.end,
+        duration: Math.max(0.05, b.end - b.start),
+        text,
+        chapter,
+      });
+      if (chapter && !chapterById.has(chapter) && !inlineSeen.has(chapter)) {
+        inlineSeen.add(chapter);
+        this.addChapter(chapter, b.start);
+      }
+    }
+    return this;
+  }
+
+  addChapter(title, time = this.cursor) {
+    const normTitle = String(title ?? '').normalize('NFC');
+    if (!this.chapters.some((c) => c.title === normTitle && Math.abs(c.time - time) < 0.01)) {
+      this.chapters.push({ title: normTitle, time });
+      this.chapters.sort((a, b) => a.time - b.time);
+    }
+    return this;
+  }
+
+  atBeat(beatId, offset = 0) {
+    const key = typeof beatId === 'string' ? beatId.normalize('NFC') : beatId;
+    const b = this.beats.get(key);
+    if (!b) throw new Error(`Unknown beat "${beatId}"`);
+    this.cursor = Math.max(0, b.start + offset);
+    return this;
+  }
+
+  beat(beatId) {
+    const key = typeof beatId === 'string' ? beatId.normalize('NFC') : beatId;
+    const b = this.beats.get(key);
+    if (!b) throw new Error(`Unknown beat "${beatId}"`);
+    return b;
+  }
+
+  at(timeSec) {
+    this.cursor = Math.max(0, timeSec);
+    return this;
+  }
+
+  wait(seconds) {
+    this.cursor += Math.max(0, seconds);
+    return this;
+  }
+
+  sfx(cue, time = this.cursor) {
+    const seq = this._sfxSeq++;
+    const seed = deriveSeed(this.seed, `sfx_${seq}`);
+    const ev = normalizeSfx(cue, time, 0.25, 'explicit', seed);
+    if (ev) {
+      this.sfxEvents.push(ev);
+      this._baked = false;
+    }
+    return this;
+  }
+
+  addVoice(track) {
+    const time = track.time ?? track.start ?? 0;
+    const volume = track.volume ?? track.gain ?? 1.0;
+    const audioPath = track.audioPath ?? track.adapterResult?.audioPath ?? track.src ?? undefined;
+    this.voiceTracks.push({
+      time,
+      start: time,
+      audioPath,
+      src: audioPath,
+      adapterResult: track.adapterResult ?? undefined,
+      durationSec: track.durationSec ?? track.adapterResult?.durationSec ?? 0,
+      volume,
+      gain: volume,
+      text: String(track.text ?? '').normalize('NFC'),
+    });
+    this._baked = false;
+    return this;
+  }
+
+  addBgm(track) {
+    const time = track.time ?? track.start ?? 0;
+    const volume = track.volume ?? track.gain ?? 0.14;
+    const audioPath = track.audioPath ?? track.src ?? '';
+    this.bgmTracks.push({
+      time,
+      start: time,
+      end: track.end ?? null,
+      audioPath,
+      src: audioPath,
+      volume,
+      gain: volume,
+      duckTo: track.duckTo ?? 0.28,
+      loop: track.loop ?? true,
+      durationSec: track.durationSec ?? null,
+      fadeIn: track.fadeIn ?? 1.5,
+      fadeOut: track.fadeOut ?? 2.0,
+    });
+    this._baked = false;
+    return this;
+  }
+
+  to(target, props, opts = {}) {
+    if (!target || typeof target !== 'object') {
+      throw new TypeError('Timeline.to requires a target object');
+    }
+    const duration = Math.max(0.0001, opts.duration ?? 0.65);
+    const startTime = opts.at !== undefined ? opts.at : this.cursor;
+    const easeFn = resolveEasing(opts.ease ?? 'power3.inOut');
+    const easeName = typeof opts.ease === 'string' ? opts.ease : 'custom';
+
+    this._targets.add(target);
+    this.tweens.push({
+      _kind: 'tween',
+      _order: this._opSeq++,
+      target,
+      props: normalizeTweenProps(target, props),
+      from: opts.from ? normalizeTweenProps(target, opts.from) : null,
+      _resolvedFrom: null,
+      start: startTime,
+      end: startTime + duration,
+      duration,
+      easeFn,
+      easeName,
+      label: opts.label || target?.id || target?.name || 'tween',
+    });
+
+    if (opts.sfx) {
+      const sfxList = Array.isArray(opts.sfx) ? opts.sfx : [opts.sfx];
+      for (const s of sfxList) {
+        const seq = this._sfxSeq++;
+        const seed = deriveSeed(this.seed, `sfx_${seq}`);
+        const ev = normalizeSfx(s, startTime, duration, opts.label || target?.id || '', seed);
+        if (ev) this.sfxEvents.push(ev);
+      }
+    }
+
+    const shouldAdvance = opts.advance !== undefined ? opts.advance : opts.at === undefined;
+    if (shouldAdvance) {
+      this.cursor = Math.max(this.cursor, startTime + duration);
+    }
+    this._baked = false;
+    return this;
+  }
+
+  set(target, props, opts = {}) {
+    if (!target || typeof target !== 'object') {
+      throw new TypeError('Timeline.set requires a target object');
+    }
+    const startTime = opts.at !== undefined ? opts.at : this.cursor;
+    this._targets.add(target);
+    this.tweens.push({
+      _kind: 'tween',
+      _order: this._opSeq++,
+      target,
+      props: normalizeTweenProps(target, props),
+      from: null,
+      _resolvedFrom: null,
+      start: startTime,
+      end: startTime,
+      duration: 0,
+      easeFn: () => 1,
+      easeName: 'step',
+      label: opts.label || target?.id || target?.name || 'set',
+    });
+
+    if (opts.sfx) {
+      const seq = this._sfxSeq++;
+      const seed = deriveSeed(this.seed, `sfx_${seq}`);
+      const ev = normalizeSfx(opts.sfx, startTime, 0.05, opts.label || '', seed);
+      if (ev) this.sfxEvents.push(ev);
+    }
+    this._baked = false;
+    return this;
+  }
+
+  staggerTo(targets, propsOrFn, opts = {}) {
+    const stagger = opts.stagger ?? 0.1;
+    const baseStart = opts.at !== undefined ? opts.at : this.cursor;
+    const duration = opts.duration ?? 0.55;
+    const pitchStep = opts.sfxPitchStep ?? 0.04;
+
+    targets.forEach((target, idx) => {
+      const itemStart = baseStart + idx * stagger;
+      const props = typeof propsOrFn === 'function' ? propsOrFn(target, idx) : propsOrFn;
+      let sfx = opts.sfx;
+      if (sfx) {
+        const base = typeof sfx === 'string' ? { id: sfx } : { ...sfx };
+        base.pitch = (base.pitch ?? 1.0) + idx * pitchStep;
+        sfx = base;
+      }
+      this.to(target, props, {
+        ...opts,
+        at: itemStart,
+        duration,
+        sfx,
+        advance: false,
+      });
+    });
+
+    const totalEnd = baseStart + Math.max(0, targets.length - 1) * stagger + duration;
+    if (opts.advance !== false && opts.at === undefined) {
+      this.cursor = Math.max(this.cursor, totalEnd);
+    }
+    this._baked = false;
+    return this;
+  }
+
+  /**
+   * Trigger a damped camera impact shake + optional impact SFX (frame-rate independent 1 / fps).
+   */
+  impact(camera, opts = {}) {
+    const startTime = opts.at !== undefined ? opts.at : this.cursor;
+    const trauma = opts.trauma ?? 0.55;
+    const decay = opts.duration ?? 0.42;
+    this.set(camera, { shakeTrauma: trauma }, { at: startTime });
+    this.to(camera, { shakeTrauma: 0 }, {
+      at: startTime + 1 / this.fps,
+      duration: decay,
+      ease: 'expo.out',
+      advance: false,
+    });
+    if (opts.sfx !== false) {
+      this.sfx(opts.sfx || { preset: 'impact', volume: 0.72 }, startTime);
+    }
+    this._baked = false;
+    return this;
+  }
+
+  /**
+   * Register a deterministic continuous action callback: fn(progress01, globalTime)
+   * Supports both `(fn, opts)` and `(start, duration, fn, opts)`.
+   */
+  action(startOrFn, durationOrOpts = {}, maybeFn, maybeOpts = {}) {
+    let fn;
+    let opts;
+    let start;
+    let duration;
+    let hasExplicitStart;
+
+    if (typeof startOrFn === 'number') {
+      if (!Number.isFinite(startOrFn)) {
+        throw new RangeError(`Timeline.action start must be finite, got ${startOrFn}`);
+      }
+      if (typeof durationOrOpts !== 'number' || !Number.isFinite(durationOrOpts)) {
+        throw new TypeError('Timeline.action(start, duration, fn, opts) requires a finite duration');
+      }
+      if (typeof maybeFn !== 'function') {
+        throw new TypeError('Timeline.action(start, duration, fn, opts) requires a function');
+      }
+      fn = maybeFn;
+      opts = maybeOpts && typeof maybeOpts === 'object' ? maybeOpts : {};
+      start = opts.at !== undefined ? opts.at : Math.max(0, startOrFn);
+      duration = Math.max(0.0001, opts.duration ?? durationOrOpts);
+      hasExplicitStart = true;
+    } else if (typeof startOrFn === 'function') {
+      fn = startOrFn;
+      opts = durationOrOpts && typeof durationOrOpts === 'object' ? durationOrOpts : {};
+      start = opts.at !== undefined ? opts.at : this.cursor;
+      duration = Math.max(0.0001, opts.duration ?? 1);
+      hasExplicitStart = opts.at !== undefined;
+    } else {
+      throw new TypeError('Timeline.action requires (fn, opts) or (start, duration, fn, opts)');
+    }
+
+    const easeFn = resolveEasing(opts.ease ?? 'linear');
+    this.actions.push({
+      _kind: 'action',
+      _order: this._opSeq++,
+      fn,
+      start,
+      end: start + duration,
+      duration,
+      easeFn,
+      persist: opts.persist ?? true,
+    });
+    if (opts.sfx) {
+      const seq = this._sfxSeq++;
+      const seed = deriveSeed(this.seed, `sfx_${seq}`);
+      const ev = normalizeSfx(opts.sfx, start, duration, opts.label || 'action', seed);
+      if (ev) this.sfxEvents.push(ev);
+    }
+    const shouldAdvance = opts.advance !== undefined ? opts.advance : !hasExplicitStart;
+    if (shouldAdvance) {
+      this.cursor = Math.max(this.cursor, start + duration);
+    }
+    this._baked = false;
+    return this;
+  }
+
+  /**
+   * Compute total video duration across tweens, actions, beats, SFX, voiceTracks, and finite bgmTracks.
+   */
+  getDuration() {
+    if (this.durationOverride != null) return this.durationOverride;
+    let maxT = this.cursor;
+    for (const tw of this.tweens) maxT = Math.max(maxT, tw.end);
+    for (const ac of this.actions) maxT = Math.max(maxT, ac.end);
+    for (const b of this.beats.values()) maxT = Math.max(maxT, b.end);
+    for (const ev of this.sfxEvents) {
+      maxT = Math.max(maxT, ev.time + (ev.duration ?? 0));
+    }
+    for (const v of this.voiceTracks) {
+      const dur = v.adapterResult?.durationSec ?? v.durationSec ?? 0;
+      maxT = Math.max(maxT, v.time + dur);
+    }
+    for (const bgm of this.bgmTracks) {
+      if (bgm.end != null && Number.isFinite(bgm.end)) {
+        maxT = Math.max(maxT, bgm.end);
+      } else if (!bgm.loop && Number.isFinite(bgm.durationSec)) {
+        maxT = Math.max(maxT, bgm.time + bgm.durationSec);
+      }
+    }
+    return Math.max(1, maxT);
+  }
+
+  _resetAllTargets() {
+    const visited = new Set();
+    for (const root of this._rootNodes) {
+      if (!visited.has(root)) {
+        visited.add(root);
+        if (typeof root.resetToInitialState === 'function') root.resetToInitialState();
+      }
+    }
+    for (const cam of this._cameras) {
+      if (!visited.has(cam)) {
+        visited.add(cam);
+        if (typeof cam.resetToInitialState === 'function') cam.resetToInitialState();
+      }
+    }
+    for (const target of this._targets) {
+      if (visited.has(target)) continue;
+      visited.add(target);
+      if (typeof target.resetToInitialState === 'function') {
+        target.resetToInitialState();
+      } else if (this._plainSnapshots.has(target)) {
+        const snap = this._plainSnapshots.get(target);
+        for (const [k, v] of Object.entries(snap)) {
+          target[k] = typeof v === 'object' && v !== null ? deepClone(v) : v;
+        }
+      }
+    }
+  }
+
+  /**
+   * Snapshot all targets, sort operations chronologically, and pre-capture frozen `from` baselines.
+   */
+  bake() {
+    // Restore any previously snapshotted targets before capturing fresh state on re-bake
+    this._resetAllTargets();
+
+    const captured = new Set();
+    const captureTarget = (obj) => {
+      if (!obj || captured.has(obj)) return;
+      captured.add(obj);
+      if (typeof obj.captureInitialState === 'function') {
+        obj.captureInitialState();
+      } else {
+        const snap = {};
+        for (const [k, v] of Object.entries(obj)) {
+          if (k.startsWith('_') || typeof v === 'function') continue;
+          const cloned = deepClone(v);
+          if (cloned !== undefined || v === undefined) {
+            snap[k] = cloned;
+          }
+        }
+        this._plainSnapshots.set(obj, snap);
+      }
+    };
+
+    for (const root of this._rootNodes) captureTarget(root);
+    for (const cam of this._cameras) captureTarget(cam);
+    for (const target of this._targets) captureTarget(target);
+
+    this.tweens.sort((a, b) => (a.start - b.start) || (a._order - b._order));
+    this.actions.sort((a, b) => (a.start - b.start) || (a._order - b._order));
+    this.sfxEvents.sort((a, b) => a.time - b.time);
+
+    this._ops = [...this.tweens, ...this.actions].sort(
+      (a, b) => (a.start - b.start) || (a._order - b._order)
+    );
+
+    // Pre-compute frozen `from` baselines per tween using sequential virtual target state
+    const virtualState = new Map();
+    for (const tw of this.tweens) {
+      let stateObj = virtualState.get(tw.target);
+      if (!stateObj) {
+        stateObj = {};
+        virtualState.set(tw.target, stateObj);
+      }
+      const resolvedFrom = {};
+      for (const [k, endVal] of Object.entries(tw.props)) {
+        let startVal;
+        if (tw.from && tw.from[k] !== undefined) {
+          startVal = deepClone(tw.from[k]);
+        } else if (Object.hasOwn(stateObj, k)) {
+          startVal = deepClone(stateObj[k]);
+        } else {
+          const baseVal = tw.target[k];
+          startVal = typeof baseVal === 'object' && baseVal !== null ? deepClone(baseVal) : baseVal;
+        }
+        resolvedFrom[k] = startVal;
+        stateObj[k] = typeof endVal === 'object' && endVal !== null ? deepClone(endVal) : endVal;
+      }
+      tw._resolvedFrom = resolvedFrom;
+    }
+
+    this._baked = true;
+    return this;
+  }
+
+  /**
+   * Canonical integer-frame deterministic evaluation (or seconds if opts.unit === 'seconds').
+   */
+  evaluate(frameOrSeconds, opts = {}) {
+    if (!Number.isFinite(frameOrSeconds)) {
+      throw new TypeError(`Timeline.evaluate expects a finite number, got ${frameOrSeconds}`);
+    }
+    if (opts && opts.unit === 'seconds') {
+      return this.evaluateTime(frameOrSeconds);
+    }
+    const frame = Math.round(frameOrSeconds);
+    return this.evaluateTime(frame / this.fps);
+  }
+
+  evaluateFrame(frame) {
+    if (!Number.isFinite(frame)) {
+      throw new TypeError(`Timeline.evaluateFrame expects a finite frame, got ${frame}`);
+    }
+    return this.evaluateTime(Math.round(frame) / this.fps);
+  }
+
+  evaluateTime(t) {
+    if (!Number.isFinite(t)) {
+      throw new TypeError(`Timeline.evaluateTime expects a finite timestamp, got ${t}`);
+    }
+    if (!this._baked) this.bake();
+
+    this._resetAllTargets();
+
+    for (const op of this._ops) {
+      if (t + TIME_EPS < op.start) break;
+
+      if (op._kind === 'tween') {
+        if (op.duration === 0 || t >= op.end - TIME_EPS) {
+          for (const [k, endVal] of Object.entries(op.props)) {
+            op.target[k] = typeof endVal === 'object' && endVal !== null ? deepClone(endVal) : endVal;
+          }
+        } else {
+          const rawP = clamp((t - op.start) / op.duration, 0, 1);
+          const eased = op.easeFn(rawP);
+          for (const [k, endVal] of Object.entries(op.props)) {
+            const startVal = op._resolvedFrom[k];
+            op.target[k] = interpolateProp(startVal, endVal, rawP, eased);
+          }
+        }
+      } else {
+        // Unified chronological action callback
+        if (t >= op.end - TIME_EPS) {
+          if (op.persist) {
+            op.fn(1, t);
+          } else if (t <= op.end + TIME_EPS) {
+            op.fn(op.easeFn(1), t);
+          }
+        } else {
+          const rawP = clamp((t - op.start) / op.duration, 0, 1);
+          op.fn(op.easeFn(rawP), t);
+        }
+      }
+    }
+  }
+
+  /**
+   * Emit Interface Contract 2 AudioEventGraph for OfflineMixer & WebAudioPlayer parity.
+   */
+  toAudioEventGraph() {
+    return {
+      durationSec: this.getDuration(),
+      sampleRate: 48000,
+      channels: 2,
+      sfxEvents: this.sfxEvents.map((ev) => {
+        const out = {
+          time: ev.time,
+          preset: ev.preset,
+          volume: ev.volume,
+          pitch: ev.pitch,
+          pan: ev.pan,
+          seed: ev.seed,
+        };
+        if (ev.sampleId !== undefined) out.sampleId = ev.sampleId;
+        return out;
+      }),
+      voiceTracks: this.voiceTracks.map((v) => {
+        const out = {
+          time: v.time,
+          volume: v.volume,
+        };
+        if (v.audioPath !== undefined) out.audioPath = v.audioPath;
+        if (v.adapterResult !== undefined) out.adapterResult = v.adapterResult;
+        return out;
+      }),
+      bgmTracks: this.bgmTracks.map((b) => {
+        const out = {
+          time: b.time,
+          audioPath: b.audioPath,
+          volume: b.volume,
+          duckTo: b.duckTo,
+          loop: b.loop,
+        };
+        if (b.end !== undefined && b.end !== null) out.end = b.end;
+        if (b.fadeIn !== undefined) out.fadeIn = b.fadeIn;
+        if (b.fadeOut !== undefined) out.fadeOut = b.fadeOut;
+        return out;
+      }),
+    };
+  }
+}

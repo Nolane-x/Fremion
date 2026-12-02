@@ -1,0 +1,47 @@
+/**
+ * Fremion Studio — Unified Browser-Safe Public API Barrel
+ *
+ * Re-exports all public symbols across Core, Primitives, Audio,
+ * Excalidraw Bridge, AI Director, and 2-Pass Visual QA.
+ *
+ * Constitutional invariants:
+ * - Zero top-level static `node:*` imports in the static dependency graph.
+ * - Does not statically import Node-only `src/render/*` or `src/studio/*`.
+ */
+
+// Core Engine (M2)
+export * from './core/prng.js';
+export * from './core/palette.js';
+export * from './core/easing.js';
+export * from './core/signal.js';
+export * from './core/camera.js';
+export * from './core/node.js';
+export * from './core/composition.js';
+export * from './core/timeline.js';
+export * from './core/stage.js';
+
+// Visual Primitives & Kinetic FX (M3A + M3B)
+export * from './primitives/vector-path.js';
+export * from './primitives/math-expr.js';
+export * from './primitives/text-node.js';
+export * from './primitives/axes.js';
+export * from './primitives/annotations.js';
+export * from './primitives/motion-fx.js';
+export * from './primitives/iso3d.js';
+export * from './primitives/table.js';
+export * from './primitives/timeline-ruler.js';
+export * from './primitives/archival-media.js';
+export * from './primitives/particles.js';
+
+// Audio Engine & Voiceover Adapters (M4)
+export * from './audio/foley.js';
+export * from './audio/sample-bank.js';
+export * from './audio/wav-encoder.js';
+export * from './audio/offline-mixer.js';
+export * from './audio/webaudio-player.js';
+export * from './audio/voiceover-adapter.js';
+
+// Bidirectional Excalidraw v2 Bridge, AI Director & 2-Pass Visual QA (M5)
+export * from './bridge/excalidraw-codec.js';
+export * from './director/director-pipeline.js';
+export * from './qa/visual-auditor.js';

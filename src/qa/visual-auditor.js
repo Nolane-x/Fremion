@@ -1,0 +1,2562 @@
+/**
+ * Fremion Studio — Automated 2-Pass Visual QA (Interface Contract 4)
+ *
+ * 100% browser-safe top-level exports (zero static Node builtin imports, deterministic).
+ * - Pass 1 (`auditSceneGeometry`): World/Screen/#fm-math-layer geometry rules
+ *   (clipping, safe-margin, overlap, negative-space, accent-budget).
+ * - Pass 2 (`auditRenderedFrames`): Pure-JS PNG RGBA pixel audit
+ *   (WCAG 2.1 contrast >= 4.5 text/math & >= 3.0 strokes/diagrams + 4px edge-bleed).
+ * - End-to-End (`runVisualAudit`): Launches local Headless Chrome CDP (`--headless=new`),
+ *   runs Pass 1 in real Chrome DOM (`#fm-stage` + `#fm-math-layer` + `RenderGate.waitForReady()`),
+ *   captures keyframe PNGs (or extracts from `mp4Path` via ffmpeg), runs Pass 2, and guarantees
+ *   zero Chrome process or temp-dir leaks.
+ */
+
+import { PALETTE, LAYOUT } from '../core/palette.js';
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+const MONOCHROME_HEX = new Set([
+  '#000000',
+  '#020203',
+  '#060608',
+  '#101014',
+  '#17171d',
+  '#27272a',
+  '#52525b',
+  '#a1a1aa',
+  '#f5f5f7',
+  '#ffffff',
+]);
+
+const TEXT_CONTRAST_TYPES = new Set([
+  'TextNode',
+  'MathExpr',
+  'Table',
+  'Callout',
+  'Underbrace',
+]);
+
+const SAFE_MARGIN_ERROR_TYPES = new Set([
+  'TextNode',
+  'MathExpr',
+  'Axes',
+  'NumberPlane',
+  'Table',
+  'Callout',
+  'Underbrace',
+]);
+
+const CONTAINER_ONLY_TYPES = new Set([
+  'Group',
+  'RiemannGroup',
+]);
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function isNodeRuntime() {
+  return typeof process !== 'undefined' && Boolean(process.versions?.node);
+}
+
+function getNodeZlibSync() {
+  if (!isNodeRuntime()) return null;
+  if (typeof process.getBuiltinModule === 'function') {
+    return process.getBuiltinModule('node:zlib') || null;
+  }
+  return null;
+}
+
+function toUint8Array(input) {
+  if (input instanceof Uint8Array) return input;
+  if (input instanceof ArrayBuffer) return new Uint8Array(input);
+  throw new TypeError('Expected a Buffer, Uint8Array, or ArrayBuffer');
+}
+
+function readAscii(bytes, start, end) {
+  let s = '';
+  for (let i = start; i < end; i++) {
+    s += String.fromCharCode(bytes[i]);
+  }
+  return s;
+}
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+/**
+ * Pure-JS PNG RGBA decoder (supports 8-bit colorType 2 RGB and colorType 6 RGBA,
+ * scanline filters 0..4 including Paeth, multi-IDAT chunks).
+ */
+export function parsePngBuffer(input, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const bytes = toUint8Array(input);
+  if (bytes.length < 8) {
+    throw new Error('Invalid PNG signature: buffer too short');
+  }
+  for (let i = 0; i < 8; i++) {
+    if (bytes[i] !== PNG_SIGNATURE[i]) {
+      throw new Error('Invalid PNG signature');
+    }
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 8;
+  let ihdr = null;
+  const idatChunks = [];
+  let totalIdatLen = 0;
+  let sawIend = false;
+
+  while (offset + 12 <= bytes.length) {
+    const length = view.getUint32(offset, false);
+    const type = readAscii(bytes, offset + 4, offset + 8);
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + length;
+    if (dataEnd + 4 > bytes.length) {
+      throw new Error(`Truncated PNG chunk "${type}" at offset ${offset}`);
+    }
+    const chunkData = bytes.subarray(dataStart, dataEnd);
+
+    if (type === 'IHDR') {
+      if (ihdr !== null || offset !== 8 || length !== 13) {
+        throw new Error(`Invalid IHDR chunk at offset ${offset} (length=${length})`);
+      }
+      const chunkView = new DataView(chunkData.buffer, chunkData.byteOffset, chunkData.byteLength);
+      ihdr = {
+        width: chunkView.getUint32(0, false),
+        height: chunkView.getUint32(4, false),
+        bitDepth: chunkData[8],
+        colorType: chunkData[9],
+        compression: chunkData[10],
+        filter: chunkData[11],
+        interlace: chunkData[12],
+      };
+    } else if (type === 'IDAT') {
+      if (!ihdr) {
+        throw new Error('IDAT appeared before IHDR');
+      }
+      idatChunks.push(chunkData);
+      totalIdatLen += chunkData.length;
+    } else if (type === 'IEND') {
+      sawIend = true;
+      break;
+    }
+
+    offset = dataEnd + 4;
+  }
+
+  if (!ihdr) throw new Error('PNG missing IHDR chunk');
+  if (!sawIend) throw new Error('PNG missing IEND chunk');
+  if (ihdr.width === 0 || ihdr.height === 0) {
+    throw new Error(`Invalid PNG dimensions: ${ihdr.width}x${ihdr.height}`);
+  }
+  if (ihdr.bitDepth !== 8) {
+    throw new Error(`Unsupported PNG bitDepth=${ihdr.bitDepth} (expected 8)`);
+  }
+  if (ihdr.colorType !== 2 && ihdr.colorType !== 6) {
+    throw new Error(`Unsupported PNG colorType=${ihdr.colorType} (expected 2 RGB or 6 RGBA)`);
+  }
+  if (ihdr.compression !== 0 || ihdr.filter !== 0 || ihdr.interlace !== 0) {
+    throw new Error(
+      `Unsupported PNG encoding flags (compression=${ihdr.compression}, filter=${ihdr.filter}, interlace=${ihdr.interlace})`,
+    );
+  }
+  if (idatChunks.length === 0) {
+    throw new Error('PNG missing IDAT image data');
+  }
+
+  const compressed = new Uint8Array(totalIdatLen);
+  let pos = 0;
+  for (const chunk of idatChunks) {
+    compressed.set(chunk, pos);
+    pos += chunk.length;
+  }
+
+  const inflateSync = opts.inflateSync || getNodeZlibSync()?.inflateSync;
+  if (typeof inflateSync !== 'function') {
+    throw new Error('zlib.inflateSync is unavailable in this environment; use async auditRenderedFrames');
+  }
+  const inflatedRaw = inflateSync(compressed);
+  const inflated = inflatedRaw instanceof Uint8Array ? inflatedRaw : new Uint8Array(inflatedRaw);
+
+  const { width, height, bitDepth, colorType } = ihdr;
+  const bpp = colorType === 6 ? 4 : 3;
+  const rowStride = width * bpp;
+  const expectedMinLen = height * (1 + rowStride);
+  if (inflated.length < expectedMinLen) {
+    throw new Error(`Inflated PNG payload too short: got ${inflated.length}, expected >= ${expectedMinLen}`);
+  }
+
+  const rawBytes = new Uint8Array(height * rowStride);
+  for (let y = 0; y < height; y++) {
+    const srcRowStart = y * (1 + rowStride);
+    const filterType = inflated[srcRowStart];
+    const dstRowStart = y * rowStride;
+    const prevRowStart = (y - 1) * rowStride;
+
+    for (let i = 0; i < rowStride; i++) {
+      const x = inflated[srcRowStart + 1 + i];
+      const left = i >= bpp ? rawBytes[dstRowStart + i - bpp] : 0;
+      const up = y > 0 ? rawBytes[prevRowStart + i] : 0;
+      const upLeft = y > 0 && i >= bpp ? rawBytes[prevRowStart + i - bpp] : 0;
+
+      let recon;
+      if (filterType === 0) recon = x;
+      else if (filterType === 1) recon = (x + left) & 0xff;
+      else if (filterType === 2) recon = (x + up) & 0xff;
+      else if (filterType === 3) recon = (x + ((left + up) >> 1)) & 0xff;
+      else if (filterType === 4) recon = (x + paethPredictor(left, up, upLeft)) & 0xff;
+      else throw new Error(`Unsupported PNG scanline filter type ${filterType} at row ${y}`);
+
+      rawBytes[dstRowStart + i] = recon;
+    }
+  }
+
+  let rgbaBuffer;
+  if (colorType === 6) {
+    rgbaBuffer = typeof Buffer !== 'undefined' ? Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength) : rawBytes;
+  } else {
+    const out = typeof Buffer !== 'undefined' ? Buffer.allocUnsafe(width * height * 4) : new Uint8Array(width * height * 4);
+    const totalPixels = width * height;
+    for (let p = 0; p < totalPixels; p++) {
+      const s = p * 3;
+      const d = p * 4;
+      out[d] = rawBytes[s];
+      out[d + 1] = rawBytes[s + 1];
+      out[d + 2] = rawBytes[s + 2];
+      out[d + 3] = 255;
+    }
+    rgbaBuffer = out;
+  }
+
+  return { width, height, bitDepth, colorType, rgbaBuffer };
+}
+
+function parseColorToRgba(color) {
+  if (Array.isArray(color)) {
+    return [
+      Number(color[0] ?? 0),
+      Number(color[1] ?? 0),
+      Number(color[2] ?? 0),
+      color.length >= 4 ? Number(color[3]) : 255,
+    ];
+  }
+  if (color && typeof color === 'object' && 'r' in color && 'g' in color && 'b' in color) {
+    return [
+      Number(color.r),
+      Number(color.g),
+      Number(color.b),
+      color.a !== undefined ? Number(color.a) : 255,
+    ];
+  }
+  if (typeof color === 'string') {
+    const s = color.trim();
+    if (s.toLowerCase() === 'transparent') return [0, 0, 0, 0];
+    if (s.startsWith('#')) {
+      const hex = s.slice(1);
+      if (hex.length === 3 || hex.length === 4) {
+        const r = parseInt(hex[0] + hex[0], 16);
+        const g = parseInt(hex[1] + hex[1], 16);
+        const b = parseInt(hex[2] + hex[2], 16);
+        const a = hex.length === 4 ? parseInt(hex[3] + hex[3], 16) : 255;
+        if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b) && !Number.isNaN(a)) {
+          return [r, g, b, a];
+        }
+      }
+      if (hex.length === 6 || hex.length === 8) {
+        const r = parseInt(hex.slice(0, 2), 16);
+        const g = parseInt(hex.slice(2, 4), 16);
+        const b = parseInt(hex.slice(4, 6), 16);
+        const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) : 255;
+        if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b) && !Number.isNaN(a)) {
+          return [r, g, b, a];
+        }
+      }
+    }
+    const rgbMatch = s.match(/^rgba?\(\s*([^)]+)\s*\)$/i);
+    if (rgbMatch) {
+      const parts = rgbMatch[1].split(',').map((p) => Number(p.trim()));
+      if (parts.length >= 3 && parts.slice(0, 3).every((n) => Number.isFinite(n))) {
+        const alpha = parts.length >= 4 && Number.isFinite(parts[3])
+          ? (parts[3] <= 1 ? Math.round(parts[3] * 255) : parts[3])
+          : 255;
+        return [parts[0], parts[1], parts[2], alpha];
+      }
+    }
+  }
+  return null;
+}
+
+function normalizeRgbaOrThrow(color) {
+  const parsed = parseColorToRgba(color);
+  if (!parsed) {
+    throw new TypeError(`Unsupported color format: ${JSON.stringify(color)}`);
+  }
+  return parsed;
+}
+
+function compositeOver(fg, bg) {
+  const af = clamp(fg[3] / 255, 0, 1);
+  return [
+    fg[0] * af + bg[0] * (1 - af),
+    fg[1] * af + bg[1] * (1 - af),
+    fg[2] * af + bg[2] * (1 - af),
+    255,
+  ];
+}
+
+function srgbChannelToLinear(c255) {
+  const s = clamp(c255 / 255, 0, 1);
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
+function relativeLuminance(rgb) {
+  const r = srgbChannelToLinear(rgb[0]);
+  const g = srgbChannelToLinear(rgb[1]);
+  const b = srgbChannelToLinear(rgb[2]);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/**
+ * WCAG 2.1 contrast ratio between foreground and background RGBA colors.
+ */
+export function computeContrastRatio(fgRgba, bgRgba) {
+  const rawBg = normalizeRgbaOrThrow(fgRgba === undefined ? null : bgRgba);
+  const rawFg = normalizeRgbaOrThrow(fgRgba);
+
+  const bgOpaque = rawBg[3] < 255 ? compositeOver(rawBg, [0, 0, 0, 255]) : rawBg;
+  const fgEffective = rawFg[3] < 255 ? compositeOver(rawFg, bgOpaque) : rawFg;
+
+  const l1 = relativeLuminance(fgEffective);
+  const l2 = relativeLuminance(bgOpaque);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+function toHex6(r, g, b) {
+  const h = (n) => clamp(Math.round(n), 0, 255).toString(16).padStart(2, '0');
+  return `#${h(r)}${h(g)}${h(b)}`;
+}
+
+/**
+ * Normalize a color string to chromatic `#rrggbb` or return null if monochrome/transparent.
+ */
+function normalizeChromaticColor(color) {
+  if (!color || typeof color !== 'string') return null;
+  const rgba = parseColorToRgba(color);
+  if (!rgba) return null;
+  const [r, g, b, a] = rgba;
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b) || a <= 12) {
+    return null;
+  }
+  const hex = toHex6(r, g, b);
+  if (MONOCHROME_HEX.has(hex)) return null;
+  const spread = Math.max(r, g, b) - Math.min(r, g, b);
+  if (spread <= 16) return null;
+  return hex;
+}
+
+function collectNodeChromaticColors(node) {
+  const colors = new Set();
+  const add = (c) => {
+    const norm = normalizeChromaticColor(c);
+    if (norm) colors.add(norm);
+  };
+
+  const type = node.type || node.constructor?.name || 'Node';
+
+  if (type === 'TextNode') {
+    add(node.color);
+    if ((node.strokeWidth ?? 0) > 0) add(node.strokeColor);
+  } else if (type === 'MathExpr') {
+    add(node.color);
+  } else if (type === 'VectorPath') {
+    if ((node.strokeWidth ?? 1) > 0) add(node.stroke);
+    if (node.fill && (node.fillOpacity ?? 1) > 0) add(node.fill);
+  } else if (type === 'HighlightBox') {
+    add(node.color ?? node.strokeColor);
+    if (node.fill && (node.fillOpacity ?? 1) > 0) add(node.fill);
+    if (node.glowColor) add(node.glowColor);
+  } else if (type === 'Underbrace') {
+    add(node.color ?? node.strokeColor);
+    if (node.labelColor) add(node.labelColor);
+  } else if (type === 'VectorArrow') {
+    add(node.color ?? node.strokeColor);
+    if (node.labelColor) add(node.labelColor);
+  } else if (type === 'CrossOut') {
+    add(node.color ?? node.strokeColor);
+  } else if (type === 'Callout') {
+    add(node.color);
+    add(node.lineColor);
+    if ((node.dotRadius ?? 0) > 0) add(node.dotColor);
+  } else if (type === 'Axes' || type === 'NumberPlane') {
+    add(node.axisColor);
+    add(node.tickColor);
+    add(node.labelColor);
+    if (node.showGrid) {
+      add(node.gridColor);
+      add(node.minorGridColor);
+    }
+  } else if (type === 'Iso3D') {
+    add(node.stroke);
+    add(node.rimColor);
+    if (node.fill) add(node.fill);
+    if (node.showSlice) {
+      add(node.sliceColor);
+      if (node.sliceFill) add(node.sliceFill);
+    }
+  } else if (type === 'Table') {
+    add(node.color);
+    add(node.headerColor);
+    add(node.ruleColor);
+    add(node.headerRuleColor);
+    if (node.bgColor) add(node.bgColor);
+    if (node.headerBgColor) add(node.headerBgColor);
+    if (node.highlightCells && typeof node.highlightCells === 'object') {
+      for (const spec of Object.values(node.highlightCells)) {
+        if (!spec || typeof spec !== 'object') continue;
+        add(spec.color);
+        add(spec.fill);
+      }
+    }
+  } else if (type === 'TimelineRuler') {
+    add(node.accentColor);
+    add(node.ruleColor);
+    add(node.tickColor);
+    add(node.labelColor);
+    add(node.mutedColor);
+  } else {
+    for (const key of ['color', 'strokeColor', 'stroke', 'fill', 'accentColor', 'dotColor', 'lineColor']) {
+      if (typeof node[key] === 'string') add(node[key]);
+    }
+  }
+
+  return [...colors];
+}
+
+function isAncestor(a, b) {
+  let curr = b?.parent;
+  while (curr) {
+    if (curr === a) return true;
+    curr = curr.parent;
+  }
+  return false;
+}
+
+function findAxesAncestor(node) {
+  let curr = node?.parent;
+  while (curr) {
+    const t = curr.type || curr.constructor?.name;
+    if (t === 'Axes' || t === 'NumberPlane') return curr;
+    curr = curr.parent;
+  }
+  return null;
+}
+
+function intersectionArea(a, b) {
+  const x1 = Math.max(a.x, b.x);
+  const y1 = Math.max(a.y, b.y);
+  const x2 = Math.min(a.x + a.width, b.x + b.width);
+  const y2 = Math.min(a.y + a.height, b.y + b.height);
+  const w = x2 - x1;
+  const h = y2 - y1;
+  if (w <= 0 || h <= 0) return 0;
+  return w * h;
+}
+
+/**
+ * Exact sweep-line rectangle-union area for boxes clipped to [0, W] x [0, H].
+ */
+function computeRectUnionArea(boxes, W, H) {
+  const clipped = [];
+  const xsSet = new Set();
+
+  for (const b of boxes) {
+    const x1 = clamp(b.x, 0, W);
+    const y1 = clamp(b.y, 0, H);
+    const x2 = clamp(b.x + b.width, 0, W);
+    const y2 = clamp(b.y + b.height, 0, H);
+    if (x2 > x1 + 1e-6 && y2 > y1 + 1e-6) {
+      clipped.push({ x1, y1, x2, y2 });
+      xsSet.add(x1);
+      xsSet.add(x2);
+    }
+  }
+
+  if (clipped.length === 0) return 0;
+
+  const xs = [...xsSet].sort((a, b) => a - b);
+  let totalArea = 0;
+
+  for (let i = 0; i < xs.length - 1; i++) {
+    const sx1 = xs[i];
+    const sx2 = xs[i + 1];
+    const dx = sx2 - sx1;
+    if (dx <= 1e-9) continue;
+
+    const intervals = [];
+    for (const r of clipped) {
+      if (r.x1 <= sx1 + 1e-9 && r.x2 >= sx2 - 1e-9) {
+        intervals.push([r.y1, r.y2]);
+      }
+    }
+    if (intervals.length === 0) continue;
+
+    intervals.sort((a, b) => a[0] - b[0]);
+    let coveredY = 0;
+    let curStart = intervals[0][0];
+    let curEnd = intervals[0][1];
+    for (let j = 1; j < intervals.length; j++) {
+      const [y1, y2] = intervals[j];
+      if (y1 <= curEnd) {
+        if (y2 > curEnd) curEnd = y2;
+      } else {
+        coveredY += curEnd - curStart;
+        curStart = y1;
+        curEnd = y2;
+      }
+    }
+    coveredY += curEnd - curStart;
+    totalArea += dx * coveredY;
+  }
+
+  return totalArea;
+}
+
+function normalizeFramesInput(frames) {
+  if (frames === undefined || frames === null) return [0];
+  if (!Array.isArray(frames)) {
+    throw new TypeError('frames must be an array of non-negative integers');
+  }
+  if (frames.length === 0) return [0];
+  for (const f of frames) {
+    if (!Number.isInteger(f) || f < 0) {
+      throw new RangeError(`Every frame index must be a non-negative integer, got ${f}`);
+    }
+  }
+  return [...new Set(frames)].sort((a, b) => a - b);
+}
+
+/**
+ * Pass 1 — Geometry Audit (World + Screen + #fm-math-layer Bounds).
+ */
+export function auditSceneGeometry(stage, timeline, frames = [0], options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  if (!stage || typeof stage !== 'object' || !stage.root || !Number.isFinite(stage.width) || !Number.isFinite(stage.height) || stage.width <= 0 || stage.height <= 0) {
+    throw new TypeError('auditSceneGeometry requires a valid Stage instance');
+  }
+  if (!timeline || typeof timeline !== 'object' || typeof timeline.evaluateFrame !== 'function') {
+    throw new TypeError('auditSceneGeometry requires a valid Timeline instance');
+  }
+
+  const sampledFrames = normalizeFramesInput(frames);
+  const W = stage.width;
+  const H = stage.height;
+  const fps = stage.fps || timeline.fps || LAYOUT.fps || 60;
+  const safeX = opts.safeX ?? LAYOUT.safeX;
+  const safeY = opts.safeY ?? LAYOUT.safeY;
+  const rulerHeight = opts.rulerHeight ?? LAYOUT.rulerHeight;
+
+  const violations = [];
+  const geometryPerFrame = [];
+  let minNegativeSpaceRatio = 1;
+  let maxOverlapAreaPx = 0;
+
+  for (const frame of sampledFrames) {
+    timeline.evaluateFrame(frame);
+    if (typeof opts.evaluateFrame === 'function') {
+      opts.evaluateFrame(frame);
+    }
+    const t = frame / fps;
+    if (typeof stage._syncMathLayer === 'function') {
+      stage._syncMathLayer(t);
+    }
+
+    const activeNodes = [];
+    let hasVisibleRuler = Boolean(opts.hasTimelineRuler);
+
+    const visit = (node, parentVisible, parentOpacity, isHud) => {
+      if (!node) return;
+      const effectiveVisible = parentVisible && node.visible !== false;
+      const effectiveOpacity = parentOpacity * clamp(node.opacity ?? 1, 0, 1);
+      const nodeType = node.type || node.constructor?.name || 'Node';
+      const isBackdrop = Boolean(node.meta?.isBackdrop);
+      const isContainerOnly = CONTAINER_ONLY_TYPES.has(nodeType) || node.id === 'stage_root' || node.id === 'stage_hud';
+
+      if (nodeType === 'TimelineRuler' && effectiveVisible && effectiveOpacity > 0.15) {
+        hasVisibleRuler = true;
+      }
+
+      if (!isContainerOnly && !isBackdrop && effectiveVisible && effectiveOpacity > 0.15) {
+        const screenBounds = typeof node.getScreenBounds === 'function'
+          ? node.getScreenBounds(stage.camera, W, H, t)
+          : { x: 0, y: 0, width: 0, height: 0 };
+
+        activeNodes.push({
+          node,
+          id: node.id,
+          type: nodeType,
+          isHud,
+          isBackdrop,
+          allowOverlap: Boolean(node.meta?.allowOverlap),
+          visible: effectiveVisible,
+          opacity: effectiveOpacity,
+          screenBounds,
+          axesAncestor: findAxesAncestor(node),
+          chromaticColors: collectNodeChromaticColors(node),
+          color: node.color ?? node.stroke ?? node.axisColor ?? null,
+          strokeColor: node.strokeColor ?? node.stroke ?? null,
+          fill: node.fill ?? null,
+          meta: node.meta ? { ...node.meta } : {},
+        });
+      }
+
+      if (Array.isArray(node.children)) {
+        for (const child of node.children) {
+          visit(child, effectiveVisible, effectiveOpacity, isHud);
+        }
+      }
+    };
+
+    visit(stage.root, true, 1, false);
+    if (stage.hud) {
+      visit(stage.hud, true, 1, true);
+    }
+
+    const maxBottom = hasVisibleRuler ? H - rulerHeight : H - safeY;
+
+    // 1. Clipping & 2. Safe-Margin
+    for (const entry of activeNodes) {
+      const b = entry.screenBounds;
+      if (!b || !Number.isFinite(b.x) || !Number.isFinite(b.y) || !Number.isFinite(b.width) || !Number.isFinite(b.height)) {
+        continue;
+      }
+      if (b.width <= 0 && b.height <= 0) continue;
+
+      const right = b.x + b.width;
+      const bottom = b.y + b.height;
+
+      if (b.x < -0.5 || b.y < -0.5 || right > W + 0.5 || bottom > H + 0.5) {
+        violations.push({
+          frame,
+          severity: 'error',
+          rule: 'clipping',
+          nodeIds: [entry.id],
+          details: {
+            bounds: b,
+            stageWidth: W,
+            stageHeight: H,
+            edges: {
+              left: b.x < -0.5,
+              top: b.y < -0.5,
+              right: right > W + 0.5,
+              bottom: bottom > H + 0.5,
+            },
+          },
+        });
+      }
+
+      if (entry.type === 'TimelineRuler' || entry.meta?.allowSafeMargin) continue;
+
+      const violatesSafeX = b.x < safeX - 0.5 || right > W - safeX + 0.5;
+      const violatesSafeTop = b.y < safeY - 0.5;
+      const violatesSafeBottom = bottom > maxBottom + 0.5;
+      if (violatesSafeX || violatesSafeTop || violatesSafeBottom) {
+        const isErrorType = SAFE_MARGIN_ERROR_TYPES.has(entry.type);
+        violations.push({
+          frame,
+          severity: isErrorType ? 'error' : 'warning',
+          rule: 'safe-margin',
+          nodeIds: [entry.id],
+          details: {
+            nodeType: entry.type,
+            bounds: b,
+            safeBox: { left: safeX, top: safeY, right: W - safeX, bottom: maxBottom },
+            hasTimelineRuler: hasVisibleRuler,
+          },
+        });
+      }
+    }
+
+    // 3. Pairwise Overlap
+    let frameMaxOverlap = 0;
+    for (let i = 0; i < activeNodes.length; i++) {
+      const a = activeNodes[i];
+      if (a.allowOverlap || a.isBackdrop) continue;
+      if (!a.screenBounds || a.screenBounds.width <= 0 || a.screenBounds.height <= 0) continue;
+
+      for (let j = i + 1; j < activeNodes.length; j++) {
+        const b = activeNodes[j];
+        if (b.allowOverlap || b.isBackdrop) continue;
+        if (!b.screenBounds || b.screenBounds.width <= 0 || b.screenBounds.height <= 0) continue;
+
+        // Exempt TimelineRuler HUD vs non-HUD (handled by safe-margin rule)
+        if ((a.type === 'TimelineRuler' && !b.isHud) || (b.type === 'TimelineRuler' && !a.isHud)) {
+          continue;
+        }
+        // Exempt ancestor / descendant pairs
+        if (isAncestor(a.node, b.node) || isAncestor(b.node, a.node)) {
+          continue;
+        }
+        // Exempt geometric curves/plots sharing the same Axes/NumberPlane coordinate plane
+        if (
+          a.axesAncestor
+          && a.axesAncestor === b.axesAncestor
+          && !TEXT_CONTRAST_TYPES.has(a.type)
+          && !TEXT_CONTRAST_TYPES.has(b.type)
+        ) {
+          continue;
+        }
+
+        const area = intersectionArea(a.screenBounds, b.screenBounds);
+        if (area > frameMaxOverlap) frameMaxOverlap = area;
+        if (area > maxOverlapAreaPx) maxOverlapAreaPx = area;
+
+        if (area > 4) {
+          violations.push({
+            frame,
+            severity: 'error',
+            rule: 'overlap',
+            nodeIds: [a.id, b.id],
+            details: {
+              areaPx: Number(area.toFixed(2)),
+              boxA: a.screenBounds,
+              boxB: b.screenBounds,
+            },
+          });
+        }
+      }
+    }
+
+    // 4. Negative Space (exact sweep-line union of active non-backdrop, non-allowOverlap, non-TimelineRuler)
+    const fgBoxes = activeNodes
+      .filter((n) => !n.isBackdrop && !n.allowOverlap && n.type !== 'TimelineRuler' && n.screenBounds.width > 0 && n.screenBounds.height > 0)
+      .map((n) => n.screenBounds);
+    const unionArea = computeRectUnionArea(fgBoxes, W, H);
+    const negativeSpaceRatio = clamp(1 - unionArea / (W * H), 0, 1);
+    if (negativeSpaceRatio < minNegativeSpaceRatio) {
+      minNegativeSpaceRatio = negativeSpaceRatio;
+    }
+
+    if (negativeSpaceRatio < 0.55) {
+      violations.push({
+        frame,
+        severity: 'error',
+        rule: 'negative-space',
+        nodeIds: activeNodes.filter((n) => !n.allowOverlap && n.type !== 'TimelineRuler').map((n) => n.id),
+        details: {
+          negativeSpaceRatio: Number(negativeSpaceRatio.toFixed(4)),
+          minRequired: 0.60,
+          errorThreshold: 0.55,
+          unionAreaPx: Math.round(unionArea),
+        },
+      });
+    } else if (negativeSpaceRatio < 0.60) {
+      violations.push({
+        frame,
+        severity: 'warning',
+        rule: 'negative-space',
+        nodeIds: activeNodes.filter((n) => !n.allowOverlap && n.type !== 'TimelineRuler').map((n) => n.id),
+        details: {
+          negativeSpaceRatio: Number(negativeSpaceRatio.toFixed(4)),
+          minRequired: 0.60,
+          errorThreshold: 0.55,
+          unionAreaPx: Math.round(unionArea),
+        },
+      });
+    }
+
+    // 5. Accent Budget (> 2 distinct chromatic colors active in frame -> error)
+    const accentContributors = new Map();
+    for (const entry of activeNodes) {
+      for (const hex of entry.chromaticColors) {
+        let list = accentContributors.get(hex);
+        if (!list) {
+          list = [];
+          accentContributors.set(hex, list);
+        }
+        if (!list.includes(entry.id)) list.push(entry.id);
+      }
+    }
+    const accents = [...accentContributors.keys()].sort();
+    if (accents.length > 2) {
+      const nodeIds = [];
+      for (const ids of accentContributors.values()) {
+        for (const id of ids) {
+          if (!nodeIds.includes(id)) nodeIds.push(id);
+        }
+      }
+      violations.push({
+        frame,
+        severity: 'error',
+        rule: 'accent-budget',
+        nodeIds,
+        details: {
+          accents,
+          count: accents.length,
+          maxAllowed: 2,
+        },
+      });
+    }
+
+    geometryPerFrame.push({
+      frame,
+      width: W,
+      height: H,
+      hasTimelineRuler: hasVisibleRuler,
+      negativeSpaceRatio: Number(negativeSpaceRatio.toFixed(6)),
+      maxOverlapAreaPx: Number(frameMaxOverlap.toFixed(4)),
+      accents,
+      nodes: activeNodes.map((n) => ({
+        id: n.id,
+        type: n.type,
+        isHud: n.isHud,
+        visible: n.visible,
+        opacity: n.opacity,
+        screenBounds: n.screenBounds,
+        color: n.color,
+        strokeColor: n.strokeColor,
+        fill: n.fill,
+        meta: n.meta,
+      })),
+    });
+  }
+
+  return {
+    passed: violations.every((v) => v.severity !== 'error'),
+    sampledFrames,
+    violations,
+    metrics: {
+      minNegativeSpaceRatio: Number(minNegativeSpaceRatio.toFixed(6)),
+      maxOverlapAreaPx: Number(maxOverlapAreaPx.toFixed(4)),
+    },
+    geometryPerFrame,
+  };
+}
+
+function estimatePerimeterBgColor(width, height, rgbaBuffer) {
+  const buckets = new Map();
+  const samplePixel = (x, y) => {
+    const idx = (y * width + x) * 4;
+    const r = rgbaBuffer[idx];
+    const g = rgbaBuffer[idx + 1];
+    const b = rgbaBuffer[idx + 2];
+    const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+    let entry = buckets.get(key);
+    if (!entry) {
+      entry = { count: 0, sumR: 0, sumG: 0, sumB: 0 };
+      buckets.set(key, entry);
+    }
+    entry.count += 1;
+    entry.sumR += r;
+    entry.sumG += g;
+    entry.sumB += b;
+  };
+
+  for (let x = 0; x < width; x++) {
+    samplePixel(x, 0);
+    if (height > 1) samplePixel(x, height - 1);
+  }
+  for (let y = 1; y < height - 1; y++) {
+    samplePixel(0, y);
+    if (width > 1) samplePixel(width - 1, y);
+  }
+
+  let best = null;
+  for (const entry of buckets.values()) {
+    if (!best || entry.count > best.count) best = entry;
+  }
+  if (!best || best.count === 0) return [6, 6, 8, 255];
+  return [
+    Math.round(best.sumR / best.count),
+    Math.round(best.sumG / best.count),
+    Math.round(best.sumB / best.count),
+    255,
+  ];
+}
+
+/**
+ * Check outer `marginPx` (default 4) border for unexpected high-delta foreground cutoffs.
+ */
+export function checkEdgeBleed(pngOrParsed, marginPx = 4, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const parsed = pngOrParsed instanceof Uint8Array || pngOrParsed instanceof ArrayBuffer
+    ? parsePngBuffer(pngOrParsed, opts)
+    : pngOrParsed;
+
+  if (!parsed || !parsed.rgbaBuffer || !parsed.width || !parsed.height) {
+    throw new TypeError('checkEdgeBleed requires a parsed PNG object or PNG Buffer');
+  }
+  if (!Number.isInteger(marginPx) || marginPx < 0) {
+    throw new RangeError(`marginPx must be a non-negative integer, got ${marginPx}`);
+  }
+
+  const { width, height, rgbaBuffer } = parsed;
+  const tolerance = opts.tolerance ?? 32;
+  let bgColor = opts.bgColor ? normalizeRgbaOrThrow(opts.bgColor) : estimatePerimeterBgColor(width, height, rgbaBuffer);
+  if (!opts.bgColor && relativeLuminance(bgColor) > 0.15) {
+    // Perimeter itself is dominated by bright bleed; anchor to obsidian background #060608.
+    bgColor = [6, 6, 8, 255];
+  }
+
+  const edges = { top: 0, right: 0, bottom: 0, left: 0 };
+  if (marginPx === 0) {
+    return {
+      passed: true,
+      bleedCount: 0,
+      bleedRatio: 0,
+      marginPx,
+      tolerance,
+      maxDelta: 0,
+      edges,
+      bgColor,
+      firstViolation: null,
+    };
+  }
+
+  let bleedCount = 0;
+  let totalBorderPixels = 0;
+  let maxDelta = 0;
+  let firstViolation = null;
+
+  for (let y = 0; y < height; y++) {
+    const isTop = y < marginPx;
+    const isBottom = y >= height - marginPx;
+    for (let x = 0; x < width; x++) {
+      const isLeft = x < marginPx;
+      const isRight = x >= width - marginPx;
+      if (!isTop && !isBottom && !isLeft && !isRight) continue;
+
+      totalBorderPixels += 1;
+      const idx = (y * width + x) * 4;
+      const r = rgbaBuffer[idx];
+      const g = rgbaBuffer[idx + 1];
+      const b = rgbaBuffer[idx + 2];
+      const a = rgbaBuffer[idx + 3];
+
+      const alpha = clamp(a / 255, 0, 1);
+      const rComp = r * alpha + bgColor[0] * (1 - alpha);
+      const gComp = g * alpha + bgColor[1] * (1 - alpha);
+      const bComp = b * alpha + bgColor[2] * (1 - alpha);
+
+      const delta = Math.max(
+        Math.abs(rComp - bgColor[0]),
+        Math.abs(gComp - bgColor[1]),
+        Math.abs(bComp - bgColor[2]),
+      );
+      if (delta > maxDelta) maxDelta = delta;
+
+      if (delta > tolerance) {
+        bleedCount += 1;
+        if (isTop) edges.top += 1;
+        if (isRight) edges.right += 1;
+        if (isBottom) edges.bottom += 1;
+        if (isLeft) edges.left += 1;
+        if (!firstViolation) {
+          firstViolation = { x, y, rgba: [r, g, b, a], delta: Math.round(delta) };
+        }
+      }
+    }
+  }
+
+  return {
+    passed: bleedCount === 0,
+    bleedCount,
+    bleedRatio: totalBorderPixels > 0 ? bleedCount / totalBorderPixels : 0,
+    marginPx,
+    tolerance,
+    maxDelta: Math.round(maxDelta),
+    edges,
+    bgColor,
+    firstViolation,
+  };
+}
+
+function medianChannel(values) {
+  if (values.length === 0) return 0;
+  const sorted = values.slice().sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 === 1 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+}
+
+function medianRgba(pixels) {
+  const rs = [];
+  const gs = [];
+  const bs = [];
+  const as = [];
+  for (const px of pixels) {
+    rs.push(px[0]);
+    gs.push(px[1]);
+    bs.push(px[2]);
+    as.push(px[3]);
+  }
+  return [medianChannel(rs), medianChannel(gs), medianChannel(bs), medianChannel(as)];
+}
+
+function measureBoxContrast(parsed, box, opts = {}) {
+  const { width, height, rgbaBuffer } = parsed;
+  const left = Math.max(0, Math.floor(box.x));
+  const top = Math.max(0, Math.floor(box.y));
+  const right = Math.min(width, Math.ceil(box.x + box.width));
+  const bottom = Math.min(height, Math.ceil(box.y + box.height));
+  if (right <= left || bottom <= top) return null;
+
+  const getPx = (x, y) => {
+    const idx = (y * width + x) * 4;
+    return [rgbaBuffer[idx], rgbaBuffer[idx + 1], rgbaBuffer[idx + 2], rgbaBuffer[idx + 3]];
+  };
+
+  const ring = opts.ringPx ?? 4;
+  const rLeft = Math.max(0, left - ring);
+  const rTop = Math.max(0, top - ring);
+  const rRight = Math.min(width, right + ring);
+  const rBottom = Math.min(height, bottom + ring);
+
+  const bgPixels = [];
+  for (let y = rTop; y < rBottom; y++) {
+    for (let x = rLeft; x < rRight; x++) {
+      if (x >= left && x < right && y >= top && y < bottom) continue;
+      bgPixels.push(getPx(x, y));
+    }
+  }
+
+  const bgRgba = bgPixels.length > 0 ? medianRgba(bgPixels) : (opts.fallbackBg ?? [6, 6, 8, 255]);
+  const fgMinDistance = opts.fgMinDistance ?? 8;
+  const qualifying = [];
+
+  for (let y = top; y < bottom; y++) {
+    for (let x = left; x < right; x++) {
+      const px = getPx(x, y);
+      const dist = Math.hypot(px[0] - bgRgba[0], px[1] - bgRgba[1], px[2] - bgRgba[2]);
+      if (dist >= fgMinDistance) {
+        qualifying.push({ px, dist });
+      }
+    }
+  }
+
+  if (qualifying.length === 0) {
+    return { ratio: 1, fgRgba: bgRgba, bgRgba, fgSampleCount: 0 };
+  }
+
+  qualifying.sort((a, b) => b.dist - a.dist);
+  const maxDist = qualifying[0].dist;
+  const minStrongDist = Math.max(fgMinDistance, maxDist * 0.5);
+  const strong = qualifying.filter((q) => q.dist >= minStrongDist);
+  const pool = strong.length > 0 ? strong : qualifying;
+  const topCount = Math.max(1, Math.ceil(pool.length * (opts.topFraction ?? 0.15)));
+  const topPixels = pool.slice(0, topCount).map((q) => q.px);
+  const fgRgba = medianRgba(topPixels);
+
+  return {
+    ratio: computeContrastRatio(fgRgba, bgRgba),
+    fgRgba,
+    bgRgba,
+    fgSampleCount: topPixels.length,
+  };
+}
+
+/**
+ * Pass 2 — Pure-JS PNG RGBA Pixel Audit.
+ * Accepts PNG file paths (strings) or Buffers/Uint8Arrays.
+ */
+export async function auditRenderedFrames(framePngPathsOrBuffers, geometryPerFrame = [], options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  if (!Array.isArray(framePngPathsOrBuffers)) {
+    throw new TypeError('auditRenderedFrames requires an array of PNG paths or buffers');
+  }
+
+  let inflateSync = opts.inflateSync || getNodeZlibSync()?.inflateSync;
+  let fsPromises = null;
+  if (!inflateSync && isNodeRuntime()) {
+    const zlib = await import('node:zlib');
+    inflateSync = zlib.inflateSync;
+  }
+  const hasStringPaths = framePngPathsOrBuffers.some((item) => typeof item === 'string');
+  if (hasStringPaths) {
+    if (!isNodeRuntime()) {
+      throw new Error('Reading PNG file paths in auditRenderedFrames requires a Node.js runtime');
+    }
+    fsPromises = await import('node:fs/promises');
+  }
+
+  const isPass1Result = geometryPerFrame && !Array.isArray(geometryPerFrame) && Array.isArray(geometryPerFrame.geometryPerFrame);
+  const geoList = isPass1Result
+    ? geometryPerFrame.geometryPerFrame
+    : Array.isArray(geometryPerFrame)
+      ? geometryPerFrame
+      : [];
+
+  const geoByFrame = new Map();
+  for (const g of geoList) {
+    if (g && Number.isInteger(g.frame)) {
+      geoByFrame.set(g.frame, g);
+    }
+  }
+
+  const violations = isPass1Result && Array.isArray(geometryPerFrame.violations)
+    ? geometryPerFrame.violations.map((v) => ({ ...v }))
+    : [];
+
+  const sampledFrames = [];
+  let minContrast = Infinity;
+  let minNegativeSpaceRatio = isPass1Result && Number.isFinite(geometryPerFrame.metrics?.minNegativeSpaceRatio)
+    ? geometryPerFrame.metrics.minNegativeSpaceRatio
+    : 1;
+  let maxOverlapAreaPx = isPass1Result && Number.isFinite(geometryPerFrame.metrics?.maxOverlapAreaPx)
+    ? geometryPerFrame.metrics.maxOverlapAreaPx
+    : 0;
+
+  if (!isPass1Result && geoList.length > 0) {
+    for (const g of geoList) {
+      if (Number.isFinite(g?.negativeSpaceRatio) && g.negativeSpaceRatio < minNegativeSpaceRatio) {
+        minNegativeSpaceRatio = g.negativeSpaceRatio;
+      }
+      if (Number.isFinite(g?.maxOverlapAreaPx) && g.maxOverlapAreaPx > maxOverlapAreaPx) {
+        maxOverlapAreaPx = g.maxOverlapAreaPx;
+      }
+    }
+  }
+
+  const defaultBg = normalizeRgbaOrThrow(opts.bgColor ?? PALETTE.bg);
+
+  for (let i = 0; i < framePngPathsOrBuffers.length; i++) {
+    const item = framePngPathsOrBuffers[i];
+    const geo = (Array.isArray(opts.frames) && Number.isInteger(opts.frames[i]) ? geoByFrame.get(opts.frames[i]) : null)
+      ?? geoList[i]
+      ?? null;
+    const frame = Number.isInteger(opts.frames?.[i])
+      ? opts.frames[i]
+      : Number.isInteger(geo?.frame)
+        ? geo.frame
+        : i;
+    sampledFrames.push(frame);
+
+    const bytes = typeof item === 'string'
+      ? await fsPromises.readFile(item)
+      : item;
+    const parsed = parsePngBuffer(bytes, { inflateSync });
+
+    // 1. 4px Edge-Bleed check -> rule: 'clipping'
+    const bleed = checkEdgeBleed(parsed, 4, {
+      tolerance: opts.edgeBleedTolerance ?? 32,
+      bgColor: opts.bgColor,
+    });
+    if (!bleed.passed) {
+      const bleedNodeIds = (geo?.nodes || [])
+        .filter((n) => n.type !== 'TimelineRuler' && !n.meta?.isBackdrop && (n.opacity ?? 1) > 0.15)
+        .filter((n) => {
+          const b = n.screenBounds;
+          if (!b) return false;
+          return b.x < 4 || b.y < 4 || b.x + b.width > parsed.width - 4 || b.y + b.height > parsed.height - 4;
+        })
+        .map((n) => n.id);
+
+      violations.push({
+        frame,
+        severity: 'error',
+        rule: 'clipping',
+        nodeIds: bleedNodeIds,
+        details: {
+          check: 'edge-bleed',
+          borderPx: 4,
+          bleedCount: bleed.bleedCount,
+          maxDelta: bleed.maxDelta,
+          edges: bleed.edges,
+          firstViolation: bleed.firstViolation,
+        },
+      });
+    }
+
+    // 2. WCAG 2.1 Contrast check
+    const activeNodes = (geo?.nodes || []).filter((n) => {
+      if (!n || n.visible === false || (n.opacity ?? 1) < 0.8) return false;
+      if (n.meta?.isBackdrop || n.type === 'TimelineRuler' || n.type === 'Particles' || CONTAINER_ONLY_TYPES.has(n.type)) {
+        return false;
+      }
+      const b = n.screenBounds;
+      return b && Number.isFinite(b.x) && Number.isFinite(b.y) && b.width > 0 && b.height > 0;
+    });
+
+    if (activeNodes.length > 0) {
+      for (const node of activeNodes) {
+        const minRequired = TEXT_CONTRAST_TYPES.has(node.type) ? 4.5 : 3.0;
+        const measured = measureBoxContrast(parsed, node.screenBounds, {
+          ringPx: 4,
+          fallbackBg: defaultBg,
+        });
+        if (!measured) continue;
+
+        if (measured.ratio < minContrast) {
+          minContrast = measured.ratio;
+        }
+        if (measured.ratio < minRequired) {
+          violations.push({
+            frame,
+            severity: 'error',
+            rule: 'contrast',
+            nodeIds: [node.id],
+            details: {
+              nodeType: node.type,
+              ratio: Number(measured.ratio.toFixed(3)),
+              minRequired,
+              fgRgba: measured.fgRgba,
+              bgRgba: measured.bgRgba,
+              bounds: node.screenBounds,
+            },
+          });
+        }
+      }
+    } else if (!geo || !Array.isArray(geo.nodes)) {
+      // Fallback when geometryPerFrame is omitted/empty: scan interior foreground pixels vs perimeter bg
+      const pad = Math.min(4, Math.floor(Math.min(parsed.width, parsed.height) / 4));
+      const interiorW = Math.max(1, parsed.width - pad * 2);
+      const interiorH = Math.max(1, parsed.height - pad * 2);
+      let bg = estimatePerimeterBgColor(parsed.width, parsed.height, parsed.rgbaBuffer);
+      if (relativeLuminance(bg) > 0.15) bg = defaultBg;
+      const measured = measureBoxContrast(
+        parsed,
+        { x: pad, y: pad, width: interiorW, height: interiorH },
+        { ringPx: pad || 1, fallbackBg: bg },
+      );
+      if (measured && measured.fgSampleCount > 0) {
+        if (measured.ratio < minContrast) minContrast = measured.ratio;
+        const minRequired = opts.minContrast ?? 4.5;
+        if (measured.ratio < minRequired) {
+          violations.push({
+            frame,
+            severity: 'error',
+            rule: 'contrast',
+            nodeIds: [],
+            details: {
+              ratio: Number(measured.ratio.toFixed(3)),
+              minRequired,
+              fgRgba: measured.fgRgba,
+              bgRgba: measured.bgRgba,
+            },
+          });
+        }
+      }
+    }
+  }
+
+  const normalizedMinContrast = Number.isFinite(minContrast) ? Number(minContrast.toFixed(3)) : 21;
+  const dedupSampledFrames = [...new Set(sampledFrames)].sort((a, b) => a - b);
+
+  return {
+    passed: violations.every((v) => v.severity !== 'error'),
+    sampledFrames: dedupSampledFrames,
+    violations,
+    metrics: {
+      minContrast: normalizedMinContrast,
+      minNegativeSpaceRatio: Number(minNegativeSpaceRatio.toFixed(6)),
+      maxOverlapAreaPx: Number(maxOverlapAreaPx.toFixed(4)),
+    },
+    geometryPerFrame: geoList,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Node-only End-to-End Orchestrator: Chrome CDP + HTTP Server + FFmpeg
+// ---------------------------------------------------------------------------
+
+const activeAuditBrowserPids = new Set();
+let auditExitHookRegistered = false;
+
+function selectSampledFrames(durationInFrames, explicitFrames, sampleCount = 5) {
+  if (Array.isArray(explicitFrames) && explicitFrames.length > 0) {
+    return normalizeFramesInput(explicitFrames).map((f) => clamp(f, 0, Math.max(0, durationInFrames - 1)));
+  }
+  const total = Math.max(1, Math.floor(durationInFrames || 1));
+  if (total <= sampleCount) {
+    return Array.from({ length: total }, (_, i) => i);
+  }
+  const out = [];
+  for (let i = 0; i < sampleCount; i++) {
+    out.push(Math.round((i / (sampleCount - 1)) * (total - 1)));
+  }
+  return [...new Set(out)].sort((a, b) => a - b);
+}
+
+function getRepoRootSync(pathMod, urlMod) {
+  const here = pathMod.dirname(urlMod.fileURLToPath(import.meta.url));
+  return pathMod.resolve(here, '..', '..');
+}
+
+function rewriteSceneImportsForHttp(source, repoRoot, sceneDir, pathMod) {
+  const normRepo = repoRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+  const escapedRepo = normRepo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Rewrite file:///e:/video-engine/src/... or file:///E%3A/video-engine/src/... -> /src/...
+  const repoFilePattern = new RegExp(
+    `file:\\/\\/\\/${escapedRepo.replace(':', '(?::|%3[aA])')}\\/src\\/([^'"\`\\s)]+)`,
+    'gi',
+  );
+  let out = source.replace(repoFilePattern, '/src/$1');
+
+  // Fallback for any file://.../src/<subpath> pointing to this repo's src tree
+  out = out.replace(/file:\/\/\/[^'"`\s)]*\/src\/([^'"`\s)]+)/gi, (match, sub) => {
+    const lower = decodeURIComponent(match).toLowerCase();
+    if (lower.includes(normRepo.toLowerCase())) {
+      return `/src/${sub}`;
+    }
+    return match;
+  });
+
+  if (sceneDir) {
+    const normSceneDir = sceneDir.replace(/\\/g, '/').replace(/\/+$/, '');
+    const escScene = normSceneDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const sceneFilePattern = new RegExp(
+      `file:\\/\\/\\/${escScene.replace(':', '(?::|%3[aA])')}\\/([^'"\`\\s)]+)`,
+      'gi',
+    );
+    out = out.replace(sceneFilePattern, '/__scene_dir/$1');
+  }
+  return out;
+}
+
+function serializeSceneFn(fn, fallbackExpr) {
+  if (typeof fn !== 'function') return fallbackExpr;
+  const s = fn.toString().trim();
+  if (/^(?:async\s+)?function(?:\s|\*|\()/.test(s)) return s;
+  if (/^(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/.test(s)) return s;
+  return `Object.values({ ${s} })[0]`;
+}
+
+function buildSceneObjectWrapperSource(sceneObj) {
+  return `
+import * as CameraMod from '/src/core/camera.js';
+import * as CompositionMod from '/src/core/composition.js';
+import * as EasingMod from '/src/core/easing.js';
+import * as NodeMod from '/src/core/node.js';
+import * as PaletteMod from '/src/core/palette.js';
+import * as PrngMod from '/src/core/prng.js';
+import * as SignalMod from '/src/core/signal.js';
+import * as StageMod from '/src/core/stage.js';
+import * as TimelineMod from '/src/core/timeline.js';
+import * as AnnotationsMod from '/src/primitives/annotations.js';
+import * as ArchivalMediaMod from '/src/primitives/archival-media.js';
+import * as AxesMod from '/src/primitives/axes.js';
+import * as Iso3DMod from '/src/primitives/iso3d.js';
+import * as MathExprMod from '/src/primitives/math-expr.js';
+import * as MotionFxMod from '/src/primitives/motion-fx.js';
+import * as ParticlesMod from '/src/primitives/particles.js';
+import * as TableMod from '/src/primitives/table.js';
+import * as TextNodeMod from '/src/primitives/text-node.js';
+import * as TimelineRulerMod from '/src/primitives/timeline-ruler.js';
+import * as VectorPathMod from '/src/primitives/vector-path.js';
+
+const { Camera } = CameraMod;
+const { Composition, RenderGate, Sequence, Series } = CompositionMod;
+const { resolveEasing, clamp, lerp } = EasingMod;
+const { Node, Group } = NodeMod;
+const { PALETTE, TYPOGRAPHY, LAYOUT } = PaletteMod;
+const { createPrng, deriveSeed } = PrngMod;
+const { Signal, Computed } = SignalMod;
+const { Stage } = StageMod;
+const { Timeline } = TimelineMod;
+const { HighlightBox, Underbrace, VectorArrow, CrossOut, Callout } = AnnotationsMod;
+const { ArchivalMedia } = ArchivalMediaMod;
+const { Axes, NumberPlane } = AxesMod;
+const { Iso3D } = Iso3DMod;
+const { MathExpr } = MathExprMod;
+const { squashStretch, arcMove, smearTrail, followThrough, hitStop } = MotionFxMod;
+const { Particles } = ParticlesMod;
+const { Table } = TableMod;
+const { TextNode } = TextNodeMod;
+const { TimelineRuler } = TimelineRulerMod;
+const { VectorPath } = VectorPathMod;
+
+export const id = ${JSON.stringify(sceneObj.id)};
+export const width = ${Number(sceneObj.width ?? LAYOUT.width)};
+export const height = ${Number(sceneObj.height ?? LAYOUT.height)};
+export const fps = ${Number(sceneObj.fps ?? LAYOUT.fps)};
+export const durationInFrames = ${Number(sceneObj.durationInFrames ?? 60)};
+export const defaultProps = ${JSON.stringify(sceneObj.defaultProps ?? {})};
+export const setup = ${serializeSceneFn(sceneObj.setup, 'async function setup() {}')};
+export const evaluate = ${serializeSceneFn(sceneObj.evaluate, 'function evaluate() {}')};
+export default { id, width, height, fps, durationInFrames, defaultProps, setup, evaluate };
+`;
+}
+
+async function resolveBinaryExecutable(names, envKeys, explicitPath, fsPromises, pathMod) {
+  if (explicitPath) {
+    await fsPromises.access(explicitPath);
+    return explicitPath;
+  }
+  for (const key of envKeys) {
+    const val = process.env[key]?.trim();
+    if (val) {
+      await fsPromises.access(val);
+      return val;
+    }
+  }
+
+  const pathEnv = process.env.PATH || process.env.Path || '';
+  const sep = process.platform === 'win32' ? ';' : ':';
+  for (const dir of pathEnv.split(sep).filter(Boolean)) {
+    for (const name of names) {
+      const candidate = pathMod.join(dir, name);
+      try {
+        await fsPromises.access(candidate);
+        const st = await fsPromises.stat(candidate);
+        if (st.isFile()) return candidate;
+      } catch {
+        // continue
+      }
+    }
+  }
+  return null;
+}
+
+async function discoverChromeBinary(explicitPath, fsPromises, pathMod) {
+  const names = process.platform === 'win32'
+    ? ['chrome.exe', 'chrome', 'msedge.exe', 'msedge']
+    : ['google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge'];
+  const fromPath = await resolveBinaryExecutable(names, ['FREMION_CHROME_PATH', 'CHROME_PATH'], explicitPath, fsPromises, pathMod);
+  if (fromPath) return fromPath;
+
+  const localAppData = process.env.LOCALAPPDATA || '';
+  const standardCandidates = process.platform === 'win32'
+    ? [
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+      localAppData ? pathMod.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+      localAppData ? pathMod.join(localAppData, 'Microsoft', 'Edge', 'Application', 'msedge.exe') : '',
+    ]
+    : [
+      '/usr/bin/google-chrome',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+      '/usr/bin/microsoft-edge',
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    ];
+
+  for (const candidate of standardCandidates.filter(Boolean)) {
+    try {
+      await fsPromises.access(candidate);
+      const st = await fsPromises.stat(candidate);
+      if (st.isFile()) return candidate;
+    } catch {
+      // continue
+    }
+  }
+
+  throw new Error('No Chrome or Edge browser binary found via options.chromePath, FREMION_CHROME_PATH, CHROME_PATH, PATH, or standard install paths');
+}
+
+function killPidTreeSync(pid, execFileSync) {
+  if (!pid || !Number.isInteger(pid) || pid <= 0) return;
+  if (process.platform === 'win32') {
+    try {
+      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
+      return;
+    } catch {
+      // fallback below
+    }
+    try {
+      execFileSync('taskkill', ['/PID', String(pid), '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
+    } catch {
+      // ignore
+    }
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function killPidTreeAsync(pid, execFileAsync) {
+  if (!pid || !Number.isInteger(pid) || pid <= 0) return;
+  if (process.platform === 'win32') {
+    let ok = false;
+    try {
+      await execFileAsync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 10_000 });
+      ok = true;
+    } catch {
+      // fallback below
+    }
+    if (!ok) {
+      try {
+        await execFileAsync('taskkill', ['/PID', String(pid), '/F'], { windowsHide: true, timeout: 10_000 });
+      } catch {
+        // ignore
+      }
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // ignore
+      }
+    }
+    return;
+  }
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // ignore
+    }
+  }
+}
+
+const CHROME_SLOT_PORTS = [47911, 47912, 47913];
+
+function tryBindChromeSlotPort(netMod, port) {
+  return new Promise((resolve, reject) => {
+    const srv = netMod.createServer((socket) => {
+      socket.destroy();
+    });
+    srv.unref();
+    const onError = (err) => {
+      srv.removeListener('listening', onListening);
+      try { srv.close(); } catch {}
+      if (err && (err.code === 'EADDRINUSE' || err.code === 'EACCES')) {
+        resolve(null);
+      } else {
+        reject(err);
+      }
+    };
+    const onListening = () => {
+      srv.removeListener('error', onError);
+      srv.on('error', () => {});
+      resolve(srv);
+    };
+    srv.once('error', onError);
+    srv.once('listening', onListening);
+    srv.listen({ port, host: '127.0.0.1', exclusive: true });
+  });
+}
+
+async function acquireChromeSlot(netMod, ports = CHROME_SLOT_PORTS, slotWaitTimeoutMs = 300_000) {
+  const portList = Array.isArray(ports) && ports.length > 0 ? ports : CHROME_SLOT_PORTS;
+  const timeoutMs = Number.isFinite(slotWaitTimeoutMs) && slotWaitTimeoutMs >= 0 ? slotWaitTimeoutMs : 300_000;
+  const deadline = Date.now() + timeoutMs;
+  const pid = typeof process !== 'undefined' && Number.isInteger(process.pid) ? process.pid : 1;
+  const startOffset = Math.abs(pid) % portList.length;
+  let attempt = 0;
+
+  while (true) {
+    for (let i = 0; i < portList.length; i++) {
+      const port = portList[(startOffset + i) % portList.length];
+      let srv = null;
+      try {
+        srv = await tryBindChromeSlotPort(netMod, port);
+      } catch {
+        srv = null;
+      }
+      if (srv) {
+        let released = false;
+        return () => {
+          if (released) return Promise.resolve();
+          released = true;
+          return new Promise((resolve) => {
+            try {
+              srv.close(() => resolve());
+            } catch {
+              resolve();
+            }
+          });
+        };
+      }
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Timed out after ${timeoutMs}ms waiting for an available Chrome CDP slot on ports [${portList.join(', ')}]`,
+      );
+    }
+    const jitter = (Math.abs(pid) * 31 + attempt * 73) % 100;
+    const sleepMs = Math.min(150 + jitter, Math.max(1, deadline - Date.now()));
+    await new Promise((r) => setTimeout(r, sleepMs));
+    attempt++;
+  }
+}
+
+async function ensureUserDataDirClosedWindows(userDataDir, execFileAsync, options = {}) {
+  if (process.platform !== 'win32' || !userDataDir) {
+    return { ok: true, remainingPids: [], error: null };
+  }
+  const safeOpts = options && typeof options === 'object' ? options : {};
+  const liveKillTimeoutMs = Number.isFinite(safeOpts.liveKillTimeoutMs) && safeOpts.liveKillTimeoutMs >= 0
+    ? Math.floor(safeOpts.liveKillTimeoutMs)
+    : (Number.isFinite(safeOpts.killTimeoutMs) && safeOpts.killTimeoutMs >= 0 ? Math.floor(safeOpts.killTimeoutMs) : 30_000);
+  const rundownTimeoutMs = Number.isFinite(safeOpts.rundownTimeoutMs) && safeOpts.rundownTimeoutMs >= 0
+    ? Math.floor(safeOpts.rundownTimeoutMs)
+    : 120_000;
+
+  const psScript = [
+    '$dir = $env:_FM_DIR',
+    '$liveKillMs = [int]$env:_FM_LIVE_KILL_MS',
+    '$rundownMs = [int]$env:_FM_RUNDOWN_MS',
+    'function Get-MatchingWin32Rows {',
+    '  @(Get-CimInstance Win32_Process -Filter "Name=\'chrome.exe\' OR Name=\'msedge.exe\'" -Property ProcessId,CommandLine -ErrorAction Stop |',
+    '    Where-Object { $_.ProcessId -gt 0 -and $_.CommandLine -and $_.CommandLine.IndexOf($dir, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } |',
+    '    ForEach-Object {',
+    '      $cmd = [string]$_.CommandLine',
+    '      $prio = 2',
+    '      if ($cmd.IndexOf("--type=", [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {',
+    '        $prio = 0',
+    '      } elseif ($cmd.IndexOf("--type=crashpad-handler", [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {',
+    '        $prio = 1',
+    '      }',
+    '      [pscustomobject]@{ Pid = [int]$_.ProcessId; Prio = $prio }',
+    '    } |',
+    '    Sort-Object Prio, Pid)',
+    '}',
+    'function Test-PidLive([int]$p) {',
+    '  $gp = $null',
+    '  try {',
+    '    $gp = [System.Diagnostics.Process]::GetProcessById($p)',
+    '    return (-not $gp.HasExited)',
+    '  } catch [System.ArgumentException], [System.InvalidOperationException] {',
+    '    return $false',
+    '  } finally {',
+    '    if ($null -ne $gp) { $gp.Dispose() }',
+    '  }',
+    '}',
+    '$sw = [System.Diagnostics.Stopwatch]::StartNew()',
+    '$backoff = @(500, 700, 980, 1372, 1500)',
+    '$backoffIdx = 0',
+    '$iter = 0',
+    '$rows = @(Get-MatchingWin32Rows)',
+    'while ($rows.Count -gt 0) {',
+    '  $livePids = @($rows | Where-Object { Test-PidLive $_.Pid } | ForEach-Object { [int]$_.Pid } | Select-Object -Unique)',
+    '  $hasLive = ($livePids.Count -gt 0)',
+    '  $budgetMs = if ($hasLive) { $liveKillMs } else { $rundownMs }',
+    '  if ($sw.ElapsedMilliseconds -ge $budgetMs) {',
+    '    break',
+    '  }',
+    '  if ($hasLive) {',
+    '    foreach ($lp in $livePids) {',
+    '      Stop-Process -Id $lp -Force -ErrorAction SilentlyContinue',
+    '    }',
+    '    $liveSw = [System.Diagnostics.Stopwatch]::StartNew()',
+    '    $didTaskkill = $false',
+    '    while ($liveSw.ElapsedMilliseconds -lt 3000) {',
+    '      $stillLive = @($livePids | Where-Object { Test-PidLive $_ })',
+    '      if ($stillLive.Count -eq 0) { break }',
+    '      if (-not $didTaskkill -and $liveSw.ElapsedMilliseconds -ge 1000) {',
+    '        $didTaskkill = $true',
+    '        foreach ($sp in $stillLive) {',
+    '          & taskkill.exe /PID $sp /T /F 2>$null | Out-Null',
+    '          Stop-Process -Id $sp -Force -ErrorAction SilentlyContinue',
+    '        }',
+    '      }',
+    '      Start-Sleep -Milliseconds 120',
+    '    }',
+    '    $backoffIdx = 0',
+    '    $jitter = [int](([int64]$PID * 37 + [int64]$iter * 97) % 200)',
+    '    $remLive = $liveKillMs - $sw.ElapsedMilliseconds',
+    '    if ($remLive -gt 0) {',
+    '      $sleepMs = [Math]::Min(400 + $jitter, [int]$remLive)',
+    '      if ($sleepMs -gt 0) { Start-Sleep -Milliseconds $sleepMs }',
+    '    }',
+    '  } else {',
+    '    $baseSleep = $backoff[[Math]::Min($backoffIdx, $backoff.Length - 1)]',
+    '    $backoffIdx++',
+    '    $jitter = [int](([int64]$PID * 37 + [int64]$iter * 97) % 200)',
+    '    $remRundown = $rundownMs - $sw.ElapsedMilliseconds',
+    '    if ($remRundown -le 0) { break }',
+    '    $sleepMs = [Math]::Min($baseSleep + $jitter, [int]$remRundown)',
+    '    if ($sleepMs -gt 0) { Start-Sleep -Milliseconds $sleepMs }',
+    '  }',
+    '  $rows = @(Get-MatchingWin32Rows)',
+    '  $iter++',
+    '}',
+    '@($rows | ForEach-Object { [int]$_.Pid } | Sort-Object -Unique) -join ","',
+  ].join('\n');
+
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', psScript],
+      {
+        env: {
+          ...process.env,
+          _FM_DIR: userDataDir,
+          _FM_LIVE_KILL_MS: String(liveKillTimeoutMs),
+          _FM_RUNDOWN_MS: String(rundownTimeoutMs),
+        },
+        timeout: Math.max(liveKillTimeoutMs, rundownTimeoutMs) + 30_000,
+        windowsHide: true,
+      },
+    );
+    const remainingPids = String(stdout || '')
+      .trim()
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => /^\d+$/.test(s) && Number(s) > 0);
+    return {
+      ok: remainingPids.length === 0,
+      remainingPids,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      remainingPids: [],
+      error: err,
+    };
+  }
+}
+
+async function removeDirWithRetries(dirPath, fsPromises, onBusy = null) {
+  if (!dirPath) return;
+  const maxAttempts = 6;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      await fsPromises.rm(dirPath, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 });
+      return;
+    } catch (err) {
+      const retryable = err && ['EBUSY', 'EPERM', 'ENOTEMPTY', 'EACCES'].includes(err.code);
+      if (!retryable || attempt === maxAttempts - 1) throw err;
+      if (typeof onBusy === 'function') {
+        await onBusy(attempt, err);
+      }
+      await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
+    }
+  }
+}
+
+function openCdpWebSocket(url, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { ws.close(); } catch {}
+      reject(new Error(`CDP WebSocket connection to ${url} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    ws.addEventListener('open', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ws);
+    }, { once: true });
+
+    ws.addEventListener('error', (evt) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(`CDP WebSocket error for ${url}: ${evt?.message || 'error'}`));
+    }, { once: true });
+  });
+}
+
+function attachCdpClient(ws, commandTimeoutMs = 45_000) {
+  let nextId = 1;
+  const pending = new Map();
+  const listeners = new Map();
+
+  const rejectAll = (err) => {
+    for (const [id, entry] of pending.entries()) {
+      clearTimeout(entry.timer);
+      entry.reject(err);
+      pending.delete(id);
+    }
+  };
+
+  ws.addEventListener('message', (evt) => {
+    let msg;
+    try {
+      msg = JSON.parse(typeof evt.data === 'string' ? evt.data : evt.data.toString());
+    } catch {
+      return;
+    }
+    if (msg.id != null) {
+      const entry = pending.get(msg.id);
+      if (!entry) return;
+      pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (msg.error) {
+        entry.reject(new Error(`CDP ${entry.method} failed (${msg.error.code}): ${msg.error.message}`));
+      } else {
+        entry.resolve(msg.result ?? {});
+      }
+      return;
+    }
+    if (msg.method) {
+      const set = listeners.get(msg.method);
+      if (set) {
+        for (const fn of set) fn(msg.params ?? {});
+      }
+    }
+  });
+
+  ws.addEventListener('close', () => rejectAll(new Error('CDP WebSocket closed')));
+  ws.addEventListener('error', () => rejectAll(new Error('CDP WebSocket errored')));
+
+  const send = (method, params = {}) => {
+    if (ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error(`CDP WebSocket not open for ${method}`));
+    }
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`CDP ${method} timed out after ${commandTimeoutMs}ms`));
+      }, commandTimeoutMs);
+      pending.set(id, { resolve, reject, timer, method });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+  };
+
+  const on = (method, fn) => {
+    let set = listeners.get(method);
+    if (!set) {
+      set = new Set();
+      listeners.set(msgMethodOr(method), set);
+    }
+    set.add(fn);
+    return () => set.delete(fn);
+  };
+
+  function msgMethodOr(m) {
+    return m;
+  }
+
+  return { send, on };
+}
+
+async function discoverCdpEndpoint(userDataDir, launchTimeoutMs, getStderr, hasExited, fsPromises, pathMod) {
+  const stderrRegex = /DevTools listening on (ws:\/\/[^\s\r\n]+)/;
+  const activePortPath = pathMod.join(userDataDir, 'DevToolsActivePort');
+  const deadline = Date.now() + launchTimeoutMs;
+
+  while (Date.now() < deadline) {
+    const stderrText = getStderr();
+    const match = stderrText.match(stderrRegex);
+    if (match) {
+      const browserWsUrl = match[1];
+      return { port: Number(new URL(browserWsUrl).port), browserWsUrl };
+    }
+    try {
+      const raw = await fsPromises.readFile(activePortPath, 'utf8');
+      const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      if (lines.length >= 2) {
+        const port = Number(lines[0]);
+        const wsPath = lines[1];
+        if (Number.isInteger(port) && port > 0 && wsPath.startsWith('/')) {
+          return { port, browserWsUrl: `ws://127.0.0.1:${port}${wsPath}` };
+        }
+      }
+    } catch {
+      // wait
+    }
+    if (hasExited()) {
+      throw new Error(`Headless Chrome exited prematurely during launch:\n${stderrText}`);
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`Timed out waiting ${launchTimeoutMs}ms for Chrome DevTools endpoint`);
+}
+
+async function extractMp4Frames(mp4Path, frames, outDir, options, childProcessMod, utilMod, fsPromises, pathMod) {
+  const execFileAsync = utilMod.promisify(childProcessMod.execFile);
+  const ffmpegNames = process.platform === 'win32' ? ['ffmpeg.exe', 'ffmpeg'] : ['ffmpeg'];
+  const ffmpegPath = await resolveBinaryExecutable(ffmpegNames, ['FFMPEG_PATH'], options.ffmpegPath, fsPromises, pathMod);
+  if (!ffmpegPath) {
+    throw new Error('ffmpeg binary not found; cannot extract keyframes from mp4Path');
+  }
+
+  const uniqueFrames = [...new Set(frames)].sort((a, b) => a - b);
+  const expr = uniqueFrames.map((n) => `eq(n\\,${n})`).join('+');
+  const pattern = pathMod.join(outDir, 'kf_%06d.png');
+
+  await execFileAsync(
+    ffmpegPath,
+    ['-y', '-hide_banner', '-loglevel', 'error', '-i', mp4Path, '-vf', `select='${expr}'`, '-fps_mode', 'vfr', pattern],
+    { shell: false, windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: options.timeoutMs ?? 60_000 },
+  );
+
+  const files = (await fsPromises.readdir(outDir)).filter((f) => f.endsWith('.png')).sort();
+  if (files.length !== uniqueFrames.length) {
+    throw new Error(`ffmpeg extracted ${files.length} keyframe(s) from "${mp4Path}", expected ${uniqueFrames.length} ([${uniqueFrames.join(', ')}])`);
+  }
+  return uniqueFrames.map((_, idx) => pathMod.join(outDir, files[idx]));
+}
+
+/**
+ * End-to-End 2-Pass Visual Audit Orchestrator.
+ * Executes Pass 1 inside real Headless Chrome DOM (#fm-stage + #fm-math-layer)
+ * and Pass 2 on captured PNG screenshots (or MP4 keyframes when `options.mp4Path` is provided).
+ */
+export async function runVisualAudit(sceneOrPath, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  if (!isNodeRuntime()) {
+    throw new Error('runVisualAudit requires Node.js runtime to launch Headless Chrome CDP');
+  }
+
+  const [fsPromises, httpMod, netMod, osMod, pathMod, urlMod, childProcessMod, utilMod] = await Promise.all([
+    import('node:fs/promises'),
+    import('node:http'),
+    import('node:net'),
+    import('node:os'),
+    import('node:path'),
+    import('node:url'),
+    import('node:child_process'),
+    import('node:util'),
+  ]);
+
+  const execFileAsync = utilMod.promisify(childProcessMod.execFile);
+  const repoRoot = getRepoRootSync(pathMod, urlMod);
+
+  let scenePath = null;
+  let sceneDir = null;
+  let sceneSource = null;
+  let sceneMeta = null;
+
+  if (typeof sceneOrPath === 'string') {
+    scenePath = pathMod.resolve(sceneOrPath);
+    sceneDir = pathMod.dirname(scenePath);
+    const rawSource = await fsPromises.readFile(scenePath, 'utf8');
+    sceneSource = rewriteSceneImportsForHttp(rawSource, repoRoot, sceneDir, pathMod);
+    const imported = await import(urlMod.pathToFileURL(scenePath).href);
+    const def = imported.default && typeof imported.default === 'object' ? { ...imported.default, ...imported } : imported;
+    sceneMeta = {
+      width: Number(def.width ?? LAYOUT.width),
+      height: Number(def.height ?? LAYOUT.height),
+      fps: Number(def.fps ?? LAYOUT.fps),
+      durationInFrames: Number(def.durationInFrames ?? 60),
+    };
+  } else if (sceneOrPath && typeof sceneOrPath === 'object') {
+    sceneMeta = {
+      width: Number(sceneOrPath.width ?? LAYOUT.width),
+      height: Number(sceneOrPath.height ?? LAYOUT.height),
+      fps: Number(sceneOrPath.fps ?? LAYOUT.fps),
+      durationInFrames: Number(sceneOrPath.durationInFrames ?? 60),
+    };
+    const rawSource = opts.sceneSource || sceneOrPath.moduleSource;
+    sceneSource = rawSource
+      ? rewriteSceneImportsForHttp(rawSource, repoRoot, null, pathMod)
+      : buildSceneObjectWrapperSource(sceneOrPath);
+  } else {
+    throw new TypeError('runVisualAudit requires a scene module path or scene definition object');
+  }
+
+  const stageW = Number.isFinite(sceneMeta.width) && sceneMeta.width > 0 ? sceneMeta.width : LAYOUT.width;
+  const stageH = Number.isFinite(sceneMeta.height) && sceneMeta.height > 0 ? sceneMeta.height : LAYOUT.height;
+  const sampledFrames = selectSampledFrames(sceneMeta.durationInFrames, opts.frames, opts.sampleCount ?? 5);
+
+  const MIME = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'application/javascript; charset=utf-8',
+    '.mjs': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.woff2': 'font/woff2',
+    '.woff': 'font/woff',
+    '.ttf': 'font/ttf',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.svg': 'image/svg+xml',
+    '.json': 'application/json; charset=utf-8',
+  };
+
+  if (!auditExitHookRegistered) {
+    auditExitHookRegistered = true;
+    process.once('exit', () => {
+      for (const pid of activeAuditBrowserPids) {
+        killPidTreeSync(pid, childProcessMod.execFileSync);
+      }
+      activeAuditBrowserPids.clear();
+    });
+  }
+
+  let server = null;
+  let workspaceDir = null;
+  let userDataDir = null;
+  let child = null;
+  let exited = true;
+  let exitPromise = Promise.resolve();
+  let pageWs = null;
+  let browserWsUrl = null;
+  let primaryError = null;
+  let releaseChromeSlot = null;
+
+  try {
+    releaseChromeSlot = await acquireChromeSlot(netMod, CHROME_SLOT_PORTS, opts.slotWaitTimeoutMs ?? 300_000);
+    try {
+    server = httpMod.createServer(async (req, res) => {
+      try {
+        const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+        const pathname = decodeURIComponent(reqUrl.pathname);
+
+        if (pathname === '/__audit_harness.html') {
+          const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/assets/fonts/fonts.css">
+  <link rel="stylesheet" href="/assets/katex/katex.min.css">
+  <style>
+    html, body { margin: 0; padding: 0; background: #060608; overflow: hidden; width: ${stageW}px; height: ${stageH}px; }
+    #stage-wrap { position: relative; width: ${stageW}px; height: ${stageH}px; background: #060608; }
+    #fm-stage { position: absolute; left: 0; top: 0; width: ${stageW}px; height: ${stageH}px; }
+    #fm-math-layer { position: absolute; left: 0; top: 0; width: ${stageW}px; height: ${stageH}px; pointer-events: none; overflow: hidden; }
+  </style>
+</head>
+<body>
+  <div id="stage-wrap">
+    <canvas id="fm-stage" width="${stageW}" height="${stageH}"></canvas>
+    <div id="fm-math-layer"></div>
+  </div>
+</body>
+</html>`;
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Content-Length': Buffer.byteLength(html, 'utf8'),
+            'Cache-Control': 'no-store',
+          });
+          res.end(html);
+          return;
+        }
+
+        if (pathname === '/__audit_scene.js') {
+          res.writeHead(200, {
+            'Content-Type': 'application/javascript; charset=utf-8',
+            'Content-Length': Buffer.byteLength(sceneSource, 'utf8'),
+            'Cache-Control': 'no-store',
+          });
+          res.end(sceneSource);
+          return;
+        }
+
+        let baseDir = repoRoot;
+        let rel = pathname.replace(/^\/+/, '');
+        if (pathname.startsWith('/__scene_dir/') && sceneDir) {
+          baseDir = sceneDir;
+          rel = pathname.slice('/__scene_dir/'.length);
+        }
+
+        const fullPath = pathMod.resolve(baseDir, rel);
+        const relCheck = pathMod.relative(baseDir, fullPath);
+        if (relCheck.startsWith('..') || pathMod.isAbsolute(relCheck)) {
+          res.writeHead(403);
+          res.end('Forbidden');
+          return;
+        }
+
+        const data = await fsPromises.readFile(fullPath);
+        const ext = pathMod.extname(fullPath).toLowerCase();
+        res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+        res.end(data);
+      } catch {
+        res.writeHead(404);
+        res.end('Not Found');
+      }
+    });
+    server.keepAliveTimeout = 60_000;
+    server.headersTimeout = 65_000;
+    server.requestTimeout = 0;
+
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => {
+        server.off('error', reject);
+        resolve();
+      });
+    });
+    const addr = server.address();
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    workspaceDir = await fsPromises.mkdtemp(pathMod.join(osMod.tmpdir(), 'fremion-audit-'));
+    userDataDir = pathMod.join(workspaceDir, 'chrome-profile');
+    await fsPromises.mkdir(userDataDir, { recursive: true });
+
+    const chromePath = await discoverChromeBinary(opts.chromePath, fsPromises, pathMod);
+    const disableGpu = opts.disableGpu ?? true;
+    const launchArgs = [
+      '--headless=new',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${userDataDir}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      ...(disableGpu ? ['--disable-gpu'] : []),
+      '--disable-background-networking',
+      '--disable-extensions',
+      '--mute-audio',
+      `--window-size=${stageW},${stageH}`,
+      '--remote-allow-origins=*',
+      'about:blank',
+    ];
+
+    child = childProcessMod.spawn(chromePath, launchArgs, {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      env: { ...process.env, TEMP: workspaceDir, TMP: workspaceDir, TMPDIR: workspaceDir },
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+    });
+    if (child.pid) activeAuditBrowserPids.add(child.pid);
+    exited = !child.pid;
+
+    let stderr = '';
+    child.stderr?.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+    });
+
+    exitPromise = new Promise((resolve) => {
+      child.once('error', () => {
+        exited = true;
+        if (child.pid) activeAuditBrowserPids.delete(child.pid);
+        resolve();
+      });
+      child.once('exit', () => {
+        exited = true;
+        if (child.pid) activeAuditBrowserPids.delete(child.pid);
+        resolve();
+      });
+    });
+
+    const launchBudgetMs = Math.max(15_000, opts.launchTimeoutMs ?? 20_000);
+    const devTools = await discoverCdpEndpoint(
+      userDataDir,
+      opts.launchTimeoutMs ?? 20_000,
+      () => stderr,
+      () => exited,
+      fsPromises,
+      pathMod,
+    );
+    browserWsUrl = devTools.browserWsUrl;
+
+    const listRes = await fetch(`http://127.0.0.1:${devTools.port}/json/list`, {
+      signal: AbortSignal.timeout(launchBudgetMs),
+    });
+    if (!listRes.ok) {
+      throw new Error(`Chrome /json/list returned HTTP ${listRes.status}`);
+    }
+    const targets = await listRes.json();
+    const pageTarget = Array.isArray(targets)
+      ? targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)
+      : null;
+    if (!pageTarget) {
+      throw new Error('No page target found in Chrome DevTools /json/list');
+    }
+
+    pageWs = await openCdpWebSocket(pageTarget.webSocketDebuggerUrl, Math.min(20_000, launchBudgetMs));
+    const cdp = attachCdpClient(pageWs, opts.commandTimeoutMs ?? 45_000);
+
+    const pageErrors = [];
+    cdp.on('Runtime.exceptionThrown', (params) => {
+      const msg = params.exceptionDetails?.exception?.description || params.exceptionDetails?.text || 'Page exception';
+      pageErrors.push(msg);
+    });
+
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: stageW,
+      height: stageH,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+
+    // Navigate to audit harness
+    let navResolve;
+    const navLoaded = new Promise((resolve) => { navResolve = resolve; });
+    let harnessCommitted = false;
+    const offFrameNav = cdp.on('Page.frameNavigated', (params) => {
+      const f = params?.frame;
+      if (f && !f.parentId && String(f.url || '').startsWith(`${baseUrl}/__audit_harness.html`)) {
+        harnessCommitted = true;
+      }
+    });
+    const offLoad = cdp.on('Page.loadEventFired', () => {
+      if (harnessCommitted) {
+        navResolve();
+      }
+    });
+    let navTimer = null;
+    try {
+      const navRes = await cdp.send('Page.navigate', { url: `${baseUrl}/__audit_harness.html` });
+      if (navRes?.errorText) {
+        throw new Error(`Audit harness navigation failed: ${navRes.errorText}`);
+      }
+      await Promise.race([
+        navLoaded,
+        new Promise((_, reject) => {
+          navTimer = setTimeout(() => reject(new Error('Audit harness navigation timeout')), 25_000);
+        }),
+      ]);
+    } finally {
+      if (navTimer !== null) clearTimeout(navTimer);
+      offFrameNav();
+      offLoad();
+    }
+
+    const evalInPage = async (fn, ...args) => {
+      const expression = `(${fn.toString()})(...${JSON.stringify(args)})`;
+      const res = await cdp.send('Runtime.evaluate', {
+        expression,
+        awaitPromise: true,
+        returnByValue: true,
+      });
+      if (res.exceptionDetails) {
+        const msg = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Runtime.evaluate error';
+        throw new Error(`Chrome audit evaluation failed: ${msg}`);
+      }
+      return res.result?.value;
+    };
+
+    // Setup Composition inside real Chrome DOM + preload scene-relevant fonts
+    await evalInPage(async (inputProps) => {
+      const [{ Composition }, { auditSceneGeometry }, sceneMod] = await Promise.all([
+        import('/src/core/composition.js'),
+        import('/src/qa/visual-auditor.js'),
+        import('/__audit_scene.js'),
+      ]);
+
+      const sceneDef = sceneMod.default && typeof sceneMod.default === 'object'
+        ? { ...sceneMod.default, ...sceneMod }
+        : sceneMod;
+
+      const comp = new Composition(sceneDef);
+      const ctx = await comp.setup(inputProps || {}, {
+        mathLayer: document.getElementById('fm-math-layer'),
+        audio: {
+          addSfx: (e) => comp._lastTimeline?.sfx?.(e),
+          addVoiceover: () => {},
+        },
+        readyOptions: { checkFonts: true, checkMedia: true },
+      });
+
+      const CANVAS_TEXT_TYPES = new Set([
+        'TextNode',
+        'Table',
+        'TimelineRuler',
+        'Callout',
+        'Underbrace',
+        'VectorArrow',
+      ]);
+      let hasMathExpr = false;
+      let hasCanvasText = false;
+      const walkSetupNodes = (node) => {
+        if (!node) return;
+        const type = node.type || node.constructor?.name || '';
+        if (type === 'MathExpr') hasMathExpr = true;
+        if (CANVAS_TEXT_TYPES.has(type)) hasCanvasText = true;
+        if (Array.isArray(node.children)) {
+          for (const ch of node.children) walkSetupNodes(ch);
+        }
+      };
+      walkSetupNodes(ctx.stage?.root);
+      walkSetupNodes(ctx.stage?.hud);
+
+      if (typeof document !== 'undefined' && document.fonts) {
+        if (hasMathExpr || hasCanvasText) {
+          const preloadTasks = [];
+          for (const face of document.fonts) {
+            if (!face || face.status === 'loaded') continue;
+            const fam = String(face.family || '').replace(/^['"]|['"]$/g, '');
+            const isKatex = /^KaTeX_/i.test(fam);
+            const isSceneCanvasFont = /^(Be Vietnam Pro|Inter|JetBrains Mono)$/i.test(fam);
+            if ((hasMathExpr && isKatex) || isSceneCanvasFont) {
+              preloadTasks.push(Promise.resolve(face.load()).catch(() => {}));
+            }
+          }
+          if (preloadTasks.length > 0) {
+            await Promise.all(preloadTasks);
+          }
+        }
+        if (document.fonts.ready) {
+          await document.fonts.ready;
+        }
+      }
+
+      const canvas = document.getElementById('fm-stage');
+      const canvasCtx = canvas.getContext('2d');
+
+      window.__cwAudit = { comp, ctx, canvasCtx, auditSceneGeometry };
+    }, opts.inputProps || {});
+
+    const pass1Combined = {
+      passed: true,
+      sampledFrames: [],
+      violations: [],
+      metrics: { minNegativeSpaceRatio: 1, maxOverlapAreaPx: 0 },
+      geometryPerFrame: [],
+    };
+    const capturedPngs = [];
+
+    for (const frame of sampledFrames) {
+      const frameAudit = await evalInPage(async (f, auditOpts) => {
+        const { comp, ctx, canvasCtx, auditSceneGeometry } = window.__cwAudit;
+        const countLoadedFonts = () => {
+          if (typeof document === 'undefined' || !document.fonts) return 0;
+          let count = 0;
+          for (const face of document.fonts) {
+            if (face && face.status === 'loaded') count++;
+          }
+          return count;
+        };
+        const countConnectedMathNodes = () => (
+          document.getElementById('fm-math-layer')?.children.length ?? 0
+        );
+        const invalidateStageFontBounds = (stage) => {
+          const walk = (node) => {
+            if (!node) return;
+            if (typeof node.invalidateBounds === 'function') {
+              node.invalidateBounds();
+            }
+            if (Array.isArray(node.children)) {
+              for (const ch of node.children) walk(ch);
+            }
+          };
+          walk(stage?.root);
+          walk(stage?.hud);
+        };
+
+        const loadedBefore = countLoadedFonts();
+        const connectedBefore = countConnectedMathNodes();
+
+        comp.evaluate(f, ctx);
+        ctx.stage.renderFrame(canvasCtx, f / comp.fps, { frame: f });
+
+        const mathLayer = document.getElementById('fm-math-layer');
+        if (mathLayer) void mathLayer.offsetHeight;
+
+        await new Promise((r) => requestAnimationFrame(r));
+
+        let waitedForFonts = false;
+        if (typeof document !== 'undefined' && document.fonts) {
+          for (let iter = 0; iter < 5; iter++) {
+            const loadingFaces = [];
+            for (const face of document.fonts) {
+              if (face && face.status === 'loading') {
+                loadingFaces.push(Promise.resolve(face.loaded).catch(() => {}));
+              }
+            }
+            if (document.fonts.status !== 'loading' && loadingFaces.length === 0) {
+              break;
+            }
+            waitedForFonts = true;
+            if (loadingFaces.length > 0) {
+              await Promise.all(loadingFaces);
+            }
+            if (document.fonts.ready) {
+              await document.fonts.ready;
+            }
+            await new Promise((r) => requestAnimationFrame(r));
+          }
+        }
+
+        if (
+          waitedForFonts
+          || countLoadedFonts() !== loadedBefore
+          || countConnectedMathNodes() !== connectedBefore
+        ) {
+          invalidateStageFontBounds(ctx.stage);
+          comp.evaluate(f, ctx);
+          ctx.stage.renderFrame(canvasCtx, f / comp.fps, { frame: f });
+          if (mathLayer) void mathLayer.offsetHeight;
+        }
+
+        const res = auditSceneGeometry(ctx.stage, ctx.timeline, [f], {
+          ...auditOpts,
+          evaluateFrame: (fr) => comp.evaluate(fr, ctx),
+        });
+
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return res;
+      }, frame, {
+        safeX: opts.safeX,
+        safeY: opts.safeY,
+        rulerHeight: opts.rulerHeight,
+        hasTimelineRuler: opts.hasTimelineRuler,
+      });
+
+      pass1Combined.sampledFrames.push(frame);
+      pass1Combined.violations.push(...frameAudit.violations);
+      pass1Combined.geometryPerFrame.push(...frameAudit.geometryPerFrame);
+      if (frameAudit.metrics.minNegativeSpaceRatio < pass1Combined.metrics.minNegativeSpaceRatio) {
+        pass1Combined.metrics.minNegativeSpaceRatio = frameAudit.metrics.minNegativeSpaceRatio;
+      }
+      if (frameAudit.metrics.maxOverlapAreaPx > pass1Combined.metrics.maxOverlapAreaPx) {
+        pass1Combined.metrics.maxOverlapAreaPx = frameAudit.metrics.maxOverlapAreaPx;
+      }
+
+      if (!opts.mp4Path && !opts.framePngPathsOrBuffers) {
+        const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+        capturedPngs.push(Buffer.from(shot.data, 'base64'));
+      }
+    }
+
+    pass1Combined.passed = pass1Combined.violations.every((v) => v.severity !== 'error');
+
+    if (pageErrors.length > 0) {
+      throw new Error(`Chrome runtime page errors during audit: ${pageErrors.join(' | ')}`);
+    }
+
+    let pngInputs = capturedPngs;
+    if (opts.framePngPathsOrBuffers) {
+      pngInputs = opts.framePngPathsOrBuffers;
+    } else if (opts.mp4Path) {
+      const kfDir = pathMod.join(workspaceDir, 'keyframes');
+      await fsPromises.mkdir(kfDir, { recursive: true });
+      pngInputs = await extractMp4Frames(
+        pathMod.resolve(opts.mp4Path),
+        sampledFrames,
+        kfDir,
+        opts,
+        childProcessMod,
+        utilMod,
+        fsPromises,
+        pathMod,
+      );
+    }
+
+    return await auditRenderedFrames(pngInputs, pass1Combined, {
+      ...opts,
+      frames: sampledFrames,
+    });
+  } catch (err) {
+    primaryError = err;
+    throw err;
+  } finally {
+    if (server) {
+      try {
+        server.closeAllConnections?.();
+        if (server.listening) {
+          await new Promise((resolve) => server.close(() => resolve()));
+        } else {
+          try { server.close(); } catch {}
+        }
+      } catch (serverErr) {
+        if (primaryError) {
+          console.warn('[VisualAuditor] HTTP server close warning:', serverErr?.message || serverErr);
+        }
+      }
+    }
+
+    try {
+      if (pageWs && (pageWs.readyState === WebSocket.OPEN || pageWs.readyState === WebSocket.CONNECTING)) {
+        pageWs.close();
+      }
+    } catch {
+      // ignore
+    }
+
+    if (!exited && browserWsUrl) {
+      try {
+        const browserWs = await openCdpWebSocket(browserWsUrl, 1500);
+        const bClient = attachCdpClient(browserWs, 1500);
+        await bClient.send('Browser.close').catch(() => {});
+        try { browserWs.close(); } catch {}
+        let browserExitTimer = null;
+        try {
+          await Promise.race([
+            exitPromise,
+            new Promise((r) => { browserExitTimer = setTimeout(r, 1500); }),
+          ]);
+        } finally {
+          if (browserExitTimer !== null) clearTimeout(browserExitTimer);
+        }
+      } catch {
+        // fallback kill below
+      }
+    }
+
+    if (child?.pid && (!exited || process.platform !== 'win32')) {
+      await killPidTreeAsync(child.pid, execFileAsync);
+      if (!exited) {
+        let exitWaitTimer = null;
+        try {
+          await Promise.race([
+            exitPromise,
+            new Promise((r) => { exitWaitTimer = setTimeout(r, 1000); }),
+          ]);
+        } finally {
+          if (exitWaitTimer !== null) clearTimeout(exitWaitTimer);
+        }
+      }
+    }
+    if (child?.pid) activeAuditBrowserPids.delete(child.pid);
+    try { child?.stderr?.destroy(); } catch {}
+
+    const winProcMarker = workspaceDir || userDataDir;
+    let winCloseStatus = { ok: true, remainingPids: [], error: null };
+    if (process.platform === 'win32' && child && winProcMarker) {
+      winCloseStatus = await ensureUserDataDirClosedWindows(winProcMarker, execFileAsync, {
+        liveKillTimeoutMs: 30_000,
+        rundownTimeoutMs: 120_000,
+      });
+    }
+
+    if (workspaceDir) {
+      let cleanupErr = null;
+      try {
+        await removeDirWithRetries(workspaceDir, fsPromises);
+      } catch (err) {
+        cleanupErr = err;
+      }
+
+      if (cleanupErr) {
+        let stillExists = false;
+        try {
+          await fsPromises.access(workspaceDir);
+          stillExists = true;
+        } catch (accessErr) {
+          stillExists = accessErr?.code !== 'ENOENT';
+        }
+        if (stillExists) {
+          const procNote = winCloseStatus && !winCloseStatus.ok
+            ? ` (remaining Chrome PIDs: [${winCloseStatus.remainingPids.join(', ')}]${winCloseStatus.error ? `, psError: ${winCloseStatus.error.message}` : ''})`
+            : '';
+          const leakMsg = `VisualAuditor failed to remove workspace "${workspaceDir}"${procNote}: ${cleanupErr.message || cleanupErr}`;
+          if (primaryError) {
+            console.warn(`[VisualAuditor] ${leakMsg}`);
+          } else {
+            throw new Error(leakMsg, { cause: cleanupErr });
+          }
+        }
+      }
+    }
+
+    if (winCloseStatus && !winCloseStatus.ok) {
+      const procLeakMsg = `VisualAuditor Chrome/Edge child processes for "${userDataDir}" did not exit cleanly (remaining PIDs: [${winCloseStatus.remainingPids.join(', ')}]${winCloseStatus.error ? `, psError: ${winCloseStatus.error.message}` : ''})`;
+      if (primaryError) {
+        console.warn(`[VisualAuditor] ${procLeakMsg}`);
+      } else {
+        throw new Error(procLeakMsg, winCloseStatus.error ? { cause: winCloseStatus.error } : undefined);
+      }
+    }
+    }
+  } finally {
+    if (releaseChromeSlot) {
+      await releaseChromeSlot();
+    }
+  }
+}
+
+export default {
+  auditSceneGeometry,
+  auditRenderedFrames,
+  runVisualAudit,
+  parsePngBuffer,
+  computeContrastRatio,
+  checkEdgeBleed,
+};

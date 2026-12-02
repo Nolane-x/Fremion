@@ -1,0 +1,784 @@
+#!/usr/bin/env node
+/**
+ * Fremion Studio CLI (Interface Contract 5)
+ *
+ * Subcommands:
+ *   fremion new <name>
+ *   fremion studio <scenePath> [--port 4173]
+ *   fremion render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080]
+ *   fremion audit <scenePath> [--mp4 <rendered.mp4>] [--out <report.json>]
+ *   fremion storyboard <input> --out <output>
+ *   fremion thumbnail <scenePath> --frame <N> --out <thumb.png>
+ */
+
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { createTimelineAudioBridge } from '../src/audio/offline-mixer.js';
+import {
+  excalidrawToSceneSpec,
+  generateSceneModule,
+  sceneToExcalidraw,
+} from '../src/bridge/excalidraw-codec.js';
+import { Composition } from '../src/core/composition.js';
+import { LAYOUT, PALETTE } from '../src/core/palette.js';
+import { Timeline } from '../src/core/timeline.js';
+import {
+  briefToExcalidraw,
+  briefToSceneModule,
+  validateDirectorBrief,
+} from '../src/director/director-pipeline.js';
+import { runVisualAudit } from '../src/qa/visual-auditor.js';
+import { validateMuxVideoParams } from '../src/render/ffmpeg-muxer.js';
+import {
+  loadSceneDefinition,
+  renderSceneThumbnail,
+  renderSceneToMp4,
+} from '../src/render/headless-renderer.js';
+import { startStudioServer } from '../src/studio/server.js';
+
+const BIN_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(BIN_DIR, '..');
+const INDEX_FILE_URL = pathToFileURL(path.join(REPO_ROOT, 'src', 'index.js')).href;
+
+const USAGE_TEXT = `Fremion Studio CLI
+
+Usage:
+  fremion <command> [options]
+
+Commands:
+  new <name>                                                   Scaffold a new Fremion project directory
+  studio <scenePath> [--port 4173]                             Start local Browser Studio HTTP server
+  render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080]
+                                                               Render 1080p60 H.264/AAC MP4 via Headless Chrome + FFmpeg
+  audit <scenePath> [--mp4 <rendered.mp4>] [--out <report.json>]
+                                                               Run 2-pass VisualAuditor QA check
+  storyboard <input> --out <output>                            Convert .excalidraw <-> .js/.mjs or DirectorBrief .json -> .excalidraw/.js
+  thumbnail <scenePath> --frame <N> --out <thumb.png>          Capture deterministic PNG thumbnail at integer frame N
+  help                                                         Show this usage message
+
+Options:
+  -h, --help                                                   Show help
+`;
+
+class CliUsageError extends Error {
+  constructor(message) {
+    super(String(message).normalize('NFC'));
+    this.name = 'CliUsageError';
+  }
+}
+
+function nfc(val) {
+  return String(val ?? '').normalize('NFC');
+}
+
+function parseStrictInt(raw, flagName) {
+  const trimmed = String(raw ?? '').trim();
+  if (!/^-?\d+$/.test(trimmed)) {
+    throw new CliUsageError(`Invalid ${flagName} value "${raw}": expected an integer`);
+  }
+  const n = Number(trimmed);
+  if (!Number.isSafeInteger(n)) {
+    throw new CliUsageError(`Invalid ${flagName} value "${raw}": integer out of safe range`);
+  }
+  return n;
+}
+
+function parseStrictPositiveNumber(raw, flagName) {
+  const trimmed = String(raw ?? '').trim();
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) {
+    throw new CliUsageError(`Invalid ${flagName} value "${raw}": expected a positive finite number`);
+  }
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new CliUsageError(`Invalid ${flagName} value "${raw}": expected a positive finite number`);
+  }
+  return n;
+}
+
+function parseSubcommandArgs(cmdName, args, spec) {
+  const options = {};
+  const positionals = [];
+
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i];
+
+    if (token === '--help' || token === '-h') {
+      return { help: true, options, positionals };
+    }
+
+    if (token.startsWith('--')) {
+      const eqIdx = token.indexOf('=');
+      const flagName = eqIdx === -1 ? token.slice(2) : token.slice(2, eqIdx);
+      if (!flagName || !Object.hasOwn(spec.options, flagName)) {
+        throw new CliUsageError(`Unknown flag "--${flagName}" for command "${cmdName}". Run "fremion --help" for usage.`);
+      }
+      let value;
+      if (eqIdx !== -1) {
+        value = token.slice(eqIdx + 1);
+        if (value === '') {
+          throw new CliUsageError(`Missing value for flag "--${flagName}"`);
+        }
+      } else {
+        if (i + 1 >= args.length || args[i + 1].startsWith('--') || args[i + 1] === '-h') {
+          throw new CliUsageError(`Missing value for flag "--${flagName}"`);
+        }
+        value = args[++i];
+      }
+      options[flagName] = value;
+      continue;
+    }
+
+    if (token.startsWith('-') && token.length > 1 && !/^-\d/.test(token)) {
+      throw new CliUsageError(`Unknown option "${token}" for command "${cmdName}". Run "fremion --help" for usage.`);
+    }
+
+    positionals.push(token);
+  }
+
+  const maxPos = spec.positionals.length;
+  if (positionals.length > maxPos) {
+    throw new CliUsageError(`Unexpected argument "${positionals[maxPos]}" for command "${cmdName}"`);
+  }
+
+  const resolvedPos = {};
+  for (let idx = 0; idx < spec.positionals.length; idx++) {
+    const pSpec = spec.positionals[idx];
+    const val = positionals[idx];
+    if ((val === undefined || val === '') && pSpec.required) {
+      throw new CliUsageError(`Missing required <${pSpec.name}> argument for command "${cmdName}"`);
+    }
+    resolvedPos[pSpec.name] = val;
+  }
+
+  for (const [optName, optSpec] of Object.entries(spec.options)) {
+    if (optSpec.required && (options[optName] === undefined || String(options[optName]).trim() === '')) {
+      throw new CliUsageError(`Missing required option --${optName} for command "${cmdName}"`);
+    }
+  }
+
+  return { help: false, options, positionals: resolvedPos };
+}
+
+async function renameWithRetry(srcPath, dstPath, maxAttempts = 5) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      await fs.rename(srcPath, dstPath);
+      return;
+    } catch (err) {
+      const retryable = err && ['EPERM', 'EBUSY', 'EACCES'].includes(err.code);
+      if (!retryable || attempt === maxAttempts - 1) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)));
+    }
+  }
+}
+
+async function writeFileAtomic(outPath, content) {
+  const absOut = path.resolve(outPath);
+  const dir = path.dirname(absOut);
+  await fs.mkdir(dir, { recursive: true });
+  const tmpPath = path.join(dir, `.${path.basename(absOut)}.${process.pid}.${process.hrtime.bigint()}.tmp`);
+  try {
+    await fs.writeFile(tmpPath, content, 'utf8');
+    await renameWithRetry(tmpPath, absOut);
+  } catch (err) {
+    await fs.rm(tmpPath, { force: true }).catch(() => {});
+    throw err;
+  }
+  return absOut;
+}
+
+async function assertRegularFile(filePath, label) {
+  const absPath = path.resolve(filePath);
+  let st;
+  try {
+    st = await fs.stat(absPath);
+  } catch (err) {
+    throw new Error(`${label} not found (${err.code || 'ENOENT'}): "${absPath}"`, { cause: err });
+  }
+  if (!st.isFile()) {
+    throw new Error(`${label} path "${absPath}" is not a regular file`);
+  }
+  return absPath;
+}
+
+async function loadSceneLoose(scenePath) {
+  const absPath = await assertRegularFile(scenePath, 'Scene file');
+  const st = await fs.stat(absPath);
+  const importUrl = `${pathToFileURL(absPath).href}?mtime=${Math.trunc(st.mtimeMs)}-${st.size}`;
+  const mod = await import(importUrl);
+  const rawDef = mod.default && typeof mod.default === 'object'
+    ? { ...mod.default, ...mod }
+    : { ...mod };
+
+  if (typeof rawDef.setup !== 'function') {
+    throw new TypeError(`Invalid scene contract: "${absPath}" must export a setup(ctx) function`);
+  }
+  if (!Number.isInteger(rawDef.durationInFrames) || rawDef.durationInFrames < 1) {
+    throw new RangeError(
+      `Invalid scene contract: "${absPath}" durationInFrames must be an integer >= 1, got ${rawDef.durationInFrames}`,
+    );
+  }
+
+  const width = rawDef.width ?? LAYOUT.width;
+  const height = rawDef.height ?? LAYOUT.height;
+  const fps = rawDef.fps ?? LAYOUT.fps;
+  if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
+    throw new RangeError(`Invalid scene dimensions: ${width}x${height}`);
+  }
+  if (!Number.isFinite(fps) || fps <= 0) {
+    throw new RangeError(`Invalid scene fps: ${fps}`);
+  }
+
+  const fallbackId = path.basename(absPath, path.extname(absPath)) || 'fremion_scene';
+  const id = nfc(typeof rawDef.id === 'string' && rawDef.id.trim().length > 0 ? rawDef.id.trim() : fallbackId);
+
+  return {
+    ...rawDef,
+    id,
+    width,
+    height,
+    fps,
+    durationInFrames: rawDef.durationInFrames,
+    scenePath: absPath,
+    sceneDir: path.dirname(absPath),
+  };
+}
+
+function buildScaffoldBrief(projectId) {
+  const brief = {
+    id: nfc(`${projectId}_brief`),
+    title: nfc(`Fremion Studio — ${projectId}`),
+    language: 'vi',
+    fps: LAYOUT.fps,
+    width: LAYOUT.width,
+    height: LAYOUT.height,
+    hookParadox: nfc('Tại sao một tỷ số 0/0 lại hội tụ thành đạo hàm tức thời chính xác?'),
+    accentBudget: [PALETTE.accentAmber],
+    chapters: [
+      { id: 'ch_01', title: nfc('KHỞI ĐẦU'), startSec: 0 },
+    ],
+    beats: [
+      {
+        id: 'beat_01',
+        chapter: 'ch_01',
+        start: 0,
+        end: 3.0,
+        narration: nfc('Đạo hàm tức thời bằng giới hạn thương số sai phân khi h tiến về không.'),
+        visualIntent: 'Centered KaTeX derivative definition with subtle amber focus frame on #060608',
+        latex: "f'(x) = \\lim_{h \\to 0} \\frac{f(x+h) - f(x)}{h}",
+        camera: { x: 0, y: 0, zoom: 1.0, focusNodeId: 'equation' },
+        nodes: ['heading', 'equation', 'subtitle'],
+        sfx: ['chime'],
+      },
+    ],
+  };
+  return validateDirectorBrief(brief);
+}
+
+function buildScaffoldSceneSource(projectId) {
+  const safeId = nfc(projectId);
+  const titleText = nfc(`Fremion Studio — ${safeId}`);
+  const subtitleText = nfc('Chuyển động toán học xác định trên nền Obsidian #060608');
+  const chapterTitle = nfc('KHỞI ĐẦU');
+  const beatNarration = nfc('Đạo hàm tức thời bằng giới hạn thương số sai phân.');
+
+  return `import {
+  PALETTE,
+  TextNode,
+  MathExpr,
+  HighlightBox,
+  TimelineRuler,
+} from ${JSON.stringify(INDEX_FILE_URL)};
+
+export const id = ${JSON.stringify(safeId)};
+export const width = ${LAYOUT.width};
+export const height = ${LAYOUT.height};
+export const fps = ${LAYOUT.fps};
+export const durationInFrames = 180;
+export const defaultProps = {
+  title: ${JSON.stringify(titleText)}.normalize('NFC'),
+  subtitle: ${JSON.stringify(subtitleText)}.normalize('NFC'),
+  latex: "f'(x) = \\\\lim_{h \\\\to 0} \\\\frac{f(x+h) - f(x)}{h}",
+};
+
+export async function setup(ctx) {
+  const { stage, timeline, audio, props, renderGate } = ctx;
+
+  timeline.loadBeats({
+    chapters: [{ id: 'ch_01', title: ${JSON.stringify(chapterTitle)}.normalize('NFC'), startSec: 0 }],
+    beats: [
+      {
+        id: 'beat_01',
+        chapter: 'ch_01',
+        start: 0,
+        end: 3.0,
+        narration: ${JSON.stringify(beatNarration)}.normalize('NFC'),
+      },
+    ],
+  });
+
+  const heading = new TextNode({
+    id: 'heading',
+    text: String(props?.title ?? defaultProps.title).normalize('NFC'),
+    x: 0,
+    y: -200,
+    fontSize: 44,
+    fontFamily: 'sans',
+    color: PALETTE.inkPure,
+    opacity: 1,
+    renderGate,
+  });
+
+  const focusFrame = new HighlightBox({
+    id: 'focus_frame',
+    x: 0,
+    y: -10,
+    width: 780,
+    height: 150,
+    color: PALETTE.accentAmber,
+    strokeWidth: 1.5,
+    fill: null,
+    fillOpacity: 0,
+    radius: 4,
+    opacity: 1,
+  });
+
+  const equation = new MathExpr({
+    id: 'equation',
+    latex: String(props?.latex ?? defaultProps.latex).normalize('NFC'),
+    displayMode: true,
+    x: 0,
+    y: -10,
+    fontSize: 42,
+    color: PALETTE.inkPure,
+    opacity: 1,
+    renderGate,
+  });
+
+  const subtitle = new TextNode({
+    id: 'subtitle',
+    text: String(props?.subtitle ?? defaultProps.subtitle).normalize('NFC'),
+    x: 0,
+    y: 175,
+    fontSize: 28,
+    fontFamily: 'sans',
+    color: PALETTE.ink,
+    opacity: 1,
+    renderGate,
+  });
+
+  const ruler = new TimelineRuler({
+    id: 'scaffold_ruler',
+    timeline,
+    durationSec: durationInFrames / fps,
+    chapters: timeline.chapters,
+  });
+
+  stage.add(heading, focusFrame, equation, subtitle);
+  stage.addHud(ruler);
+
+  timeline.to(heading, { y: -210 }, { at: 0, duration: 0.6, ease: 'expo.out' });
+  timeline.to(equation, { scaleX: 1.03, scaleY: 1.03 }, { at: 0.35, duration: 0.9, ease: 'power3.inOut' });
+
+  if (audio && typeof audio.addSfx === 'function') {
+    audio.addSfx({ time: 0.1, preset: 'chime', volume: 0.5, seed: 101 });
+  }
+}
+
+export function evaluate(_frame, _ctx) {}
+
+export default {
+  id,
+  width,
+  height,
+  fps,
+  durationInFrames,
+  defaultProps,
+  setup,
+  evaluate,
+};
+`.normalize('NFC');
+}
+
+function validateNewProjectName(rawName) {
+  const name = nfc(rawName).trim();
+  if (!name) {
+    throw new CliUsageError('Invalid project name: <name> cannot be empty');
+  }
+  if (name === '.' || name === '..' || name.includes('..') || /[<>:"/\\|?*\x00-\x1f]/.test(name)) {
+    throw new CliUsageError(
+      `Invalid project name "${rawName}": path traversal and special filesystem characters are forbidden`,
+    );
+  }
+  const cwd = path.resolve(process.cwd());
+  const targetDir = path.resolve(cwd, name);
+  if (path.dirname(targetDir) !== cwd || path.basename(targetDir) !== name) {
+    throw new CliUsageError(`Invalid project name "${rawName}": must resolve to a direct subdirectory of cwd`);
+  }
+  return { name, targetDir };
+}
+
+async function cmdNew(args) {
+  const parsed = parseSubcommandArgs('new', args, {
+    positionals: [{ name: 'name', required: true }],
+    options: {},
+  });
+  if (parsed.help) {
+    process.stdout.write(USAGE_TEXT);
+    return 0;
+  }
+
+  const { name, targetDir } = validateNewProjectName(parsed.positionals.name);
+
+  let dirExisted = false;
+  try {
+    const st = await fs.stat(targetDir);
+    if (!st.isDirectory()) {
+      throw new Error(`Target "${targetDir}" already exists and is not a directory`);
+    }
+    const entries = await fs.readdir(targetDir);
+    if (entries.length > 0) {
+      throw new Error(`Target directory "${targetDir}" already exists and is not empty`);
+    }
+    dirExisted = true;
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+
+  // Build and validate all 3 artifacts in memory before touching disk
+  const brief = buildScaffoldBrief(name);
+  const board = briefToExcalidraw(brief);
+  const sceneSource = buildScaffoldSceneSource(name);
+
+  const briefJson = `${JSON.stringify(brief, null, 2).normalize('NFC')}\n`;
+  const boardJson = `${JSON.stringify(board, null, 2).normalize('NFC')}\n`;
+
+  if (!dirExisted) {
+    await fs.mkdir(targetDir, { recursive: true });
+  }
+
+  try {
+    const scenePath = await writeFileAtomic(path.join(targetDir, 'scene.js'), sceneSource);
+    const boardPath = await writeFileAtomic(path.join(targetDir, 'storyboard.excalidraw'), boardJson);
+    const briefPath = await writeFileAtomic(path.join(targetDir, 'director-brief.json'), briefJson);
+
+    process.stdout.write(
+      `Created Fremion project "${name}" at ${targetDir}\n` +
+        `  - ${scenePath}\n` +
+        `  - ${boardPath}\n` +
+        `  - ${briefPath}\n`,
+    );
+    return 0;
+  } catch (err) {
+    if (!dirExisted) {
+      await fs.rm(targetDir, { recursive: true, force: true }).catch(() => {});
+    }
+    throw err;
+  }
+}
+
+async function cmdStudio(args) {
+  const parsed = parseSubcommandArgs('studio', args, {
+    positionals: [{ name: 'scenePath', required: true }],
+    options: {
+      port: { required: false },
+    },
+  });
+  if (parsed.help) {
+    process.stdout.write(USAGE_TEXT);
+    return 0;
+  }
+
+  const port = parsed.options.port !== undefined
+    ? parseStrictInt(parsed.options.port, '--port')
+    : 4173;
+  if (port < 0 || port > 65535) {
+    throw new RangeError(`Invalid --port=${port}: must be an integer between 0 and 65535`);
+  }
+
+  const srv = await startStudioServer(parsed.positionals.scenePath, {
+    port,
+    host: '127.0.0.1',
+  });
+
+  process.stdout.write(`${srv.url}\n`);
+
+  await new Promise((resolve) => {
+    let closing = false;
+    const shutdown = async () => {
+      if (closing) return;
+      closing = true;
+      process.off('SIGINT', shutdown);
+      process.off('SIGTERM', shutdown);
+      try {
+        await srv.close();
+      } catch {
+        // ignore close error during shutdown
+      }
+      resolve();
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+  });
+
+  return 0;
+}
+
+async function cmdRender(args) {
+  const parsed = parseSubcommandArgs('render', args, {
+    positionals: [{ name: 'scenePath', required: true }],
+    options: {
+      out: { required: true },
+      fps: { required: false },
+      width: { required: false },
+      height: { required: false },
+    },
+  });
+  if (parsed.help) {
+    process.stdout.write(USAGE_TEXT);
+    return 0;
+  }
+
+  const width = parsed.options.width !== undefined
+    ? parseStrictInt(parsed.options.width, '--width')
+    : undefined;
+  const height = parsed.options.height !== undefined
+    ? parseStrictInt(parsed.options.height, '--height')
+    : undefined;
+  const fps = parsed.options.fps !== undefined
+    ? parseStrictPositiveNumber(parsed.options.fps, '--fps')
+    : undefined;
+
+  if (width !== undefined || height !== undefined || fps !== undefined) {
+    validateMuxVideoParams({
+      width: width ?? LAYOUT.width,
+      height: height ?? LAYOUT.height,
+      fps: fps ?? LAYOUT.fps,
+    });
+  }
+
+  const res = await renderSceneToMp4(parsed.positionals.scenePath, {
+    outPath: parsed.options.out,
+    width,
+    height,
+    fps,
+  });
+
+  process.stdout.write(
+    `Rendered ${res.outPath} (${res.width}x${res.height} @ ${res.fps}fps, ${res.durationInFrames} frames)\n`,
+  );
+  return 0;
+}
+
+async function cmdAudit(args) {
+  const parsed = parseSubcommandArgs('audit', args, {
+    positionals: [{ name: 'scenePath', required: true }],
+    options: {
+      mp4: { required: false },
+      out: { required: false },
+    },
+  });
+  if (parsed.help) {
+    process.stdout.write(USAGE_TEXT);
+    return 0;
+  }
+
+  const absScenePath = await assertRegularFile(parsed.positionals.scenePath, 'Scene file');
+  await loadSceneLoose(absScenePath);
+
+  let absMp4Path = null;
+  if (parsed.options.mp4 !== undefined) {
+    absMp4Path = await assertRegularFile(parsed.options.mp4, 'MP4 file');
+  }
+
+  const report = await runVisualAudit(
+    absScenePath,
+    absMp4Path ? { mp4Path: absMp4Path } : {},
+  );
+
+  if (parsed.options.out !== undefined) {
+    const jsonText = `${JSON.stringify(report, null, 2).normalize('NFC')}\n`;
+    await writeFileAtomic(parsed.options.out, jsonText);
+  }
+
+  if (report.passed) {
+    process.stdout.write(
+      `Visual audit PASSED (${report.sampledFrames.length} frames, ` +
+        `minContrast=${report.metrics?.minContrast}, ` +
+        `minNegativeSpace=${report.metrics?.minNegativeSpaceRatio}, ` +
+        `maxOverlapPx=${report.metrics?.maxOverlapAreaPx})\n`,
+    );
+    return 0;
+  }
+
+  const errors = Array.isArray(report.violations)
+    ? report.violations.filter((v) => v.severity === 'error')
+    : [];
+  const rules = [...new Set(errors.map((v) => v.rule))].join(', ') || 'audit';
+  const summaryLines = errors.slice(0, 10).map(
+    (v) => `  - [frame ${v.frame}] rule=${v.rule} nodes=${JSON.stringify(v.nodeIds)} ${JSON.stringify(v.details || {})}`,
+  );
+  process.stderr.write(
+    `Visual audit FAILED (${errors.length} error violation(s): ${rules})\n${summaryLines.join('\n')}\n`,
+  );
+  return 1;
+}
+
+async function cmdStoryboard(args) {
+  const parsed = parseSubcommandArgs('storyboard', args, {
+    positionals: [{ name: 'input', required: true }],
+    options: {
+      out: { required: true },
+    },
+  });
+  if (parsed.help) {
+    process.stdout.write(USAGE_TEXT);
+    return 0;
+  }
+
+  const absInput = await assertRegularFile(parsed.positionals.input, 'Input file');
+  const absOutput = path.resolve(parsed.options.out);
+  const inExt = path.extname(absInput).toLowerCase();
+  const outExt = path.extname(absOutput).toLowerCase();
+
+  let outputContent;
+
+  if (inExt === '.excalidraw' && (outExt === '.js' || outExt === '.mjs')) {
+    const raw = await fs.readFile(absInput, 'utf8');
+    const spec = excalidrawToSceneSpec(raw);
+    outputContent = generateSceneModule(spec, { importFrom: INDEX_FILE_URL });
+  } else if (inExt === '.json' && outExt === '.excalidraw') {
+    const raw = await fs.readFile(absInput, 'utf8');
+    const brief = validateDirectorBrief(raw);
+    const board = briefToExcalidraw(brief);
+    outputContent = `${JSON.stringify(board, null, 2).normalize('NFC')}\n`;
+  } else if (inExt === '.json' && (outExt === '.js' || outExt === '.mjs')) {
+    const raw = await fs.readFile(absInput, 'utf8');
+    const brief = validateDirectorBrief(raw);
+    outputContent = briefToSceneModule(brief, { importFrom: INDEX_FILE_URL });
+  } else if ((inExt === '.js' || inExt === '.mjs') && outExt === '.excalidraw') {
+    const sceneDef = await loadSceneLoose(absInput);
+    const timeline = new Timeline({
+      fps: sceneDef.fps,
+      seed: 1337,
+      duration: sceneDef.durationInFrames / sceneDef.fps,
+    });
+    const audio = createTimelineAudioBridge(timeline);
+    const comp = new Composition(sceneDef);
+    const compCtx = await comp.setup(sceneDef.defaultProps ?? {}, {
+      timeline,
+      audio,
+      readyOptions: { checkFonts: false, checkMedia: false },
+    });
+    comp.evaluate(0, compCtx);
+    const board = sceneToExcalidraw(compCtx.stage, compCtx.timeline, {
+      frame: 0,
+      includeMeta: true,
+    });
+    outputContent = `${JSON.stringify(board, null, 2).normalize('NFC')}\n`;
+  } else {
+    throw new CliUsageError(
+      `Unsupported storyboard conversion from "${inExt || '(none)'}" to "${outExt || '(none)'}". ` +
+        'Supported pairs: .excalidraw -> .js/.mjs, .json -> .excalidraw, .json -> .js/.mjs, .js/.mjs -> .excalidraw.',
+    );
+  }
+
+  const writtenPath = await writeFileAtomic(absOutput, outputContent);
+  process.stdout.write(`Storyboard converted ${absInput} -> ${writtenPath}\n`);
+  return 0;
+}
+
+async function cmdThumbnail(args) {
+  const parsed = parseSubcommandArgs('thumbnail', args, {
+    positionals: [{ name: 'scenePath', required: true }],
+    options: {
+      frame: { required: true },
+      out: { required: true },
+    },
+  });
+  if (parsed.help) {
+    process.stdout.write(USAGE_TEXT);
+    return 0;
+  }
+
+  const frame = parseStrictInt(parsed.options.frame, '--frame');
+  const sceneDef = await loadSceneDefinition(parsed.positionals.scenePath);
+  if (frame < 0 || frame >= sceneDef.durationInFrames) {
+    throw new RangeError(
+      `Frame ${frame} is out of bounds [0, ${sceneDef.durationInFrames - 1}] for scene "${sceneDef.scenePath}"`,
+    );
+  }
+
+  const res = await renderSceneThumbnail(sceneDef.scenePath, {
+    frame,
+    outPath: parsed.options.out,
+  });
+
+  process.stdout.write(
+    `Captured thumbnail frame ${res.frame} (${res.width}x${res.height}) -> ${res.outPath}\n`,
+  );
+  return 0;
+}
+
+const SUBCOMMANDS = {
+  new: cmdNew,
+  studio: cmdStudio,
+  render: cmdRender,
+  audit: cmdAudit,
+  storyboard: cmdStoryboard,
+  thumbnail: cmdThumbnail,
+};
+
+async function main() {
+  const argv = process.argv.slice(2);
+
+  if (argv.length === 0) {
+    process.stderr.write(`No command specified.\n\n${USAGE_TEXT}`);
+    return 1;
+  }
+
+  const first = argv[0];
+  if (first === '--help' || first === '-h') {
+    process.stdout.write(USAGE_TEXT);
+    return 0;
+  }
+  if (first === 'help') {
+    if (argv.length === 1) {
+      process.stdout.write(USAGE_TEXT);
+      return 0;
+    }
+    const targetCmd = argv[1];
+    if (Object.hasOwn(SUBCOMMANDS, targetCmd)) {
+      process.stdout.write(USAGE_TEXT);
+      return 0;
+    }
+    process.stderr.write(`Unknown command "${targetCmd}". Run "fremion --help" for usage.\n`);
+    return 1;
+  }
+
+  if (first.startsWith('-')) {
+    process.stderr.write(`Unknown option "${first}". Run "fremion --help" for usage.\n`);
+    return 1;
+  }
+
+  const handler = SUBCOMMANDS[first];
+  if (!handler) {
+    process.stderr.write(`Unknown command "${first}". Run "fremion --help" for usage.\n`);
+    return 1;
+  }
+
+  return await handler(argv.slice(1));
+}
+
+try {
+  const exitCode = await main();
+  process.exitCode = Number.isInteger(exitCode) ? exitCode : 0;
+} catch (err) {
+  const message = err?.message ? String(err.message) : String(err);
+  process.stderr.write(`Error: ${message}\n`);
+  process.exitCode = 1;
+}

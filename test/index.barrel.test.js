@@ -1,0 +1,153 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import * as Fremion from '../src/index.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..');
+const SRC_ROOT = path.join(REPO_ROOT, 'src');
+
+const EXPECTED_MODULE_DIRS = ['core', 'primitives', 'audio', 'bridge', 'director', 'qa'];
+
+function extractStaticModuleSpecifiers(code) {
+  const specifiers = [];
+  // Strip single-line and multi-line comments so comment examples don't trigger false positives
+  const stripped = code
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
+
+  const staticImportExportRe = /^\s*(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/gm;
+  let match;
+  while ((match = staticImportExportRe.exec(stripped)) !== null) {
+    specifiers.push(match[1]);
+  }
+  return specifiers;
+}
+
+test('src/index.js re-exports every public named symbol from all 29 M2-M5 modules with zero collisions', async () => {
+  const expectedExports = new Set();
+  let moduleCount = 0;
+
+  for (const subdir of EXPECTED_MODULE_DIRS) {
+    const dirPath = path.join(SRC_ROOT, subdir);
+    const files = (await fs.readdir(dirPath)).filter((f) => f.endsWith('.js')).sort();
+    for (const file of files) {
+      moduleCount += 1;
+      const mod = await import(`../src/${subdir}/${file}`);
+      for (const key of Object.keys(mod)) {
+        if (key === 'default') continue;
+        expectedExports.add(key);
+        assert.ok(
+          Object.prototype.hasOwnProperty.call(Fremion, key),
+          `Missing re-export "${key}" from src/${subdir}/${file}`,
+        );
+        assert.strictEqual(
+          Fremion[key],
+          mod[key],
+          `Re-export "${key}" from src/index.js must be identical to src/${subdir}/${file}`,
+        );
+      }
+    }
+  }
+
+  assert.equal(moduleCount, 29, `Expected 29 modules across M2-M5, found ${moduleCount}`);
+  assert.ok(expectedExports.size >= 120, `Expected >= 120 named exports, found ${expectedExports.size}`);
+
+  // Key API sanity checks across all layers
+  for (const requiredSymbol of [
+    'PALETTE', 'TYPOGRAPHY', 'LAYOUT',
+    'createPrng', 'deriveSeed', 'mulberry32', 'pseudoNoise',
+    'Signal', 'Computed', 'signal', 'computed',
+    'Camera', 'Node', 'Group', 'Stage', 'Timeline',
+    'Composition', 'Sequence', 'Series', 'RenderGate',
+    'VectorPath', 'MathExpr', 'TextNode', 'Axes', 'NumberPlane', 'RiemannGroup',
+    'HighlightBox', 'Underbrace', 'VectorArrow', 'CrossOut', 'Callout',
+    'squashStretch', 'arcMove', 'smearTrail', 'followThrough', 'hitStop',
+    'Iso3D', 'Table', 'TimelineRuler', 'ArchivalMedia', 'Particles',
+    'generateFoleySamples', 'SampleBank', 'encodeWav', 'decodeWav',
+    'OfflineMixer', 'createTimelineAudioBridge', 'WebAudioPlayer',
+    'VoiceoverAdapter', 'MockSilentVoiceAdapter', 'FileAudioVoiceAdapter', 'HttpTtsAdapter',
+    'sceneToExcalidraw', 'excalidrawToSceneSpec', 'generateSceneModule',
+    'validateDirectorBrief', 'runDirectorPipeline', 'DirectorPipeline',
+    'auditSceneGeometry', 'auditRenderedFrames', 'runVisualAudit',
+  ]) {
+    assert.ok(requiredSymbol in Fremion, `Expected "${requiredSymbol}" in src/index.js`);
+  }
+});
+
+test('src/index.js static dependency graph is 100% browser-safe (zero static node:*, render, studio, Math.random, Georgia)', async () => {
+  const indexPath = path.join(SRC_ROOT, 'index.js');
+  const indexCode = await fs.readFile(indexPath, 'utf8');
+
+  assert.equal(/\bMath\.random\s*\(/.test(indexCode), false, 'src/index.js must not use Math.random()');
+  assert.equal(/\bGeorgia\b/.test(indexCode), false, 'src/index.js must not reference Georgia');
+
+  const visited = new Set();
+  const queue = [indexPath];
+
+  while (queue.length > 0) {
+    const filePath = queue.shift();
+    if (visited.has(filePath)) continue;
+    visited.add(filePath);
+
+    const code = await fs.readFile(filePath, 'utf8');
+    const rel = path.relative(REPO_ROOT, filePath).replace(/\\/g, '/');
+
+    assert.equal(
+      /\bMath\.random\s*\(/.test(code),
+      false,
+      `Static graph module "${rel}" must not use Math.random()`,
+    );
+
+    const specifiers = extractStaticModuleSpecifiers(code);
+    for (const spec of specifiers) {
+      assert.equal(
+        spec.startsWith('node:'),
+        false,
+        `Browser-safe static graph violation: "${rel}" statically imports "${spec}"`,
+      );
+      assert.equal(
+        /(?:^|\/)(?:render|studio)(?:\/|$)/.test(spec),
+        false,
+        `src/index.js static graph must not import Node-only "${spec}" (from "${rel}")`,
+      );
+
+      if (spec.startsWith('./') || spec.startsWith('../')) {
+        const resolved = path.resolve(path.dirname(filePath), spec);
+        queue.push(resolved);
+      }
+    }
+  }
+
+  assert.ok(visited.size >= 30, `Expected >= 30 files in static dependency graph, checked ${visited.size}`);
+});
+
+test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {
+  const stage = new Fremion.Stage();
+  const timeline = new Fremion.Timeline({ fps: 60, duration: 1 });
+  timeline.registerRoot(stage.root);
+  timeline.registerRoot(stage.hud);
+
+  const label = new Fremion.TextNode({
+    id: 'barrel_label',
+    text: 'Đạo hàm tức thời',
+    x: 0,
+    y: 0,
+    fontSize: 40,
+    color: Fremion.PALETTE.inkPure,
+  });
+  stage.add(label);
+  timeline.bake();
+  timeline.evaluateFrame(0);
+
+  assert.equal(/georgia/i.test(JSON.stringify(Fremion.TYPOGRAPHY)), false, 'TYPOGRAPHY must not include Georgia');
+  assert.equal(/georgia/i.test(Fremion.resolveFontFamily('Georgia')), false, 'resolveFontFamily must strip Georgia');
+
+  const excalidraw = Fremion.sceneToExcalidraw(stage, timeline, { frame: 0, includeMeta: true });
+  assert.equal(excalidraw.type, 'excalidraw');
+  assert.equal(excalidraw.version, 2);
+  assert.ok(excalidraw.elements.length >= 1);
+});

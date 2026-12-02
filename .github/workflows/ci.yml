@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify-core:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [22, 24]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Syntax check all JS and MJS files
+        run: |
+          node -e "
+            const fs = require('fs');
+            const path = require('path');
+            const { execFileSync } = require('child_process');
+            const files = [];
+            function walk(d) {
+              for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+                const p = path.join(d, e.name);
+                if (e.isDirectory()) {
+                  if (e.name !== 'node_modules' && e.name !== '.git') walk(p);
+                } else if (/\.(js|mjs)$/i.test(e.name)) {
+                  files.push(p);
+                }
+              }
+            }
+            for (const root of ['src', 'bin', 'scenes', 'test']) walk(root);
+            for (const f of files) execFileSync(process.execPath, ['--check', f], { stdio: 'inherit' });
+            console.log('Syntax OK across', files.length, 'files');
+          "
+
+      - name: Constitutional static invariant checks
+        run: |
+          node -e "
+            const fs = require('fs');
+            const path = require('path');
+            function walk(d, out = []) {
+              for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+                const p = path.join(d, e.name);
+                if (e.isDirectory()) {
+                  if (e.name !== 'node_modules' && e.name !== '.git') walk(p, out);
+                } else if (/\.(js|mjs|css|html)$/i.test(e.name)) {
+                  out.push(p);
+                }
+              }
+              return out;
+            }
+            for (const f of [...walk('src'), ...walk('bin'), ...walk('scenes')]) {
+              const s = fs.readFileSync(f, 'utf8');
+              if (/Math\.random\s*\(/.test(s)) throw new Error('Forbidden Math.random() in ' + f);
+              if (/georgia/i.test(s) && !f.endsWith('axes.js') && !f.endsWith('text-node.js')) {
+                throw new Error('Unauthorized Georgia reference in ' + f);
+              }
+            }
+            console.log('Static invariants clean');
+          "
+
+      - name: Run pure-Node unit tests (Core, Bridge, Director, Barrel)
+        run: |
+          node --test \
+            test/core.*.test.js \
+            test/bridge.*.test.js \
+            test/director.*.test.js \
+            test/index.barrel.test.js \
+            test/audio.foley.test.js \
+            test/audio.wav-encoder.test.js \
+            test/primitives.iso3d.test.js \
+            test/primitives.motion-fx.test.js \
+            test/primitives.particles.test.js \
+            test/primitives.table.test.js \
+            test/primitives.timeline-ruler.test.js \
+            test/primitives.annotations.test.js

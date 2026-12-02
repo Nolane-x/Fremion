@@ -1,0 +1,1962 @@
+/**
+ * Bidirectional Excalidraw v2 Codec & Scene Module Codegen (Interface Contract 3)
+ * 100% browser-safe ESM — pure deterministic PRNG, strict NFC normalization.
+ */
+
+import { PALETTE, LAYOUT } from '../core/palette.js';
+import { clamp } from '../core/easing.js';
+import { deriveSeed } from '../core/prng.js';
+
+const VALID_ELEMENT_TYPES = new Set([
+  'frame',
+  'rectangle',
+  'ellipse',
+  'diamond',
+  'text',
+  'line',
+  'arrow',
+  'freedraw',
+  'image',
+]);
+
+const CONTAINER_TYPES = new Set(['rectangle', 'ellipse', 'diamond']);
+
+export class ExcalidrawCodecError extends Error {
+  constructor(message, opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    super(message, safeOpts.cause ? { cause: safeOpts.cause } : undefined);
+    this.name = 'ExcalidrawCodecError';
+    if (safeOpts.cause !== undefined) {
+      this.cause = safeOpts.cause;
+    }
+  }
+}
+
+function nfc(value) {
+  if (value === undefined || value === null) return '';
+  return String(value).normalize('NFC');
+}
+
+function nfcOptional(value) {
+  if (value === undefined || value === null) return undefined;
+  return String(value).normalize('NFC');
+}
+
+function num(value, fallback = 0) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function roundPx(value, decimals = 4) {
+  const n = num(value, 0);
+  const factor = 10 ** decimals;
+  const rounded = Math.round(n * factor) / factor;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function sanitizeId(raw, fallback = 'node') {
+  const cleaned = nfc(raw)
+    .replace(/[^a-zA-Z0-9_$]/g, '_')
+    .replace(/^_+/, '');
+  if (!cleaned) return fallback;
+  return /^[0-9]/.test(cleaned) ? `n_${cleaned}` : cleaned;
+}
+
+function normalizeFremionMeta(rawCw) {
+  if (!rawCw || typeof rawCw !== 'object' || Array.isArray(rawCw)) return undefined;
+  const out = {};
+  if (rawCw.nodeType != null) out.nodeType = nfc(rawCw.nodeType);
+  if (rawCw.nodeId != null) out.nodeId = nfc(rawCw.nodeId);
+  if (rawCw.beatId != null) out.beatId = nfc(rawCw.beatId);
+  if (rawCw.enterAt !== undefined) out.enterAt = num(rawCw.enterAt, 0);
+  if (rawCw.duration !== undefined) out.duration = Math.max(0.0001, num(rawCw.duration, 0.65));
+  if (rawCw.exitAt !== undefined) out.exitAt = num(rawCw.exitAt, 0);
+  if (rawCw.exitDuration !== undefined) out.exitDuration = Math.max(0.0001, num(rawCw.exitDuration, 0.35));
+  if (rawCw.ease != null) out.ease = nfc(rawCw.ease);
+  if (rawCw.sfx !== undefined && rawCw.sfx !== null) {
+    if (Array.isArray(rawCw.sfx)) {
+      out.sfx = rawCw.sfx.map((s) => (typeof s === 'string' ? nfc(s) : { ...s }));
+    } else {
+      out.sfx = typeof rawCw.sfx === 'string' ? nfc(rawCw.sfx) : { ...rawCw.sfx };
+    }
+  }
+  if (rawCw.latex != null) out.latex = nfc(rawCw.latex);
+  if (rawCw.src != null) out.src = nfc(rawCw.src);
+  if (rawCw.initialOpacity !== undefined) out.initialOpacity = clamp(num(rawCw.initialOpacity, 1), 0, 1);
+  if (rawCw.targetOpacity !== undefined) out.targetOpacity = clamp(num(rawCw.targetOpacity, 1), 0, 1);
+  if (rawCw.props && typeof rawCw.props === 'object' && !Array.isArray(rawCw.props)) {
+    out.props = deepNormalizeStrings(rawCw.props);
+  }
+  return out;
+}
+
+function deepNormalizeStrings(val) {
+  if (typeof val === 'string') return val.normalize('NFC');
+  if (Array.isArray(val)) return val.map(deepNormalizeStrings);
+  if (val && typeof val === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v !== undefined) out[k] = deepNormalizeStrings(v);
+    }
+    return out;
+  }
+  return val;
+}
+
+function validatePointsArray(points, elementLabel) {
+  if (!Array.isArray(points)) {
+    throw new ExcalidrawCodecError(`Corrupt Excalidraw element "${elementLabel}": points must be an array`);
+  }
+  return points.map((pt, idx) => {
+    if (!Array.isArray(pt) || pt.length < 2) {
+      throw new ExcalidrawCodecError(`Corrupt Excalidraw element "${elementLabel}": points[${idx}] must be [x, y]`);
+    }
+    const px = pt[0];
+    const py = pt[1];
+    if (typeof px !== 'number' || !Number.isFinite(px) || typeof py !== 'number' || !Number.isFinite(py)) {
+      throw new ExcalidrawCodecError(`Corrupt Excalidraw element "${elementLabel}": points[${idx}] must contain finite numbers`);
+    }
+    return [px, py];
+  });
+}
+
+function validateBinding(binding, label, elId) {
+  if (binding === null || binding === undefined) return null;
+  if (typeof binding !== 'object' || Array.isArray(binding) || typeof binding.elementId !== 'string') {
+    throw new ExcalidrawCodecError(`Corrupt Excalidraw element "${elId}": invalid ${label}`);
+  }
+  return {
+    elementId: nfc(binding.elementId),
+    focus: Number.isFinite(binding.focus) ? binding.focus : 0,
+    gap: Number.isFinite(binding.gap) ? binding.gap : 4,
+  };
+}
+
+/**
+ * Validate and normalize an Excalidraw v1/v2 document into canonical Excalidraw v2 JSON.
+ * - Rejects malformed JSON, non-objects, wrong type, unsupported version, non-array elements, corrupt elements.
+ * - Filters `isDeleted === true` elements before validation/conversion.
+ * - Normalizes legacy v1 `boundElementIds` -> `boundElements` and `strokeSharpness` -> `roundness`.
+ * - Normalizes all strings via `.normalize('NFC')`.
+ */
+export function normalizeExcalidrawDocument(excalidrawJson) {
+  let doc = excalidrawJson;
+  if (typeof excalidrawJson === 'string') {
+    try {
+      doc = JSON.parse(excalidrawJson);
+    } catch (err) {
+      throw new ExcalidrawCodecError(`Invalid Excalidraw JSON string: ${err.message}`, { cause: err });
+    }
+  }
+
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    throw new ExcalidrawCodecError('Invalid Excalidraw document: expected a non-null JSON object');
+  }
+  if (doc.type !== 'excalidraw') {
+    throw new ExcalidrawCodecError(`Invalid Excalidraw document type: expected "excalidraw", got ${JSON.stringify(doc.type)}`);
+  }
+  if (doc.version !== 2 && doc.version !== 1) {
+    throw new ExcalidrawCodecError(`Unsupported Excalidraw version: ${JSON.stringify(doc.version)} (expected 1 or 2)`);
+  }
+  if (!Array.isArray(doc.elements)) {
+    throw new ExcalidrawCodecError('Invalid Excalidraw document: "elements" must be an array');
+  }
+
+  // First pass: check structural objects, filter isDeleted === true, map active element types by id
+  const rawActive = [];
+  const typeById = new Map();
+  for (let i = 0; i < doc.elements.length; i++) {
+    const el = doc.elements[i];
+    if (!el || typeof el !== 'object' || Array.isArray(el)) {
+      throw new ExcalidrawCodecError(`Corrupt Excalidraw element at index ${i}: expected an object`);
+    }
+    if (el.isDeleted === true) continue;
+    rawActive.push({ el, idx: i });
+    if (typeof el.id === 'string' && typeof el.type === 'string') {
+      typeById.set(nfc(el.id), el.type);
+    }
+  }
+
+  // Second pass: strict element validation + v1 -> v2 normalization
+  const elements = [];
+  for (const { el, idx } of rawActive) {
+    if (typeof el.type !== 'string' || !VALID_ELEMENT_TYPES.has(el.type)) {
+      throw new ExcalidrawCodecError(
+        `Invalid or corrupt Excalidraw element at index ${idx}: unsupported type ${JSON.stringify(el.type)}`
+      );
+    }
+    const label = typeof el.id === 'string' ? el.id : `${el.type}#${idx}`;
+    if (typeof el.x !== 'number' || !Number.isFinite(el.x) || typeof el.y !== 'number' || !Number.isFinite(el.y)) {
+      throw new ExcalidrawCodecError(
+        `Corrupt Excalidraw element "${label}": x and y must be finite numbers`
+      );
+    }
+    if (el.width !== undefined && (typeof el.width !== 'number' || !Number.isFinite(el.width) || el.width < 0)) {
+      throw new ExcalidrawCodecError(
+        `Corrupt Excalidraw element "${label}": width must be a finite non-negative number`
+      );
+    }
+    if (el.height !== undefined && (typeof el.height !== 'number' || !Number.isFinite(el.height) || el.height < 0)) {
+      throw new ExcalidrawCodecError(
+        `Corrupt Excalidraw element "${label}": height must be a finite non-negative number`
+      );
+    }
+    if (el.angle !== undefined && (typeof el.angle !== 'number' || !Number.isFinite(el.angle))) {
+      throw new ExcalidrawCodecError(
+        `Corrupt Excalidraw element "${label}": angle must be a finite number`
+      );
+    }
+    if (el.opacity !== undefined && (typeof el.opacity !== 'number' || !Number.isFinite(el.opacity))) {
+      throw new ExcalidrawCodecError(
+        `Corrupt Excalidraw element "${label}": opacity must be a finite number`
+      );
+    }
+
+    const out = { ...el };
+    out.id = typeof el.id === 'string' && el.id.trim().length > 0 ? nfc(el.id) : `el_${idx}_${el.type}`;
+    out.isDeleted = false;
+    out.angle = el.angle !== undefined ? el.angle : 0;
+    out.opacity = el.opacity !== undefined ? clamp(el.opacity, 0, 100) : 100;
+
+    if (el.points !== undefined) {
+      out.points = validatePointsArray(el.points, label);
+    }
+    if (el.width === undefined) {
+      out.width = out.points ? computePointsSpan(out.points).width : 0;
+    }
+    if (el.height === undefined) {
+      out.height = out.points ? computePointsSpan(out.points).height : 0;
+    }
+
+    // Legacy v1 boundElementIds -> v2 boundElements
+    if (Object.hasOwn(out, 'boundElementIds')) {
+      if (Array.isArray(out.boundElementIds)) {
+        const mapped = out.boundElementIds.map((entry) => {
+          if (typeof entry === 'string') {
+            const refId = nfc(entry);
+            return { id: refId, type: typeById.get(refId) ?? 'arrow' };
+          }
+          if (entry && typeof entry === 'object' && entry.id != null) {
+            const refId = nfc(entry.id);
+            return { id: refId, type: nfc(entry.type ?? typeById.get(refId) ?? 'arrow') };
+          }
+          return null;
+        }).filter(Boolean);
+        if (Array.isArray(out.boundElements)) {
+          const seen = new Set(out.boundElements.map((b) => b.id));
+          for (const m of mapped) {
+            if (!seen.has(m.id)) {
+              out.boundElements.push(m);
+              seen.add(m.id);
+            }
+          }
+        } else {
+          out.boundElements = mapped;
+        }
+      } else if (out.boundElements === undefined) {
+        out.boundElements = null;
+      }
+      delete out.boundElementIds;
+    } else if (Array.isArray(out.boundElements)) {
+      out.boundElements = out.boundElements
+        .filter((b) => b && typeof b === 'object' && b.id != null)
+        .map((b) => ({ id: nfc(b.id), type: nfc(b.type ?? typeById.get(nfc(b.id)) ?? 'arrow') }));
+    }
+
+    // Legacy v1 strokeSharpness -> v2 roundness
+    if (Object.hasOwn(out, 'strokeSharpness')) {
+      if (out.roundness === undefined) {
+        out.roundness = out.strokeSharpness === 'round' ? { type: 3 } : null;
+      }
+      delete out.strokeSharpness;
+    }
+
+    if (out.name !== undefined && out.name !== null) out.name = nfc(out.name);
+    if (out.text !== undefined && out.text !== null) out.text = nfc(out.text);
+    if (out.originalText !== undefined && out.originalText !== null) out.originalText = nfc(out.originalText);
+    if (out.containerId !== undefined && out.containerId !== null) out.containerId = nfc(out.containerId);
+    if (out.frameId !== undefined && out.frameId !== null) out.frameId = nfc(out.frameId);
+    if (out.fileId !== undefined && out.fileId !== null) out.fileId = nfc(out.fileId);
+    if (out.startBinding !== undefined) out.startBinding = validateBinding(out.startBinding, 'startBinding', out.id);
+    if (out.endBinding !== undefined) out.endBinding = validateBinding(out.endBinding, 'endBinding', out.id);
+
+    if (out.customData && typeof out.customData === 'object') {
+      const nextCustom = { ...out.customData };
+      if (nextCustom.fremion) {
+        nextCustom.fremion = normalizeFremionMeta(nextCustom.fremion);
+      }
+      out.customData = nextCustom;
+    }
+
+    elements.push(out);
+  }
+
+  const rawAppState = doc.appState && typeof doc.appState === 'object' && !Array.isArray(doc.appState)
+    ? doc.appState
+    : {};
+  const appState = {
+    ...rawAppState,
+    gridSize: rawAppState.gridSize ?? null,
+    viewBackgroundColor: typeof rawAppState.viewBackgroundColor === 'string'
+      ? rawAppState.viewBackgroundColor
+      : PALETTE.bg,
+    theme: typeof rawAppState.theme === 'string' ? rawAppState.theme : 'dark',
+  };
+  if (rawAppState.fremionBrief && typeof rawAppState.fremionBrief === 'object') {
+    appState.fremionBrief = deepNormalizeStrings(rawAppState.fremionBrief);
+  }
+
+  const files = {};
+  if (doc.files && typeof doc.files === 'object' && !Array.isArray(doc.files)) {
+    for (const [fid, entry] of Object.entries(doc.files)) {
+      if (entry && typeof entry === 'object') {
+        files[nfc(fid)] = {
+          ...entry,
+          id: nfc(entry.id ?? fid),
+          mimeType: nfc(entry.mimeType ?? 'image/png'),
+          dataURL: entry.dataURL != null ? nfc(entry.dataURL) : '',
+        };
+      }
+    }
+  }
+
+  return {
+    type: 'excalidraw',
+    version: 2,
+    source: typeof doc.source === 'string' && doc.source.trim() ? nfc(doc.source) : 'fremion-studio',
+    elements,
+    appState,
+    files,
+  };
+}
+
+function computePointsSpan(points) {
+  if (!Array.isArray(points) || points.length === 0) {
+    return { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 };
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const [px, py] of points) {
+    if (px < minX) minX = px;
+    if (py < minY) minY = py;
+    if (px > maxX) maxX = px;
+    if (py > maxY) maxY = py;
+  }
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: Math.max(0, maxX - minX),
+    height: Math.max(0, maxY - minY),
+  };
+}
+
+function isStraightCornerPolygon(localPoints) {
+  if (!Array.isArray(localPoints) || localPoints.length < 4) return false;
+  const first = localPoints[0];
+  const last = localPoints[localPoints.length - 1];
+  if (Math.hypot(last.x - first.x, last.y - first.y) > 1e-2) return false;
+
+  const verts = [];
+  for (let i = 0; i < localPoints.length - 1; i++) {
+    const p = localPoints[i];
+    const prev = verts.length > 0 ? verts[verts.length - 1] : null;
+    if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 1e-3) {
+      verts.push(p);
+    }
+  }
+  if (verts.length < 3 || verts.length > 6) return false;
+
+  const n = verts.length;
+  let maxCosTurn = -1;
+  for (let i = 0; i < n; i++) {
+    const a = verts[(i - 1 + n) % n];
+    const b = verts[i];
+    const c = verts[(i + 1) % n];
+    const ux = b.x - a.x;
+    const uy = b.y - a.y;
+    const vx = c.x - b.x;
+    const vy = c.y - b.y;
+    const lu = Math.hypot(ux, uy);
+    const lv = Math.hypot(vx, vy);
+    if (lu <= 1e-4 || lv <= 1e-4) return false;
+    const cosTurn = (ux * vx + uy * vy) / (lu * lv);
+    if (cosTurn > maxCosTurn) maxCosTurn = cosTurn;
+  }
+  return maxCosTurn <= 0.866;
+}
+
+function buildLinearPolygonSegments(localPoints) {
+  const segs = [];
+  for (let i = 0; i < localPoints.length - 1; i++) {
+    const p0 = localPoints[i];
+    const p1 = localPoints[i + 1];
+    if (Math.hypot(p1.x - p0.x, p1.y - p0.y) <= 1e-6) continue;
+    const dx = (p1.x - p0.x) / 3;
+    const dy = (p1.y - p0.y) / 3;
+    segs.push([
+      { x: roundPx(p0.x), y: roundPx(p0.y) },
+      { x: roundPx(p0.x + dx), y: roundPx(p0.y + dy) },
+      { x: roundPx(p1.x - dx), y: roundPx(p1.y - dy) },
+      { x: roundPx(p1.x), y: roundPx(p1.y) },
+    ]);
+  }
+  return segs;
+}
+
+function normalizeFremionSegments(rawSegs, pointsSpan) {
+  if (!Array.isArray(rawSegs) || rawSegs.length === 0) return null;
+  const out = [];
+  for (const seg of rawSegs) {
+    if (!Array.isArray(seg) || seg.length < 4) return null;
+    const cleanSeg = [];
+    for (let k = 0; k < 4; k++) {
+      const p = seg[k];
+      if (!p || typeof p.x !== 'number' || !Number.isFinite(p.x) || typeof p.y !== 'number' || !Number.isFinite(p.y)) {
+        return null;
+      }
+      cleanSeg.push({ x: p.x, y: p.y });
+    }
+    out.push(cleanSeg);
+  }
+  const segPts = segmentsToLocalPoints(out);
+  if (segPts.length === 0) return null;
+  const segSpan = computePointsSpan(segPts.map((p) => [p.x, p.y]));
+  const tolW = Math.max(1, pointsSpan.width * 0.02);
+  const tolH = Math.max(1, pointsSpan.height * 0.02);
+  if (Math.abs(segSpan.width - pointsSpan.width) > tolW || Math.abs(segSpan.height - pointsSpan.height) > tolH) {
+    return null;
+  }
+  return out;
+}
+
+function catmullRomToCubicSegments(localPoints) {
+  if (!Array.isArray(localPoints) || localPoints.length < 2) return [];
+  if (localPoints.length === 2) {
+    const [p0, p1] = localPoints;
+    const dx = (p1.x - p0.x) / 3;
+    const dy = (p1.y - p0.y) / 3;
+    return [[
+      { x: roundPx(p0.x), y: roundPx(p0.y) },
+      { x: roundPx(p0.x + dx), y: roundPx(p0.y + dy) },
+      { x: roundPx(p1.x - dx), y: roundPx(p1.y - dy) },
+      { x: roundPx(p1.x), y: roundPx(p1.y) },
+    ]];
+  }
+  const segs = [];
+  const n = localPoints.length;
+  for (let i = 0; i < n - 1; i++) {
+    const p0 = localPoints[Math.max(0, i - 1)];
+    const p1 = localPoints[i];
+    const p2 = localPoints[i + 1];
+    const p3 = localPoints[Math.min(n - 1, i + 2)];
+    const c1 = {
+      x: roundPx(p1.x + (p2.x - p0.x) / 6),
+      y: roundPx(p1.y + (p2.y - p0.y) / 6),
+    };
+    const c2 = {
+      x: roundPx(p2.x - (p3.x - p1.x) / 6),
+      y: roundPx(p2.y - (p3.y - p1.y) / 6),
+    };
+    segs.push([
+      { x: roundPx(p1.x), y: roundPx(p1.y) },
+      c1,
+      c2,
+      { x: roundPx(p2.x), y: roundPx(p2.y) },
+    ]);
+  }
+  return segs;
+}
+
+function parseMathText(rawText, cwMeta) {
+  const text = nfc(rawText);
+  const trimmed = text.trim();
+  const isDisplayDollar = trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.length >= 4;
+  const isInlineDollar = !isDisplayDollar && trimmed.startsWith('$') && trimmed.endsWith('$') && trimmed.length >= 2;
+  const isMath = cwMeta?.nodeType === 'MathExpr' || isDisplayDollar || isInlineDollar;
+  if (!isMath) return { isMath: false, text };
+
+  let latex = '';
+  if (typeof cwMeta?.latex === 'string' && cwMeta.latex.trim().length > 0) {
+    latex = nfc(cwMeta.latex);
+  } else if (isDisplayDollar) {
+    latex = nfc(trimmed.slice(2, -2).trim());
+  } else if (isInlineDollar) {
+    latex = nfc(trimmed.slice(1, -1).trim());
+  } else {
+    latex = nfc(trimmed);
+  }
+
+  const displayMode = cwMeta?.props?.displayMode !== undefined
+    ? Boolean(cwMeta.props.displayMode)
+    : (isDisplayDollar || !isInlineDollar);
+
+  return { isMath: true, latex, displayMode };
+}
+
+/**
+ * Convert a validated Excalidraw v2 JSON document/string into a Fremion SceneBlueprint.
+ */
+export function excalidrawToSceneSpec(excalidrawJson, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const doc = normalizeExcalidrawDocument(excalidrawJson);
+
+  const stageWidth = Number.isFinite(opts.width) && opts.width > 0 ? opts.width : LAYOUT.width;
+  const stageHeight = Number.isFinite(opts.height) && opts.height > 0 ? opts.height : LAYOUT.height;
+  const fps = Number.isFinite(opts.fps) && opts.fps > 0 ? opts.fps : LAYOUT.fps;
+
+  const elementById = new Map();
+  const frameById = new Map();
+  for (const el of doc.elements) {
+    elementById.set(el.id, el);
+    if (el.type === 'frame') {
+      frameById.set(el.id, el);
+    }
+  }
+
+  const frames = [];
+  const nodes = [];
+  let maxTimeSec = 0;
+
+  for (const el of doc.elements) {
+    const cw = el.customData?.fremion ?? {};
+    const nodeId = nfc(cw.nodeId ?? el.id);
+    const opacity = roundPx(clamp(num(el.opacity, 100) / 100, 0, 1), 6);
+    const rotation = roundPx(num(el.angle, 0), 6);
+
+    const enclosingFrame = el.frameId ? frameById.get(el.frameId) : null;
+    const shotOriginX = enclosingFrame
+      ? enclosingFrame.x + (enclosingFrame.width ?? stageWidth) * 0.5
+      : stageWidth * 0.5;
+    const shotOriginY = enclosingFrame
+      ? enclosingFrame.y + (enclosingFrame.height ?? stageHeight) * 0.5
+      : stageHeight * 0.5;
+
+    const exBox = {
+      id: el.id,
+      type: el.type,
+      x: el.x,
+      y: el.y,
+      width: el.width ?? 0,
+      height: el.height ?? 0,
+      ...(el.angle ? { angle: el.angle } : {}),
+      ...(el.frameId ? { frameId: el.frameId } : {}),
+      ...(el.containerId ? { containerId: el.containerId } : {}),
+      ...(el.boundElements ? { boundElements: el.boundElements } : {}),
+      ...(el.roundness !== undefined ? { roundness: el.roundness } : {}),
+      ...(el.startBinding ? { startBinding: el.startBinding } : {}),
+      ...(el.endBinding ? { endBinding: el.endBinding } : {}),
+      ...(el.fontFamily !== undefined ? { fontFamily: el.fontFamily } : {}),
+      ...(el.fileId ? { fileId: el.fileId } : {}),
+      ...(el.points ? { points: el.points } : {}),
+      ...(el.name ? { name: el.name } : {}),
+    };
+
+    if (cw.enterAt !== undefined || cw.duration !== undefined) {
+      const endAt = num(cw.enterAt, 0) + num(cw.duration, 0.65);
+      if (endAt > maxTimeSec) maxTimeSec = endAt;
+    }
+    if (cw.exitAt !== undefined) {
+      const exitEnd = num(cw.exitAt, 0) + num(cw.exitDuration, 0.35);
+      if (exitEnd > maxTimeSec) maxTimeSec = exitEnd;
+    }
+
+    if (el.type === 'frame') {
+      const fw = el.width ?? stageWidth;
+      const fh = el.height ?? stageHeight;
+      const cx = roundPx(el.x + fw * 0.5 - stageWidth * 0.5);
+      const cy = roundPx(el.y + fh * 0.5 - stageHeight * 0.5);
+      const frameEntry = {
+        id: el.id,
+        nodeId,
+        name: nfc(el.name ?? el.id),
+        x: el.x,
+        y: el.y,
+        width: fw,
+        height: fh,
+        shotOriginX: el.x + fw * 0.5,
+        shotOriginY: el.y + fh * 0.5,
+      };
+      frames.push(frameEntry);
+      nodes.push({
+        id: nodeId,
+        nodeId,
+        excalidrawId: el.id,
+        nodeType: 'Group',
+        x: 0,
+        y: 0,
+        width: fw,
+        height: fh,
+        rotation: 0,
+        opacity,
+        frameId: null,
+        props: {
+          name: frameEntry.name,
+          stageOffsetX: cx,
+          stageOffsetY: cy,
+          ...(rotation !== 0 ? { frameRotation: rotation } : {}),
+        },
+        fremion: Object.keys(cw).length > 0 ? { ...cw, nodeType: 'Group', nodeId } : null,
+        excalidraw: exBox,
+      });
+      continue;
+    }
+
+    // Standard box center
+    let cx = roundPx(el.x + (el.width ?? 0) * 0.5 - shotOriginX);
+    let cy = roundPx(el.y + (el.height ?? 0) * 0.5 - shotOriginY);
+    const w = num(el.width, 0);
+    const h = num(el.height, 0);
+
+    if (el.type === 'rectangle' || el.type === 'ellipse' || el.type === 'diamond') {
+      const strokeColor = typeof el.strokeColor === 'string' ? el.strokeColor : PALETTE.ink;
+      const fillColor = el.backgroundColor && el.backgroundColor !== 'transparent' ? el.backgroundColor : null;
+      const isHighlight = strokeColor.toLowerCase() === PALETTE.accentAmber.toLowerCase()
+        || cw.nodeType === 'HighlightBox';
+
+      if (isHighlight) {
+        nodes.push({
+          id: nodeId,
+          nodeId,
+          excalidrawId: el.id,
+          nodeType: 'HighlightBox',
+          x: cx,
+          y: cy,
+          width: w,
+          height: h,
+          rotation,
+          opacity,
+          frameId: el.frameId ?? null,
+          props: {
+            width: w,
+            height: h,
+            color: strokeColor,
+            strokeWidth: num(el.strokeWidth, 1.5),
+            fill: fillColor,
+            fillOpacity: fillColor ? 0.12 : 0,
+            radius: el.roundness ? 4 : 0,
+            ...(cw.props ?? {}),
+          },
+          meta: { allowOverlap: true },
+          fremion: Object.keys(cw).length > 0 ? { ...cw, nodeType: 'HighlightBox', nodeId } : { nodeType: 'HighlightBox', nodeId },
+          excalidraw: exBox,
+        });
+      } else {
+        nodes.push({
+          id: nodeId,
+          nodeId,
+          excalidrawId: el.id,
+          nodeType: 'VectorPath',
+          shape: el.type,
+          x: cx,
+          y: cy,
+          width: w,
+          height: h,
+          rotation,
+          opacity,
+          frameId: el.frameId ?? null,
+          props: {
+            shape: el.type,
+            width: w,
+            height: h,
+            rx: el.roundness ? 12 : 0,
+            stroke: strokeColor,
+            strokeWidth: num(el.strokeWidth, 2),
+            fill: fillColor,
+            fillOpacity: fillColor ? 1 : 0,
+            ...(cw.props ?? {}),
+          },
+          fremion: Object.keys(cw).length > 0 ? { ...cw, nodeType: 'VectorPath', nodeId } : null,
+          excalidraw: exBox,
+        });
+      }
+      continue;
+    }
+
+    if (el.type === 'text') {
+      const container = el.containerId ? elementById.get(el.containerId) : null;
+      if (container && w === 0 && h === 0) {
+        cx = roundPx(container.x + (container.width ?? 0) * 0.5 - shotOriginX);
+        cy = roundPx(container.y + (container.height ?? 0) * 0.5 - shotOriginY);
+      }
+
+      const rawText = nfc(el.text ?? el.originalText ?? '');
+      const mathInfo = parseMathText(rawText, cw);
+      const color = typeof el.strokeColor === 'string' && el.strokeColor !== 'transparent'
+        ? el.strokeColor
+        : PALETTE.inkPure;
+
+      if (mathInfo.isMath) {
+        nodes.push({
+          id: nodeId,
+          nodeId,
+          excalidrawId: el.id,
+          nodeType: 'MathExpr',
+          x: cx,
+          y: cy,
+          width: w,
+          height: h,
+          rotation,
+          opacity,
+          frameId: el.frameId ?? null,
+          containerId: el.containerId ?? null,
+          latex: mathInfo.latex,
+          props: {
+            latex: mathInfo.latex,
+            displayMode: mathInfo.displayMode,
+            fontSize: num(el.fontSize, 36),
+            color,
+            throwOnError: false,
+            ...(cw.props ?? {}),
+          },
+          fremion: Object.keys(cw).length > 0
+            ? { ...cw, nodeType: 'MathExpr', nodeId, latex: mathInfo.latex }
+            : { nodeType: 'MathExpr', nodeId, latex: mathInfo.latex },
+          excalidraw: exBox,
+        });
+      } else {
+        const fontFamily = el.fontFamily === 3 ? 'mono' : 'sans';
+        nodes.push({
+          id: nodeId,
+          nodeId,
+          excalidrawId: el.id,
+          nodeType: 'TextNode',
+          x: cx,
+          y: cy,
+          width: w,
+          height: h,
+          rotation,
+          opacity,
+          frameId: el.frameId ?? null,
+          containerId: el.containerId ?? null,
+          text: mathInfo.text,
+          props: {
+            text: mathInfo.text,
+            fontSize: num(el.fontSize, 36),
+            fontFamily,
+            color,
+            align: nfc(el.textAlign ?? 'center'),
+            verticalAlign: nfc(el.verticalAlign ?? 'middle'),
+            ...(cw.props ?? {}),
+          },
+          fremion: Object.keys(cw).length > 0 ? { ...cw, nodeType: 'TextNode', nodeId } : null,
+          excalidraw: exBox,
+        });
+      }
+      continue;
+    }
+
+    if (el.type === 'line' || el.type === 'arrow') {
+      const pts = Array.isArray(el.points) && el.points.length >= 2
+        ? el.points
+        : [[0, 0], [w || 100, h]];
+      const span = computePointsSpan(pts);
+      const midPx = (span.minX + span.maxX) * 0.5;
+      const midPy = (span.minY + span.maxY) * 0.5;
+      cx = roundPx(el.x + midPx - shotOriginX);
+      cy = roundPx(el.y + midPy - shotOriginY);
+
+      const localPoints = pts.map(([px, py]) => ({
+        x: roundPx(px - midPx),
+        y: roundPx(py - midPy),
+      }));
+      const strokeColor = typeof el.strokeColor === 'string' ? el.strokeColor : PALETTE.ink;
+      const isArrow = el.type === 'arrow' || cw.nodeType === 'VectorArrow';
+
+      if (isArrow) {
+        const from = localPoints[0];
+        const to = localPoints[localPoints.length - 1];
+        const controlPoint = localPoints.length >= 3
+          ? localPoints[Math.floor(localPoints.length / 2)]
+          : null;
+        nodes.push({
+          id: nodeId,
+          nodeId,
+          excalidrawId: el.id,
+          nodeType: 'VectorArrow',
+          x: cx,
+          y: cy,
+          width: span.width,
+          height: span.height,
+          rotation,
+          opacity,
+          frameId: el.frameId ?? null,
+          startBinding: el.startBinding ?? null,
+          endBinding: el.endBinding ?? null,
+          props: {
+            from,
+            to,
+            ...(controlPoint ? { controlPoint } : {}),
+            color: strokeColor,
+            strokeWidth: num(el.strokeWidth, 2),
+            ...(cw.props ?? {}),
+          },
+          fremion: Object.keys(cw).length > 0 ? { ...cw, nodeType: 'VectorArrow', nodeId } : null,
+          excalidraw: exBox,
+        });
+      } else {
+        nodes.push({
+          id: nodeId,
+          nodeId,
+          excalidrawId: el.id,
+          nodeType: 'VectorPath',
+          shape: 'line',
+          x: cx,
+          y: cy,
+          width: span.width,
+          height: span.height,
+          rotation,
+          opacity,
+          frameId: el.frameId ?? null,
+          props: {
+            shape: 'line',
+            points: localPoints,
+            stroke: strokeColor,
+            strokeWidth: num(el.strokeWidth, 2),
+            closed: false,
+            ...(cw.props ?? {}),
+          },
+          fremion: Object.keys(cw).length > 0 ? { ...cw, nodeType: 'VectorPath', nodeId } : null,
+          excalidraw: exBox,
+        });
+      }
+      continue;
+    }
+
+    if (el.type === 'freedraw') {
+      const rawPts = Array.isArray(el.points) && el.points.length >= 1
+        ? el.points
+        : [[0, 0], [w, h]];
+      const pts = rawPts.length === 1 ? [rawPts[0], rawPts[0]] : rawPts;
+      const span = computePointsSpan(pts);
+      const midPx = (span.minX + span.maxX) * 0.5;
+      const midPy = (span.minY + span.maxY) * 0.5;
+      cx = roundPx(el.x + midPx - shotOriginX);
+      cy = roundPx(el.y + midPy - shotOriginY);
+      const localPoints = pts.map(([px, py]) => ({
+        x: roundPx(px - midPx),
+        y: roundPx(py - midPy),
+      }));
+      const preservedSegs = normalizeFremionSegments(cw.props?.segments, span);
+      const isPoly = !preservedSegs && isStraightCornerPolygon(localPoints);
+      const segments = preservedSegs
+        ?? (isPoly ? buildLinearPolygonSegments(localPoints) : catmullRomToCubicSegments(localPoints));
+      const closed = preservedSegs
+        ? Boolean(cw.props?.closed ?? (Array.isArray(cw.props?.closedSubpaths) && cw.props.closedSubpaths.every(Boolean)))
+        : isPoly;
+      const extraProps = cw.props ? { ...cw.props } : {};
+      if (!preservedSegs) {
+        delete extraProps.segments;
+        delete extraProps.subpathBreaks;
+        delete extraProps.closedSubpaths;
+        delete extraProps.closed;
+      }
+      const strokeColor = typeof el.strokeColor === 'string' ? el.strokeColor : PALETTE.ink;
+
+      nodes.push({
+        id: nodeId,
+        nodeId,
+        excalidrawId: el.id,
+        nodeType: 'VectorPath',
+        shape: 'freedraw',
+        x: cx,
+        y: cy,
+        width: span.width,
+        height: span.height,
+        rotation,
+        opacity,
+        frameId: el.frameId ?? null,
+        props: {
+          shape: 'freedraw',
+          ...extraProps,
+          segments,
+          points: localPoints,
+          stroke: strokeColor,
+          strokeWidth: num(el.strokeWidth, 2),
+          closed,
+          ...(isPoly && !preservedSegs ? { closedSubpaths: [true], subpathBreaks: [0] } : {}),
+        },
+        fremion: Object.keys(cw).length > 0 ? { ...cw, nodeType: 'VectorPath', nodeId } : null,
+        excalidraw: exBox,
+      });
+      continue;
+    }
+
+    if (el.type === 'image') {
+      const fileEntry = el.fileId ? doc.files?.[el.fileId] : null;
+      const src = nfc(fileEntry?.dataURL ?? cw.src ?? '');
+      nodes.push({
+        id: nodeId,
+        nodeId,
+        excalidrawId: el.id,
+        nodeType: 'ArchivalMedia',
+        x: cx,
+        y: cy,
+        width: w || 640,
+        height: h || 480,
+        rotation,
+        opacity,
+        frameId: el.frameId ?? null,
+        fileId: el.fileId ?? null,
+        src,
+        props: {
+          src,
+          width: w || 640,
+          height: h || 480,
+          grayscale: cw.props?.grayscale ?? true,
+          vignette: cw.props?.vignette ?? true,
+          ...(cw.props ?? {}),
+        },
+        fremion: Object.keys(cw).length > 0 ? { ...cw, nodeType: 'ArchivalMedia', nodeId } : { nodeType: 'ArchivalMedia', nodeId },
+        excalidraw: exBox,
+      });
+    }
+  }
+
+  const brief = doc.appState?.fremionBrief ?? null;
+  if (brief && Array.isArray(brief.beats)) {
+    for (const b of brief.beats) {
+      if (b && Number.isFinite(b.end) && b.end > maxTimeSec) {
+        maxTimeSec = b.end;
+      }
+    }
+  }
+  if (brief && Number.isFinite(brief.durationSec) && brief.durationSec > maxTimeSec) {
+    maxTimeSec = brief.durationSec;
+  }
+
+  const durationSec = Math.max(1.0, maxTimeSec);
+  const durationInFrames = Math.max(1, Math.round(durationSec * fps));
+  const id = nfc(opts.id ?? brief?.id ?? 'excalidraw_scene');
+
+  return {
+    id,
+    width: stageWidth,
+    height: stageHeight,
+    fps,
+    durationInFrames,
+    durationSec,
+    backgroundColor: doc.appState?.viewBackgroundColor ?? PALETTE.bg,
+    frames,
+    nodes,
+    files: doc.files,
+    ...(brief ? { brief } : {}),
+  };
+}
+
+function getNodeClassName(node) {
+  return node?.constructor?.name || node?.type || 'Node';
+}
+
+function buildTimelineTweenMap(timeline) {
+  const tweenMap = new Map();
+  if (!timeline) return tweenMap;
+
+  if (Array.isArray(timeline.tweens)) {
+    for (const tw of timeline.tweens) {
+      if (!tw || !tw.target) continue;
+      if (!tweenMap.has(tw.target)) {
+        tweenMap.set(tw.target, {
+          enterAt: tw.start,
+          duration: tw.duration,
+          ease: tw.easeName && tw.easeName !== 'custom' ? tw.easeName : 'power3.inOut',
+        });
+      }
+    }
+  }
+
+  if (Array.isArray(timeline.sfxEvents)) {
+    for (const [target, info] of tweenMap.entries()) {
+      const tid = target?.id;
+      const match = timeline.sfxEvents.find(
+        (ev) =>
+          (tid && ev.label === tid) ||
+          (Math.abs((ev.time ?? -999) - info.enterAt) < 1e-4 && (!ev.label || ev.label === tid))
+      );
+      if (match) {
+        info.sfx = match.preset && match.preset !== 'sample' ? match.preset : (match.id ?? match.sampleId);
+      }
+    }
+  }
+
+  return tweenMap;
+}
+
+function resolveMimeFromDataUrl(dataUrl) {
+  const match = /^data:([^;,]+)/i.exec(String(dataUrl ?? ''));
+  return match ? match[1].toLowerCase() : 'image/png';
+}
+
+function decomposeWorldMatrix(m, node) {
+  const nz = (v) => (v === 0 ? 0 : v);
+  const a = nz(m[0]);
+  const b = nz(m[1]);
+  const c = nz(m[2]);
+  const d = nz(m[3]);
+  const tx = nz(m[4]);
+  const ty = nz(m[5]);
+  const sx = Math.hypot(a, b);
+  const sy = Math.hypot(c, d);
+  const det = a * d - b * c;
+
+  let signX = 1;
+  let signY = 1;
+  for (let curr = node; curr; curr = curr.parent) {
+    if (num(curr.scaleX, 1) < 0) signX *= -1;
+    if (num(curr.scaleY, 1) < 0) signY *= -1;
+  }
+
+  let rotation;
+  if (sx > 1e-12) {
+    if (det < 0) {
+      const flipX = signX < 0 && signY > 0;
+      rotation = flipX ? Math.atan2(nz(-b), nz(-a)) : Math.atan2(b, a);
+    } else {
+      rotation = Math.atan2(b, a);
+    }
+  } else if (sy > 1e-12) {
+    rotation = signY < 0 ? Math.atan2(c, nz(-d)) : Math.atan2(nz(-c), d);
+  } else {
+    let totalRot = 0;
+    for (let curr = node; curr; curr = curr.parent) {
+      totalRot += num(curr.rotation, 0);
+    }
+    rotation = totalRot;
+  }
+
+  return { sx, sy, rotation: nz(rotation), tx, ty };
+}
+
+function getNodeWorldMatrix(node) {
+  if (typeof node.getWorldMatrix === 'function') {
+    return node.getWorldMatrix();
+  }
+  const r = num(node.rotation, 0);
+  const cos = Math.cos(r);
+  const sin = Math.sin(r);
+  const lsx = num(node.scaleX, 1);
+  const lsy = num(node.scaleY, 1);
+  return [lsx * cos, lsx * sin, -lsy * sin, lsy * cos, num(node.x, 0), num(node.y, 0)];
+}
+
+function centerExMetaPoints(exPoints, minLen = 1) {
+  if (!Array.isArray(exPoints) || exPoints.length < minLen) return null;
+  const srcPts = exPoints.length === 1 ? [exPoints[0], exPoints[0]] : exPoints;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const pt of srcPts) {
+    const px = num(pt?.[0], 0);
+    const py = num(pt?.[1], 0);
+    if (px < minX) minX = px;
+    if (py < minY) minY = py;
+    if (px > maxX) maxX = px;
+    if (py > maxY) maxY = py;
+  }
+  const midX = (minX + maxX) * 0.5;
+  const midY = (minY + maxY) * 0.5;
+  return srcPts.map((pt) => ({
+    x: num(pt?.[0], 0) - midX,
+    y: num(pt?.[1], 0) - midY,
+  }));
+}
+
+function transformLocalPointsToExcalidraw(rawLocalPts, worldMat, angle, tx, ty, stageWidth, stageHeight, frameOffset) {
+  const a = num(worldMat[0], 1);
+  const b = num(worldMat[1], 0);
+  const c = num(worldMat[2], 0);
+  const d = num(worldMat[3], 1);
+  const theta = roundPx(angle, 6);
+  const cos = Math.cos(theta);
+  const sin = Math.sin(theta);
+
+  const unrotated = [];
+  let minU = Infinity;
+  let minV = Infinity;
+  let maxU = -Infinity;
+  let maxV = -Infinity;
+
+  for (const pt of rawLocalPts) {
+    const lx = num(pt?.x, 0);
+    const ly = num(pt?.y, 0);
+    const dwx = a * lx + c * ly;
+    const dwy = b * lx + d * ly;
+    const u = dwx * cos + dwy * sin;
+    const v = -dwx * sin + dwy * cos;
+    unrotated.push([u, v]);
+    if (u < minU) minU = u;
+    if (v < minV) minV = v;
+    if (u > maxU) maxU = u;
+    if (v > maxV) maxV = v;
+  }
+
+  const wEl = Math.max(0, maxU - minU);
+  const hEl = Math.max(0, maxV - minV);
+  const midU = (minU + maxU) * 0.5;
+  const midV = (minV + maxV) * 0.5;
+
+  const points = unrotated.map(([u, v]) => [
+    roundPx(u - minU),
+    roundPx(v - minV),
+  ]);
+
+  const cWorldX = tx + (midU * cos - midV * sin);
+  const cWorldY = ty + (midU * sin + midV * cos);
+  const dx = frameOffset?.dx ?? 0;
+  const dy = frameOffset?.dy ?? 0;
+
+  return {
+    points,
+    midU,
+    midV,
+    box: {
+      x: roundPx(cWorldX + stageWidth * 0.5 + dx - wEl * 0.5),
+      y: roundPx(cWorldY + stageHeight * 0.5 + dy - hEl * 0.5),
+      width: roundPx(wEl),
+      height: roundPx(hEl),
+      angle: theta,
+    },
+  };
+}
+
+function transformLocalSegmentsToExcalidraw(segments, worldMat, angle, midU, midV) {
+  if (!Array.isArray(segments) || segments.length === 0) return [];
+  const a = num(worldMat[0], 1);
+  const b = num(worldMat[1], 0);
+  const c = num(worldMat[2], 0);
+  const d = num(worldMat[3], 1);
+  const theta = roundPx(angle, 6);
+  const cos = Math.cos(theta);
+  const sin = Math.sin(theta);
+
+  const mapPt = (pt) => {
+    const lx = num(pt?.x, 0);
+    const ly = num(pt?.y, 0);
+    const dwx = a * lx + c * ly;
+    const dwy = b * lx + d * ly;
+    const u = dwx * cos + dwy * sin;
+    const v = -dwx * sin + dwy * cos;
+    return {
+      x: roundPx(u - midU),
+      y: roundPx(v - midV),
+    };
+  };
+
+  const out = [];
+  for (const seg of segments) {
+    if (!Array.isArray(seg) || seg.length < 4) continue;
+    out.push([mapPt(seg[0]), mapPt(seg[1]), mapPt(seg[2]), mapPt(seg[3])]);
+  }
+  return out;
+}
+
+function computeNodeCanvasBox(node, stageWidth, stageHeight, frameOffset) {
+  const exMeta = node.meta?.excalidraw;
+  const worldMat = getNodeWorldMatrix(node);
+
+  const { sx, sy, rotation, tx, ty } = decomposeWorldMatrix(worldMat, node);
+  const lb = typeof node.getLocalBounds === 'function'
+    ? node.getLocalBounds()
+    : { x: 0, y: 0, width: num(node.width, 0), height: num(node.height, 0) };
+
+  let boxW;
+  let boxH;
+  let cx;
+  let cy;
+
+  const className = getNodeClassName(node);
+  const useExBoxDims = exMeta
+    && Number.isFinite(exMeta.width)
+    && Number.isFinite(exMeta.height)
+    && (className === 'TextNode' || className === 'MathExpr' || className === 'VectorArrow' || exMeta.type === 'freedraw' || exMeta.type === 'line');
+
+  if (useExBoxDims) {
+    boxW = exMeta.width * sx;
+    boxH = exMeta.height * sy;
+    cx = tx;
+    cy = ty;
+  } else if (Number.isFinite(node.width) && Number.isFinite(node.height) && (className === 'HighlightBox' || className === 'ArchivalMedia')) {
+    boxW = node.width * sx;
+    boxH = node.height * sy;
+    cx = tx;
+    cy = ty;
+  } else {
+    boxW = Math.max(0, num(lb.width, 0) * sx);
+    boxH = Math.max(0, num(lb.height, 0) * sy);
+    const lcX = num(lb.x, 0) + num(lb.width, 0) * 0.5;
+    const lcY = num(lb.y, 0) + num(lb.height, 0) * 0.5;
+    cx = worldMat[0] * lcX + worldMat[2] * lcY + worldMat[4];
+    cy = worldMat[1] * lcX + worldMat[3] * lcY + worldMat[5];
+  }
+
+  const dx = frameOffset?.dx ?? 0;
+  const dy = frameOffset?.dy ?? 0;
+  const x = roundPx(cx + stageWidth * 0.5 + dx - boxW * 0.5);
+  const y = roundPx(cy + stageHeight * 0.5 + dy - boxH * 0.5);
+
+  return {
+    x,
+    y,
+    width: roundPx(boxW),
+    height: roundPx(boxH),
+    angle: roundPx(rotation, 6),
+  };
+}
+
+/**
+ * Serialize a Fremion Stage + Timeline at a given frame into canonical Excalidraw v2 JSON.
+ */
+export function sceneToExcalidraw(stage, timeline = null, options = {}) {
+  if (!stage || typeof stage !== 'object' || !stage.root) {
+    throw new TypeError('sceneToExcalidraw requires a valid Stage instance');
+  }
+  const opts = options && typeof options === 'object' ? options : {};
+  const frame = opts.frame ?? 0;
+  if (typeof frame !== 'number' || !Number.isFinite(frame)) {
+    throw new TypeError(`sceneToExcalidraw options.frame must be a finite number, got ${frame}`);
+  }
+  const includeMeta = opts.includeMeta !== false;
+  const includeHud = Boolean(opts.includeHud);
+
+  if (timeline && typeof timeline.evaluateFrame === 'function') {
+    timeline.evaluateFrame(Math.round(frame));
+  }
+
+  const stageWidth = num(stage.width, LAYOUT.width);
+  const stageHeight = num(stage.height, LAYOUT.height);
+  const tweenMap = buildTimelineTweenMap(timeline);
+
+  const elements = [];
+  const files = {};
+  const seenIds = new Set();
+
+  const allocId = (preferred) => {
+    const base = nfc(preferred || 'el');
+    if (!seenIds.has(base)) {
+      seenIds.add(base);
+      return base;
+    }
+    let idx = 2;
+    while (seenIds.has(`${base}_${idx}`)) idx++;
+    const next = `${base}_${idx}`;
+    seenIds.add(next);
+    return next;
+  };
+
+  const convertNode = (node, frameOffset = null) => {
+    if (!node) return;
+    const className = getNodeClassName(node);
+    const exMeta = node.meta?.excalidraw;
+    const cwMeta = node.meta?.fremion;
+    const twInfo = tweenMap.get(node);
+
+    // Handle frame Groups vs plain container Groups
+    if (className === 'Group') {
+      if (exMeta?.type === 'frame') {
+        const fw = num(exMeta.width, stageWidth);
+        const fh = num(exMeta.height, stageHeight);
+        const fx = num(exMeta.x, 0);
+        const fy = num(exMeta.y, 0);
+        const exId = allocId(exMeta.id ?? node.id);
+        const frameMat = getNodeWorldMatrix(node);
+        const { rotation: frameWorldRot } = decomposeWorldMatrix(frameMat, node);
+        const frameAngle = Math.abs(frameWorldRot) > 1e-9
+          ? roundPx(frameWorldRot, 6)
+          : roundPx(num(exMeta.angle, 0), 6);
+        const frameEl = {
+          id: exId,
+          type: 'frame',
+          x: roundPx(fx),
+          y: roundPx(fy),
+          width: roundPx(fw),
+          height: roundPx(fh),
+          angle: frameAngle,
+          strokeColor: PALETTE.inkFaint,
+          backgroundColor: 'transparent',
+          opacity: Math.round(clamp(num(node.opacity, 1), 0, 1) * 100),
+          name: nfc(exMeta.name ?? node.id),
+          seed: deriveSeed(1337, exId) & 0x7fffffff,
+          version: 1,
+          isDeleted: false,
+        };
+        if (includeMeta) {
+          frameEl.customData = {
+            fremion: normalizeFremionMeta({
+              ...(cwMeta ?? {}),
+              nodeType: 'Group',
+              nodeId: nfc(cwMeta?.nodeId ?? node.id),
+              ...(twInfo ? { enterAt: twInfo.enterAt, duration: twInfo.duration, ease: twInfo.ease } : {}),
+            }),
+          };
+        }
+        elements.push(frameEl);
+
+        const nextOffset = {
+          frameId: exId,
+          dx: (fx + fw * 0.5) - stageWidth * 0.5,
+          dy: (fy + fh * 0.5) - stageHeight * 0.5,
+        };
+        if (Array.isArray(node.children)) {
+          for (const child of node.children) {
+            convertNode(child, nextOffset);
+          }
+        }
+        return;
+      }
+
+      if (Array.isArray(node.children)) {
+        for (const child of node.children) {
+          convertNode(child, frameOffset);
+        }
+      }
+      return;
+    }
+
+    const exId = allocId(exMeta?.id ?? node.id);
+    const nodeId = nfc(cwMeta?.nodeId ?? node.id);
+    const box = computeNodeCanvasBox(node, stageWidth, stageHeight, frameOffset);
+    const opacity = Math.round(clamp(num(node.opacity, 1), 0, 1) * 100);
+    const seed = deriveSeed(1337, exId) & 0x7fffffff;
+
+    const baseEl = {
+      id: exId,
+      x: box.x,
+      y: box.y,
+      width: box.width,
+      height: box.height,
+      angle: box.angle,
+      opacity,
+      seed,
+      version: 1,
+      isDeleted: false,
+      boundElements: Array.isArray(exMeta?.boundElements) ? exMeta.boundElements.map((b) => ({ ...b })) : null,
+      ...(frameOffset?.frameId || exMeta?.frameId ? { frameId: frameOffset?.frameId ?? exMeta.frameId } : {}),
+    };
+
+    const cwOut = {
+      ...(cwMeta ?? {}),
+      nodeType: className,
+      nodeId,
+    };
+    if (twInfo) {
+      if (cwOut.enterAt === undefined) cwOut.enterAt = roundPx(twInfo.enterAt, 6);
+      if (cwOut.duration === undefined) cwOut.duration = roundPx(twInfo.duration, 6);
+      if (!cwOut.ease) cwOut.ease = twInfo.ease;
+      if (!cwOut.sfx && twInfo.sfx) cwOut.sfx = twInfo.sfx;
+    }
+
+    let builtEl = null;
+
+    if (className === 'MathExpr') {
+      const latex = nfc(node.latex ?? cwMeta?.latex ?? '');
+      const displayMode = node.displayMode !== undefined ? Boolean(node.displayMode) : true;
+      const text = displayMode ? `$$${latex}$$` : `$${latex}$`;
+      builtEl = {
+        ...baseEl,
+        type: 'text',
+        strokeColor: nfc(node.color ?? PALETTE.inkPure),
+        backgroundColor: 'transparent',
+        text,
+        originalText: text,
+        fontSize: num(node.fontSize, 36),
+        fontFamily: 3,
+        textAlign: 'center',
+        verticalAlign: 'middle',
+        containerId: exMeta?.containerId ?? null,
+      };
+      cwOut.latex = latex;
+      cwOut.props = { displayMode, ...(cwOut.props ?? {}) };
+    } else if (className === 'TextNode') {
+      const text = nfc(node.text ?? '');
+      builtEl = {
+        ...baseEl,
+        type: 'text',
+        strokeColor: nfc(node.color ?? PALETTE.inkPure),
+        backgroundColor: 'transparent',
+        text,
+        originalText: text,
+        fontSize: num(node.fontSize, 36),
+        fontFamily: exMeta?.fontFamily ?? (String(node.fontFamily ?? '').includes('Mono') ? 3 : 1),
+        textAlign: nfc(node.align ?? 'center'),
+        verticalAlign: nfc(node.verticalAlign ?? 'middle'),
+        containerId: exMeta?.containerId ?? null,
+      };
+    } else if (className === 'HighlightBox') {
+      builtEl = {
+        ...baseEl,
+        type: exMeta?.type ?? 'rectangle',
+        strokeColor: nfc(node.color ?? PALETTE.accentAmber),
+        backgroundColor: node.fill ? nfc(node.fill) : 'transparent',
+        fillStyle: 'solid',
+        strokeWidth: num(node.strokeWidth, 1.5),
+        strokeStyle: 'solid',
+        roughness: 0,
+        roundness: exMeta?.roundness !== undefined ? exMeta.roundness : (num(node.radius, 0) > 0 ? { type: 3 } : null),
+      };
+    } else if (className === 'VectorArrow') {
+      let rawLocalPts = centerExMetaPoints(exMeta?.points, 2);
+      if (!rawLocalPts) {
+        const p0 = { x: num(node.from?.x, -60), y: num(node.from?.y, 0) };
+        const p1 = { x: num(node.to?.x, 60), y: num(node.to?.y, 0) };
+        let q = null;
+        if (node.controlPoint && Number.isFinite(Number(node.controlPoint.x)) && Number.isFinite(Number(node.controlPoint.y))) {
+          q = { x: num(node.controlPoint.x, 0), y: num(node.controlPoint.y, 0) };
+        } else if (Math.abs(num(node.curvature, 0)) > 1e-6) {
+          const adx = p1.x - p0.x;
+          const ady = p1.y - p0.y;
+          const alen = Math.hypot(adx, ady);
+          if (alen > 1e-6) {
+            const nx = -ady / alen;
+            const ny = adx / alen;
+            const curv = num(node.curvature, 0);
+            q = {
+              x: (p0.x + p1.x) * 0.5 + 2 * curv * nx,
+              y: (p0.y + p1.y) * 0.5 + 2 * curv * ny,
+            };
+          }
+        }
+        rawLocalPts = q ? [p0, q, p1] : [p0, p1];
+      }
+      const worldMat = getNodeWorldMatrix(node);
+      const { rotation, tx, ty } = decomposeWorldMatrix(worldMat, node);
+      const transformed = transformLocalPointsToExcalidraw(
+        rawLocalPts,
+        worldMat,
+        rotation,
+        tx,
+        ty,
+        stageWidth,
+        stageHeight,
+        frameOffset,
+      );
+      builtEl = {
+        ...baseEl,
+        ...transformed.box,
+        type: 'arrow',
+        points: transformed.points,
+        strokeColor: nfc(node.color ?? PALETTE.ink),
+        backgroundColor: 'transparent',
+        fillStyle: 'solid',
+        strokeWidth: num(node.strokeWidth, 2),
+        strokeStyle: 'solid',
+        roughness: 0,
+        startBinding: exMeta?.startBinding ? { ...exMeta.startBinding } : null,
+        endBinding: exMeta?.endBinding ? { ...exMeta.endBinding } : null,
+      };
+    } else if (className === 'VectorPath') {
+      const shapeType = exMeta?.type ?? 'freedraw';
+      if (shapeType === 'freedraw' || shapeType === 'line') {
+        let rawLocalPts = centerExMetaPoints(exMeta?.points, 1);
+        if (!rawLocalPts) {
+          const segPts = segmentsToLocalPoints(node.segments);
+          rawLocalPts = segPts.length === 1 ? [segPts[0], segPts[0]] : segPts;
+        }
+        if (rawLocalPts.length >= 2) {
+          const worldMat = getNodeWorldMatrix(node);
+          const { rotation, tx, ty } = decomposeWorldMatrix(worldMat, node);
+          const transformed = transformLocalPointsToExcalidraw(
+            rawLocalPts,
+            worldMat,
+            rotation,
+            tx,
+            ty,
+            stageWidth,
+            stageHeight,
+            frameOffset,
+          );
+          if (shapeType === 'freedraw' && Array.isArray(node.segments) && node.segments.length > 0) {
+            const transformedSegs = transformLocalSegmentsToExcalidraw(
+              node.segments,
+              worldMat,
+              rotation,
+              transformed.midU,
+              transformed.midV,
+            );
+            if (transformedSegs.length > 0) {
+              cwOut.props = {
+                ...(cwOut.props ?? {}),
+                segments: transformedSegs,
+                subpathBreaks: Array.isArray(node.subpathBreaks) ? [...node.subpathBreaks] : [0],
+                closedSubpaths: Array.isArray(node.closedSubpaths) ? [...node.closedSubpaths] : [Boolean(node.closed)],
+                closed: Boolean(node.closed),
+              };
+              if (node.fill) {
+                cwOut.props.fill = nfc(node.fill);
+                cwOut.props.fillOpacity = roundPx(num(node.fillOpacity, 1), 4);
+              }
+            }
+          }
+          builtEl = {
+            ...baseEl,
+            ...transformed.box,
+            type: shapeType,
+            points: transformed.points,
+            strokeColor: nfc(node.stroke ?? PALETTE.ink),
+            backgroundColor: shapeType === 'freedraw' && node.fill && num(node.fillOpacity, 1) > 0 ? nfc(node.fill) : 'transparent',
+            fillStyle: 'solid',
+            strokeWidth: num(node.strokeWidth, 2),
+            strokeStyle: 'solid',
+            roughness: 0,
+          };
+        } else {
+          builtEl = {
+            ...baseEl,
+            type: shapeType,
+            points: [[0, 0], [box.width, box.height]],
+            strokeColor: nfc(node.stroke ?? PALETTE.ink),
+            backgroundColor: 'transparent',
+            fillStyle: 'solid',
+            strokeWidth: num(node.strokeWidth, 2),
+            strokeStyle: 'solid',
+            roughness: 0,
+          };
+        }
+      } else {
+        builtEl = {
+          ...baseEl,
+          type: shapeType,
+          strokeColor: nfc(node.stroke ?? PALETTE.ink),
+          backgroundColor: node.fill && num(node.fillOpacity, 1) > 0 ? nfc(node.fill) : 'transparent',
+          fillStyle: 'solid',
+          strokeWidth: num(node.strokeWidth, 2),
+          strokeStyle: 'solid',
+          roughness: 0,
+          roundness: exMeta?.roundness !== undefined ? exMeta.roundness : null,
+        };
+      }
+    } else if (className === 'ArchivalMedia') {
+      const fileId = nfc(exMeta?.fileId ?? `file_${exId}`);
+      const src = nfc(node.src ?? '');
+      if (src.startsWith('data:')) {
+        files[fileId] = {
+          id: fileId,
+          mimeType: resolveMimeFromDataUrl(src),
+          dataURL: src,
+        };
+      } else if (src) {
+        cwOut.src = src;
+      }
+      builtEl = {
+        ...baseEl,
+        type: 'image',
+        fileId,
+        strokeColor: 'transparent',
+        backgroundColor: 'transparent',
+      };
+    } else {
+      builtEl = {
+        ...baseEl,
+        type: 'rectangle',
+        strokeColor: nfc(node.color ?? node.stroke ?? PALETTE.ink),
+        backgroundColor: 'transparent',
+        fillStyle: 'solid',
+        strokeWidth: 1.5,
+        strokeStyle: 'solid',
+        roughness: 0,
+        roundness: null,
+      };
+    }
+
+    if (includeMeta) {
+      builtEl.customData = {
+        fremion: normalizeFremionMeta(cwOut),
+      };
+    }
+
+    elements.push(builtEl);
+
+    if (Array.isArray(node.children) && node.children.length > 0 && className !== 'Axes' && className !== 'NumberPlane') {
+      for (const child of node.children) {
+        convertNode(child, frameOffset);
+      }
+    }
+  };
+
+  if (Array.isArray(stage.root.children)) {
+    for (const child of stage.root.children) {
+      convertNode(child, null);
+    }
+  }
+  if (includeHud && stage.hud && Array.isArray(stage.hud.children)) {
+    for (const child of stage.hud.children) {
+      convertNode(child, null);
+    }
+  }
+
+  const appState = {
+    gridSize: null,
+    viewBackgroundColor: stage.bg ?? PALETTE.bg,
+    theme: 'dark',
+  };
+  if (includeMeta && stage.meta?.fremionBrief) {
+    appState.fremionBrief = deepNormalizeStrings(stage.meta.fremionBrief);
+  }
+
+  return {
+    type: 'excalidraw',
+    version: 2,
+    source: 'fremion-studio',
+    elements,
+    appState,
+    files,
+  };
+}
+
+function segmentsToLocalPoints(segments) {
+  if (!Array.isArray(segments) || segments.length === 0) return [];
+  const raw = [];
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (!Array.isArray(seg) || seg.length < 4) continue;
+    const p0 = seg[0];
+    const c1 = seg[1];
+    const c2 = seg[2];
+    const p1 = seg[3];
+    if (!p0 || !p1) continue;
+    const x0 = num(p0.x, 0);
+    const y0 = num(p0.y, 0);
+    const x1 = num(p1.x, 0);
+    const y1 = num(p1.y, 0);
+    const prev = raw.length > 0 ? raw[raw.length - 1] : null;
+    if (!prev || Math.hypot(x0 - prev.x, y0 - prev.y) > 1e-4) {
+      raw.push({ x: x0, y: y0 });
+    }
+    if (c1 && c2) {
+      const cx1 = num(c1.x, x0);
+      const cy1 = num(c1.y, y0);
+      const cx2 = num(c2.x, x1);
+      const cy2 = num(c2.y, y1);
+      const mx = (x0 + 3 * cx1 + 3 * cx2 + x1) / 8;
+      const my = (y0 + 3 * cy1 + 3 * cy2 + y1) / 8;
+      const lx = (x0 + x1) * 0.5;
+      const ly = (y0 + y1) * 0.5;
+      if (Math.hypot(mx - lx, my - ly) > 1e-2) {
+        raw.push({ x: mx, y: my });
+      }
+    }
+    raw.push({ x: x1, y: y1 });
+  }
+  return raw;
+}
+
+function fmtNum(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '0';
+  return String(roundPx(n, 6));
+}
+
+/**
+ * Generate a deterministic, browser-safe ESM Scene module implementing Interface Contract 1
+ * from a SceneBlueprint returned by `excalidrawToSceneSpec()`.
+ */
+export function generateSceneModule(blueprint, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  if (!blueprint || typeof blueprint !== 'object' || Array.isArray(blueprint)) {
+    throw new ExcalidrawCodecError('generateSceneModule requires a valid SceneBlueprint object');
+  }
+  if (!Array.isArray(blueprint.nodes)) {
+    throw new ExcalidrawCodecError('generateSceneModule requires blueprint.nodes to be an array');
+  }
+
+  const id = nfc(blueprint.id || 'excalidraw_scene');
+  const width = Math.max(1, Math.round(num(blueprint.width, LAYOUT.width)));
+  const height = Math.max(1, Math.round(num(blueprint.height, LAYOUT.height)));
+  const fps = Math.max(1, Math.round(num(blueprint.fps, LAYOUT.fps)));
+  const durationInFrames = Math.max(1, Math.round(num(blueprint.durationInFrames, fps)));
+  const durationSec = roundPx(durationInFrames / fps, 6);
+
+  const explicitImport = opts.importFrom ?? opts.sdkImportPath ?? null;
+
+  const lines = [];
+  if (explicitImport) {
+    lines.push(
+      `import { PALETTE, LAYOUT, Group, TextNode, MathExpr, VectorPath, HighlightBox, Underbrace, VectorArrow, CrossOut, Callout, ArchivalMedia, TimelineRuler } from ${JSON.stringify(explicitImport)};`
+    );
+  } else {
+    const paletteUrl = new URL('../core/palette.js', import.meta.url).href;
+    const nodeUrl = new URL('../core/node.js', import.meta.url).href;
+    const textUrl = new URL('../primitives/text-node.js', import.meta.url).href;
+    const mathUrl = new URL('../primitives/math-expr.js', import.meta.url).href;
+    const pathUrl = new URL('../primitives/vector-path.js', import.meta.url).href;
+    const annUrl = new URL('../primitives/annotations.js', import.meta.url).href;
+    const mediaUrl = new URL('../primitives/archival-media.js', import.meta.url).href;
+    const rulerUrl = new URL('../primitives/timeline-ruler.js', import.meta.url).href;
+
+    lines.push(`import { PALETTE, LAYOUT } from ${JSON.stringify(paletteUrl)};`);
+    lines.push(`import { Group } from ${JSON.stringify(nodeUrl)};`);
+    lines.push(`import { TextNode } from ${JSON.stringify(textUrl)};`);
+    lines.push(`import { MathExpr } from ${JSON.stringify(mathUrl)};`);
+    lines.push(`import { VectorPath } from ${JSON.stringify(pathUrl)};`);
+    lines.push(`import { HighlightBox, Underbrace, VectorArrow, CrossOut, Callout } from ${JSON.stringify(annUrl)};`);
+    lines.push(`import { ArchivalMedia } from ${JSON.stringify(mediaUrl)};`);
+    lines.push(`import { TimelineRuler } from ${JSON.stringify(rulerUrl)};`);
+  }
+
+  lines.push('');
+  lines.push(`export const id = ${JSON.stringify(id)};`);
+  lines.push(`export const width = ${width};`);
+  lines.push(`export const height = ${height};`);
+  lines.push(`export const fps = ${fps};`);
+  lines.push(`export const durationInFrames = ${durationInFrames};`);
+  lines.push('export const defaultProps = {};');
+  lines.push('');
+  lines.push('export async function setup(ctx) {');
+  lines.push('  const { stage, timeline, renderGate } = ctx;');
+  if (blueprint.backgroundColor && blueprint.backgroundColor !== PALETTE.bg) {
+    lines.push(`  stage.bg = ${JSON.stringify(nfc(blueprint.backgroundColor))};`);
+  }
+
+  const emittedBeatSfx = new Set();
+  const hasBrief = Boolean(blueprint.brief && typeof blueprint.brief === 'object');
+  if (hasBrief) {
+    const cleanBrief = deepNormalizeStrings(blueprint.brief);
+    lines.push(`  const brief = ${JSON.stringify(cleanBrief)};`);
+    lines.push('  stage.meta = { ...(stage.meta || {}), fremionBrief: brief };');
+    lines.push('  timeline.loadBeats(brief);');
+  }
+
+  const usedVars = new Set(['stage', 'timeline', 'renderGate', 'brief', 'ruler']);
+  const allocVar = (prefix, rawId) => {
+    let candidate = `${prefix}_${sanitizeId(rawId, 'item')}`;
+    if (!usedVars.has(candidate)) {
+      usedVars.add(candidate);
+      return candidate;
+    }
+    let idx = 2;
+    while (usedVars.has(`${candidate}_${idx}`)) idx++;
+    candidate = `${candidate}_${idx}`;
+    usedVars.add(candidate);
+    return candidate;
+  };
+
+  const frameVarByExId = new Map();
+  // Emit frame Groups first so child nodes can attach if needed
+  for (const node of blueprint.nodes) {
+    if (node.nodeType !== 'Group') continue;
+    const varName = allocVar('grp', node.id);
+    if (node.excalidrawId) frameVarByExId.set(node.excalidrawId, varName);
+    const metaObj = {
+      ...(node.fremion ? { fremion: node.fremion } : {}),
+      ...(node.excalidraw ? { excalidraw: node.excalidraw } : {}),
+    };
+    lines.push(
+      `  const ${varName} = new Group(${JSON.stringify({
+        id: nfc(node.id),
+        x: num(node.x, 0),
+        y: num(node.y, 0),
+        rotation: num(node.rotation, 0),
+        opacity: num(node.opacity, 1),
+        meta: metaObj,
+      })});`
+    );
+    lines.push(`  stage.add(${varName});`);
+  }
+
+  for (const node of blueprint.nodes) {
+    if (node.nodeType === 'Group') continue;
+    const varName = allocVar('node', node.id);
+    const cw = node.fremion ?? null;
+    const initialOpacity = cw?.initialOpacity !== undefined
+      ? clamp(num(cw.initialOpacity, 1), 0, 1)
+      : clamp(num(node.opacity, 1), 0, 1);
+
+    const metaObj = {
+      ...(node.meta ?? {}),
+      ...(cw ? { fremion: cw } : {}),
+      ...(node.excalidraw ? { excalidraw: node.excalidraw } : {}),
+    };
+
+    const common = {
+      id: nfc(node.id),
+      x: roundPx(num(node.x, 0)),
+      y: roundPx(num(node.y, 0)),
+      rotation: roundPx(num(node.rotation, 0), 6),
+      opacity: roundPx(initialOpacity, 6),
+      meta: metaObj,
+    };
+
+    if (node.nodeType === 'HighlightBox') {
+      const opts = {
+        ...common,
+        width: roundPx(num(node.props?.width ?? node.width, 160)),
+        height: roundPx(num(node.props?.height ?? node.height, 60)),
+        color: nfc(node.props?.color ?? PALETTE.accentAmber),
+        strokeWidth: roundPx(num(node.props?.strokeWidth, 1.5)),
+        fill: node.props?.fill ? nfc(node.props.fill) : null,
+        fillOpacity: roundPx(num(node.props?.fillOpacity, 0.12), 4),
+        radius: roundPx(num(node.props?.radius, 4)),
+      };
+      lines.push(`  const ${varName} = new HighlightBox(${JSON.stringify(opts)});`);
+    } else if (node.nodeType === 'MathExpr') {
+      const opts = {
+        ...common,
+        latex: nfc(node.props?.latex ?? node.latex ?? ''),
+        displayMode: node.props?.displayMode !== undefined ? Boolean(node.props.displayMode) : true,
+        fontSize: roundPx(num(node.props?.fontSize, 36)),
+        color: nfc(node.props?.color ?? PALETTE.inkPure),
+        throwOnError: false,
+      };
+      lines.push(`  const ${varName} = new MathExpr({ ...${JSON.stringify(opts)}, renderGate });`);
+    } else if (node.nodeType === 'TextNode') {
+      const opts = {
+        ...common,
+        text: nfc(node.props?.text ?? node.text ?? ''),
+        fontSize: roundPx(num(node.props?.fontSize, 36)),
+        fontFamily: nfc(node.props?.fontFamily ?? 'sans'),
+        color: nfc(node.props?.color ?? PALETTE.inkPure),
+        align: nfc(node.props?.align ?? 'center'),
+        verticalAlign: nfc(node.props?.verticalAlign ?? 'middle'),
+      };
+      lines.push(`  const ${varName} = new TextNode({ ...${JSON.stringify(opts)}, renderGate });`);
+    } else if (node.nodeType === 'VectorArrow') {
+      const opts = {
+        ...common,
+        from: node.props?.from ?? { x: -60, y: 0 },
+        to: node.props?.to ?? { x: 60, y: 0 },
+        ...(node.props?.controlPoint ? { controlPoint: node.props.controlPoint } : {}),
+        color: nfc(node.props?.color ?? PALETTE.ink),
+        strokeWidth: roundPx(num(node.props?.strokeWidth, 2)),
+      };
+      lines.push(`  const ${varName} = new VectorArrow(${JSON.stringify(opts)});`);
+    } else if (node.nodeType === 'ArchivalMedia') {
+      const opts = {
+        ...common,
+        src: nfc(node.props?.src ?? node.src ?? ''),
+        width: roundPx(num(node.props?.width ?? node.width, 640)),
+        height: roundPx(num(node.props?.height ?? node.height, 480)),
+        grayscale: node.props?.grayscale !== undefined ? Boolean(node.props.grayscale) : true,
+        vignette: node.props?.vignette !== undefined ? Boolean(node.props.vignette) : true,
+      };
+      lines.push(`  const ${varName} = new ArchivalMedia({ ...${JSON.stringify(opts)}, renderGate });`);
+    } else if (node.nodeType === 'VectorPath') {
+      const shape = node.props?.shape ?? node.shape ?? 'rectangle';
+      const w = roundPx(num(node.props?.width ?? node.width, 100));
+      const h = roundPx(num(node.props?.height ?? node.height, 100));
+      const styleOpts = {
+        ...common,
+        stroke: nfc(node.props?.stroke ?? PALETTE.ink),
+        strokeWidth: roundPx(num(node.props?.strokeWidth, 2)),
+        fill: node.props?.fill ? nfc(node.props.fill) : null,
+        fillOpacity: roundPx(num(node.props?.fillOpacity, 0), 4),
+      };
+
+      if (shape === 'rectangle') {
+        const rectOpts = { ...styleOpts, rx: roundPx(num(node.props?.rx, 0)) };
+        lines.push(`  const ${varName} = VectorPath.rect(${fmtNum(-w * 0.5)}, ${fmtNum(-h * 0.5)}, ${fmtNum(w)}, ${fmtNum(h)}, ${JSON.stringify(rectOpts)});`);
+      } else if (shape === 'ellipse') {
+        const rx = w * 0.5;
+        const ry = h * 0.5;
+        const k = 0.5522847498;
+        // Clean 4-quadrant ellipse cubics:
+        const ellipseSegs = [
+          [{ x: roundPx(rx), y: 0 }, { x: roundPx(rx), y: roundPx(ry * k) }, { x: roundPx(rx * k), y: roundPx(ry) }, { x: 0, y: roundPx(ry) }],
+          [{ x: 0, y: roundPx(ry) }, { x: roundPx(-rx * k), y: roundPx(ry) }, { x: roundPx(-rx), y: roundPx(ry * k) }, { x: roundPx(-rx), y: 0 }],
+          [{ x: roundPx(-rx), y: 0 }, { x: roundPx(-rx), y: roundPx(-ry * k) }, { x: roundPx(-rx * k), y: roundPx(-ry) }, { x: 0, y: roundPx(-ry) }],
+          [{ x: 0, y: roundPx(-ry) }, { x: roundPx(rx * k), y: roundPx(-ry) }, { x: roundPx(rx), y: roundPx(-ry * k) }, { x: roundPx(rx), y: 0 }],
+        ];
+        lines.push(`  const ${varName} = new VectorPath({ ...${JSON.stringify(styleOpts)}, segments: ${JSON.stringify(ellipseSegs)}, subpathBreaks: [0], closedSubpaths: [true] });`);
+      } else if (shape === 'diamond') {
+        const pts = [
+          { x: 0, y: roundPx(-h * 0.5) },
+          { x: roundPx(w * 0.5), y: 0 },
+          { x: 0, y: roundPx(h * 0.5) },
+          { x: roundPx(-w * 0.5), y: 0 },
+        ];
+        lines.push(`  const ${varName} = VectorPath.fromPoints(${JSON.stringify(pts)}, { ...${JSON.stringify(styleOpts)}, closed: true });`);
+      } else if (shape === 'line') {
+        const pts = node.props?.points ?? [{ x: -50, y: 0 }, { x: 50, y: 0 }];
+        const isClosed = Boolean(node.props?.closed);
+        lines.push(`  const ${varName} = VectorPath.fromPoints(${JSON.stringify(pts)}, { ...${JSON.stringify(styleOpts)}, closed: ${isClosed} });`);
+      } else {
+        // freedraw
+        const segs = node.props?.segments ?? [];
+        const breaks = Array.isArray(node.props?.subpathBreaks)
+          ? node.props.subpathBreaks
+          : (segs.length > 0 ? [0] : []);
+        const closedSubs = Array.isArray(node.props?.closedSubpaths)
+          ? node.props.closedSubpaths
+          : (segs.length > 0 ? [Boolean(node.props?.closed)] : []);
+        lines.push(`  const ${varName} = new VectorPath({ ...${JSON.stringify(styleOpts)}, segments: ${JSON.stringify(segs)}, subpathBreaks: ${JSON.stringify(breaks)}, closedSubpaths: ${JSON.stringify(closedSubs)} });`);
+      }
+    } else {
+      lines.push(`  const ${varName} = new Group(${JSON.stringify(common)});`);
+    }
+
+    const parentGroupVar = node.frameId ? frameVarByExId.get(node.frameId) : null;
+    if (parentGroupVar) {
+      lines.push(`  ${parentGroupVar}.add(${varName});`);
+    } else {
+      lines.push(`  stage.add(${varName});`);
+    }
+
+    if (cw && (cw.enterAt !== undefined || cw.duration !== undefined || cw.ease || cw.sfx)) {
+      const targetOpacity = cw.targetOpacity !== undefined
+        ? clamp(num(cw.targetOpacity, 1), 0, 1)
+        : (initialOpacity === 0 ? 1 : initialOpacity);
+      const tweenOpts = {
+        at: roundPx(num(cw.enterAt, 0), 6),
+        duration: roundPx(Math.max(0.0001, num(cw.duration, 0.65)), 6),
+        ease: nfc(cw.ease ?? 'power3.inOut'),
+      };
+      if (cw.sfx !== undefined && cw.sfx !== null) {
+        tweenOpts.sfx = cw.sfx;
+        if (cw.beatId) {
+          const sfxList = Array.isArray(cw.sfx) ? cw.sfx : [cw.sfx];
+          for (const s of sfxList) {
+            const key = `${cw.beatId}:${typeof s === 'string' ? s : (s?.id ?? s?.preset ?? '')}`;
+            emittedBeatSfx.add(key);
+          }
+        }
+      }
+      lines.push(`  timeline.to(${varName}, { opacity: ${fmtNum(targetOpacity)} }, ${JSON.stringify(tweenOpts)});`);
+    }
+
+    if (cw && cw.exitAt !== undefined) {
+      const exitOpts = {
+        at: roundPx(num(cw.exitAt, 0), 6),
+        duration: roundPx(Math.max(0.0001, num(cw.exitDuration, 0.3)), 6),
+        ease: 'power2.inOut',
+      };
+      lines.push(`  timeline.to(${varName}, { opacity: 0 }, ${JSON.stringify(exitOpts)});`);
+    }
+  }
+
+  if (hasBrief && Array.isArray(blueprint.brief.beats)) {
+    for (const b of blueprint.brief.beats) {
+      if (!b || !Array.isArray(b.sfx)) continue;
+      const bId = nfc(b.id ?? '');
+      for (const cue of b.sfx) {
+        const cueId = typeof cue === 'string' ? nfc(cue) : nfc(cue?.id ?? cue?.preset ?? '');
+        const key = `${bId}:${cueId}`;
+        if (!emittedBeatSfx.has(key)) {
+          emittedBeatSfx.add(key);
+          lines.push(`  timeline.sfx(${JSON.stringify(typeof cue === 'string' ? cueId : cue)}, ${fmtNum(num(b.start, 0))});`);
+        }
+      }
+    }
+    lines.push(`  const ruler = new TimelineRuler({ id: 'director_ruler', timeline, durationSec: ${fmtNum(durationSec)}, chapters: timeline.chapters });`);
+    lines.push('  stage.addHud(ruler);');
+  }
+
+  lines.push('}');
+  lines.push('');
+  lines.push('export function evaluate(_frame, _ctx) {}');
+  lines.push('');
+  lines.push('export default {');
+  lines.push('  id,');
+  lines.push('  width,');
+  lines.push('  height,');
+  lines.push('  fps,');
+  lines.push('  durationInFrames,');
+  lines.push('  defaultProps,');
+  lines.push('  setup,');
+  lines.push('  evaluate,');
+  lines.push('};');
+  lines.push('');
+
+  return lines.join('\n').normalize('NFC');
+}

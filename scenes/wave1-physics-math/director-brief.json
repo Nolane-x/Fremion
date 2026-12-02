@@ -1,0 +1,186 @@
+{
+  "id": "wave1-derivative-geometry-vi",
+  "title": "Đạo Hàm Qua Hình Học — Vì Sao (x³)' = 3x²",
+  "language": "vi",
+  "domain": "mathematics-calculus-geometry",
+  "fps": 60,
+  "width": 1920,
+  "height": 1080,
+  "durationSec": 14.0,
+  "hookParadox": "Thay Δx = 0 trực tiếp khiến (x³)' sụp đổ thành 0/0 — nhưng hình học lập phương lộ ra đúng 3x².",
+  "accentBudget": [
+    "#EAB308",
+    "#60A5FA"
+  ],
+  "chapters": [
+    {
+      "id": "ch_01",
+      "title": "NGHỊCH LÝ 0/0",
+      "startSec": 0.0
+    },
+    {
+      "id": "ch_02",
+      "title": "KHỐI LẬP PHƯƠNG x³",
+      "startSec": 4.5
+    },
+    {
+      "id": "ch_03",
+      "title": "ĐỘ DỐC TIẾP TUYẾN 3x²",
+      "startSec": 9.5
+    }
+  ],
+  "beats": [
+    {
+      "id": "beat_01",
+      "chapter": "ch_01",
+      "start": 0.0,
+      "end": 2.3,
+      "narration": "Thay Δx bằng không trực tiếp: phân số đạo hàm sụp đổ thành không chia không.",
+      "visualIntent": "0-10s paradox hook: KaTeX f'(x) = 0/0 with coral CrossOut and hitStop impact over #060608 obsidian canvas",
+      "latex": "f'(x) = \\lim_{\\Delta x \\to 0} \\frac{(x + \\Delta x)^3 - x^3}{\\Delta x} = \\frac{0}{0}",
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1.0,
+        "focusNodeId": "eq_paradox"
+      },
+      "nodes": [
+        "txt_kicker_ch1",
+        "txt_hook_vi",
+        "eq_paradox",
+        "cross_paradox",
+        "txt_beat1_sub"
+      ],
+      "sfx": [
+        "whoosh",
+        "impact"
+      ]
+    },
+    {
+      "id": "beat_02",
+      "chapter": "ch_01",
+      "start": 2.3,
+      "end": 4.5,
+      "narration": "Đừng chia vội — hãy nhìn phần thể tích tăng thêm của khối lập phương.",
+      "visualIntent": "Algebraic pivot: highlight ΔV = (x + dx)^3 - x^3 with #EAB308 HighlightBox",
+      "latex": "\\Delta V = (x + dx)^3 - x^3",
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1.0,
+        "focusNodeId": "eq_dv"
+      },
+      "nodes": [
+        "eq_dv",
+        "hl_dv",
+        "txt_beat2_sub"
+      ],
+      "sfx": [
+        "chime",
+        "tick"
+      ]
+    },
+    {
+      "id": "beat_03",
+      "chapter": "ch_02",
+      "start": 4.5,
+      "end": 7.0,
+      "narration": "Khi cạnh x tăng thêm dx, khối lập phương mở rộng thêm ba tấm phẳng x² nhân dx.",
+      "visualIntent": "3D Iso3D cube with #60A5FA dx cutting slice paired with algebraic expansion and Underbrace",
+      "latex": "(x + dx)^3 - x^3 = 3x^2\\,dx + 3x\\,dx^2 + dx^3",
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1.02,
+        "focusNodeId": "iso_cube"
+      },
+      "nodes": [
+        "txt_kicker_ch2",
+        "iso_cube",
+        "txt_cube_label",
+        "eq_expand",
+        "hl_main_term",
+        "ub_main_term"
+      ],
+      "sfx": [
+        "whoosh",
+        "pen",
+        "chime"
+      ]
+    },
+    {
+      "id": "beat_04",
+      "chapter": "ch_02",
+      "start": 7.0,
+      "end": 9.5,
+      "narration": "Khi dx tiến về không, các phần tử bậc hai và bậc ba triệt tiêu hoàn toàn.",
+      "visualIntent": "Minimal obsidian Table classifying O(dx), O(dx^2), and O(dx^3) terms as dx approaches 0",
+      "latex": "3x\\,dx^2 + dx^3 \\to 0",
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1.02,
+        "focusNodeId": "tbl_orders"
+      },
+      "nodes": [
+        "tbl_orders"
+      ],
+      "sfx": [
+        "tick"
+      ]
+    },
+    {
+      "id": "beat_05",
+      "chapter": "ch_03",
+      "start": 9.5,
+      "end": 11.8,
+      "narration": "Chia cho dx, độ dốc tiếp tuyến của đồ thị x³ tại mọi điểm x chính là 3x².",
+      "visualIntent": "Axes curve y = x^3 in #60A5FA, tangent slope in #EAB308, area under curve, and QED derivative equation",
+      "latex": "\\frac{d}{dx}(x^3) = 3x^2",
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1.0,
+        "focusNodeId": "axes_cubic"
+      },
+      "nodes": [
+        "txt_kicker_ch3",
+        "axes_cubic",
+        "curve_x3",
+        "tangent_x3",
+        "area_x3",
+        "eq_final",
+        "hl_final"
+      ],
+      "sfx": [
+        "whoosh",
+        "pen",
+        "chime"
+      ]
+    },
+    {
+      "id": "beat_06",
+      "chapter": "ch_03",
+      "start": 11.8,
+      "end": 14.0,
+      "narration": "Đạo hàm là hình chiếu phẳng của phần thể tích tăng thêm.",
+      "visualIntent": "Parabolic arcMove tangent dot lock onto x=1.3 with #EAB308 sparks burst, hitStop, and final takeaway",
+      "latex": "(x^3)' = 3x^2",
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1.0,
+        "focusNodeId": "eq_final"
+      },
+      "nodes": [
+        "dot_tangent",
+        "sparks_qed",
+        "txt_beat6_takeaway"
+      ],
+      "sfx": [
+        "whoosh",
+        "impact"
+      ]
+    }
+  ]
+}

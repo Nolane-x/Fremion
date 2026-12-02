@@ -1,0 +1,260 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { Timeline } from '../src/core/timeline.js';
+import { Composition } from '../src/core/composition.js';
+import { encodeWav } from '../src/audio/wav-encoder.js';
+import { SampleBank } from '../src/audio/sample-bank.js';
+import {
+  OfflineMixer,
+  mixAudioGraph,
+  createTimelineAudioBridge,
+} from '../src/audio/offline-mixer.js';
+import { parseWavBuffer } from './e2e/lib/media-probe.mjs';
+import { assertValidWav } from './e2e/lib/assert-e2e.mjs';
+
+const SFX_DIR = path.resolve(import.meta.dirname, '../assets/sfx');
+
+function rmsSlice(buf, startIdx, endIdx) {
+  let sum = 0;
+  const lo = Math.max(0, startIdx);
+  const hi = Math.min(buf.length, endIdx);
+  for (let i = lo; i < hi; i++) sum += buf[i] * buf[i];
+  return Math.sqrt(sum / Math.max(1, hi - lo));
+}
+
+test('OfflineMixer mixes Timeline AudioEventGraph (Foley, SampleBank .mp3/.wav, Voice, BGM) deterministically with zero clipping', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fm-mixer-'));
+  try {
+    const voicePath = path.join(tmpDir, 'voice.wav');
+    const voiceSamples = new Float32Array(48000 * 1.5);
+    for (let i = 0; i < voiceSamples.length; i++) {
+      voiceSamples[i] = 0.25 * Math.sin((2 * Math.PI * 210 * i) / 48000);
+    }
+    await fs.writeFile(voicePath, encodeWav({ left: voiceSamples, right: voiceSamples, sampleRate: 48000 }));
+
+    const bank = new SampleBank({ sampleRate: 48000 });
+    await bank.scanSampleDir(SFX_DIR);
+
+    const tl = new Timeline({ fps: 60, seed: 2026, duration: 5.0 });
+    const dummyTargets = [{ x: 0 }, { x: 0 }, { x: 0 }];
+    // Out-of-order SFX timestamps to prove OfflineMixer sorts sfxEvents independently of bake()
+    tl.sfx({ preset: 'chime', volume: 0.65 }, 3.8);
+    tl.staggerTo(dummyTargets, { x: 100 }, { at: 0.2, duration: 0.3, stagger: 0.15, sfx: 'tick', sfxPitchStep: 0.06 });
+    tl.sfx({ sampleId: 'whoosh_air', volume: 0.7, pan: -0.4 }, 1.0);
+    tl.sfx({ sampleId: 'impact_heavy.wav', volume: 0.8, pan: 0.2 }, 1.3);
+    tl.addVoice({ time: 1.8, audioPath: voicePath, volume: 0.9 });
+    tl.addBgm({
+      time: 0,
+      audioPath: 'ambient_pad.mp3',
+      volume: 0.35,
+      duckTo: 0.25,
+      loop: true,
+      fadeIn: 0.2,
+      fadeOut: 0.2,
+    });
+
+    const outWavPath = path.join(tmpDir, 'master.wav');
+    const mixer = new OfflineMixer({ sampleBank: bank });
+    const res1 = await mixer.mix(tl, { outputPath: outWavPath });
+    const res2 = await mixer.mix(tl);
+
+    assert.deepEqual(res1.wavBytes, res2.wavBytes, 'OfflineMixer must be byte-identical across runs');
+    assert.equal(res1.sampleRate, 48000);
+    assert.equal(res1.channels, 2);
+    assert.ok(Math.abs(res1.durationSec - 5.0) < 1e-6);
+
+    const fileBytes = await fs.readFile(outWavPath);
+    const probed = parseWavBuffer(fileBytes);
+    assertValidWav(probed, {
+      sampleRate: 48000,
+      channels: 2,
+      bitsPerSample: 16,
+      minDurationSec: 4.99,
+      maxDurationSec: 5.01,
+      maxClippingCount: 0,
+      maxPeak: 0.985,
+    });
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('OfflineMixer applies smooth sidechain ducking around active voiceTracks (even when durationSec is stripped by toAudioEventGraph)', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fm-duck-'));
+  try {
+    // Silent 2.0s voice track so we measure pure BGM attenuation inside [vStart, vEnd]
+    const voicePath = path.join(tmpDir, 'silent_voice.wav');
+    const silent = new Float32Array(48000 * 2.0);
+    await fs.writeFile(voicePath, encodeWav({ left: silent, right: silent, sampleRate: 48000 }));
+
+    const bank = new SampleBank({ sampleRate: 48000 });
+    await bank.scanSampleDir(SFX_DIR);
+
+    const tl = new Timeline({ fps: 60, seed: 7, duration: 5.0 });
+    tl.addVoice({ time: 1.5, audioPath: voicePath, durationSec: 2.0 });
+    tl.addBgm({
+      time: 0,
+      audioPath: 'ambient_pad.mp3',
+      volume: 0.4,
+      duckTo: 0.25,
+      loop: true,
+      fadeIn: 0.05,
+      fadeOut: 0.05,
+    });
+
+    // Note: tl.toAudioEventGraph() strips voiceTracks[0].durationSec!
+    const graph = tl.toAudioEventGraph();
+    assert.equal(graph.voiceTracks[0].durationSec, undefined);
+
+    const mixed = await mixAudioGraph(graph, { sampleBank: bank });
+    const unduckedRms = rmsSlice(mixed.left, Math.round(0.3 * 48000), Math.round(1.1 * 48000));
+    const duckedRms = rmsSlice(mixed.left, Math.round(1.7 * 48000), Math.round(3.3 * 48000));
+    const recoveredRms = rmsSlice(mixed.left, Math.round(4.0 * 48000), Math.round(4.7 * 48000));
+
+    const ratio = duckedRms / unduckedRms;
+    assert.ok(
+      ratio > 0.18 && ratio < 0.34,
+      `Expected ducked BGM ratio ~0.25, got ${ratio.toFixed(4)}`
+    );
+    assert.ok(
+      recoveredRms > unduckedRms * 0.85,
+      `Expected BGM to recover after voice end (${recoveredRms} vs ${unduckedRms})`
+    );
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('OfflineMixer soft limiter prevents Int16 clipping under 10x concurrent impacts and createTimelineAudioBridge integrates with Composition', async () => {
+  const tl = new Timeline({ fps: 60, seed: 55, duration: 1.0 });
+  for (let i = 0; i < 10; i++) {
+    tl.sfx({ preset: 'impact', volume: 1.5, seed: 100 + i }, 0.1);
+  }
+  const res = await mixAudioGraph(tl);
+  const probed = parseWavBuffer(res.wavBytes);
+  assert.equal(probed.clippingCount, 0);
+  assert.ok(probed.peak <= 0.985);
+  assert.ok(probed.peak > 0.9);
+
+  // Composition + createTimelineAudioBridge test matching E2E fixture API
+  const comp = new Composition({
+    id: 'audio-bridge-scene',
+    durationInFrames: 120,
+    fps: 60,
+    async setup({ timeline, audio, props }) {
+      if (audio && typeof audio.addSfx === 'function') {
+        audio.addSfx({ time: 0.4, preset: 'chime', volume: 0.7, pitch: 1, pan: 0, seed: 42 });
+      }
+      if (audio && typeof audio.addVoiceover === 'function' && props?.voiceTrack) {
+        audio.addVoiceover(props.voiceTrack);
+      }
+      assert.equal(timeline.sfxEvents.length, 1);
+      assert.equal(timeline.sfxEvents[0].time, 0.4);
+    },
+  });
+
+  const bridgeTimeline = new Timeline({ fps: 60, duration: 2.0 });
+  const ctx = await comp.setup(
+    { voiceTrack: { time: 0.5, text: 'Xin chào', durationSec: 0.8 } },
+    { timeline: bridgeTimeline, audio: createTimelineAudioBridge(bridgeTimeline) }
+  );
+  const graph = ctx.audio.toAudioEventGraph();
+  assert.equal(graph.sfxEvents.length, 1);
+  assert.equal(graph.voiceTracks.length, 1);
+  assert.equal(graph.voiceTracks[0].time, 0.5);
+});
+
+test('OfflineMixer clamps non-looping BGM end to clip duration so fadeOut applies without discontinuity', async () => {
+  const sr = 48000;
+  const clipLen = sr * 0.5; // 0.5s constant +0.5 PCM clip
+  const constClip = Float32Array.from({ length: clipLen }, () => 0.5);
+
+  const mixed = await mixAudioGraph({
+    durationSec: 2.0,
+    sfxEvents: [],
+    voiceTracks: [],
+    bgmTracks: [
+      {
+        time: 0,
+        end: 2.0,
+        loop: false,
+        pcm: { left: constClip, right: constClip, sampleRate: sr },
+        volume: 0.5,
+        fadeIn: 0.05,
+        fadeOut: 0.2,
+      },
+    ],
+  });
+
+  // At 0.2s (sample 9600), BGM should be at steady-state 0.5 * 0.5 = 0.25
+  assert.ok(Math.abs(mixed.left[9600] - 0.25) < 1e-4, `Expected steady-state 0.25, got ${mixed.left[9600]}`);
+  // At end of 0.5s clip (sample 23999 -> 24000), fadeOut must have ramped down smoothly to ~0
+  const jump = Math.abs(mixed.left[23999] - mixed.left[24000]);
+  assert.ok(jump < 0.01, `Expected smooth fadeOut with jump < 0.01 at clip end, got ${jump}`);
+  assert.equal(mixed.left[24000], 0);
+});
+
+test('OfflineMixer prevents NaN BGM/SFX/Voice volume from poisoning valid tracks and handles Infinity fades cleanly', async () => {
+  const sr = 48000;
+  const voiceBuf = Float32Array.from({ length: sr * 0.5 }, () => 0.5);
+  const bgmBuf = Float32Array.from({ length: sr * 0.5 }, () => 0.4);
+
+  // 1. bgm.volume = NaN must NOT poison valid co-occurring voice samples to NaN -> 0
+  const mixedNan = await mixAudioGraph({
+    durationSec: 1.0,
+    sfxEvents: [{ time: 0, preset: 'tick', volume: NaN, pitch: NaN, pan: NaN }],
+    voiceTracks: [
+      {
+        time: 0,
+        pcm: { left: voiceBuf, right: voiceBuf, sampleRate: sr },
+        volume: 1.0,
+      },
+    ],
+    bgmTracks: [
+      {
+        time: 0,
+        end: 0.5,
+        loop: false,
+        pcm: { left: bgmBuf, right: bgmBuf, sampleRate: sr },
+        volume: NaN,
+      },
+    ],
+  });
+
+  assert.ok(Number.isFinite(mixedNan.left[1000]), 'Mixed sample must be finite');
+  assert.ok(
+    mixedNan.left[1000] > 0.45,
+    `Valid voice sample (~0.5) must not be poisoned by bgm.volume=NaN, got ${mixedNan.left[1000]}`
+  );
+
+  // 2. fadeIn: 0.1 + fadeOut: Infinity on 0.5s clip must not produce NaN or bypass fades
+  const mixedInfFade = await mixAudioGraph({
+    durationSec: 0.5,
+    sfxEvents: [],
+    voiceTracks: [],
+    bgmTracks: [
+      {
+        time: 0,
+        end: 0.5,
+        loop: false,
+        pcm: { left: Float32Array.from({ length: sr * 0.5 }, () => 0.5), right: Float32Array.from({ length: sr * 0.5 }, () => 0.5), sampleRate: sr },
+        volume: 0.5,
+        fadeIn: 0.1,
+        fadeOut: Infinity,
+      },
+    ],
+  });
+
+  for (let i = 0; i < mixedInfFade.left.length; i++) {
+    assert.ok(Number.isFinite(mixedInfFade.left[i]), `Sample ${i} must be finite`);
+  }
+  assert.equal(mixedInfFade.left[0], 0, 'fadeIn must still start from 0');
+  assert.ok(mixedInfFade.left[4000] > 0.1, `Mid-fade must be audible, got ${mixedInfFade.left[4000]}`);
+  assert.ok(
+    mixedInfFade.left[mixedInfFade.left.length - 1] < 0.01,
+    `fadeOut: Infinity must fade out smoothly to ~0, got ${mixedInfFade.left[mixedInfFade.left.length - 1]}`
+  );
+});

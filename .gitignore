@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# OS & Editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+
+# Environment & Secrets
+.env
+.env.*
+
+# Logs & Temp artifacts
+*.log
+npm-debug.log*
+*.tmp
+*.tmp.*
+.output.*.mp4
+coverage/
+tmp/
+dist/
+
+# Internal agent scratchpads
+.agents/

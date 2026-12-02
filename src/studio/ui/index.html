@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Fremion Studio</title>
+  <link rel="stylesheet" href="/assets/fonts/fonts.css">
+  <link rel="stylesheet" href="/assets/katex/katex.min.css">
+  <link rel="stylesheet" href="/studio.css">
+</head>
+<body>
+  <div class="fm-app">
+    <header class="fm-toolbar">
+      <div class="fm-brand">
+        <span class="fm-brand-mark">FM</span>
+        <span id="scene-title" class="fm-scene-title">Fremion Studio</span>
+        <span id="scene-meta" class="fm-scene-meta">1920×1080 · 60fps</span>
+      </div>
+
+      <div class="fm-controls">
+        <button id="play-btn" data-action="toggle-play" type="button" class="fm-btn fm-btn-primary" aria-label="Play / Pause">Play</button>
+        <button id="audio-btn" data-action="toggle-audio" type="button" class="fm-btn" aria-label="Audio / Mute" aria-pressed="false">Audio: On</button>
+        <button id="safe-grid-btn" data-action="safe-grid" type="button" class="fm-btn" aria-label="Toggle Safe Grid" aria-pressed="false">Safe Grid</button>
+        <button id="export-excalidraw-btn" data-action="export-excalidraw" type="button" class="fm-btn" aria-label="Export Excalidraw">Export Excalidraw</button>
+        <button id="import-excalidraw-btn" data-action="import-excalidraw" type="button" class="fm-btn" aria-label="Import Excalidraw">Import Excalidraw</button>
+        <input id="import-excalidraw-file" type="file" accept=".excalidraw,.json" hidden>
+      </div>
+    </header>
+
+    <main class="fm-workspace">
+      <section id="stage-viewport" class="fm-stage-viewport" aria-label="Stage Viewport">
+        <div id="stage-scale-box" class="fm-stage-scale-box">
+          <canvas id="fm-stage" width="1920" height="1080"></canvas>
+          <div id="fm-math-layer"></div>
+        </div>
+      </section>
+
+      <aside id="inspector-panel" class="fm-inspector" aria-label="Scene Inspector">
+        <div class="fm-panel-section">
+          <div class="fm-panel-heading">Timeline</div>
+          <div id="frame-readout" class="fm-readout">Frame 0 / 0 · 0.00s</div>
+          <div id="status-banner" class="fm-status" role="status" aria-live="polite"></div>
+        </div>
+
+        <div class="fm-panel-section">
+          <div class="fm-panel-heading">Chapters &amp; Beats</div>
+          <div id="markers-list" class="fm-markers-list"></div>
+        </div>
+
+        <div class="fm-panel-section fm-inspector-nodes">
+          <div class="fm-panel-heading">Bounds Inspector</div>
+          <div id="bounds-inspector" class="fm-bounds-list"></div>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="fm-timeline-bar">
+      <div class="fm-scrubber-row">
+        <input
+          id="frame-scrubber"
+          type="range"
+          min="0"
+          max="0"
+          step="1"
+          value="0"
+          aria-label="Frame scrubber"
+          data-testid="frame-scrubber"
+        >
+        <span id="scrubber-counter" class="fm-scrubber-counter">0 / 0</span>
+      </div>
+      <div id="timeline-markers" class="fm-timeline-markers"></div>
+    </footer>
+  </div>
+
+  <script type="module" src="/studio.js"></script>
+</body>
+</html>
