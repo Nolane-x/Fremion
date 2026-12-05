@@ -84,7 +84,7 @@ export function validateSynthesisRequest(req) {
   if (!Number.isFinite(speed) || speed <= 0) {
     throw new RangeError(`VoiceoverAdapter.synthesize speed must be > 0, got ${speed}`);
   }
-  if (isNodeRuntime() && (!req.outputDir || typeof req.outputDir !== 'string')) {
+  if (isNodeRuntime() && (!req.outputDir || typeof req.outputDir !== 'string' || req.outputDir.trim().length === 0)) {
     throw new TypeError('VoiceoverAdapter.synthesize requires a non-empty outputDir');
   }
   return {
@@ -447,9 +447,19 @@ export class FileAudioVoiceAdapter extends VoiceoverAdapter {
         path.isAbsolute(entry.timestampsPath) || !this.baseDir
           ? path.resolve(entry.timestampsPath)
           : path.resolve(this.baseDir, entry.timestampsPath);
-      const rawJson = await fs.readFile(tsPath, 'utf8');
-      const parsed = JSON.parse(rawJson);
-      wordTimings = Array.isArray(parsed) ? parsed : parsed.wordTimings;
+      let parsed;
+      try {
+        const rawJson = await fs.readFile(tsPath, 'utf8');
+        parsed = JSON.parse(rawJson);
+      } catch (err) {
+        throw new VoiceoverAdapterError(
+          `Failed reading timestamps file "${tsPath}": ${err.message}`,
+          { adapterId: this.id, retryable: false, cause: err }
+        );
+      }
+      wordTimings = Array.isArray(parsed)
+        ? parsed
+        : (parsed && typeof parsed === 'object' ? parsed.wordTimings : undefined);
     }
 
     const result = {
@@ -808,4 +818,496 @@ export class HttpTtsAdapter extends VoiceoverAdapter {
 
     throw lastError ?? new VoiceoverAdapterError('HttpTtsAdapter synthesis failed', { adapterId: this.id });
   }
+}
+
+const COMMAND_TEMPLATE_TOKEN_RE = /\{\{(text|voice|language|speed|outPath|timingsPath)\}\}/g;
+
+function isAbsolutePathLike(p) {
+  return p.startsWith('/') || p.startsWith('\\') || /^[a-zA-Z]:[\\/]/.test(p);
+}
+
+function resolvePathFromBase(baseDir, targetPath) {
+  if (!targetPath || typeof targetPath !== 'string') return targetPath;
+  if (!baseDir || typeof baseDir !== 'string' || isAbsolutePathLike(targetPath)) {
+    return targetPath;
+  }
+  const useBackslash = baseDir.includes('\\') && !baseDir.includes('/');
+  const sep = useBackslash ? '\\' : '/';
+  const baseNorm = baseDir.replace(/[\\/]+$/, '');
+  let prefix = '';
+  let restBase = baseNorm;
+  const uncMatch = /^(\\\\[^\\/]+[\\/][^\\/]+)(?:[\\/](.*))?$/.exec(baseNorm);
+  const winDrive = /^([a-zA-Z]:)(?:[\\/](.*))?$/.exec(baseNorm);
+  if (uncMatch) {
+    prefix = uncMatch[1];
+    restBase = uncMatch[2] ?? '';
+  } else if (winDrive) {
+    prefix = winDrive[1];
+    restBase = winDrive[2] ?? '';
+  } else if (baseNorm.startsWith('/')) {
+    prefix = '/';
+    restBase = baseNorm.slice(1);
+  }
+  const stack = restBase ? restBase.split(/[\\/]+/).filter(Boolean) : [];
+  for (const part of targetPath.split(/[\\/]+/)) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (stack.length > 0 && stack[stack.length - 1] !== '..') {
+        stack.pop();
+      } else if (!prefix) {
+        stack.push('..');
+      }
+    } else {
+      stack.push(part);
+    }
+  }
+  if (prefix === '/') return `/${stack.join('/')}`;
+  if (prefix) return stack.length > 0 ? `${prefix}${sep}${stack.join(sep)}` : `${prefix}${sep}`;
+  return stack.length > 0 ? stack.join(sep) : '.';
+}
+
+function resolveManifestPaths(manifest, baseDir) {
+  if (!baseDir || !manifest || typeof manifest !== 'object') return manifest;
+  if (manifest instanceof Map) {
+    const out = new Map();
+    for (const [k, v] of manifest.entries()) {
+      if (typeof v === 'string') {
+        out.set(k, resolvePathFromBase(baseDir, v));
+      } else if (v && typeof v === 'object') {
+        out.set(k, {
+          ...v,
+          ...(typeof v.audioPath === 'string' ? { audioPath: resolvePathFromBase(baseDir, v.audioPath) } : {}),
+          ...(typeof v.timestampsPath === 'string'
+            ? { timestampsPath: resolvePathFromBase(baseDir, v.timestampsPath) }
+            : {}),
+        });
+      } else {
+        out.set(k, v);
+      }
+    }
+    return out;
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(manifest)) {
+    if (typeof v === 'string') {
+      out[k] = resolvePathFromBase(baseDir, v);
+    } else if (v && typeof v === 'object') {
+      out[k] = {
+        ...v,
+        ...(typeof v.audioPath === 'string' ? { audioPath: resolvePathFromBase(baseDir, v.audioPath) } : {}),
+        ...(typeof v.timestampsPath === 'string'
+          ? { timestampsPath: resolvePathFromBase(baseDir, v.timestampsPath) }
+          : {}),
+      };
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+export class CommandTtsAdapter extends VoiceoverAdapter {
+  constructor(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    super(safeOpts.id ?? 'command-tts');
+
+    if (typeof safeOpts.command !== 'string' || safeOpts.command.trim().length === 0) {
+      throw new TypeError('CommandTtsAdapter requires a non-empty command string');
+    }
+    const args = safeOpts.args ?? [];
+    if (!Array.isArray(args) || args.some((a) => typeof a !== 'string')) {
+      throw new TypeError('CommandTtsAdapter args must be an array of strings');
+    }
+    if (safeOpts.cwd !== undefined && safeOpts.cwd !== null && typeof safeOpts.cwd !== 'string') {
+      throw new TypeError('CommandTtsAdapter cwd must be a string or null');
+    }
+    if (
+      safeOpts.env !== undefined &&
+      safeOpts.env !== null &&
+      (typeof safeOpts.env !== 'object' || Array.isArray(safeOpts.env))
+    ) {
+      throw new TypeError('CommandTtsAdapter env must be a plain object or null');
+    }
+
+    const timeoutMs = safeOpts.timeoutMs ?? 60000;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      throw new RangeError(`CommandTtsAdapter timeoutMs must be > 0, got ${timeoutMs}`);
+    }
+
+    const defaultSampleRate = safeOpts.defaultSampleRate ?? 48000;
+    if (!Number.isFinite(defaultSampleRate) || defaultSampleRate <= 0) {
+      throw new RangeError(`CommandTtsAdapter defaultSampleRate must be > 0, got ${defaultSampleRate}`);
+    }
+
+    this.command = safeOpts.command.trim();
+    this.args = args.slice();
+    this.cwd = safeOpts.cwd ?? null;
+    this.env = safeOpts.env ? { ...safeOpts.env } : null;
+    this.timeoutMs = timeoutMs;
+    this.defaultVoice = safeOpts.defaultVoice ?? null;
+    this.voices = Array.isArray(safeOpts.voices) ? safeOpts.voices.slice() : [];
+    this.ffprobePath = safeOpts.ffprobePath ?? 'ffprobe';
+    this.defaultSampleRate = Math.round(defaultSampleRate);
+  }
+
+  async listVoices() {
+    return this.voices.slice();
+  }
+
+  async synthesize(req) {
+    let valid;
+    try {
+      valid = validateSynthesisRequest(req);
+    } catch (err) {
+      throw new VoiceoverAdapterError(err.message, {
+        adapterId: this.id,
+        retryable: false,
+        cause: err,
+      });
+    }
+
+    if (!isNodeRuntime()) {
+      throw new VoiceoverAdapterError(
+        'CommandTtsAdapter.synthesize requires a Node.js runtime with child_process access',
+        { adapterId: this.id, retryable: false }
+      );
+    }
+
+    const { spawn, execFileSync } = await import('node:child_process');
+    const fs = await import('node:fs/promises');
+    const path = await import('node:path');
+
+    const text = valid.text.normalize('NFC');
+    const language = valid.language;
+    const speed = valid.speed;
+    const voice = String(valid.voiceId ?? this.defaultVoice ?? '').normalize('NFC');
+    const outputDir = valid.outputDir;
+
+    await fs.mkdir(outputDir, { recursive: true });
+
+    const hash = deriveSeed(0, `${language}:${voice}:${speed}:${text}`)
+      .toString(16)
+      .padStart(8, '0');
+    const outPath = path.join(outputDir, `cmd-${language}-${hash}.wav`);
+    const timingsPath = path.join(outputDir, `cmd-${language}-${hash}.timings.json`);
+
+    const tokenMap = {
+      text,
+      voice: String(voice),
+      language: String(language),
+      speed: String(speed),
+      outPath,
+      timingsPath,
+    };
+    const resolvedArgs = this.args.map((arg) =>
+      arg.replace(COMMAND_TEMPLATE_TOKEN_RE, (_, key) => tokenMap[key])
+    );
+
+    await fs.rm(timingsPath, { force: true }).catch(() => {});
+
+    try {
+      await new Promise((resolve, reject) => {
+        let settled = false;
+        const stdoutChunks = [];
+        const stderrChunks = [];
+
+        const child = spawn(this.command, resolvedArgs, {
+          shell: false,
+          windowsHide: true,
+          cwd: this.cwd || undefined,
+          env: this.env ? { ...process.env, ...this.env } : undefined,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          if (typeof process !== 'undefined' && process.platform === 'win32' && Number.isInteger(child.pid) && child.pid > 0) {
+            try {
+              execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+                stdio: 'ignore',
+                windowsHide: true,
+                timeout: 3000,
+              });
+            } catch {
+              // Fall through to child.kill
+            }
+          }
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Ignore kill errors if process already exited
+          }
+          reject(
+            new VoiceoverAdapterError(
+              `CommandTtsAdapter timed out after ${this.timeoutMs}ms`,
+              { adapterId: this.id, status: null, retryable: true }
+            )
+          );
+        }, this.timeoutMs);
+
+        child.stdout?.on('data', (chunk) => stdoutChunks.push(chunk));
+        child.stderr?.on('data', (chunk) => stderrChunks.push(chunk));
+
+        child.on('error', (err) => {
+          clearTimeout(timer);
+          if (settled) return;
+          settled = true;
+          reject(
+            new VoiceoverAdapterError(
+              `CommandTtsAdapter failed to spawn "${this.command}": ${err.message}`,
+              { adapterId: this.id, status: null, retryable: false, cause: err }
+            )
+          );
+        });
+
+        child.on('close', (code) => {
+          clearTimeout(timer);
+          if (settled) return;
+          settled = true;
+          if (code !== 0) {
+            const stderrText = Buffer.concat(stderrChunks).toString('utf8').trim();
+            const stdoutText = Buffer.concat(stdoutChunks).toString('utf8').trim();
+            const detail = stderrText || stdoutText || `exit code ${code}`;
+            reject(
+              new VoiceoverAdapterError(
+                `CommandTtsAdapter exited with code ${code}: ${detail}`,
+                { adapterId: this.id, status: code, retryable: false }
+              )
+            );
+            return;
+          }
+          resolve();
+        });
+      });
+
+      try {
+        await fs.access(outPath);
+      } catch (err) {
+        throw new VoiceoverAdapterError(
+          `CommandTtsAdapter did not produce output audio file: "${outPath}"`,
+          { adapterId: this.id, retryable: false, cause: err }
+        );
+      }
+
+      const meta = await inspectAudioMetadata(outPath, this.ffprobePath, this.defaultSampleRate);
+
+      let wordTimings;
+      let rawTimings = null;
+      try {
+        rawTimings = await fs.readFile(timingsPath, 'utf8');
+      } catch (err) {
+        if (err?.code !== 'ENOENT') {
+          throw new VoiceoverAdapterError(
+            `CommandTtsAdapter failed reading timings file "${timingsPath}": ${err.message}`,
+            { adapterId: this.id, retryable: false, cause: err }
+          );
+        }
+      }
+
+      if (rawTimings !== null) {
+        let parsed;
+        try {
+          parsed = JSON.parse(rawTimings);
+        } catch (parseErr) {
+          throw new VoiceoverAdapterError(
+            `CommandTtsAdapter produced malformed timings JSON: ${parseErr.message}`,
+            { adapterId: this.id, retryable: false, cause: parseErr }
+          );
+        }
+        wordTimings = Array.isArray(parsed) ? parsed : parsed?.wordTimings;
+        if (!Array.isArray(wordTimings)) {
+          throw new VoiceoverAdapterError(
+            'CommandTtsAdapter timings JSON must be an array or an object with a "wordTimings" array',
+            { adapterId: this.id, retryable: false }
+          );
+        }
+      }
+
+      const out = {
+        audioPath: outPath,
+        durationSec: meta.durationSec,
+        sampleRate: meta.sampleRate,
+      };
+      if (wordTimings !== undefined) {
+        out.wordTimings = wordTimings;
+      }
+
+      try {
+        return assertVoiceoverResult(out);
+      } catch (validationErr) {
+        throw new VoiceoverAdapterError(validationErr.message, {
+          adapterId: this.id,
+          retryable: false,
+          cause: validationErr,
+        });
+      }
+    } finally {
+      await fs.rm(timingsPath, { force: true }).catch(() => {});
+    }
+  }
+}
+
+export function createVoiceoverAdapterFromConfig(config, opts = {}) {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    throw new TypeError('createVoiceoverAdapterFromConfig requires a config object');
+  }
+  if (typeof config.type !== 'string' || config.type.trim().length === 0) {
+    throw new TypeError('Voiceover adapter config requires a non-empty string "type"');
+  }
+
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const baseDirOpt =
+    typeof safeOpts.baseDir === 'string' && safeOpts.baseDir.trim().length > 0
+      ? safeOpts.baseDir
+      : null;
+
+  const adapterType = config.type.trim().toLowerCase();
+  const { type: _ignoredType, ...rest } = config;
+
+  switch (adapterType) {
+    case 'mock':
+      return new MockSilentVoiceAdapter(rest);
+
+    case 'http':
+      return new HttpTtsAdapter(rest);
+
+    case 'file': {
+      const resolvedBaseDir =
+        typeof rest.baseDir === 'string' && rest.baseDir.trim().length > 0
+          ? resolvePathFromBase(baseDirOpt, rest.baseDir)
+          : baseDirOpt;
+      if (rest.manifest !== undefined && rest.manifest !== null && typeof rest.manifest !== 'object') {
+        throw new TypeError('FileAudioVoiceAdapter config "manifest" must be an object or Map');
+      }
+      const resolvedManifest = resolveManifestPaths(rest.manifest, resolvedBaseDir ?? baseDirOpt);
+      return new FileAudioVoiceAdapter({
+        ...rest,
+        baseDir: resolvedBaseDir,
+        ...(resolvedManifest !== undefined ? { manifest: resolvedManifest } : {}),
+      });
+    }
+
+    case 'command': {
+      const resolvedCwd =
+        typeof rest.cwd === 'string' && rest.cwd.trim().length > 0
+          ? resolvePathFromBase(baseDirOpt, rest.cwd)
+          : (rest.cwd ?? null);
+      const resolvedCommand =
+        typeof rest.command === 'string' &&
+        baseDirOpt &&
+        (rest.command.includes('/') || rest.command.includes('\\'))
+          ? resolvePathFromBase(baseDirOpt, rest.command)
+          : rest.command;
+      return new CommandTtsAdapter({
+        ...rest,
+        command: resolvedCommand,
+        cwd: resolvedCwd,
+      });
+    }
+
+    default:
+      throw new RangeError(
+        `Unknown voiceover adapter config type "${config.type}". Expected one of: mock, file, http, command`
+      );
+  }
+}
+
+export async function loadLocalVoiceoverAdapter(opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const fallbackToMock = safeOpts.fallbackToMock === true;
+
+  if (!isNodeRuntime()) {
+    if (fallbackToMock) {
+      return new MockSilentVoiceAdapter(safeOpts.mockOptions);
+    }
+    throw new VoiceoverAdapterError(
+      'loadLocalVoiceoverAdapter requires a Node.js runtime with filesystem access',
+      { adapterId: 'local-config', retryable: false }
+    );
+  }
+
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+
+  const rawConfigPath =
+    safeOpts.configPath ||
+    (typeof process !== 'undefined' ? process.env?.FREMION_TTS_CONFIG : undefined) ||
+    '.fremion.local.json';
+
+  if (typeof rawConfigPath !== 'string' || rawConfigPath.trim().length === 0) {
+    throw new VoiceoverAdapterError(
+      'loadLocalVoiceoverAdapter requires a non-empty configPath',
+      { adapterId: 'local-config', retryable: false }
+    );
+  }
+
+  const resolvedConfigPath = path.resolve(safeOpts.cwd ?? process.cwd(), rawConfigPath);
+  const configDir = path.dirname(resolvedConfigPath);
+
+  let rawText;
+  try {
+    rawText = await fs.readFile(resolvedConfigPath, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      if (fallbackToMock) {
+        return new MockSilentVoiceAdapter(safeOpts.mockOptions);
+      }
+      throw new VoiceoverAdapterError(
+        `Local voiceover config not found at "${resolvedConfigPath}". Create a gitignored .fremion.local.json (see docs/VOICEOVER_INTEGRATION.md) or pass { fallbackToMock: true }.`,
+        { adapterId: 'local-config', retryable: false, cause: err }
+      );
+    }
+    throw new VoiceoverAdapterError(
+      `Failed reading local voiceover config "${resolvedConfigPath}": ${err.message}`,
+      { adapterId: 'local-config', retryable: false, cause: err }
+    );
+  }
+
+  let parsedConfig;
+  try {
+    parsedConfig = JSON.parse(rawText);
+  } catch (err) {
+    throw new VoiceoverAdapterError(
+      `Invalid JSON in local voiceover config "${resolvedConfigPath}": ${err.message}`,
+      { adapterId: 'local-config', retryable: false, cause: err }
+    );
+  }
+
+  if (!parsedConfig || typeof parsedConfig !== 'object' || Array.isArray(parsedConfig)) {
+    throw new VoiceoverAdapterError(
+      `Local voiceover config "${resolvedConfigPath}" must be a JSON object`,
+      { adapterId: 'local-config', retryable: false }
+    );
+  }
+
+  let normalizedConfig = parsedConfig;
+  if (
+    parsedConfig &&
+    typeof parsedConfig === 'object' &&
+    !Array.isArray(parsedConfig) &&
+    typeof parsedConfig.type === 'string' &&
+    parsedConfig.type.trim().toLowerCase() === 'file' &&
+    typeof parsedConfig.manifest === 'string'
+  ) {
+    const manifestPath = path.resolve(configDir, parsedConfig.manifest);
+    try {
+      const manifestRaw = await fs.readFile(manifestPath, 'utf8');
+      normalizedConfig = {
+        ...parsedConfig,
+        manifest: JSON.parse(manifestRaw),
+        baseDir: parsedConfig.baseDir ?? path.dirname(manifestPath),
+      };
+    } catch (err) {
+      throw new VoiceoverAdapterError(
+        `Failed loading manifest "${manifestPath}" referenced by "${resolvedConfigPath}": ${err.message}`,
+        { adapterId: 'local-config', retryable: false, cause: err }
+      );
+    }
+  }
+
+  return createVoiceoverAdapterFromConfig(
+    { ...normalizedConfig },
+    { baseDir: safeOpts.baseDir ?? configDir }
+  );
 }

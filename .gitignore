@@ -25,3 +25,9 @@ dist/
 
 # Internal agent scratchpads
 .agents/
+
+# Hyper-Render chunk cache & local personal voiceover hooks
+.fremion-cache/
+.fremion.local.json
+.fremion-tts/
+local-voices/

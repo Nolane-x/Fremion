@@ -866,10 +866,31 @@ export async function launchCdpBrowser(opts = {}) {
     };
 
     const captureScreenshot = async (shotOpts = {}) => {
-      const res = await cdp.send('Page.captureScreenshot', {
-        format: 'png',
-        ...shotOpts,
-      });
+      const opts = shotOpts && typeof shotOpts === 'object' ? shotOpts : {};
+      const format = opts.format ?? 'png';
+      if (format !== 'png' && format !== 'jpeg') {
+        throw new RangeError(`captureScreenshot format must be 'png' or 'jpeg', got ${String(format)}`);
+      }
+
+      const params = {
+        ...opts,
+        format,
+      };
+
+      if (format === 'jpeg') {
+        const quality = opts.quality ?? 94;
+        if (!Number.isInteger(quality) || quality < 1 || quality > 100) {
+          throw new RangeError(`captureScreenshot JPEG quality must be an integer in [1, 100], got ${String(quality)}`);
+        }
+        params.quality = quality;
+      } else {
+        if (opts.quality !== undefined) {
+          throw new RangeError('captureScreenshot quality is only valid when format is "jpeg"');
+        }
+        delete params.quality;
+      }
+
+      const res = await cdp.send('Page.captureScreenshot', params);
       if (!res?.data) {
         throw new Error('Page.captureScreenshot returned empty image data');
       }

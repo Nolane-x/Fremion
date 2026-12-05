@@ -5,7 +5,7 @@
  * Subcommands:
  *   fremion new <name>
  *   fremion studio <scenePath> [--port 4173]
- *   fremion render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080]
+ *   fremion render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080] [--format jpeg|png] [--quality 94] [--chunks] [--chunk-frames 180] [--resume] [--cache-dir .fremion-cache] [--concurrency 1] [--range start:end] [--no-dedup]
  *   fremion audit <scenePath> [--mp4 <rendered.mp4>] [--out <report.json>]
  *   fremion storyboard <input> --out <output>
  *   fremion thumbnail <scenePath> --frame <N> --out <thumb.png>
@@ -30,7 +30,8 @@ import {
   validateDirectorBrief,
 } from '../src/director/director-pipeline.js';
 import { runVisualAudit } from '../src/qa/visual-auditor.js';
-import { validateMuxVideoParams } from '../src/render/ffmpeg-muxer.js';
+import { CHROME_SLOT_PORTS } from '../src/render/cdp-client.js';
+import { validateImageFormat, validateMuxVideoParams } from '../src/render/ffmpeg-muxer.js';
 import {
   loadSceneDefinition,
   renderSceneThumbnail,
@@ -51,6 +52,9 @@ Commands:
   new <name>                                                   Scaffold a new Fremion project directory
   studio <scenePath> [--port 4173]                             Start local Browser Studio HTTP server
   render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080]
+                                     [--format jpeg|png] [--quality 94] [--chunks]
+                                     [--chunk-frames 180] [--resume] [--cache-dir .fremion-cache]
+                                     [--concurrency 1..3] [--range <start>:<end>] [--no-dedup]
                                                                Render 1080p60 H.264/AAC MP4 via Headless Chrome + FFmpeg
   audit <scenePath> [--mp4 <rendered.mp4>] [--out <report.json>]
                                                                Run 2-pass VisualAuditor QA check
@@ -113,6 +117,20 @@ function parseSubcommandArgs(cmdName, args, spec) {
       const flagName = eqIdx === -1 ? token.slice(2) : token.slice(2, eqIdx);
       if (!flagName || !Object.hasOwn(spec.options, flagName)) {
         throw new CliUsageError(`Unknown flag "--${flagName}" for command "${cmdName}". Run "fremion --help" for usage.`);
+      }
+      const optSpec = spec.options[flagName];
+      if (optSpec.type === 'boolean') {
+        if (eqIdx === -1) {
+          options[flagName] = true;
+        } else {
+          const rawBool = token.slice(eqIdx + 1).trim().toLowerCase();
+          if (rawBool === 'true' || rawBool === '1') options[flagName] = true;
+          else if (rawBool === 'false' || rawBool === '0') options[flagName] = false;
+          else {
+            throw new CliUsageError(`Invalid boolean value for "--${flagName}": expected true or false`);
+          }
+        }
+        continue;
       }
       let value;
       if (eqIdx !== -1) {
@@ -528,6 +546,20 @@ async function cmdStudio(args) {
   return 0;
 }
 
+function parseRenderRangeFlag(raw) {
+  const trimmed = String(raw ?? '').trim();
+  const match = /^(\d+):(\d+)$/.exec(trimmed);
+  if (!match) {
+    throw new CliUsageError(`Invalid --range value "${raw}": expected <start>:<end> with non-negative integers`);
+  }
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start) {
+    throw new CliUsageError(`Invalid --range value "${raw}": expected end >= start`);
+  }
+  return { start, end };
+}
+
 async function cmdRender(args) {
   const parsed = parseSubcommandArgs('render', args, {
     positionals: [{ name: 'scenePath', required: true }],
@@ -536,6 +568,15 @@ async function cmdRender(args) {
       fps: { required: false },
       width: { required: false },
       height: { required: false },
+      format: { required: false },
+      quality: { required: false },
+      chunks: { required: false, type: 'boolean' },
+      'chunk-frames': { required: false },
+      resume: { required: false, type: 'boolean' },
+      'cache-dir': { required: false },
+      concurrency: { required: false },
+      range: { required: false },
+      'no-dedup': { required: false, type: 'boolean' },
     },
   });
   if (parsed.help) {
@@ -561,15 +602,75 @@ async function cmdRender(args) {
     });
   }
 
+  const imageFormat = parsed.options.format !== undefined
+    ? String(parsed.options.format).trim().toLowerCase()
+    : undefined;
+  if (imageFormat !== undefined) {
+    validateImageFormat(imageFormat);
+  }
+
+  const jpegQuality = parsed.options.quality !== undefined
+    ? parseStrictInt(parsed.options.quality, '--quality')
+    : undefined;
+  if (jpegQuality !== undefined) {
+    if (imageFormat === 'png') {
+      throw new CliUsageError('--quality is only valid when --format is "jpeg"');
+    }
+    if (jpegQuality < 1 || jpegQuality > 100) {
+      throw new CliUsageError(`Invalid --quality value "${jpegQuality}": expected integer in [1, 100]`);
+    }
+  }
+
+  const chunkFrames = parsed.options['chunk-frames'] !== undefined
+    ? parseStrictInt(parsed.options['chunk-frames'], '--chunk-frames')
+    : undefined;
+  if (chunkFrames !== undefined && chunkFrames < 1) {
+    throw new CliUsageError(`Invalid --chunk-frames value "${chunkFrames}": expected positive integer`);
+  }
+
+  const concurrency = parsed.options.concurrency !== undefined
+    ? parseStrictInt(parsed.options.concurrency, '--concurrency')
+    : undefined;
+  if (concurrency !== undefined && (concurrency < 1 || concurrency > CHROME_SLOT_PORTS.length)) {
+    throw new CliUsageError(
+      `Invalid --concurrency value "${concurrency}": expected integer in [1, ${CHROME_SLOT_PORTS.length}]`,
+    );
+  }
+
+  const cacheDir = parsed.options['cache-dir'] !== undefined
+    ? String(parsed.options['cache-dir']).trim()
+    : undefined;
+  if (parsed.options['cache-dir'] !== undefined && !cacheDir) {
+    throw new CliUsageError('Invalid --cache-dir value: expected non-empty path');
+  }
+
+  const range = parsed.options.range !== undefined
+    ? parseRenderRangeFlag(parsed.options.range)
+    : undefined;
+
+  const resume = parsed.options.resume === true;
+  const chunks = parsed.options.chunks === true || resume;
+  const dedupStaticFrames = parsed.options['no-dedup'] ? false : true;
+
   const res = await renderSceneToMp4(parsed.positionals.scenePath, {
     outPath: parsed.options.out,
     width,
     height,
     fps,
+    imageFormat,
+    jpegQuality,
+    chunks,
+    chunkFrames,
+    resume,
+    cacheDir,
+    concurrency,
+    range,
+    dedupStaticFrames,
   });
 
   process.stdout.write(
-    `Rendered ${res.outPath} (${res.width}x${res.height} @ ${res.fps}fps, ${res.durationInFrames} frames)\n`,
+    `Rendered ${res.outPath} (${res.width}x${res.height} @ ${res.fps}fps, ${res.durationInFrames} frames)\n` +
+    `  [format=${res.stats.imageFormat}, captured=${res.stats.capturedFrames}, reused=${res.stats.reusedFrames}, chunks=${res.stats.chunksCached}/${res.stats.chunksTotal} cached, ${res.stats.elapsedMs}ms]\n`,
   );
   return 0;
 }

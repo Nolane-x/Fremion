@@ -22,8 +22,15 @@ import { encodeWav } from '../audio/wav-encoder.js';
 import { Composition } from '../core/composition.js';
 import { LAYOUT } from '../core/palette.js';
 import { Timeline } from '../core/timeline.js';
-import { launchCdpBrowser } from './cdp-client.js';
-import { startFfmpegMux, validateMuxVideoParams } from './ffmpeg-muxer.js';
+import { launchCdpBrowser, CHROME_SLOT_PORTS } from './cdp-client.js';
+import {
+  concatMp4Chunks,
+  startFfmpegMux,
+  startFfmpegVideoOnlyMux,
+  validateImageFormat,
+  validateMuxVideoParams,
+  verifyMuxedMp4,
+} from './ffmpeg-muxer.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(MODULE_DIR, '..', '..');
@@ -214,7 +221,10 @@ function splitUrlSuffix(spec) {
   return { base: spec.slice(0, idx), suffix: spec.slice(idx) };
 }
 
-function mapResolvedPathToHttp(fsPath, suffix, { repoRoot, sceneDir, whitelistedDeps }) {
+function mapResolvedPathToHttp(fsPath, suffix, { repoRoot, sceneDir, whitelistedDeps, onFileResolved }) {
+  if (typeof onFileResolved === 'function') {
+    onFileResolved(fsPath);
+  }
   const srcRoot = path.join(repoRoot, 'src');
   const assetsRoot = path.join(repoRoot, 'assets');
 
@@ -717,23 +727,236 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
         walk(stage?.hud);
       };
 
-      window.__fremionRenderFrame = async (frame) => {
+      const fnIds = new WeakMap();
+      let nextFnId = 1;
+      const getFnTag = (fn) => {
+        let tag = fnIds.get(fn);
+        if (!tag) {
+          tag = `fn#${nextFnId++}`;
+          fnIds.set(fn, tag);
+        }
+        return tag;
+      };
+
+      const serializeScalarOrObj = (val, seen) => {
+        if (val === null) return null;
+        if (val === undefined) return undefined;
+        const t = typeof val;
+        if (t === 'number') {
+          if (Number.isNaN(val)) return 'NaN';
+          if (val === Infinity) return 'Inf';
+          if (val === -Infinity) return '-Inf';
+          return Object.is(val, -0) ? 0 : val;
+        }
+        if (t === 'boolean' || t === 'string') return val;
+        if (t === 'bigint') return `bi:${val.toString()}`;
+        if (t === 'symbol') return `sym:${String(val)}`;
+        if (t === 'function') return getFnTag(val);
+        if (typeof Element !== 'undefined' && val instanceof Element) return undefined;
+        if (typeof val.nodeType === 'number' && typeof val.nodeName === 'string') return undefined;
+        if (typeof val.getWorldMatrix === 'function') {
+          return ['@node', val.id ?? val.type ?? 'node'];
+        }
+        if (seen.has(val)) return ['@cycle'];
+        if (ArrayBuffer.isView(val) && !(val instanceof DataView)) {
+          seen.add(val);
+          const arr = Array.from(val);
+          seen.delete(val);
+          return ['@typed', val.constructor?.name || 'TypedArray', arr];
+        }
+        if (Array.isArray(val)) {
+          seen.add(val);
+          const out = new Array(val.length);
+          for (let i = 0; i < val.length; i++) {
+            out[i] = serializeScalarOrObj(val[i], seen);
+            if (out[i] === undefined && val[i] !== undefined) {
+              seen.delete(val);
+              return null;
+            }
+          }
+          seen.delete(val);
+          return out;
+        }
+        const proto = Object.getPrototypeOf(val);
+        if (proto === Object.prototype || proto === null) {
+          seen.add(val);
+          const keys = Object.keys(val).sort();
+          const out = {};
+          for (const k of keys) {
+            if (k.startsWith('_')) continue;
+            const sv = serializeScalarOrObj(val[k], seen);
+            if (sv === undefined && val[k] !== undefined && typeof val[k] !== 'function') {
+              seen.delete(val);
+              return null;
+            }
+            if (sv !== undefined) out[k] = sv;
+          }
+          seen.delete(val);
+          return out;
+        }
+        // Unknown non-plain class instance: conservative opt-out
+        return undefined;
+      };
+
+      const isDynamicNode = (node) => {
+        if (!node) return false;
+        const ctorName = node.constructor?.name || '';
+        if (
+          ctorName === 'TimelineRuler' ||
+          ctorName === 'Particles' ||
+          ctorName === 'WaveOptics'
+        ) {
+          return true;
+        }
+        if (ctorName === 'ArchivalMedia' && node.kenBurns) {
+          return true;
+        }
+        if (ctorName === 'VectorField2D' && typeof node.fn === 'function') {
+          if (node.fn.length >= 3 || node.fn.length === 0 || String(node.fn).slice(0, 96).includes('=')) {
+            return true;
+          }
+        }
+        if (ctorName === 'SystemArchitecture' && Array.isArray(node.packets) && node.packets.length > 0) {
+          return true;
+        }
+        if (Object.hasOwn(node, 'draw') || Object.hasOwn(node, 'render')) {
+          return true;
+        }
+        return false;
+      };
+
+      const hasActiveActionAt = (tl, tSec, frameDur) => {
+        const ops = tl?._ops;
+        if (!Array.isArray(ops)) return false;
+        for (const op of ops) {
+          if (op?._kind === 'action') {
+            if (tSec + 1e-9 >= op.start && tSec <= op.end + frameDur + 1e-9) {
+              return true;
+            }
+          }
+        }
+        return false;
+      };
+
+      const computeStaticStateKey = (frame) => {
+        if (typeof comp._evaluate === 'function') return null;
+        const cam = ctx.stage?.camera;
+        if (!cam || cam.driftAmp > 0 || cam.shakeTrauma > 0) return null;
+        const tSec = frame / targetFps;
+        if (hasActiveActionAt(ctx.timeline, tSec, 1 / targetFps)) return null;
+
+        const seen = new WeakSet();
+        const serializeNodeTree = (node, parentVisible, parentOpacity) => {
+          const effVisible = parentVisible && node.visible !== false;
+          const effOpacity = parentOpacity * Math.max(0, Math.min(1, node.opacity ?? 1));
+          if (effVisible && effOpacity > 0.001 && isDynamicNode(node)) {
+            return null;
+          }
+
+          const props = {};
+          const keys = Object.keys(node).sort();
+          for (const k of keys) {
+            if (k.startsWith('_') || k === 'children' || k === 'parent') continue;
+            const rawV = node[k];
+            if (typeof rawV === 'function') {
+              props[k] = getFnTag(rawV);
+              continue;
+            }
+            if (typeof Element !== 'undefined' && rawV instanceof Element) continue;
+            if (rawV && typeof rawV.nodeType === 'number' && typeof rawV.nodeName === 'string') continue;
+            const serialized = serializeScalarOrObj(rawV, seen);
+            if (serialized === undefined && rawV !== undefined) {
+              return null;
+            }
+            if (serialized !== undefined) {
+              props[k] = serialized;
+            }
+          }
+
+          const serializedChildren = [];
+          const children = Array.isArray(node.children) ? node.children : [];
+          for (const ch of children) {
+            const sc = serializeNodeTree(ch, effVisible, effOpacity);
+            if (sc === null) return null;
+            serializedChildren.push(sc);
+          }
+
+          return {
+            ctor: node.constructor?.name || 'Node',
+            props,
+            children: serializedChildren,
+          };
+        };
+
+        const rootTree = serializeNodeTree(ctx.stage.root, true, 1);
+        if (rootTree === null) return null;
+        const hudTree = serializeNodeTree(ctx.stage.hud, true, 1);
+        if (hudTree === null) return null;
+
+        const stageState = {
+          bg: ctx.stage.bg,
+          radialGlow: ctx.stage.radialGlow,
+          vignette: ctx.stage.vignette,
+          grainOpacity: ctx.stage.grainOpacity,
+          seed: ctx.stage.seed,
+          cam: {
+            x: cam.x,
+            y: cam.y,
+            zoom: cam.zoom,
+            rotation: cam.rotation,
+            shakeTrauma: cam.shakeTrauma,
+            driftAmp: cam.driftAmp,
+          },
+          root: rootTree,
+          hud: hudTree,
+        };
+        return JSON.stringify(stageState);
+      };
+
+      let lastStaticStateKey = null;
+      let hasRenderedAtLeastOnce = false;
+
+      window.__fremionRenderFrame = async (frame, renderOpts = {}) => {
+        const useDedup = Boolean(renderOpts && renderOpts.dedup);
+        const forceRender = Boolean(renderOpts && renderOpts.forceRender);
+        if (forceRender) {
+          lastStaticStateKey = null;
+        }
+
         const loadedBefore = countLoadedFonts();
         const connectedBefore = countConnectedMathNodes();
 
         comp.evaluate(frame, ctx);
+
+        let stateKey = null;
+        if (useDedup) {
+          stateKey = computeStaticStateKey(frame);
+          if (
+            !forceRender &&
+            hasRenderedAtLeastOnce &&
+            stateKey !== null &&
+            stateKey === lastStaticStateKey
+          ) {
+            return { frame, staticHit: true };
+          }
+        }
+
         ctx.stage.renderFrame(canvasCtx, frame / targetFps, { frame });
 
-        if (mathLayer) void mathLayer.offsetHeight;
+        if (mathLayer && (connectedBefore > 0 || mathLayer.children.length > 0)) {
+          void mathLayer.offsetHeight;
+        }
         await new Promise((resolve) => requestAnimationFrame(resolve));
 
         let waitedForFonts = false;
         if (typeof document !== 'undefined' && document.fonts) {
           for (let iter = 0; iter < 5; iter++) {
             const loadingFaces = [];
-            for (const face of document.fonts) {
-              if (face && face.status === 'loading') {
-                loadingFaces.push(Promise.resolve(face.loaded).catch(() => {}));
+            if (document.fonts.status === 'loading') {
+              for (const face of document.fonts) {
+                if (face && face.status === 'loading') {
+                  loadingFaces.push(Promise.resolve(face.loaded).catch(() => {}));
+                }
               }
             }
             if (document.fonts.status !== 'loading' && loadingFaces.length === 0) {
@@ -758,11 +981,16 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
           invalidateStageFontBounds(ctx.stage);
           comp.evaluate(frame, ctx);
           ctx.stage.renderFrame(canvasCtx, frame / targetFps, { frame });
-          if (mathLayer) void mathLayer.offsetHeight;
+          if (mathLayer && mathLayer.children.length > 0) void mathLayer.offsetHeight;
           await new Promise((resolve) => requestAnimationFrame(resolve));
+          if (useDedup) {
+            stateKey = computeStaticStateKey(frame);
+          }
         }
 
-        return { frame };
+        hasRenderedAtLeastOnce = true;
+        lastStaticStateKey = useDedup ? stateKey : null;
+        return { frame, staticHit: false };
       };
     },
     props ?? {},
@@ -831,7 +1059,7 @@ async function withSceneCdpHarness(sceneDef, opts, fn) {
   }
 }
 
-async function mixSceneAudioToWav(sceneDef, props, mixWavPath) {
+async function mixSceneAudioToWav(sceneDef, props, mixWavPath, range = null) {
   const timeline = new Timeline({
     fps: sceneDef.fps,
     duration: sceneDef.durationInFrames / sceneDef.fps,
@@ -856,8 +1084,26 @@ async function mixSceneAudioToWav(sceneDef, props, mixWavPath) {
 
   const durationSec = sceneDef.durationInFrames / sceneDef.fps;
   const mixed = await mixer.mix(timeline, { durationSec });
+
+  let left = mixed.left;
+  let right = mixed.right;
+  if (range && (range.start > 0 || range.end < sceneDef.durationInFrames - 1)) {
+    const startSample = Math.max(0, Math.round((range.start / sceneDef.fps) * 48000));
+    const rangeFrames = range.end - range.start + 1;
+    const targetSamples = Math.max(1, Math.round((rangeFrames / sceneDef.fps) * 48000));
+    const slicedL = new Float32Array(targetSamples);
+    const slicedR = new Float32Array(targetSamples);
+    const copyLen = Math.min(targetSamples, Math.max(0, left.length - startSample));
+    if (copyLen > 0) {
+      slicedL.set(left.subarray(startSample, startSample + copyLen));
+      slicedR.set(right.subarray(startSample, startSample + copyLen));
+    }
+    left = slicedL;
+    right = slicedR;
+  }
+
   const wavBytes = encodeWav(
-    { left: mixed.left, right: mixed.right, sampleRate: 48000 },
+    { left, right, sampleRate: 48000 },
     { sampleRate: 48000, applyLimiter: false },
   );
   await fs.writeFile(mixWavPath, wavBytes);
@@ -933,7 +1179,7 @@ export async function renderSceneThumbnail(scenePath, opts = {}) {
   await fs.mkdir(outDir, { recursive: true });
   const tmpOutPath = path.join(
     outDir,
-    `.${path.basename(resolvedOutPath)}.${process.pid}.${Date.now()}.tmp.png`,
+    `.${path.basename(resolvedOutPath)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp.png`,
   );
 
   try {
@@ -953,10 +1199,7 @@ export async function renderSceneThumbnail(scenePath, opts = {}) {
   };
 }
 
-/**
- * Render a scene to H.264/AAC MP4 using 48kHz OfflineMixer audio + queue-depth-1 Chrome CDP PNG pipe.
- */
-export async function renderSceneToMp4(scenePath, opts = {}) {
+function validateRenderOptions(opts) {
   const options = opts && typeof opts === 'object' ? opts : {};
   if (!options.outPath || typeof options.outPath !== 'string' || !options.outPath.trim()) {
     throw new TypeError('renderSceneToMp4 requires a non-empty string outPath');
@@ -971,76 +1214,544 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     throw new TypeError(`Invalid preset=${preset}: expected non-empty string`);
   }
 
+  const imageFormat = options.imageFormat ?? 'jpeg';
+  validateImageFormat(imageFormat);
+
+  if (imageFormat === 'png' && options.jpegQuality !== undefined) {
+    throw new RangeError('jpegQuality is only valid when imageFormat is "jpeg"');
+  }
+
+  const jpegQuality = options.jpegQuality ?? 94;
+  if (imageFormat === 'jpeg') {
+    if (!Number.isInteger(jpegQuality) || jpegQuality < 1 || jpegQuality > 100) {
+      throw new RangeError(`Invalid jpegQuality=${jpegQuality}: expected integer in [1, 100]`);
+    }
+  }
+
+  const dedupStaticFrames = options.dedupStaticFrames ?? true;
+  if (typeof dedupStaticFrames !== 'boolean') {
+    throw new TypeError(`Invalid dedupStaticFrames: expected boolean`);
+  }
+
+  const chunks = options.chunks ?? false;
+  if (typeof chunks !== 'boolean') {
+    throw new TypeError(`Invalid chunks: expected boolean`);
+  }
+
+  const chunkFrames = options.chunkFrames ?? 180;
+  if (!Number.isInteger(chunkFrames) || chunkFrames < 1) {
+    throw new RangeError(`Invalid chunkFrames=${chunkFrames}: expected positive integer`);
+  }
+
+  const resume = options.resume ?? false;
+  if (typeof resume !== 'boolean') {
+    throw new TypeError(`Invalid resume: expected boolean`);
+  }
+
+  const cacheDir = options.cacheDir ?? '.fremion-cache';
+  if (typeof cacheDir !== 'string' || !cacheDir.trim()) {
+    throw new TypeError('Invalid cacheDir: expected non-empty string');
+  }
+
+  const maxSlots = CHROME_SLOT_PORTS.length;
+  const concurrency = options.concurrency ?? 1;
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > maxSlots) {
+    throw new RangeError(
+      `Invalid concurrency=${concurrency}: expected integer in [1, ${maxSlots}]`,
+    );
+  }
+
+  return {
+    options,
+    crf,
+    preset,
+    imageFormat,
+    jpegQuality,
+    dedupStaticFrames,
+    chunks,
+    chunkFrames,
+    resume,
+    cacheDir,
+    concurrency,
+  };
+}
+
+function parseRenderRange(rawRange, totalSceneFrames) {
+  if (rawRange === null || rawRange === undefined) {
+    return { start: 0, end: totalSceneFrames - 1 };
+  }
+  if (typeof rawRange !== 'object' || Array.isArray(rawRange)) {
+    throw new TypeError('range must be an object { start, end }');
+  }
+  const { start, end } = rawRange;
+  if (!Number.isInteger(start) || start < 0) {
+    throw new RangeError(`Invalid range.start=${start}: expected integer >= 0`);
+  }
+  if (!Number.isInteger(end) || end < start || end >= totalSceneFrames) {
+    throw new RangeError(
+      `Invalid range.end=${end}: expected integer in [${start}, ${totalSceneFrames - 1}]`,
+    );
+  }
+  return { start, end };
+}
+
+async function computeSceneCacheKey(sceneDef, params, props) {
+  const hash = crypto.createHash('sha256');
+  hash.update(
+    JSON.stringify({
+      engineVersion: 'w4-m1',
+      scenePath: path.resolve(sceneDef.scenePath),
+      id: sceneDef.id,
+      width: sceneDef.width,
+      height: sceneDef.height,
+      fps: sceneDef.fps,
+      durationInFrames: sceneDef.durationInFrames,
+      crf: params.crf,
+      preset: params.preset,
+      imageFormat: params.imageFormat,
+      jpegQuality: params.imageFormat === 'jpeg' ? params.jpegQuality : null,
+      dedupStaticFrames: params.dedupStaticFrames,
+      props: props ?? null,
+    }),
+  );
+
+  const visited = new Set();
+  const queue = [path.resolve(sceneDef.scenePath)];
+  const repoRoot = REPO_ROOT;
+
+  while (queue.length > 0) {
+    const filePath = queue.shift();
+    const resolved = path.resolve(filePath);
+    if (visited.has(resolved)) continue;
+    visited.add(resolved);
+
+    let data;
+    try {
+      data = await fs.readFile(resolved);
+    } catch {
+      continue;
+    }
+
+    hash.update(`|FILE:${toPosix(resolved)}|`);
+    hash.update(data);
+
+    const ext = path.extname(resolved).toLowerCase();
+    if (ext === '.js' || ext === '.mjs') {
+      const whitelistedDeps = new Map();
+      rewriteSceneModuleSource(data.toString('utf8'), path.dirname(resolved), {
+        repoRoot,
+        sceneDir: sceneDef.sceneDir,
+        whitelistedDeps,
+        onFileResolved: (depPath) => {
+          const depResolved = path.resolve(depPath);
+          if (!visited.has(depResolved) && !isPathInside(path.join(repoRoot, 'src'), depResolved)) {
+            queue.push(depResolved);
+          }
+        },
+      });
+    }
+  }
+
+  return hash.digest('hex').slice(0, 24);
+}
+
+async function pumpRangeToMux({
+  cdp,
+  mux,
+  startFrame,
+  endFrame,
+  imageFormat,
+  jpegQuality,
+  dedupStaticFrames,
+  onFrameAdvance,
+}) {
+  const shotOpts = imageFormat === 'jpeg'
+    ? { format: 'jpeg', quality: jpegQuality, optimizeForSpeed: true }
+    : { format: 'png', optimizeForSpeed: true };
+
+  let pendingWrite = Promise.resolve();
+  let lastCapturedBuffer = null;
+  let capturedFrames = 0;
+  let reusedFrames = 0;
+
+  try {
+    for (let frame = startFrame; frame <= endFrame; frame++) {
+      const evalRes = await cdp.evaluate(
+        (f, dedup, forceRender) => window.__fremionRenderFrame(f, { dedup, forceRender }),
+        frame,
+        dedupStaticFrames,
+        frame === startFrame,
+      );
+      assertNoPageExceptions(cdp, `frame ${frame}`);
+
+      let frameBuf;
+      if (dedupStaticFrames && evalRes?.staticHit && lastCapturedBuffer) {
+        frameBuf = lastCapturedBuffer;
+        reusedFrames++;
+      } else {
+        frameBuf = await cdp.captureScreenshot(shotOpts);
+        lastCapturedBuffer = frameBuf;
+        capturedFrames++;
+      }
+
+      await pendingWrite;
+      pendingWrite = mux.writeFrame(frameBuf);
+      onFrameAdvance?.(frame);
+    }
+
+    await pendingWrite;
+  } catch (err) {
+    await pendingWrite.catch(() => {});
+    throw err;
+  }
+
+  return { capturedFrames, reusedFrames };
+}
+
+async function isValidCachedChunk({
+  chunkPath,
+  metaPath,
+  sceneCacheKey,
+  start,
+  end,
+  width,
+  height,
+  fps,
+  ffprobePath,
+}) {
+  try {
+    const [rawMeta, st] = await Promise.all([
+      fs.readFile(metaPath, 'utf8'),
+      fs.stat(chunkPath),
+    ]);
+    if (!st.isFile() || st.size === 0) return false;
+    const meta = JSON.parse(rawMeta);
+    const expectedFrames = end - start + 1;
+    if (
+      meta.cacheKey !== sceneCacheKey ||
+      meta.start !== start ||
+      meta.end !== end ||
+      meta.frames !== expectedFrames ||
+      meta.width !== width ||
+      meta.height !== height ||
+      meta.fps !== fps
+    ) {
+      return false;
+    }
+    const probe = await verifyMuxedMp4(chunkPath, {
+      width,
+      height,
+      fps,
+      requireAudio: false,
+      ffprobePath,
+    });
+    if (probe.nbFrames !== null && probe.nbFrames !== expectedFrames) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Render a scene to H.264/AAC MP4 using 48kHz OfflineMixer audio + pipelined Chrome CDP capture.
+ */
+export async function renderSceneToMp4(scenePath, opts = {}) {
+  const tStart = performance.now();
+  const {
+    options,
+    crf,
+    preset,
+    imageFormat,
+    jpegQuality,
+    dedupStaticFrames,
+    chunks,
+    chunkFrames,
+    resume,
+    cacheDir,
+    concurrency,
+  } = validateRenderOptions(opts);
+
   const sceneDef = await loadSceneDefinition(scenePath, {
     width: options.width,
     height: options.height,
     fps: options.fps,
   });
 
+  const range = parseRenderRange(options.range, sceneDef.durationInFrames);
+  const renderFrameCount = range.end - range.start + 1;
   const resolvedOutPath = path.resolve(options.outPath);
   const hrTempPrefix = (typeof options.tempPrefix === 'string' && options.tempPrefix.trim())
     ? options.tempPrefix.trim()
     : 'fremion-hr-';
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), hrTempPrefix));
   const mixWavPath = path.join(tempDir, 'mix.wav');
-  let mux = null;
+
+  const activeMuxes = new Set();
   let primaryError = null;
 
   try {
-    await mixSceneAudioToWav(sceneDef, options.props, mixWavPath);
+    await mixSceneAudioToWav(sceneDef, options.props, mixWavPath, range);
 
-    return await withSceneCdpHarness(sceneDef, options, async (cdp) => {
-      mux = await startFfmpegMux({
-        outPath: resolvedOutPath,
-        fps: sceneDef.fps,
-        mixWavPath,
-        width: sceneDef.width,
-        height: sceneDef.height,
-        crf,
-        preset,
-        ffmpegPath: options.ffmpegPath ?? null,
-        ffprobePath: options.ffprobePath ?? null,
-        maxAvSyncDeltaSec: options.maxAvSyncDeltaSec ?? 0.1,
+    if (!chunks) {
+      return await withSceneCdpHarness(sceneDef, options, async (cdp) => {
+        const mux = await startFfmpegMux({
+          outPath: resolvedOutPath,
+          fps: sceneDef.fps,
+          mixWavPath,
+          width: sceneDef.width,
+          height: sceneDef.height,
+          crf,
+          preset,
+          imageFormat,
+          ffmpegPath: options.ffmpegPath ?? null,
+          ffprobePath: options.ffprobePath ?? null,
+          maxAvSyncDeltaSec: options.maxAvSyncDeltaSec ?? 0.1,
+        });
+        activeMuxes.add(mux);
+
+        let completed = 0;
+        const { capturedFrames, reusedFrames } = await pumpRangeToMux({
+          cdp,
+          mux,
+          startFrame: range.start,
+          endFrame: range.end,
+          imageFormat,
+          jpegQuality,
+          dedupStaticFrames,
+          onFrameAdvance: (frame) => {
+            completed++;
+            if (typeof options.onProgress === 'function') {
+              options.onProgress({
+                frame,
+                totalFrames: renderFrameCount,
+                progress: completed / renderFrameCount,
+              });
+            }
+          },
+        });
+
+        const probe = await mux.finish();
+        activeMuxes.delete(mux);
+
+        return {
+          outPath: probe.outPath,
+          width: sceneDef.width,
+          height: sceneDef.height,
+          fps: sceneDef.fps,
+          durationInFrames: renderFrameCount,
+          probe,
+          stats: {
+            imageFormat,
+            dedupEnabled: dedupStaticFrames,
+            capturedFrames,
+            reusedFrames,
+            totalFrames: renderFrameCount,
+            chunksTotal: 1,
+            chunksCached: 0,
+            chunksRendered: 1,
+            range,
+            elapsedMs: Math.round(performance.now() - tStart),
+          },
+        };
       });
+    }
 
-      const totalFrames = sceneDef.durationInFrames;
-      for (let frame = 0; frame < totalFrames; frame++) {
-        await cdp.evaluate((f) => window.__fremionRenderFrame(f), frame);
-        assertNoPageExceptions(cdp, `frame ${frame}`);
-        const pngBuf = await cdp.captureScreenshot({ optimizeForSpeed: true });
-        await mux.writeFrame(pngBuf);
+    // Content-addressed chunked resumable rendering
+    const sceneCacheKey = await computeSceneCacheKey(
+      sceneDef,
+      { crf, preset, imageFormat, jpegQuality, dedupStaticFrames },
+      options.props,
+    );
+    const chunkDir = path.join(path.resolve(cacheDir), sceneCacheKey);
+    await fs.mkdir(chunkDir, { recursive: true });
+
+    const pad = (n) => String(n).padStart(6, '0');
+    const chunkSpecs = [];
+    for (let s = range.start; s <= range.end; s += chunkFrames) {
+      const e = Math.min(range.end, s + chunkFrames - 1);
+      const baseName = `chunk_${pad(s)}_${pad(e)}`;
+      chunkSpecs.push({
+        index: chunkSpecs.length,
+        start: s,
+        end: e,
+        frames: e - s + 1,
+        chunkPath: path.join(chunkDir, `${baseName}.mp4`),
+        metaPath: path.join(chunkDir, `${baseName}.meta.json`),
+      });
+    }
+
+    const pendingJobs = [];
+    let chunksCached = 0;
+    let completedFrames = 0;
+
+    for (const spec of chunkSpecs) {
+      const cachedOk = resume
+        ? await isValidCachedChunk({
+          chunkPath: spec.chunkPath,
+          metaPath: spec.metaPath,
+          sceneCacheKey,
+          start: spec.start,
+          end: spec.end,
+          width: sceneDef.width,
+          height: sceneDef.height,
+          fps: sceneDef.fps,
+          ffprobePath: options.ffprobePath ?? null,
+        })
+        : false;
+
+      if (cachedOk) {
+        chunksCached++;
+        completedFrames += spec.frames;
         if (typeof options.onProgress === 'function') {
           options.onProgress({
-            frame,
-            totalFrames,
-            progress: (frame + 1) / totalFrames,
+            frame: spec.end,
+            totalFrames: renderFrameCount,
+            progress: completedFrames / renderFrameCount,
+            chunkIndex: spec.index,
+            chunksTotal: chunkSpecs.length,
+            cached: true,
           });
         }
+      } else {
+        pendingJobs.push(spec);
       }
+    }
 
-      const probe = await mux.finish();
-      mux = null;
+    let capturedFrames = 0;
+    let reusedFrames = 0;
 
-      return {
-        outPath: probe.outPath,
-        width: sceneDef.width,
-        height: sceneDef.height,
-        fps: sceneDef.fps,
-        durationInFrames: totalFrames,
-        probe,
+    if (pendingJobs.length > 0) {
+      let nextJobIdx = 0;
+      const workerCount = Math.min(concurrency, pendingJobs.length);
+
+      const runWorker = async () => {
+        await withSceneCdpHarness(sceneDef, options, async (cdp) => {
+          while (true) {
+            const jobIdx = nextJobIdx++;
+            if (jobIdx >= pendingJobs.length) break;
+            const job = pendingJobs[jobIdx];
+
+            const mux = await startFfmpegVideoOnlyMux({
+              outPath: job.chunkPath,
+              fps: sceneDef.fps,
+              width: sceneDef.width,
+              height: sceneDef.height,
+              crf,
+              preset,
+              imageFormat,
+              ffmpegPath: options.ffmpegPath ?? null,
+              ffprobePath: options.ffprobePath ?? null,
+            });
+            activeMuxes.add(mux);
+
+            try {
+              const pumpStats = await pumpRangeToMux({
+                cdp,
+                mux,
+                startFrame: job.start,
+                endFrame: job.end,
+                imageFormat,
+                jpegQuality,
+                dedupStaticFrames,
+                onFrameAdvance: (frame) => {
+                  completedFrames++;
+                  if (typeof options.onProgress === 'function') {
+                    options.onProgress({
+                      frame,
+                      totalFrames: renderFrameCount,
+                      progress: Math.min(1, completedFrames / renderFrameCount),
+                      chunkIndex: job.index,
+                      chunksTotal: chunkSpecs.length,
+                      cached: false,
+                    });
+                  }
+                },
+              });
+
+              capturedFrames += pumpStats.capturedFrames;
+              reusedFrames += pumpStats.reusedFrames;
+
+              await mux.finish();
+              activeMuxes.delete(mux);
+
+              const metaTmp = `${job.metaPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+              const metaPayload = JSON.stringify({
+                cacheKey: sceneCacheKey,
+                start: job.start,
+                end: job.end,
+                frames: job.frames,
+                width: sceneDef.width,
+                height: sceneDef.height,
+                fps: sceneDef.fps,
+                imageFormat,
+                crf,
+                preset,
+              });
+              await fs.writeFile(metaTmp, metaPayload, 'utf8');
+              await renameWithRetry(metaTmp, job.metaPath);
+            } catch (chunkErr) {
+              activeMuxes.delete(mux);
+              await mux.abort().catch(() => {});
+              throw chunkErr;
+            }
+          }
+        });
       };
+
+      const workers = [];
+      for (let w = 0; w < workerCount; w++) {
+        workers.push(runWorker());
+      }
+      await Promise.all(workers);
+    }
+
+    const probe = await concatMp4Chunks({
+      chunkPaths: chunkSpecs.map((c) => c.chunkPath),
+      outPath: resolvedOutPath,
+      mixWavPath,
+      width: sceneDef.width,
+      height: sceneDef.height,
+      fps: sceneDef.fps,
+      expectedFrames: renderFrameCount,
+      ffmpegPath: options.ffmpegPath ?? null,
+      ffprobePath: options.ffprobePath ?? null,
+      maxAvSyncDeltaSec: options.maxAvSyncDeltaSec ?? 0.1,
     });
+
+    return {
+      outPath: probe.outPath,
+      width: sceneDef.width,
+      height: sceneDef.height,
+      fps: sceneDef.fps,
+      durationInFrames: renderFrameCount,
+      probe,
+      stats: {
+        imageFormat,
+        dedupEnabled: dedupStaticFrames,
+        capturedFrames,
+        reusedFrames,
+        totalFrames: renderFrameCount,
+        chunksTotal: chunkSpecs.length,
+        chunksCached,
+        chunksRendered: pendingJobs.length,
+        range,
+        elapsedMs: Math.round(performance.now() - tStart),
+      },
+    };
   } catch (err) {
     primaryError = err;
-    if (mux) {
+    for (const mux of activeMuxes) {
       await mux.abort().catch(() => {});
-      mux = null;
     }
+    activeMuxes.clear();
     throw err;
   } finally {
-    if (mux) {
+    for (const mux of activeMuxes) {
       await mux.abort().catch(() => {});
     }
+    activeMuxes.clear();
     try {
       await removeDirWithRetries(tempDir);
     } catch (rmErr) {

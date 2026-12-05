@@ -1,4 +1,5 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -221,10 +222,22 @@ export async function probeMedia(mp4Path, opts = {}) {
 }
 
 /**
- * Verify a muxed MP4 against Fremion 1080p60 / H.264 / AAC 48kHz stereo invariants.
+ * Validate screenshot/pipe image format and return the corresponding FFmpeg -vcodec name.
+ */
+export function validateImageFormat(imageFormat = 'png') {
+  if (imageFormat === 'png') return 'png';
+  if (imageFormat === 'jpeg') return 'mjpeg';
+  throw new RangeError(
+    `Invalid imageFormat=${String(imageFormat)}: expected 'png' or 'jpeg'`,
+  );
+}
+
+/**
+ * Verify a muxed MP4 against Fremion 1080p60 / H.264 (/ optional AAC 48kHz stereo) invariants.
  */
 export async function verifyMuxedMp4(mp4Path, expected = {}) {
   const opts = expected && typeof expected === 'object' ? expected : {};
+  const requireAudio = opts.requireAudio !== false;
   const probe = await probeMedia(mp4Path, {
     ffprobePath: opts.ffprobePath,
     timeoutMs: opts.timeoutMs,
@@ -255,7 +268,9 @@ export async function verifyMuxedMp4(mp4Path, expected = {}) {
   }
 
   if (!probe.hasAudio) {
-    failures.push('missing audio stream');
+    if (requireAudio) {
+      failures.push('missing audio stream');
+    }
   } else {
     if (probe.audioCodec !== 'aac') {
       failures.push(`expected audioCodec=aac, got ${probe.audioCodec}`);
@@ -284,30 +299,27 @@ export async function verifyMuxedMp4(mp4Path, expected = {}) {
   return probe;
 }
 
-/**
- * Start a streaming FFmpeg PNG+WAV muxer writing to an isolated staging file
- * and atomically replacing `outPath` only after FFmpeg exits 0 and ffprobe passes.
- */
-export async function startFfmpegMux({
+async function startStreamingMuxProcess({
   outPath,
   fps,
-  mixWavPath,
+  mixWavPath = null,
   width,
   height,
   crf = 18,
   preset = 'fast',
+  imageFormat = 'png',
+  requireAudio = true,
   ffmpegPath: explicitFfmpegPath = null,
   ffprobePath: explicitFfprobePath = null,
   maxAvSyncDeltaSec = 0.1,
 } = {}) {
+  const caller = requireAudio ? 'startFfmpegMux' : 'startFfmpegVideoOnlyMux';
   if (!outPath || typeof outPath !== 'string' || !outPath.trim()) {
-    throw new TypeError('startFfmpegMux requires a non-empty string outPath');
-  }
-  if (!mixWavPath || typeof mixWavPath !== 'string' || !mixWavPath.trim()) {
-    throw new TypeError('startFfmpegMux requires a non-empty string mixWavPath');
+    throw new TypeError(`${caller} requires a non-empty string outPath`);
   }
 
   validateMuxVideoParams({ width, height, fps });
+  const inputVcodec = validateImageFormat(imageFormat);
 
   if (typeof crf !== 'number' || !Number.isFinite(crf) || crf < 0 || crf > 51) {
     throw new RangeError(`Invalid crf=${crf}: expected finite number in [0, 51]`);
@@ -317,8 +329,16 @@ export async function startFfmpegMux({
   }
 
   const resolvedOutPath = path.resolve(outPath);
-  const resolvedWavPath = path.resolve(mixWavPath);
-  await assertExecutableFile(resolvedWavPath, 'mixWavPath');
+  let resolvedWavPath = null;
+  if (mixWavPath !== null && mixWavPath !== undefined) {
+    if (typeof mixWavPath !== 'string' || !mixWavPath.trim()) {
+      throw new TypeError(`${caller} requires a non-empty string mixWavPath`);
+    }
+    resolvedWavPath = path.resolve(mixWavPath);
+    await assertExecutableFile(resolvedWavPath, 'mixWavPath');
+  } else if (requireAudio) {
+    throw new TypeError(`${caller} requires a non-empty string mixWavPath`);
+  }
 
   const [ffmpegPath, ffprobePath] = await Promise.all([
     discoverFfmpegBinary(explicitFfmpegPath),
@@ -327,9 +347,10 @@ export async function startFfmpegMux({
 
   const outDir = path.dirname(resolvedOutPath);
   await fs.mkdir(outDir, { recursive: true });
+  const token = crypto.randomBytes(4).toString('hex');
   const stagingPath = path.join(
     outDir,
-    `.${path.basename(resolvedOutPath)}.${process.pid}.${Date.now()}.tmp.mp4`,
+    `.${path.basename(resolvedOutPath)}.${process.pid}.${token}.tmp.mp4`,
   );
 
   const args = [
@@ -340,13 +361,22 @@ export async function startFfmpegMux({
     '-f',
     'image2pipe',
     '-vcodec',
-    'png',
+    inputVcodec,
     '-r',
     String(fps),
     '-i',
     'pipe:0',
-    '-i',
-    resolvedWavPath,
+  ];
+
+  if (resolvedWavPath) {
+    args.push('-i', resolvedWavPath);
+  }
+
+  if (imageFormat === 'jpeg') {
+    args.push('-vf', 'scale=in_range=full:out_range=tv,format=yuv420p');
+  }
+
+  args.push(
     '-c:v',
     'libx264',
     '-preset',
@@ -355,19 +385,23 @@ export async function startFfmpegMux({
     String(crf),
     '-pix_fmt',
     'yuv420p',
-    '-c:a',
-    'aac',
-    '-b:a',
-    '192k',
-    '-ar',
-    '48000',
-    '-ac',
-    '2',
-    '-shortest',
-    '-movflags',
-    '+faststart',
-    stagingPath,
-  ];
+  );
+
+  if (resolvedWavPath) {
+    args.push(
+      '-c:a',
+      'aac',
+      '-b:a',
+      '192k',
+      '-ar',
+      '48000',
+      '-ac',
+      '2',
+      '-shortest',
+    );
+  }
+
+  args.push('-movflags', '+faststart', stagingPath);
 
   const child = spawn(ffmpegPath, args, {
     stdio: ['pipe', 'ignore', 'pipe'],
@@ -437,18 +471,18 @@ export async function startFfmpegMux({
     return abortPromise;
   };
 
-  const writeFrame = async (pngBuf) => {
+  const writeFrame = async (frameBuf) => {
     if (aborted) {
       throw new Error('Cannot write frame: FFmpeg muxer was aborted');
     }
     if (finished) {
       throw new Error('Cannot write frame: FFmpeg muxer already finished');
     }
-    if (!Buffer.isBuffer(pngBuf) && !(pngBuf instanceof Uint8Array)) {
-      throw new TypeError('writeFrame expects a Buffer or Uint8Array PNG payload');
+    if (!Buffer.isBuffer(frameBuf) && !(frameBuf instanceof Uint8Array)) {
+      throw new TypeError(`writeFrame expects a Buffer or Uint8Array ${imageFormat.toUpperCase()} payload`);
     }
-    if (pngBuf.byteLength === 0) {
-      throw new RangeError('writeFrame cannot accept an empty PNG buffer');
+    if (frameBuf.byteLength === 0) {
+      throw new RangeError(`writeFrame cannot accept an empty ${imageFormat.toUpperCase()} buffer`);
     }
     if (spawnError) {
       throw new Error(`FFmpeg failed to spawn: ${spawnError.message}`, { cause: spawnError });
@@ -462,16 +496,16 @@ export async function startFfmpegMux({
       throw new Error(`FFmpeg stdin error: ${stdinError.message}`, { cause: stdinError });
     }
 
-    const buf = Buffer.isBuffer(pngBuf)
-      ? pngBuf
-      : Buffer.from(pngBuf.buffer, pngBuf.byteOffset, pngBuf.byteLength);
+    const buf = Buffer.isBuffer(frameBuf)
+      ? frameBuf
+      : Buffer.from(frameBuf.buffer, frameBuf.byteOffset, frameBuf.byteLength);
 
     let canContinue;
     try {
       canContinue = child.stdin.write(buf);
     } catch (err) {
       await abort().catch(() => {});
-      throw new Error(`Failed writing PNG frame to FFmpeg stdin: ${err.message}`, { cause: err });
+      throw new Error(`Failed writing frame to FFmpeg stdin: ${err.message}`, { cause: err });
     }
 
     if (canContinue) {
@@ -545,6 +579,7 @@ export async function startFfmpegMux({
           width,
           height,
           fps,
+          requireAudio,
           maxAvSyncDeltaSec,
           ffprobePath,
         });
@@ -573,4 +608,165 @@ export async function startFfmpegMux({
     finish,
     abort,
   };
+}
+
+/**
+ * Start a streaming FFmpeg PNG/JPEG+WAV muxer writing to an isolated staging file
+ * and atomically replacing `outPath` only after FFmpeg exits 0 and ffprobe passes.
+ */
+export function startFfmpegMux(opts = {}) {
+  return startStreamingMuxProcess({
+    ...(opts && typeof opts === 'object' ? opts : {}),
+    requireAudio: true,
+  });
+}
+
+/**
+ * Start a streaming FFmpeg video-only H.264 muxer (used by chunked rendering)
+ * writing to an isolated staging file and atomically replacing `outPath`.
+ */
+export function startFfmpegVideoOnlyMux(opts = {}) {
+  return startStreamingMuxProcess({
+    ...(opts && typeof opts === 'object' ? opts : {}),
+    mixWavPath: null,
+    requireAudio: false,
+  });
+}
+
+/**
+ * Losslessly concatenate pre-encoded H.264 MP4 chunks and optionally mux an external WAV audio track.
+ */
+export async function concatMp4Chunks({
+  chunkPaths,
+  outPath,
+  mixWavPath = null,
+  width = null,
+  height = null,
+  fps = null,
+  expectedFrames = null,
+  ffmpegPath: explicitFfmpegPath = null,
+  ffprobePath: explicitFfprobePath = null,
+  maxAvSyncDeltaSec = 0.1,
+} = {}) {
+  if (!Array.isArray(chunkPaths) || chunkPaths.length === 0) {
+    throw new RangeError('concatMp4Chunks requires a non-empty array of chunkPaths');
+  }
+  if (!outPath || typeof outPath !== 'string' || !outPath.trim()) {
+    throw new TypeError('concatMp4Chunks requires a non-empty string outPath');
+  }
+  if (width !== null || height !== null || fps !== null) {
+    if (width === null || height === null || fps === null) {
+      throw new TypeError('concatMp4Chunks requires all or none of width, height, and fps');
+    }
+    validateMuxVideoParams({ width, height, fps });
+  }
+  if (expectedFrames !== null && (!Number.isInteger(expectedFrames) || expectedFrames < 1)) {
+    throw new RangeError(`concatMp4Chunks expectedFrames must be a positive integer, got ${expectedFrames}`);
+  }
+
+  const resolvedChunks = [];
+  for (let i = 0; i < chunkPaths.length; i++) {
+    const raw = chunkPaths[i];
+    if (!raw || typeof raw !== 'string' || !raw.trim()) {
+      throw new TypeError(`concatMp4Chunks chunkPaths[${i}] must be a non-empty string`);
+    }
+    const resolved = path.resolve(raw);
+    await assertExecutableFile(resolved, `chunkPaths[${i}]`);
+    resolvedChunks.push(resolved);
+  }
+
+  let resolvedWavPath = null;
+  if (mixWavPath !== null && mixWavPath !== undefined) {
+    if (typeof mixWavPath !== 'string' || !mixWavPath.trim()) {
+      throw new TypeError('concatMp4Chunks mixWavPath must be a non-empty string when provided');
+    }
+    resolvedWavPath = path.resolve(mixWavPath);
+    await assertExecutableFile(resolvedWavPath, 'mixWavPath');
+  }
+
+  const [ffmpegPath, ffprobePath] = await Promise.all([
+    discoverFfmpegBinary(explicitFfmpegPath),
+    discoverFfprobeBinary(explicitFfprobePath),
+  ]);
+
+  const resolvedOutPath = path.resolve(outPath);
+  const outDir = path.dirname(resolvedOutPath);
+  await fs.mkdir(outDir, { recursive: true });
+
+  const token = crypto.randomBytes(4).toString('hex');
+  const baseName = path.basename(resolvedOutPath);
+  const listPath = path.join(outDir, `.${baseName}.${process.pid}.${token}.concat.txt`);
+  const stagingPath = path.join(outDir, `.${baseName}.${process.pid}.${token}.tmp.mp4`);
+
+  const manifestLines = resolvedChunks.map((p) => {
+    const normalized = p.replace(/\\/g, '/').replace(/'/g, "'\\''");
+    return `file '${normalized}'`;
+  });
+
+  const args = [
+    '-y',
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-f',
+    'concat',
+    '-safe',
+    '0',
+    '-i',
+    listPath,
+  ];
+  if (resolvedWavPath) {
+    args.push('-i', resolvedWavPath);
+  }
+  args.push('-c:v', 'copy');
+  if (resolvedWavPath) {
+    // Omit -shortest: with -c:v copy from the concat demuxer + AAC priming delay,
+    // FFmpeg 8.1.2 can drop the final video frame even when audio and video durations match.
+    args.push(
+      '-c:a',
+      'aac',
+      '-b:a',
+      '192k',
+      '-ar',
+      '48000',
+      '-ac',
+      '2',
+    );
+  }
+  args.push('-movflags', '+faststart', stagingPath);
+
+  try {
+    await fs.writeFile(listPath, `${manifestLines.join('\n')}\n`, 'utf8');
+    try {
+      await execFileAsync(ffmpegPath, args, { windowsHide: true, timeout: 120_000 });
+    } catch (err) {
+      const detail = err?.stderr ? String(err.stderr).trim() : err.message;
+      throw new Error(`FFmpeg concat failed: ${detail}`, { cause: err });
+    }
+
+    const probe = await verifyMuxedMp4(stagingPath, {
+      width,
+      height,
+      fps,
+      requireAudio: Boolean(resolvedWavPath),
+      maxAvSyncDeltaSec,
+      ffprobePath,
+    });
+    if (expectedFrames !== null && probe.nbFrames !== null && probe.nbFrames !== expectedFrames) {
+      throw new Error(
+        `Concatenated MP4 frame count mismatch: expected ${expectedFrames}, got ${probe.nbFrames}`,
+      );
+    }
+
+    await renameWithRetry(stagingPath, resolvedOutPath);
+    return {
+      ...probe,
+      outPath: resolvedOutPath,
+    };
+  } catch (err) {
+    await fs.rm(stagingPath, { force: true }).catch(() => {});
+    throw err;
+  } finally {
+    await fs.rm(listPath, { force: true }).catch(() => {});
+  }
 }
