@@ -640,7 +640,7 @@ export async function startStudioServer(scenePath, opts = {}) {
       defaultProps: s.sceneDef.defaultProps ?? {},
       chapters,
       beats,
-      sfxEvents: tl?.sfxEvents ?? [],
+      sfxEvents: tl ? tl.toAudioEventGraph().sfxEvents : [],
       voiceTracks: tl?.voiceTracks ?? [],
       bgmTracks: tl?.bgmTracks ?? [],
       nodes,

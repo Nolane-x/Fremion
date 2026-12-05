@@ -17,6 +17,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { OfflineMixer, createTimelineAudioBridge } from '../audio/offline-mixer.js';
+import { REVERB_PRESETS } from '../audio/reverb.js';
 import { SampleBank } from '../audio/sample-bank.js';
 import { encodeWav } from '../audio/wav-encoder.js';
 import { Composition } from '../core/composition.js';
@@ -1061,7 +1062,7 @@ async function withSceneCdpHarness(sceneDef, opts, fn) {
   }
 }
 
-async function mixSceneAudioToWav(sceneDef, props, mixWavPath, range = null) {
+async function mixSceneAudioToWav(sceneDef, props, mixWavPath, range = null, audioOpts = {}) {
   const timeline = new Timeline({
     fps: sceneDef.fps,
     duration: sceneDef.durationInFrames / sceneDef.fps,
@@ -1085,7 +1086,14 @@ async function mixSceneAudioToWav(sceneDef, props, mixWavPath, range = null) {
   });
 
   const durationSec = sceneDef.durationInFrames / sceneDef.fps;
-  const mixed = await mixer.mix(timeline, { durationSec });
+  const mixOpts = {
+    durationSec,
+    mastering: audioOpts.mastering ?? false,
+  };
+  if (audioOpts.reverb !== null && audioOpts.reverb !== undefined) {
+    mixOpts.reverb = audioOpts.reverb;
+  }
+  const mixed = await mixer.mix(timeline, mixOpts);
 
   let left = mixed.left;
   let right = mixed.right;
@@ -1109,7 +1117,7 @@ async function mixSceneAudioToWav(sceneDef, props, mixWavPath, range = null) {
     { sampleRate: 48000, applyLimiter: false },
   );
   await fs.writeFile(mixWavPath, wavBytes);
-  return mixWavPath;
+  return { mixWavPath, loudness: mixed.loudness ?? null };
 }
 
 /**
@@ -1263,6 +1271,60 @@ function validateRenderOptions(opts) {
     );
   }
 
+  let mastering = false;
+  if (options.mastering !== undefined && options.mastering !== false && options.mastering !== null) {
+    if (options.mastering === true) {
+      mastering = {};
+    } else if (typeof options.mastering === 'object' && !Array.isArray(options.mastering)) {
+      if (
+        options.mastering.targetLufs !== undefined &&
+        (!Number.isFinite(options.mastering.targetLufs) ||
+          options.mastering.targetLufs > 0 ||
+          options.mastering.targetLufs <= -70)
+      ) {
+        throw new RangeError(
+          `Invalid mastering.targetLufs=${options.mastering.targetLufs}: expected finite number in (-70, 0]`,
+        );
+      }
+      if (
+        options.mastering.truePeakDb !== undefined &&
+        (!Number.isFinite(options.mastering.truePeakDb) ||
+          options.mastering.truePeakDb > 0 ||
+          options.mastering.truePeakDb < -30)
+      ) {
+        throw new RangeError(
+          `Invalid mastering.truePeakDb=${options.mastering.truePeakDb}: expected finite number in [-30, 0]`,
+        );
+      }
+      mastering = { ...options.mastering };
+    } else {
+      throw new TypeError('Invalid mastering: expected boolean or { targetLufs, truePeakDb } object');
+    }
+  }
+
+  let reverb = null;
+  if (options.reverb !== undefined && options.reverb !== null) {
+    if (typeof options.reverb === 'string') {
+      const rp = options.reverb.trim();
+      if (!REVERB_PRESETS.includes(rp)) {
+        throw new RangeError(
+          `Invalid reverb preset "${options.reverb}": expected one of ${REVERB_PRESETS.join(', ')}`,
+        );
+      }
+      reverb = { preset: rp };
+    } else if (typeof options.reverb === 'object' && !Array.isArray(options.reverb)) {
+      const rp = options.reverb.preset ?? 'room';
+      if (typeof rp !== 'string' || !REVERB_PRESETS.includes(rp)) {
+        throw new RangeError(
+          `Invalid reverb preset "${rp}": expected one of ${REVERB_PRESETS.join(', ')}`,
+        );
+      }
+      reverb = { ...options.reverb, preset: rp };
+    } else {
+      throw new TypeError('Invalid reverb: expected preset string or configuration object');
+    }
+  }
+
   return {
     options,
     crf,
@@ -1275,6 +1337,8 @@ function validateRenderOptions(opts) {
     resume,
     cacheDir,
     concurrency,
+    mastering,
+    reverb,
   };
 }
 
@@ -1313,6 +1377,8 @@ async function computeSceneCacheKey(sceneDef, params, props) {
       imageFormat: params.imageFormat,
       jpegQuality: params.imageFormat === 'jpeg' ? params.jpegQuality : null,
       dedupStaticFrames: params.dedupStaticFrames,
+      mastering: params.mastering ?? false,
+      reverb: params.reverb ?? null,
       props: props ?? null,
     }),
   );
@@ -1473,6 +1539,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     resume,
     cacheDir,
     concurrency,
+    mastering,
+    reverb,
   } = validateRenderOptions(opts);
 
   const sceneDef = await loadSceneDefinition(scenePath, {
@@ -1494,7 +1562,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
   let primaryError = null;
 
   try {
-    await mixSceneAudioToWav(sceneDef, options.props, mixWavPath, range);
+    await mixSceneAudioToWav(sceneDef, options.props, mixWavPath, range, { mastering, reverb });
 
     if (!chunks) {
       return await withSceneCdpHarness(sceneDef, options, async (cdp) => {
@@ -1563,7 +1631,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     // Content-addressed chunked resumable rendering
     const sceneCacheKey = await computeSceneCacheKey(
       sceneDef,
-      { crf, preset, imageFormat, jpegQuality, dedupStaticFrames },
+      { crf, preset, imageFormat, jpegQuality, dedupStaticFrames, mastering, reverb },
       options.props,
     );
     const chunkDir = path.join(path.resolve(cacheDir), sceneCacheKey);

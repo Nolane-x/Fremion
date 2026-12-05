@@ -6,7 +6,14 @@
 
 import { clamp } from '../core/easing.js';
 import { generateFoleySamples, isFoleyPreset, resolveFoleyPreset } from './foley.js';
+import {
+  REVERB_PRESETS,
+  REVERB_PRESET_CONFIGS,
+  convolveStereo,
+  generateImpulseResponse,
+} from './reverb.js';
 import { SampleBank, transformStereoBuffer } from './sample-bank.js';
+import { resolveEventSpatialPan } from './spatial.js';
 
 function finiteOr(val, fallback) {
   return Number.isFinite(val) ? val : fallback;
@@ -45,14 +52,45 @@ function populateAudioBuffer(ctx, stereo) {
   return buf;
 }
 
-function foleyCacheKey(ev, sampleRate) {
+function foleyCacheKey(ev, sampleRate, resolvedPan) {
   const preset = resolveFoleyPreset(ev.preset) ?? ev.preset;
   const pitch = finiteOr(ev.pitch, 1.0);
   const volume = finitePairOr(ev.volume, ev.gain, 0.75);
-  const pan = finiteOr(ev.pan, 0);
+  const pan = resolvedPan !== undefined ? resolvedPan : finiteOr(ev.pan, 0);
   const seed = finiteOr(ev.seed, 1);
   const dur = ev.duration ?? 'default';
   return `foley:${preset}:${sampleRate}:${pitch}:${volume}:${pan}:${seed}:${dur}`;
+}
+
+function normalizePlayerReverbConfig(rawReverb, hasEventSend) {
+  if (rawReverb === undefined || rawReverb === null) {
+    return hasEventSend ? { preset: 'room' } : null;
+  }
+  if (typeof rawReverb === 'string') {
+    const preset = rawReverb.trim();
+    if (!REVERB_PRESETS.includes(preset)) {
+      throw new RangeError(`Unknown reverb preset: ${rawReverb}`);
+    }
+    return { preset };
+  }
+  if (typeof rawReverb === 'object' && !Array.isArray(rawReverb)) {
+    const preset = rawReverb.preset ?? 'room';
+    if (typeof preset !== 'string' || !REVERB_PRESETS.includes(preset)) {
+      throw new RangeError(`Unknown reverb preset: ${preset}`);
+    }
+    return { ...rawReverb, preset };
+  }
+  throw new TypeError(`Reverb config must be a preset string or object, got ${typeof rawReverb}`);
+}
+
+function hasPositiveSend(items) {
+  if (!Array.isArray(items)) return false;
+  for (const item of items) {
+    if (item && Number.isFinite(item.reverb) && item.reverb > 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export class WebAudioPlayer {
@@ -78,6 +116,16 @@ export class WebAudioPlayer {
     this.masterVolume = clamp(finiteOr(opts.masterVolume, 1.0), 0, 2.0);
     this.muted = Boolean(opts.muted ?? false);
     this.masterGain = null;
+
+    this._reverbConfig = null;
+    this._reverbIr = null;
+    this._reverbDryGain = 1.0;
+    this._reverbWetGain = 0;
+    this._hasGraphReverb = false;
+    this._dryBus = null;
+    this._sendBus = null;
+    this._wetBus = null;
+    this._reverbConvolver = null;
 
     this.durationSec = 0;
     this._foleyBuffers = new Map();
@@ -120,9 +168,10 @@ export class WebAudioPlayer {
     return this.ctx;
   }
 
-  _getOrCreateFoleyBuffer(ev) {
+  _getOrCreateFoleyBuffer(ev, resolvedPan = undefined) {
     const sr = this.ctx.sampleRate || 48000;
-    const key = foleyCacheKey(ev, sr);
+    const pan = resolvedPan !== undefined ? resolvedPan : finiteOr(ev.pan, 0);
+    const key = foleyCacheKey(ev, sr, pan);
     if (this._foleyBuffers.has(key)) {
       return this._foleyBuffers.get(key);
     }
@@ -131,13 +180,75 @@ export class WebAudioPlayer {
       sampleRate: sr,
       pitch: finiteOr(ev.pitch, 1.0),
       volume: finitePairOr(ev.volume, ev.gain, 0.75),
-      pan: finiteOr(ev.pan, 0),
+      pan,
       seed: finiteOr(ev.seed, 1),
       duration: ev.duration,
     });
     const audioBuffer = populateAudioBuffer(this.ctx, pcm);
     this._foleyBuffers.set(key, audioBuffer);
     return audioBuffer;
+  }
+
+  _teardownReverbBus() {
+    for (const node of [this._dryBus, this._sendBus, this._reverbConvolver, this._wetBus]) {
+      if (node && typeof node.disconnect === 'function') {
+        try {
+          node.disconnect();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this._dryBus = null;
+    this._sendBus = null;
+    this._reverbConvolver = null;
+    this._wetBus = null;
+    this._reverbConfig = null;
+    this._reverbIr = null;
+    this._reverbDryGain = 1.0;
+    this._reverbWetGain = 0;
+    this._hasGraphReverb = false;
+  }
+
+  _convolveFallbackBuffer(buffer, cueTime, reverbSend, preserveTail = true) {
+    const sr = buffer.sampleRate ?? this.ctx.sampleRate ?? 48000;
+    const dryL = buffer.getChannelData(0);
+    const dryR = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : dryL;
+    const dryLen = dryL.length;
+    const dryGain = this._reverbDryGain;
+    const wetGain = this._reverbWetGain;
+    const send = clamp(reverbSend, 0, 1);
+
+    if (send <= 0 || !this._reverbIr || wetGain <= 0) {
+      if (dryGain === 1.0) return buffer;
+      const scaledL = new Float32Array(dryLen);
+      const scaledR = new Float32Array(dryLen);
+      for (let i = 0; i < dryLen; i++) {
+        scaledL[i] = dryL[i] * dryGain;
+        scaledR[i] = dryR[i] * dryGain;
+      }
+      return populateAudioBuffer(this.ctx, { left: scaledL, right: scaledR, sampleRate: sr });
+    }
+
+    const wetBuf = convolveStereo({ left: dryL, right: dryR, sampleRate: sr }, this._reverbIr, {
+      preserveTail,
+    });
+    const remainingSamples = Math.round((this.durationSec - cueTime) * sr);
+    const outLen =
+      preserveTail && remainingSamples > 0
+        ? Math.min(wetBuf.left.length, remainingSamples)
+        : Math.min(wetBuf.left.length, dryLen);
+    const finalLen = Math.max(1, outLen);
+    const outL = new Float32Array(finalLen);
+    const outR = new Float32Array(finalLen);
+
+    for (let i = 0; i < finalLen; i++) {
+      const dl = i < dryLen ? dryL[i] : 0;
+      const dr = i < dryLen ? dryR[i] : 0;
+      outL[i] = dl * dryGain + wetBuf.left[i] * wetGain * send;
+      outR[i] = dr * dryGain + wetBuf.right[i] * wetGain * send;
+    }
+    return populateAudioBuffer(this.ctx, { left: outL, right: outR, sampleRate: sr });
   }
 
   async _getOrLoadSampleBuffer(pathOrId, transformOpts = null, inlinePcm = null) {
@@ -179,6 +290,7 @@ export class WebAudioPlayer {
     }
 
     this.stop();
+    this._teardownReverbBus();
     const rawDurationSec =
       Number.isFinite(graph.durationSec) && graph.durationSec > 0 ? graph.durationSec : 1;
     this.durationSec = Math.max(0.01, rawDurationSec);
@@ -187,17 +299,83 @@ export class WebAudioPlayer {
     this._bgmSchedule = [];
     this._duckSpans = [];
 
-    // 1. Prepare SFX Events sorted deterministically by time
+    const sr = this.ctx.sampleRate || 48000;
     const rawSfx = Array.isArray(graph.sfxEvents) ? graph.sfxEvents : [];
+    const voiceTracks = Array.isArray(graph.voiceTracks) ? graph.voiceTracks : [];
+    const bgmTracks = Array.isArray(graph.bgmTracks) ? graph.bgmTracks : [];
+
+    const hasEventSend =
+      hasPositiveSend(rawSfx) || hasPositiveSend(voiceTracks) || hasPositiveSend(bgmTracks);
+    const reverbConfig = normalizePlayerReverbConfig(graph.reverb, hasEventSend);
+    let reverbActive = false;
+
+    if (reverbConfig) {
+      const cfg = REVERB_PRESET_CONFIGS[reverbConfig.preset];
+      const dryGain = reverbConfig.dry !== undefined ? reverbConfig.dry : 1.0;
+      const wetGain = reverbConfig.wet !== undefined ? reverbConfig.wet : cfg.defaultWet;
+      if (!Number.isFinite(dryGain) || dryGain < 0) {
+        throw new RangeError(`Invalid reverb dry gain: ${dryGain}`);
+      }
+      if (!Number.isFinite(wetGain) || wetGain < 0) {
+        throw new RangeError(`Invalid reverb wet gain: ${wetGain}`);
+      }
+      this._reverbDryGain = dryGain;
+      this._reverbWetGain = wetGain;
+      this._reverbConfig = reverbConfig;
+      if (reverbConfig.preset !== 'none') {
+        this._hasGraphReverb = true;
+        this._reverbIr = generateImpulseResponse({ ...reverbConfig, sampleRate: sr });
+        reverbActive = this._reverbIr.durationSec > 0 && wetGain > 0;
+      }
+    }
+
+    if (reverbActive && typeof this.ctx.createConvolver === 'function') {
+      const convolver = this.ctx.createConvolver();
+      convolver.normalize = false;
+      convolver.buffer = populateAudioBuffer(this.ctx, this._reverbIr);
+
+      const dryBus = this.ctx.createGain();
+      dryBus.gain.value = this._reverbDryGain;
+      dryBus.connect(this.masterGain);
+
+      const sendBus = this.ctx.createGain();
+      sendBus.gain.value = 1.0;
+
+      const wetBus = this.ctx.createGain();
+      wetBus.gain.value = this._reverbWetGain;
+
+      sendBus.connect(convolver);
+      convolver.connect(wetBus);
+      wetBus.connect(this.masterGain);
+
+      this._dryBus = dryBus;
+      this._sendBus = sendBus;
+      this._reverbConvolver = convolver;
+      this._wetBus = wetBus;
+    }
+
+    const useFallbackReverb = reverbActive && !this._reverbConvolver;
+
+    // 1. Prepare SFX Events sorted deterministically by time
     const sortedSfx = rawSfx
       .map((ev, idx) => ({ ev, idx }))
       .filter(({ ev }) => ev && Number.isFinite(ev.time) && ev.time >= 0)
       .sort((a, b) => (a.ev.time - b.ev.time) || (a.idx - b.idx));
 
+    const spatialOpts = {
+      ...(graph.width !== undefined ? { width: graph.width } : {}),
+      ...(graph.height !== undefined ? { height: graph.height } : {}),
+    };
+
     for (const { ev } of sortedSfx) {
       const pitch = finiteOr(ev.pitch, 1.0);
       const volume = finitePairOr(ev.volume, ev.gain, 0.75);
-      const pan = finiteOr(ev.pan, 0);
+      const pan = (ev._explicitPan === false && Number.isFinite(ev._resolvedPan))
+        ? clamp(ev._resolvedPan, -1, 1)
+        : resolveEventSpatialPan(ev, graph.camera ?? null, spatialOpts);
+      const reverbSend = reverbActive
+        ? clamp(finiteOr(ev.reverb, this._hasGraphReverb ? 1.0 : 0.0), 0, 1)
+        : 0;
 
       let buffer;
       if (ev.sampleId !== undefined && ev.sampleId !== null && ev.sampleId !== '') {
@@ -207,7 +385,7 @@ export class WebAudioPlayer {
           pan,
         });
       } else if (isFoleyPreset(ev.preset)) {
-        buffer = this._getOrCreateFoleyBuffer(ev);
+        buffer = this._getOrCreateFoleyBuffer(ev, pan);
       } else if (ev.preset && this.sampleBank.has(ev.preset)) {
         buffer = await this._getOrLoadSampleBuffer(ev.preset, {
           pitch,
@@ -217,23 +395,28 @@ export class WebAudioPlayer {
       } else {
         throw new Error(`Unknown SFX preset or missing sampleId: ${String(ev.preset)}`);
       }
+
+      if (useFallbackReverb) {
+        buffer = this._convolveFallbackBuffer(buffer, ev.time, reverbSend, true);
+      }
+
       this._sfxSchedule.push({
         time: ev.time,
         event: ev,
         buffer,
+        reverbSend,
         scheduled: false,
       });
     }
 
     // 2. Prepare Voice Tracks & Duck Spans
-    const voiceTracks = Array.isArray(graph.voiceTracks) ? graph.voiceTracks : [];
     for (const track of voiceTracks) {
       if (!track || !Number.isFinite(track.time) || track.time < 0) continue;
       const srcPath = track.audioPath ?? track.adapterResult?.audioPath ?? track.src;
       const inlinePcm = track.pcm ?? track.adapterResult?.pcm;
       if (!srcPath && !inlinePcm) continue;
 
-      const buffer = await this._getOrLoadSampleBuffer(
+      let buffer = await this._getOrLoadSampleBuffer(
         srcPath || `inline-voice-${this._voiceSchedule.length}`,
         {
           pitch: finiteOr(track.pitch, 1.0),
@@ -243,12 +426,17 @@ export class WebAudioPlayer {
         inlinePcm
       );
 
+      const reverbSend = reverbActive ? clamp(finiteOr(track.reverb, 0.0), 0, 1) : 0;
       const rawDur = Number.isFinite(track.durationSec)
         ? track.durationSec
         : Number.isFinite(track.adapterResult?.durationSec)
           ? track.adapterResult.durationSec
           : buffer.duration;
       const dur = Number.isFinite(rawDur) ? Math.max(0, rawDur) : 0;
+
+      if (useFallbackReverb) {
+        buffer = this._convolveFallbackBuffer(buffer, track.time, reverbSend, true);
+      }
 
       const vStart = Math.max(0, track.time);
       const vEnd = vStart + dur;
@@ -260,20 +448,20 @@ export class WebAudioPlayer {
         time: vStart,
         durationSec: dur,
         buffer,
+        reverbSend,
         scheduled: false,
       });
     }
     this._voiceSchedule.sort((a, b) => a.time - b.time);
 
     // 3. Prepare BGM Tracks
-    const bgmTracks = Array.isArray(graph.bgmTracks) ? graph.bgmTracks : [];
     for (const bgm of bgmTracks) {
       if (!bgm) continue;
       const srcPath = bgm.audioPath ?? bgm.src;
       const inlinePcm = bgm.pcm;
       if (!srcPath && !inlinePcm) continue;
 
-      const buffer = await this._getOrLoadSampleBuffer(
+      let buffer = await this._getOrLoadSampleBuffer(
         srcPath || `inline-bgm-${this._bgmSchedule.length}`,
         null,
         inlinePcm
@@ -294,6 +482,11 @@ export class WebAudioPlayer {
         continue;
       }
 
+      const reverbSend = reverbActive ? clamp(finiteOr(bgm.reverb, 0.0), 0, 1) : 0;
+      if (useFallbackReverb) {
+        buffer = this._convolveFallbackBuffer(buffer, start, reverbSend, !loop);
+      }
+
       const spanSec = end - start;
       this._bgmSchedule.push({
         start,
@@ -303,6 +496,7 @@ export class WebAudioPlayer {
         duckTo: clamp(finiteOr(bgm.duckTo, 0.28), 0, 1.0),
         fadeIn: normalizeFadeSec(bgm.fadeIn, 1.5, spanSec),
         fadeOut: normalizeFadeSec(bgm.fadeOut, 2.0, spanSec),
+        reverbSend,
         buffer,
       });
     }
@@ -310,19 +504,44 @@ export class WebAudioPlayer {
     return this;
   }
 
-  _trackSource(source, gainNode = null) {
-    const entry = { source, gainNode };
+  _trackSource(source, gainNodes = null) {
+    const extraNodes = Array.isArray(gainNodes)
+      ? gainNodes.filter(Boolean)
+      : gainNodes
+        ? [gainNodes]
+        : [];
+    const entry = { source, extraNodes };
     this._activeSources.add(entry);
     source.onended = () => {
       this._activeSources.delete(entry);
       try {
         source.disconnect();
-        if (gainNode) gainNode.disconnect();
+        for (const gn of extraNodes) gn.disconnect();
       } catch {
         // ignore already-disconnected nodes
       }
     };
     return entry;
+  }
+
+  _connectSourceToGraph(source, reverbSend = 0) {
+    if (this._dryBus) {
+      source.connect(this._dryBus);
+      if (reverbSend > 0 && this._sendBus) {
+        if (reverbSend === 1.0) {
+          source.connect(this._sendBus);
+          return null;
+        }
+        const sendGain = this.ctx.createGain();
+        sendGain.gain.value = reverbSend;
+        source.connect(sendGain);
+        sendGain.connect(this._sendBus);
+        return sendGain;
+      }
+      return null;
+    }
+    source.connect(this.masterGain);
+    return null;
   }
 
   _stopActiveSources() {
@@ -339,7 +558,7 @@ export class WebAudioPlayer {
       }
       try {
         entry.source.disconnect();
-        if (entry.gainNode) entry.gainNode.disconnect();
+        for (const gn of entry.extraNodes) gn.disconnect();
       } catch {
         // ignore disconnect errors
       }
@@ -365,7 +584,23 @@ export class WebAudioPlayer {
 
     const bgmGain = ctx.createGain();
     source.connect(bgmGain);
-    bgmGain.connect(this.masterGain);
+    const trackedNodes = [bgmGain];
+    if (this._dryBus) {
+      bgmGain.connect(this._dryBus);
+      if (bgm.reverbSend > 0 && this._sendBus) {
+        if (bgm.reverbSend === 1.0) {
+          bgmGain.connect(this._sendBus);
+        } else {
+          const sendGain = ctx.createGain();
+          sendGain.gain.value = bgm.reverbSend;
+          bgmGain.connect(sendGain);
+          sendGain.connect(this._sendBus);
+          trackedNodes.push(sendGain);
+        }
+      }
+    } else {
+      bgmGain.connect(this.masterGain);
+    }
 
     const spanSec = Math.max(0.001, bgm.end - bgm.start);
     let fadeIn = normalizeFadeSec(bgm.fadeIn, 1.5, spanSec);
@@ -451,7 +686,7 @@ export class WebAudioPlayer {
           : effectiveStartSec - bgm.start
         : 0;
 
-    this._trackSource(source, bgmGain);
+    this._trackSource(source, trackedNodes);
     source.start(ctxStart, Math.max(0, offsetIntoClip));
     if (typeof source.stop === 'function') {
       source.stop(ctxEnd);
@@ -478,8 +713,8 @@ export class WebAudioPlayer {
         if (clipOffset < item.buffer.duration) {
           const source = this.ctx.createBufferSource();
           source.buffer = item.buffer;
-          source.connect(this.masterGain);
-          this._trackSource(source);
+          const sendGain = this._connectSourceToGraph(source, item.reverbSend ?? 0);
+          this._trackSource(source, sendGain);
           source.start(this._playStartCtxTime, clipOffset);
         }
         item.scheduled = true;
@@ -490,8 +725,8 @@ export class WebAudioPlayer {
         const whenCtx = this._playStartCtxTime + (item.time - this._playStartOffsetSec);
         const source = this.ctx.createBufferSource();
         source.buffer = item.buffer;
-        source.connect(this.masterGain);
-        this._trackSource(source);
+        const sendGain = this._connectSourceToGraph(source, item.reverbSend ?? 0);
+        this._trackSource(source, sendGain);
         source.start(Math.max(this.ctx.currentTime, whenCtx));
         item.scheduled = true;
       }
@@ -581,22 +816,22 @@ export class WebAudioPlayer {
       const halfFrame = 0.5 / Math.max(1, fps);
       for (const sfx of this._sfxSchedule) {
         if (Math.abs(sfx.time - t) <= halfFrame) {
-          this._playPreparedBuffer(sfx.buffer);
+          this._playPreparedBuffer(sfx.buffer, sfx.reverbSend ?? 0);
         }
       }
     }
     return this;
   }
 
-  _playPreparedBuffer(buffer) {
+  _playPreparedBuffer(buffer, reverbSend = 0) {
     this.init();
     if (this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
       this.ctx.resume();
     }
     const source = this.ctx.createBufferSource();
     source.buffer = buffer;
-    source.connect(this.masterGain);
-    this._trackSource(source);
+    const sendGain = this._connectSourceToGraph(source, reverbSend);
+    this._trackSource(source, sendGain);
     source.start(this.ctx.currentTime);
     return source;
   }
@@ -607,6 +842,9 @@ export class WebAudioPlayer {
     const pitch = finiteOr(ev.pitch, 1.0);
     const volume = finitePairOr(ev.volume, ev.gain, 0.75);
     const pan = finiteOr(ev.pan, 0);
+    const reverbSend = this._reverbIr
+      ? clamp(finiteOr(ev.reverb, this._hasGraphReverb ? 1.0 : 0.0), 0, 1)
+      : 0;
     let buffer;
     if (ev.sampleId !== undefined && ev.sampleId !== null && ev.sampleId !== '') {
       buffer = await this._getOrLoadSampleBuffer(ev.sampleId, {
@@ -615,7 +853,7 @@ export class WebAudioPlayer {
         pan,
       });
     } else if (isFoleyPreset(ev.preset)) {
-      buffer = this._getOrCreateFoleyBuffer(ev);
+      buffer = this._getOrCreateFoleyBuffer(ev, pan);
     } else if (ev.preset && this.sampleBank.has(ev.preset)) {
       buffer = await this._getOrLoadSampleBuffer(ev.preset, {
         pitch,
@@ -625,7 +863,10 @@ export class WebAudioPlayer {
     } else {
       throw new Error(`Cannot audition unknown SFX cue: ${String(ev.preset ?? cue)}`);
     }
-    return this._playPreparedBuffer(buffer);
+    if (this._reverbIr && !this._reverbConvolver && this._reverbWetGain > 0) {
+      buffer = this._convolveFallbackBuffer(buffer, 0, reverbSend, false);
+    }
+    return this._playPreparedBuffer(buffer, reverbSend);
   }
 
   setMasterVolume(volume) {
@@ -654,6 +895,7 @@ export class WebAudioPlayer {
 
   dispose() {
     this.stop();
+    this._teardownReverbBus();
     this._foleyBuffers.clear();
     this._sampleBuffers.clear();
     this._sfxSchedule = [];

@@ -7,7 +7,15 @@
 
 import { clamp } from '../core/easing.js';
 import { generateFoleySamples, isFoleyPreset } from './foley.js';
+import { masterAudioBuffer } from './loudness.js';
+import {
+  REVERB_PRESETS,
+  REVERB_PRESET_CONFIGS,
+  convolveStereo,
+  generateImpulseResponse,
+} from './reverb.js';
 import { SampleBank, transformStereoBuffer } from './sample-bank.js';
+import { resolveEventSpatialPan } from './spatial.js';
 import { applyMasterLimiter, encodeWav } from './wav-encoder.js';
 
 export const DEFAULT_MIXER_CEILING = 0.985;
@@ -74,7 +82,7 @@ export function computeSidechainDuckGain(tSec, duckSpans, duckTo = 0.28) {
   return gain;
 }
 
-function accumulateStereo(mixLeft, mixRight, srcLeft, srcRight, startIdx) {
+function accumulateStereo(mixLeft, mixRight, srcLeft, srcRight, startIdx, scale = 1.0) {
   const totalSamples = mixLeft.length;
   const len = Math.min(srcLeft.length, srcRight.length);
   const start = Math.max(0, startIdx);
@@ -85,9 +93,49 @@ function accumulateStereo(mixLeft, mixRight, srcLeft, srcRight, startIdx) {
     if (dst >= totalSamples) break;
     const l = srcLeft[i];
     const r = srcRight[i];
-    mixLeft[dst] += Number.isFinite(l) ? l : 0;
-    mixRight[dst] += Number.isFinite(r) ? r : 0;
+    mixLeft[dst] += Number.isFinite(l) ? l * scale : 0;
+    mixRight[dst] += Number.isFinite(r) ? r * scale : 0;
   }
+}
+
+function normalizeMasteringOption(mastering) {
+  if (!mastering) return false;
+  if (mastering === true) return {};
+  if (typeof mastering === 'object' && !Array.isArray(mastering)) {
+    return { ...mastering };
+  }
+  throw new TypeError(`OfflineMixer mastering option must be a boolean or options object, got ${typeof mastering}`);
+}
+
+function normalizeReverbConfig(rawReverb, hasEventSend) {
+  if (rawReverb === undefined || rawReverb === null) {
+    return hasEventSend ? { preset: 'room' } : null;
+  }
+  if (typeof rawReverb === 'string') {
+    const preset = rawReverb.trim();
+    if (!REVERB_PRESETS.includes(preset)) {
+      throw new RangeError(`Unknown reverb preset: ${rawReverb}`);
+    }
+    return { preset };
+  }
+  if (typeof rawReverb === 'object' && !Array.isArray(rawReverb)) {
+    const preset = rawReverb.preset ?? 'room';
+    if (typeof preset !== 'string' || !REVERB_PRESETS.includes(preset)) {
+      throw new RangeError(`Unknown reverb preset: ${preset}`);
+    }
+    return { ...rawReverb, preset };
+  }
+  throw new TypeError(`Reverb config must be a preset string or object, got ${typeof rawReverb}`);
+}
+
+function hasPositiveSend(items) {
+  if (!Array.isArray(items)) return false;
+  for (const item of items) {
+    if (item && Number.isFinite(item.reverb) && item.reverb > 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export class OfflineMixer {
@@ -99,6 +147,8 @@ export class OfflineMixer {
         : new SampleBank({ sampleRate: this.sampleRate, baseDir: opts.baseDir ?? null });
     this.limiterThreshold = opts.limiterThreshold ?? 0.85;
     this.ceiling = Math.min(DEFAULT_MIXER_CEILING, opts.ceiling ?? DEFAULT_MIXER_CEILING);
+    this.mastering = normalizeMasteringOption(opts.mastering ?? false);
+    this.reverb = opts.reverb !== undefined ? normalizeReverbConfig(opts.reverb, false) : null;
   }
 
   async _resolveBufferForSample(pathOrId, inlinePcm, sampleRate) {
@@ -133,12 +183,57 @@ export class OfflineMixer {
     const mixLeft = new Float32Array(totalSamples);
     const mixRight = new Float32Array(totalSamples);
 
-    // 1. Mix SFX Events (sorted deterministically by time, preserving original order on ties)
     const rawSfx = Array.isArray(graph.sfxEvents) ? graph.sfxEvents : [];
+    const voiceTracks = Array.isArray(graph.voiceTracks) ? graph.voiceTracks : [];
+    const bgmTracks = Array.isArray(graph.bgmTracks) ? graph.bgmTracks : [];
+
+    const hasEventSend =
+      hasPositiveSend(rawSfx) || hasPositiveSend(voiceTracks) || hasPositiveSend(bgmTracks);
+    const rawReverbInput =
+      opts.reverb !== undefined
+        ? opts.reverb
+        : graph.reverb !== undefined
+          ? graph.reverb
+          : this.reverb;
+    const reverbConfig = normalizeReverbConfig(rawReverbInput, hasEventSend);
+
+    let reverbIr = null;
+    let reverbDryGain = 1.0;
+    let reverbWetGain = 0;
+    let reverbActive = false;
+    let hasGraphReverb = false;
+
+    if (reverbConfig) {
+      const cfg = REVERB_PRESET_CONFIGS[reverbConfig.preset];
+      reverbDryGain = reverbConfig.dry !== undefined ? reverbConfig.dry : 1.0;
+      reverbWetGain = reverbConfig.wet !== undefined ? reverbConfig.wet : cfg.defaultWet;
+      if (!Number.isFinite(reverbDryGain) || reverbDryGain < 0) {
+        throw new RangeError(`Invalid reverb dry gain: ${reverbDryGain}`);
+      }
+      if (!Number.isFinite(reverbWetGain) || reverbWetGain < 0) {
+        throw new RangeError(`Invalid reverb wet gain: ${reverbWetGain}`);
+      }
+      if (reverbConfig.preset !== 'none') {
+        hasGraphReverb = true;
+        reverbIr = generateImpulseResponse({ ...reverbConfig, sampleRate });
+        reverbActive = reverbIr.durationSec > 0 && reverbWetGain > 0;
+      }
+    }
+
+    const sendLeft = reverbActive ? new Float32Array(totalSamples) : null;
+    const sendRight = reverbActive ? new Float32Array(totalSamples) : null;
+
+    // 1. Mix SFX Events (sorted deterministically by time, preserving original order on ties)
     const sortedSfx = rawSfx
       .map((ev, idx) => ({ ev, idx }))
       .filter(({ ev }) => ev && Number.isFinite(ev.time) && ev.time >= 0)
       .sort((a, b) => (a.ev.time - b.ev.time) || (a.idx - b.idx));
+
+    const spatialOpts = {
+      ...(opts.width !== undefined ? { width: opts.width } : graph.width !== undefined ? { width: graph.width } : {}),
+      ...(opts.height !== undefined ? { height: opts.height } : graph.height !== undefined ? { height: graph.height } : {}),
+    };
+    const spatialCam = opts.camera ?? graph.camera ?? null;
 
     for (const { ev } of sortedSfx) {
       const startIdx = Math.round(ev.time * sampleRate);
@@ -146,7 +241,9 @@ export class OfflineMixer {
 
       const volume = finitePairOr(ev.volume, ev.gain, 0.75);
       const pitch = finiteOr(ev.pitch, 1.0);
-      const pan = finiteOr(ev.pan, 0);
+      const pan = (ev._explicitPan === false && Number.isFinite(ev._resolvedPan))
+        ? clamp(ev._resolvedPan, -1, 1)
+        : resolveEventSpatialPan(ev, spatialCam, spatialOpts);
       const seed = finiteOr(ev.seed, 1);
 
       let rendered;
@@ -183,10 +280,15 @@ export class OfflineMixer {
       }
 
       accumulateStereo(mixLeft, mixRight, rendered.left, rendered.right, startIdx);
+      if (reverbActive) {
+        const sfxSend = clamp(finiteOr(ev.reverb, hasGraphReverb ? 1.0 : 0.0), 0, 1);
+        if (sfxSend > 0) {
+          accumulateStereo(sendLeft, sendRight, rendered.left, rendered.right, startIdx, sfxSend);
+        }
+      }
     }
 
     // 2. Mix Voice Tracks & Record Exact Ducking Spans
-    const voiceTracks = Array.isArray(graph.voiceTracks) ? graph.voiceTracks : [];
     const duckSpans = [];
 
     for (const track of voiceTracks) {
@@ -219,12 +321,16 @@ export class OfflineMixer {
       const startIdx = Math.round(vStart * sampleRate);
       if (startIdx < totalSamples) {
         accumulateStereo(mixLeft, mixRight, renderedVoice.left, renderedVoice.right, startIdx);
+        if (reverbActive) {
+          const voiceSend = clamp(finiteOr(track.reverb, 0.0), 0, 1);
+          if (voiceSend > 0) {
+            accumulateStereo(sendLeft, sendRight, renderedVoice.left, renderedVoice.right, startIdx, voiceSend);
+          }
+        }
       }
     }
 
     // 3. Mix BGM Tracks (Loop tiling, Fades clamped to span, Smooth Sidechain Ducking)
-    const bgmTracks = Array.isArray(graph.bgmTracks) ? graph.bgmTracks : [];
-
     for (const bgm of bgmTracks) {
       if (!bgm) continue;
       const srcPath = bgm.audioPath ?? bgm.src;
@@ -274,6 +380,7 @@ export class OfflineMixer {
       const fadeOutSamples = Math.round(fadeOutSec * sampleRate);
       const baseVolume = clamp(finitePairOr(bgm.volume, bgm.gain, 0.14), 0, 2.0);
       const duckTo = clamp(finiteOr(bgm.duckTo, 0.28), 0, 1.0);
+      const bgmSend = reverbActive ? clamp(finiteOr(bgm.reverb, 0.0), 0, 1) : 0;
 
       for (let i = startIdx; i < endIdx; i++) {
         const relIdx = i - startIdx;
@@ -298,24 +405,66 @@ export class OfflineMixer {
         const rawR = resampledBgm.right[srcIdx];
         const l = Number.isFinite(rawL) ? rawL * g : 0;
         const r = Number.isFinite(rawR) ? rawR * g : 0;
-        mixLeft[i] += Number.isFinite(l) ? l : 0;
-        mixRight[i] += Number.isFinite(r) ? r : 0;
+        const fl = Number.isFinite(l) ? l : 0;
+        const fr = Number.isFinite(r) ? r : 0;
+        mixLeft[i] += fl;
+        mixRight[i] += fr;
+        if (bgmSend > 0) {
+          sendLeft[i] += fl * bgmSend;
+          sendRight[i] += fr * bgmSend;
+        }
       }
     }
 
-    // 4. Master Soft Limiter (ceiling <= 0.985 guarantees zero Int16 32767/-32768 clipping)
+    // 3.5. Deterministic Convolution Reverb Send/Return Bus
+    if (reverbActive) {
+      const wetBuf = convolveStereo({ left: sendLeft, right: sendRight, sampleRate }, reverbIr, {
+        preserveTail: false,
+      });
+      for (let i = 0; i < totalSamples; i++) {
+        mixLeft[i] = mixLeft[i] * reverbDryGain + wetBuf.left[i] * reverbWetGain;
+        mixRight[i] = mixRight[i] * reverbDryGain + wetBuf.right[i] * reverbWetGain;
+      }
+    } else if (reverbConfig && reverbDryGain !== 1.0) {
+      for (let i = 0; i < totalSamples; i++) {
+        mixLeft[i] *= reverbDryGain;
+        mixRight[i] *= reverbDryGain;
+      }
+    }
+
+    // 4. Broadcast Loudness Mastering (if enabled) OR Master Soft Limiter (Wave 1-3 default)
+    const masteringCfg =
+      opts.mastering !== undefined ? normalizeMasteringOption(opts.mastering) : this.mastering;
     const threshold = opts.limiterThreshold ?? this.limiterThreshold;
     const ceiling = Math.min(DEFAULT_MIXER_CEILING, opts.ceiling ?? this.ceiling);
 
-    applyMasterLimiter(
-      { left: mixLeft, right: mixRight, sampleRate },
-      { threshold, ceiling, inPlace: true }
-    );
+    let loudnessReport = null;
+    let wavBytes;
 
-    const wavBytes = encodeWav(
-      { left: mixLeft, right: mixRight, sampleRate },
-      { sampleRate, threshold, ceiling, applyLimiter: false }
-    );
+    if (masteringCfg) {
+      const mastered = masterAudioBuffer(
+        { left: mixLeft, right: mixRight, sampleRate },
+        { ...masteringCfg, inPlace: true }
+      );
+      loudnessReport = {
+        appliedGainDb: mastered.appliedGainDb,
+        before: mastered.before,
+        after: mastered.after,
+      };
+      wavBytes = encodeWav(
+        { left: mixLeft, right: mixRight, sampleRate },
+        { sampleRate, applyLimiter: false }
+      );
+    } else {
+      applyMasterLimiter(
+        { left: mixLeft, right: mixRight, sampleRate },
+        { threshold, ceiling, inPlace: true }
+      );
+      wavBytes = encodeWav(
+        { left: mixLeft, right: mixRight, sampleRate },
+        { sampleRate, threshold, ceiling, applyLimiter: false }
+      );
+    }
 
     let writtenPath = null;
     if (opts.outputPath) {
@@ -334,6 +483,7 @@ export class OfflineMixer {
       durationSec: exactDurationSec,
       wavBytes,
       outputPath: writtenPath,
+      loudness: loudnessReport,
     };
   }
 }
@@ -374,6 +524,10 @@ export function createTimelineAudioBridge(timeline) {
     },
     addBgm(track) {
       if (track) timeline.addBgm(track);
+      return this;
+    },
+    setReverb(config) {
+      timeline.setReverb(config);
       return this;
     },
     toAudioEventGraph() {

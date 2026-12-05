@@ -45,8 +45,11 @@ export * from './primitives/code-block.js';
 export * from './primitives/contour-morph.js';
 export * from './primitives/cinema-optics.js';
 
-// Audio Engine & Voiceover Adapters (M4)
+// Audio Engine & Voiceover Adapters (M4 + W4-M3)
 export * from './audio/foley.js';
+export * from './audio/spatial.js';
+export * from './audio/reverb.js';
+export * from './audio/loudness.js';
 export * from './audio/sample-bank.js';
 export * from './audio/wav-encoder.js';
 export * from './audio/offline-mixer.js';

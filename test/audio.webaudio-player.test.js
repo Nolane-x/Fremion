@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { Timeline } from '../src/core/timeline.js';
 import { generateFoleySamples } from '../src/audio/foley.js';
+import { generateImpulseResponse } from '../src/audio/reverb.js';
 import { SampleBank } from '../src/audio/sample-bank.js';
 import { WebAudioPlayer } from '../src/audio/webaudio-player.js';
 
@@ -362,5 +363,120 @@ test('WebAudioPlayer guards against out-of-range BGM spans and NaN/Infinity grap
     }
   }
   player.pause();
+  player.dispose();
+});
+
+test('WebAudioPlayer lazily creates ConvolverNode with normalize=false when reverb is active and keeps dry AudioBuffer bit-identical', async () => {
+  const mockCtx = createMockAudioContext(48000);
+  const convolvers = [];
+  mockCtx.createConvolver = () => {
+    let assignedBuffer = null;
+    let normalizeAtBufferAssign = null;
+    const node = {
+      normalize: true,
+      connections: [],
+      disconnected: false,
+      get buffer() {
+        return assignedBuffer;
+      },
+      set buffer(buf) {
+        normalizeAtBufferAssign = node.normalize;
+        assignedBuffer = buf;
+      },
+      get normalizeAtBufferAssign() {
+        return normalizeAtBufferAssign;
+      },
+      connect(dest) {
+        node.connections.push(dest);
+        return dest;
+      },
+      disconnect() {
+        node.disconnected = true;
+      },
+    };
+    convolvers.push(node);
+    return node;
+  };
+
+  const tl = new Timeline({ fps: 60, seed: 33, duration: 1.5, reverb: { preset: 'room', wet: 0.22, seed: 42 } });
+  tl.sfx({ preset: 'impact', volume: 0.8, pan: -0.3, seed: 42 }, 0.05);
+  const voicePcm = new Float32Array(4800).fill(0.1);
+  const player = new WebAudioPlayer({ audioContext: mockCtx, lookaheadSec: 0.5 });
+
+  const graph = tl.toAudioEventGraph();
+  graph.voiceTracks.push({
+    time: 0.2,
+    durationSec: 0.1,
+    pcm: { left: voicePcm, right: voicePcm, sampleRate: 48000 },
+  });
+
+  await player.prepareGraph(graph);
+
+  // ConvolverNode created lazily with normalize=false BEFORE buffer assignment
+  assert.equal(convolvers.length, 1);
+  assert.equal(convolvers[0].normalize, false);
+  assert.equal(convolvers[0].normalizeAtBufferAssign, false);
+
+  const expectedIr = generateImpulseResponse({ preset: 'room', seed: 42, sampleRate: 48000 });
+  assert.deepEqual(convolvers[0].buffer.getChannelData(0), expectedIr.left);
+  assert.deepEqual(convolvers[0].buffer.getChannelData(1), expectedIr.right);
+
+  // Dry AudioBuffer remains bit-identical to generateFoleySamples()
+  const expectedDry = generateFoleySamples({
+    preset: 'impact',
+    sampleRate: 48000,
+    pitch: 1.0,
+    volume: 0.8,
+    pan: -0.3,
+    seed: 42,
+  });
+  assert.deepEqual(player._sfxSchedule[0].buffer.getChannelData(0), expectedDry.left);
+  assert.deepEqual(player._sfxSchedule[0].buffer.getChannelData(1), expectedDry.right);
+
+  // Play and verify SFX sends to both dryBus and sendBus, while voice sends only to dryBus by default
+  player.play(0);
+  mockCtx.currentTime = 0.25;
+  player._schedulerTick();
+  assert.equal(mockCtx.startedSources.length, 2);
+  const sfxSrc = mockCtx.startedSources[0];
+  const voiceSrc = mockCtx.startedSources[1];
+  assert.ok(sfxSrc.connections.includes(player._dryBus));
+  assert.ok(sfxSrc.connections.includes(player._sendBus));
+  assert.ok(voiceSrc.connections.includes(player._dryBus));
+  assert.equal(voiceSrc.connections.includes(player._sendBus), false);
+
+  player.dispose();
+  assert.equal(convolvers[0].disconnected, true);
+});
+
+test('WebAudioPlayer falls back to pure-JS convolveStereo preserveTail clamped to durationSec - cue.time when createConvolver is absent', async () => {
+  const mockCtx = createMockAudioContext(48000);
+  assert.equal(mockCtx.createConvolver, undefined);
+
+  const player = new WebAudioPlayer({ audioContext: mockCtx, lookaheadSec: 1.0 });
+  await player.prepareGraph({
+    durationSec: 0.6,
+    reverb: { preset: 'hall', wet: 0.35, seed: 12 },
+    sfxEvents: [{ time: 0.1, preset: 'click', volume: 0.8, seed: 5 }],
+    voiceTracks: [],
+    bgmTracks: [],
+  });
+
+  player.play(0);
+  assert.equal(mockCtx.startedSources.length, 1);
+  const buf = mockCtx.startedSources[0].buffer;
+  const maxRemainingSamples = Math.round((0.6 - 0.1) * 48000); // 24000 samples
+  const dryClickLen = generateFoleySamples({ preset: 'click', sampleRate: 48000 }).left.length; // 1680 samples
+  assert.ok(buf.length > dryClickLen, `Expected reverb tail > dry length (${buf.length} vs ${dryClickLen})`);
+  assert.equal(buf.length, maxRemainingSamples, 'Fallback buffer must clamp cleanly to durationSec - cue.time');
+
+  const chL = buf.getChannelData(0);
+  let tailSq = 0;
+  for (let i = 4000; i < 20000; i++) {
+    tailSq += chL[i] * chL[i];
+  }
+  const tailRms = Math.sqrt(tailSq / 16000);
+  assert.ok(tailRms > 1e-4, `Expected audible fallback reverb tail > 1e-4, got ${tailRms}`);
+
   player.dispose();
 });

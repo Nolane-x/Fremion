@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  FOLEY_CORE_PRESETS,
   FOLEY_PRESETS,
+  FOLEY_CATEGORIES,
   FOLEY_ALIASES,
   FOLEY_DEFAULT_DURATIONS,
   resolveFoleyPreset,
   isFoleyPreset,
+  listFoleyPresets,
   generateFoleySamples,
 } from '../src/audio/foley.js';
 
@@ -27,8 +30,30 @@ function zeroCrossings(buf) {
   return count;
 }
 
-test('foley presets, aliases, and dual call signatures work deterministically', () => {
-  assert.deepEqual(FOLEY_PRESETS, ['whoosh', 'impact', 'subDrop', 'tick', 'click', 'pen', 'chime']);
+test('foley presets, categories, aliases, and dual call signatures work deterministically across all 28 presets', () => {
+  assert.deepEqual(FOLEY_CORE_PRESETS, ['whoosh', 'impact', 'subDrop', 'tick', 'click', 'pen', 'chime']);
+  assert.equal(FOLEY_PRESETS.length, 28);
+  assert.deepEqual(FOLEY_PRESETS.slice(0, 7), FOLEY_CORE_PRESETS);
+
+  assert.deepEqual(Object.keys(FOLEY_CATEGORIES), ['motion', 'tactile', 'mechanical', 'ui', 'telemetry']);
+  const categorized = Object.values(FOLEY_CATEGORIES).flat();
+  assert.equal(categorized.length, 28);
+  assert.equal(new Set(categorized).size, 28);
+  assert.deepEqual(new Set(categorized), new Set(FOLEY_PRESETS));
+
+  const allListed = listFoleyPresets();
+  assert.deepEqual(allListed, FOLEY_PRESETS);
+  allListed.push('mutated');
+  assert.equal(FOLEY_PRESETS.length, 28);
+
+  for (const cat of Object.keys(FOLEY_CATEGORIES)) {
+    const listed = listFoleyPresets(cat);
+    assert.deepEqual(listed, FOLEY_CATEGORIES[cat]);
+    assert.deepEqual(listFoleyPresets(cat.toUpperCase()), FOLEY_CATEGORIES[cat]);
+  }
+  assert.throws(() => listFoleyPresets('unknown_category'), RangeError);
+  assert.throws(() => listFoleyPresets(123), RangeError);
+
   assert.equal(resolveFoleyPreset('chalk'), 'pen');
   assert.equal(resolveFoleyPreset('reveal'), 'chime');
   assert.equal(resolveFoleyPreset('subdrop'), 'subDrop');
@@ -38,25 +63,42 @@ test('foley presets, aliases, and dual call signatures work deterministically', 
   assert.equal(isFoleyPreset('chalk'), true);
   assert.equal(isFoleyPreset('nonexistent'), false);
 
+  for (const [alias, canonical] of Object.entries(FOLEY_ALIASES)) {
+    assert.equal(resolveFoleyPreset(alias), canonical, `Alias ${alias} should resolve to ${canonical}`);
+    assert.equal(isFoleyPreset(alias), true);
+  }
+
   for (const preset of FOLEY_PRESETS) {
     const a = generateFoleySamples({ preset, sampleRate: 48000, seed: 42, volume: 0.8 });
     const b = generateFoleySamples(preset, { seed: 42, volume: 0.8 }, 48000);
     assert.equal(a.preset, preset);
     assert.equal(a.channels, 2);
     assert.equal(a.sampleRate, 48000);
-    assert.equal(a.durationSec, FOLEY_DEFAULT_DURATIONS[preset]);
+    assert.equal(a.durationSec, Math.round(FOLEY_DEFAULT_DURATIONS[preset] * 48000) / 48000);
     assert.deepEqual(a.left, b.left);
     assert.deepEqual(a.right, b.right);
-    assert.ok(rms(a.left) > 1e-3, `${preset} should be non-silent`);
-    assert.equal(a.left[0], 0, `${preset} attack must start at 0`);
-    assert.equal(a.left[a.left.length - 1], 0, `${preset} release must end at 0`);
+    assert.ok(a.left.every(Number.isFinite), `${preset} left samples must be finite`);
+    assert.ok(a.right.every(Number.isFinite), `${preset} right samples must be finite`);
+    assert.ok(rms(a.left) > 1e-3, `${preset} should be non-silent (rms=${rms(a.left)})`);
+    assert.equal(a.left[0], 0, `${preset} left attack must start at 0`);
+    assert.equal(a.left[a.left.length - 1], 0, `${preset} left release must end at 0`);
+    assert.equal(a.right[0], 0, `${preset} right attack must start at 0`);
+    assert.equal(a.right[a.right.length - 1], 0, `${preset} right release must end at 0`);
+
+    const s10 = generateFoleySamples({ preset, seed: 10 });
+    const s10Repeat = generateFoleySamples({ preset, seed: 10 });
+    const s11 = generateFoleySamples({ preset, seed: 11 });
+    assert.deepEqual(s10.left, s10Repeat.left, `${preset} must be bit-identical for same seed`);
+    assert.notDeepEqual(s10.left, s11.left, `${preset} must vary deterministically across seeds`);
   }
 
-  // Alias parity
-  const chalk = generateFoleySamples({ preset: 'chalk', seed: 77 });
-  const pen = generateFoleySamples({ preset: 'pen', seed: 77 });
-  assert.equal(chalk.preset, 'pen');
-  assert.deepEqual(chalk.left, pen.left);
+  // Alias parity across all aliases
+  for (const [alias, canonical] of Object.entries(FOLEY_ALIASES)) {
+    const aliased = generateFoleySamples({ preset: alias, seed: 77 });
+    const direct = generateFoleySamples({ preset: canonical, seed: 77 });
+    assert.equal(aliased.preset, canonical);
+    assert.deepEqual(aliased.left, direct.left);
+  }
 
   const reveal = generateFoleySamples('reveal', { seed: 99 }, 48000);
   const chime = generateFoleySamples('chime', { seed: 99 }, 48000);
@@ -74,17 +116,21 @@ test('foley responds to seed, duration override, and sfxPitchStep pitch shifts',
 
   // sfxPitchStep progression (1.0, 1.04, 1.08, 1.5) increases zero crossings monotonically
   const pitches = [1.0, 1.04, 1.08, 1.5];
-  const crossings = pitches.map((pitch) =>
-    zeroCrossings(generateFoleySamples({ preset: 'chime', pitch, seed: 12 }).left)
-  );
-  for (let i = 1; i < crossings.length; i++) {
-    assert.ok(
-      crossings[i] > crossings[i - 1],
-      `Expected higher pitch ${pitches[i]} (${crossings[i]}) > ${pitches[i - 1]} (${crossings[i - 1]})`
+  for (const preset of ['chime', 'ping', 'uiConfirm']) {
+    const crossings = pitches.map((pitch) =>
+      zeroCrossings(generateFoleySamples({ preset, pitch, seed: 12 }).left)
     );
+    for (let i = 1; i < crossings.length; i++) {
+      assert.ok(
+        crossings[i] > crossings[i - 1],
+        `${preset}: expected higher pitch ${pitches[i]} (${crossings[i]}) > ${pitches[i - 1]} (${crossings[i - 1]})`
+      );
+    }
   }
 
   assert.throws(() => generateFoleySamples({ preset: 'unknown_fx' }), RangeError);
+  assert.throws(() => generateFoleySamples({ preset: 'click', sampleRate: 0 }), RangeError);
+  assert.throws(() => generateFoleySamples({ preset: 'click', duration: -0.1 }), RangeError);
 });
 
 test('foley equal-power pan guarantees exact hard-L and hard-R isolation', () => {
@@ -105,6 +151,9 @@ test('src/audio modules contain zero Math.random(), zero _nextId, and zero stati
   const audioDir = path.resolve(import.meta.dirname, '../src/audio');
   const browserSafe = new Set([
     'foley.js',
+    'spatial.js',
+    'reverb.js',
+    'loudness.js',
     'wav-encoder.js',
     'sample-bank.js',
     'webaudio-player.js',
@@ -116,6 +165,10 @@ test('src/audio modules contain zero Math.random(), zero _nextId, and zero stati
     const content = fs.readFileSync(path.join(audioDir, file), 'utf8');
     assert.ok(!content.includes('Math.random('), `${file} must not call Math.random()`);
     assert.ok(!content.includes('_nextId'), `${file} must not use module-global _nextId`);
+
+    if (file === 'foley.js' || file === 'spatial.js' || file === 'reverb.js' || file === 'loudness.js') {
+      assert.ok(!content.includes('Date.now('), `${file} must not call Date.now()`);
+    }
 
     if (browserSafe.has(file)) {
       const staticNodeImport = /^\s*import\s+[\s\S]*?from\s+['"]node:/m;

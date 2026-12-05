@@ -7,6 +7,8 @@
 import { clamp, lerp, resolveEasing } from './easing.js';
 import { deriveSeed } from './prng.js';
 import { deepClone, Node, quantizeTime } from './node.js';
+import { LAYOUT } from './palette.js';
+import { DEFAULT_MAX_AUTO_PAN, computeSpatialPan } from '../audio/spatial.js';
 
 const TIME_EPS = 1e-9;
 
@@ -99,7 +101,7 @@ function interpolateProp(startVal, endVal, rawP, eased) {
   return rawP >= 0.5 ? endVal : startVal;
 }
 
-function normalizeSfx(sfx, startTime, duration, label = '', fallbackSeed = 1) {
+function normalizeSfx(sfx, startTime, duration, label = '', fallbackSeed = 1, spatialTarget = null) {
   if (!sfx) return null;
   if (typeof sfx === 'string') {
     return {
@@ -111,6 +113,14 @@ function normalizeSfx(sfx, startTime, duration, label = '', fallbackSeed = 1) {
       gain: 0.75,
       pitch: 1.0,
       pan: 0,
+      _explicitPan: false,
+      _resolvedPan: undefined,
+      _spatialTarget: spatialTarget ?? null,
+      _autoPan: true,
+      _panAt: 'event',
+      _tweenStart: startTime,
+      _tweenDuration: duration,
+      reverb: undefined,
       seed: fallbackSeed,
       duration,
       label,
@@ -120,6 +130,12 @@ function normalizeSfx(sfx, startTime, duration, label = '', fallbackSeed = 1) {
   const sampleId = sfx.sampleId ?? undefined;
   const preset = sfx.preset ?? (sampleId ? 'sample' : (sfx.id ?? 'click'));
   const volume = sfx.volume ?? sfx.gain ?? 0.75;
+  const hasExplicitPan = sfx.pan !== undefined && sfx.pan !== null;
+  const pan = hasExplicitPan ? clamp(Number.isFinite(sfx.pan) ? sfx.pan : 0, -1, 1) : 0;
+  const resolvedTarget = sfx.target !== undefined ? sfx.target : spatialTarget;
+  const autoPan = sfx.autoPan !== undefined ? Boolean(sfx.autoPan) : true;
+  const panAt = sfx.panAt === 'mid' || sfx.panAt === 'end' ? sfx.panAt : 'event';
+  const reverb = Number.isFinite(sfx.reverb) ? clamp(sfx.reverb, 0, 1) : undefined;
   return {
     preset,
     id: sfx.id ?? preset,
@@ -128,7 +144,15 @@ function normalizeSfx(sfx, startTime, duration, label = '', fallbackSeed = 1) {
     volume,
     gain: volume,
     pitch: sfx.pitch ?? 1.0,
-    pan: clamp(sfx.pan ?? 0, -1, 1),
+    pan,
+    _explicitPan: hasExplicitPan,
+    _resolvedPan: undefined,
+    _spatialTarget: resolvedTarget ?? null,
+    _autoPan: autoPan,
+    _panAt: panAt,
+    _tweenStart: startTime,
+    _tweenDuration: duration,
+    reverb,
     seed: sfx.seed ?? fallbackSeed,
     duration: sfx.duration ?? duration,
     label: sfx.label || label,
@@ -139,6 +163,19 @@ export class Timeline {
   constructor(opts = {}) {
     this.fps = opts.fps ?? 60;
     this.seed = opts.seed ?? 1337;
+    this.width = opts.width ?? LAYOUT.width;
+    this.height = opts.height ?? LAYOUT.height;
+    if (!Number.isFinite(this.width) || this.width <= 0 || !Number.isFinite(this.height) || this.height <= 0) {
+      throw new RangeError(`Timeline dimensions must be finite positive numbers, got ${this.width}x${this.height}`);
+    }
+    this.autoSpatialPan = opts.autoSpatialPan ?? true;
+    const maxAutoPan = opts.maxAutoPan ?? DEFAULT_MAX_AUTO_PAN;
+    if (typeof maxAutoPan !== 'number' || !Number.isFinite(maxAutoPan) || maxAutoPan <= 0 || maxAutoPan > 1) {
+      throw new RangeError(`Timeline maxAutoPan must be in (0, 1], got ${maxAutoPan}`);
+    }
+    this.maxAutoPan = maxAutoPan;
+    this.reverb = opts.reverb ?? null;
+
     this.cursor = 0;          // Current insertion playhead (seconds)
     this.tweens = [];         // Deterministic property interpolations
     this.actions = [];        // Continuous evaluator callbacks (fn(localProgress, t))
@@ -153,12 +190,19 @@ export class Timeline {
     this._cameras = new Set();
     this._targets = new Set();
     this._plainSnapshots = new Map();
+    this._sfxTargets = new WeakMap();
     this._ops = [];
     this._opSeq = 0;
     this._sfxSeq = 0;
     this._baked = false;
     this._hasFpsStepOps = false;
     this._evalCount = 0;
+  }
+
+  setReverb(config) {
+    this.reverb = config ?? null;
+    this._baked = false;
+    return this;
   }
 
   registerRoot(node) {
@@ -271,11 +315,54 @@ export class Timeline {
     return this;
   }
 
-  sfx(cue, time = this.cursor) {
+  _pushSfx(sfxOrList, startTime, duration, label, spatialTarget = null, autoPan = true) {
+    const sfxList = Array.isArray(sfxOrList) ? sfxOrList : [sfxOrList];
+    const resolvedSpatialTarget = autoPan === false ? null : spatialTarget;
+    for (const s of sfxList) {
+      const seq = this._sfxSeq++;
+      const seed = deriveSeed(this.seed, `sfx_${seq}`);
+      const ev = normalizeSfx(s, startTime, duration, label, seed, resolvedSpatialTarget);
+      if (ev) {
+        const target = ev._spatialTarget;
+        delete ev._spatialTarget;
+        if (autoPan === false) {
+          ev._autoPan = false;
+        } else if (target && typeof target === 'object') {
+          this._sfxTargets.set(ev, target);
+          this._targets.add(target);
+        }
+        this.sfxEvents.push(ev);
+      }
+    }
+  }
+
+  sfx(cue, timeOrOpts = this.cursor, maybeOpts = {}) {
+    let time = this.cursor;
+    let opts = maybeOpts;
+    if (typeof timeOrOpts === 'object' && timeOrOpts !== null) {
+      opts = timeOrOpts;
+      time = timeOrOpts.at ?? timeOrOpts.time ?? this.cursor;
+    } else if (timeOrOpts !== undefined) {
+      time = timeOrOpts;
+    }
+    const sfxOpts = opts && typeof opts === 'object' ? opts : {};
     const seq = this._sfxSeq++;
     const seed = deriveSeed(this.seed, `sfx_${seq}`);
-    const ev = normalizeSfx(cue, time, 0.25, 'explicit', seed);
+    const spatialTarget = sfxOpts.autoPan === false ? null : (sfxOpts.target ?? null);
+    const ev = normalizeSfx(cue, time, 0.25, 'explicit', seed, spatialTarget);
     if (ev) {
+      const target = ev._spatialTarget;
+      delete ev._spatialTarget;
+      if (sfxOpts.autoPan === false) {
+        ev._autoPan = false;
+      } else if (target && typeof target === 'object') {
+        this._sfxTargets.set(ev, target);
+        this._targets.add(target);
+      }
+      if (sfxOpts.pan !== undefined && sfxOpts.pan !== null && !ev._explicitPan) {
+        ev.pan = clamp(Number.isFinite(sfxOpts.pan) ? sfxOpts.pan : 0, -1, 1);
+        ev._explicitPan = true;
+      }
       this.sfxEvents.push(ev);
       this._baked = false;
     }
@@ -349,13 +436,14 @@ export class Timeline {
     });
 
     if (opts.sfx) {
-      const sfxList = Array.isArray(opts.sfx) ? opts.sfx : [opts.sfx];
-      for (const s of sfxList) {
-        const seq = this._sfxSeq++;
-        const seed = deriveSeed(this.seed, `sfx_${seq}`);
-        const ev = normalizeSfx(s, startTime, duration, opts.label || target?.id || '', seed);
-        if (ev) this.sfxEvents.push(ev);
-      }
+      this._pushSfx(
+        opts.sfx,
+        startTime,
+        duration,
+        opts.label || target?.id || '',
+        target,
+        opts.autoPan !== false
+      );
     }
 
     const shouldAdvance = opts.advance !== undefined ? opts.advance : opts.at === undefined;
@@ -388,10 +476,14 @@ export class Timeline {
     });
 
     if (opts.sfx) {
-      const seq = this._sfxSeq++;
-      const seed = deriveSeed(this.seed, `sfx_${seq}`);
-      const ev = normalizeSfx(opts.sfx, startTime, 0.05, opts.label || '', seed);
-      if (ev) this.sfxEvents.push(ev);
+      this._pushSfx(
+        opts.sfx,
+        startTime,
+        0.05,
+        opts.label || '',
+        target,
+        opts.autoPan !== false
+      );
     }
     this._baked = false;
     return this;
@@ -503,10 +595,14 @@ export class Timeline {
       persist: opts.persist ?? true,
     });
     if (opts.sfx) {
-      const seq = this._sfxSeq++;
-      const seed = deriveSeed(this.seed, `sfx_${seq}`);
-      const ev = normalizeSfx(opts.sfx, start, duration, opts.label || 'action', seed);
-      if (ev) this.sfxEvents.push(ev);
+      this._pushSfx(
+        opts.sfx,
+        start,
+        duration,
+        opts.label || 'action',
+        actionTarget,
+        opts.autoPan !== false
+      );
     }
     const shouldAdvance = opts.advance !== undefined ? opts.advance : !hasExplicitStart;
     if (shouldAdvance) {
@@ -637,8 +733,39 @@ export class Timeline {
       tw._resolvedFrom = resolvedFrom;
     }
 
+    this._resolveSpatialPanEvents();
+
     this._baked = true;
     return this;
+  }
+
+  _resolveSpatialPanEvents() {
+    const registeredCam = this._cameras.values().next().value ?? null;
+    let needsReset = false;
+    for (const ev of this.sfxEvents) {
+      const target = this._sfxTargets.get(ev) ?? null;
+      if (ev._explicitPan || !this.autoSpatialPan || !ev._autoPan || !target) {
+        ev._resolvedPan = ev.pan;
+        continue;
+      }
+      const sampleTime = ev._panAt === 'mid'
+        ? ev._tweenStart + ev._tweenDuration * 0.5
+        : ev._panAt === 'end'
+          ? ev._tweenStart + ev._tweenDuration
+          : ev.time;
+      this._evaluateOpsAt(sampleTime);
+      needsReset = true;
+      const cam = registeredCam ?? target?._stage?.camera ?? null;
+      ev._resolvedPan = computeSpatialPan(target, cam, {
+        width: this.width,
+        height: this.height,
+        t: sampleTime,
+        maxPan: this.maxAutoPan,
+      });
+    }
+    if (needsReset) {
+      this._resetAllTargets();
+    }
   }
 
   /**
@@ -670,6 +797,10 @@ export class Timeline {
 
     this._evalCount++;
     this._lastEvaluatedTime = t;
+    this._evaluateOpsAt(t);
+  }
+
+  _evaluateOpsAt(t) {
     this._resetAllTargets();
 
     for (const op of this._ops) {
@@ -717,7 +848,9 @@ export class Timeline {
    * Emit Interface Contract 2 AudioEventGraph for OfflineMixer & WebAudioPlayer parity.
    */
   toAudioEventGraph() {
-    return {
+    if (!this._baked) this.bake();
+
+    const graph = {
       durationSec: this.getDuration(),
       sampleRate: 48000,
       channels: 2,
@@ -727,10 +860,11 @@ export class Timeline {
           preset: ev.preset,
           volume: ev.volume,
           pitch: ev.pitch,
-          pan: ev.pan,
+          pan: ev._explicitPan ? ev.pan : (ev._resolvedPan ?? ev.pan),
           seed: ev.seed,
         };
         if (ev.sampleId !== undefined) out.sampleId = ev.sampleId;
+        if (ev.reverb !== undefined) out.reverb = ev.reverb;
         return out;
       }),
       voiceTracks: this.voiceTracks.map((v) => {
@@ -756,5 +890,9 @@ export class Timeline {
         return out;
       }),
     };
+    if (this.reverb != null) {
+      graph.reverb = this.reverb;
+    }
+    return graph;
   }
 }

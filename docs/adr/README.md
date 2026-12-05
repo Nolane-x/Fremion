@@ -23,6 +23,7 @@
 | [ADR-009](./009-stick-character-rig.md) | `StickCharacterRig` — Minimal 2D FK/IK Joint Rig & Prop Interaction | Wave 3 | `src/primitives/stick-character-rig.js` | Accepted |
 | [ADR-010](./010-hyper-render-engine.md) | Hyper-Render Engine — Dual-Format Capture, Pipelined Muxing, Dedup & Chunked Render | Wave 4 (M1) | `src/render/cdp-client.js`, `src/render/ffmpeg-muxer.js`, `src/render/headless-renderer.js`, `bin/fremion.js` | Accepted |
 | [ADR-011](./011-cinema-optics-ink-morph.md) | Cinema Optics, Variable-Width Ink, Code Diff & Morph Core | Wave 4 (M2) | `src/primitives/{ink-stroke,transform-matching-math,code-block,contour-morph,cinema-optics}.js`, `src/core/{node,timeline,composition}.js` | Accepted |
+| [ADR-012](./012-broadcast-audio-spatial-soundscape.md) | Broadcast Audio, 24+ Procedural Foley, Auto-Spatial Panning, Convolution Reverb & ITU-R BS.1770-4 Mastering | Wave 4 (M3) | `src/audio/{foley,spatial,reverb,loudness,wav-encoder,offline-mixer,webaudio-player}.js`, `src/core/timeline.js`, `src/render/headless-renderer.js`, `bin/fremion.js` | Accepted |
 
 ---
 

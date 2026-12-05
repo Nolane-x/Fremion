@@ -5,7 +5,7 @@
  * Subcommands:
  *   fremion new <name>
  *   fremion studio <scenePath> [--port 4173]
- *   fremion render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080] [--format jpeg|png] [--quality 94] [--chunks] [--chunk-frames 180] [--resume] [--cache-dir .fremion-cache] [--concurrency 1] [--range start:end] [--no-dedup]
+ *   fremion render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080] [--format jpeg|png] [--quality 94] [--chunks] [--chunk-frames 180] [--resume] [--cache-dir .fremion-cache] [--concurrency 1] [--range start:end] [--no-dedup] [--lufs -14] [--true-peak -1] [--reverb room] [--mastering|--no-mastering]
  *   fremion audit <scenePath> [--mp4 <rendered.mp4>] [--out <report.json>]
  *   fremion storyboard <input> --out <output>
  *   fremion thumbnail <scenePath> --frame <N> --out <thumb.png>
@@ -16,6 +16,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createTimelineAudioBridge } from '../src/audio/offline-mixer.js';
+import { REVERB_PRESETS } from '../src/audio/reverb.js';
 import {
   excalidrawToSceneSpec,
   generateSceneModule,
@@ -55,6 +56,8 @@ Commands:
                                      [--format jpeg|png] [--quality 94] [--chunks]
                                      [--chunk-frames 180] [--resume] [--cache-dir .fremion-cache]
                                      [--concurrency 1..3] [--range <start>:<end>] [--no-dedup]
+                                     [--lufs <dB>] [--true-peak <dB>] [--reverb <preset>]
+                                     [--mastering] [--no-mastering]
                                                                Render 1080p60 H.264/AAC MP4 via Headless Chrome + FFmpeg
   audit <scenePath> [--mp4 <rendered.mp4>] [--out <report.json>]
                                                                Run 2-pass VisualAuditor QA check
@@ -97,6 +100,18 @@ function parseStrictPositiveNumber(raw, flagName) {
   const n = Number(trimmed);
   if (!Number.isFinite(n) || n <= 0) {
     throw new CliUsageError(`Invalid ${flagName} value "${raw}": expected a positive finite number`);
+  }
+  return n;
+}
+
+function parseStrictNumber(raw, flagName) {
+  const trimmed = String(raw ?? '').trim();
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) {
+    throw new CliUsageError(`Invalid ${flagName} value "${raw}": expected a finite number`);
+  }
+  const n = Number(trimmed);
+  if (!Number.isFinite(n)) {
+    throw new CliUsageError(`Invalid ${flagName} value "${raw}": expected a finite number`);
   }
   return n;
 }
@@ -577,6 +592,11 @@ async function cmdRender(args) {
       concurrency: { required: false },
       range: { required: false },
       'no-dedup': { required: false, type: 'boolean' },
+      lufs: { required: false },
+      'true-peak': { required: false },
+      reverb: { required: false },
+      mastering: { required: false, type: 'boolean' },
+      'no-mastering': { required: false, type: 'boolean' },
     },
   });
   if (parsed.help) {
@@ -652,6 +672,43 @@ async function cmdRender(args) {
   const chunks = parsed.options.chunks === true || resume;
   const dedupStaticFrames = parsed.options['no-dedup'] ? false : true;
 
+  const lufs = parsed.options.lufs !== undefined
+    ? parseStrictNumber(parsed.options.lufs, '--lufs')
+    : undefined;
+  if (lufs !== undefined && (lufs > 0 || lufs < -40)) {
+    throw new RangeError(`Invalid --lufs value "${lufs}": expected finite number in [-40, 0]`);
+  }
+
+  const truePeakDb = parsed.options['true-peak'] !== undefined
+    ? parseStrictNumber(parsed.options['true-peak'], '--true-peak')
+    : undefined;
+  if (truePeakDb !== undefined && (truePeakDb > 0 || truePeakDb < -30)) {
+    throw new RangeError(`Invalid --true-peak value "${truePeakDb}": expected finite number in [-30, 0]`);
+  }
+
+  const reverb = parsed.options.reverb !== undefined
+    ? String(parsed.options.reverb).trim()
+    : undefined;
+  if (reverb !== undefined && !REVERB_PRESETS.includes(reverb)) {
+    throw new RangeError(
+      `Invalid --reverb value "${reverb}": expected one of ${REVERB_PRESETS.join(', ')}`,
+    );
+  }
+
+  const noMastering = parsed.options['no-mastering'] === true;
+  const masteringFlag = parsed.options.mastering === true;
+  if (noMastering && (masteringFlag || lufs !== undefined || truePeakDb !== undefined)) {
+    throw new CliUsageError('Cannot combine --no-mastering with --mastering, --lufs, or --true-peak');
+  }
+
+  let mastering = false;
+  if (!noMastering && (masteringFlag || lufs !== undefined || truePeakDb !== undefined)) {
+    mastering = {
+      ...(lufs !== undefined ? { targetLufs: lufs } : {}),
+      ...(truePeakDb !== undefined ? { truePeakDb } : {}),
+    };
+  }
+
   const res = await renderSceneToMp4(parsed.positionals.scenePath, {
     outPath: parsed.options.out,
     width,
@@ -666,6 +723,8 @@ async function cmdRender(args) {
     concurrency,
     range,
     dedupStaticFrames,
+    mastering,
+    reverb,
   });
 
   process.stdout.write(

@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 41 M2-M5 + Wave 2-4 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 44 M2-M5 + Wave 2-4 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,7 +53,7 @@ test('src/index.js re-exports every public named symbol from all 41 M2-M5 + Wave
     }
   }
 
-  assert.equal(moduleCount, 41, `Expected 41 modules across M2-M5 and Wave 2-4, found ${moduleCount}`);
+  assert.equal(moduleCount, 44, `Expected 44 modules across M2-M5 and Wave 2-4, found ${moduleCount}`);
   assert.ok(expectedExports.size >= 150, `Expected >= 150 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
@@ -74,7 +74,12 @@ test('src/index.js re-exports every public named symbol from all 41 M2-M5 + Wave
     'CODE_LANGUAGES', 'CODE_THEMES', 'tokenizeCode', 'patienceDiff', 'CodeBlock',
     'flattenPathToPolylines', 'resampleRing', 'alignRingRotation', 'alignContours', 'morphPaths', 'MorphShape',
     'ImpactFrameFX', 'ShutterMotionBlur', 'ZoomedLens', 'ShowPassingFlash', 'scheduleImpactFrames', 'showPassingFlash',
-    'generateFoleySamples', 'SampleBank', 'encodeWav', 'decodeWav',
+    'generateFoleySamples', 'FOLEY_CORE_PRESETS', 'FOLEY_CATEGORIES', 'listFoleyPresets',
+    'DEFAULT_MAX_AUTO_PAN', 'computeSpatialPan', 'resolveEventSpatialPan',
+    'REVERB_PRESETS', 'REVERB_PRESET_CONFIGS', 'generateImpulseResponse', 'convolveStereo', 'applyConvolutionReverb',
+    'DEFAULT_TARGET_LUFS', 'DEFAULT_TRUE_PEAK_DB', 'K_WEIGHTING_48K', 'computeKWeightingCoeffs',
+    'applyKWeighting', 'measureLoudnessLufs', 'measureTruePeak', 'applyTruePeakLimiter', 'masterAudioBuffer',
+    'SampleBank', 'encodeWav', 'decodeWav',
     'OfflineMixer', 'createTimelineAudioBridge', 'WebAudioPlayer',
     'VoiceoverAdapter', 'MockSilentVoiceAdapter', 'FileAudioVoiceAdapter', 'HttpTtsAdapter',
     'sceneToExcalidraw', 'excalidrawToSceneSpec', 'generateSceneModule',
@@ -130,7 +135,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 42, `Expected >= 42 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 45, `Expected >= 45 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {

@@ -5,6 +5,7 @@
  */
 
 import { clamp } from '../core/easing.js';
+import { masterAudioBuffer } from './loudness.js';
 
 /**
  * Smooth tanh soft-knee limiter for a single sample.
@@ -164,10 +165,41 @@ function writeAscii(u8, offset, str) {
  * Encode Float32 PCM channels into a 44-byte header 16-bit PCM RIFF/WAVE Uint8Array.
  */
 export function encodeWav(input, opts = {}) {
-  const { sampleRate, channels, totalFrames, left, right, mono, interleaved } =
+  let { sampleRate, channels, totalFrames, left, right, mono, interleaved } =
     normalizeEncodeInput(input, opts);
 
-  const applyLimiter = opts.applyLimiter ?? true;
+  const mastering = opts.mastering ?? false;
+  if (mastering) {
+    const masterOpts =
+      typeof mastering === 'object' ? { ...mastering, inPlace: false } : { inPlace: false };
+    if (channels === 1) {
+      const srcMono = mono.length === totalFrames ? mono : mono.subarray(0, totalFrames);
+      const mastered = masterAudioBuffer(
+        { mono: srcMono, sampleRate, channels: 1 },
+        masterOpts
+      );
+      mono = mastered.left;
+    } else if (interleaved) {
+      const srcL = new Float32Array(totalFrames);
+      const srcR = new Float32Array(totalFrames);
+      for (let i = 0; i < totalFrames; i++) {
+        srcL[i] = interleaved[i * 2];
+        srcR[i] = interleaved[i * 2 + 1];
+      }
+      const mastered = masterAudioBuffer({ left: srcL, right: srcR, sampleRate }, masterOpts);
+      left = mastered.left;
+      right = mastered.right;
+      interleaved = null;
+    } else {
+      const srcL = left.length === totalFrames ? left : left.subarray(0, totalFrames);
+      const srcR = right.length === totalFrames ? right : right.subarray(0, totalFrames);
+      const mastered = masterAudioBuffer({ left: srcL, right: srcR, sampleRate }, masterOpts);
+      left = mastered.left;
+      right = mastered.right;
+    }
+  }
+
+  const applyLimiter = opts.applyLimiter ?? (mastering ? false : true);
   const threshold = opts.threshold ?? 0.85;
   const ceiling = clamp(opts.ceiling ?? 1.0, 0.01, 1.0);
 

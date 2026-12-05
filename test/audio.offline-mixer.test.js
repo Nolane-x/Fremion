@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { Timeline } from '../src/core/timeline.js';
 import { Composition } from '../src/core/composition.js';
-import { encodeWav } from '../src/audio/wav-encoder.js';
+import { encodeWav, decodeWav } from '../src/audio/wav-encoder.js';
+import { measureLoudnessLufs } from '../src/audio/loudness.js';
 import { SampleBank } from '../src/audio/sample-bank.js';
 import {
   OfflineMixer,
@@ -257,4 +258,108 @@ test('OfflineMixer prevents NaN BGM/SFX/Voice volume from poisoning valid tracks
     mixedInfFade.left[mixedInfFade.left.length - 1] < 0.01,
     `fadeOut: Infinity must fade out smoothly to ~0, got ${mixedInfFade.left[mixedInfFade.left.length - 1]}`
   );
+});
+
+test('OfflineMixer room/hall reverb send/return bus adds deterministic wet tail while keeping none dry and voice dry by default', async () => {
+  const sr = 48000;
+  const tlDry = new Timeline({ fps: 60, seed: 42, duration: 1.5 });
+  tlDry.sfx({ preset: 'click', volume: 0.85, seed: 11 }, 0.05);
+
+  const tlNone = new Timeline({ fps: 60, seed: 42, duration: 1.5, reverb: 'none' });
+  tlNone.sfx({ preset: 'click', volume: 0.85, seed: 11 }, 0.05);
+
+  const tlRoom = new Timeline({ fps: 60, seed: 42, duration: 1.5, reverb: { preset: 'room', wet: 0.25, seed: 9 } });
+  tlRoom.sfx({ preset: 'click', volume: 0.85, seed: 11 }, 0.05);
+
+  const dryMix = await mixAudioGraph(tlDry);
+  const noneMix = await mixAudioGraph(tlNone);
+  const roomMix = await mixAudioGraph(tlRoom);
+
+  assert.equal(dryMix.loudness, null);
+  assert.deepEqual(noneMix.wavBytes, dryMix.wavBytes, 'reverb="none" must leave output bit-identical to dry');
+
+  // click at 0.05s is 0.035s long -> ends at 0.085s (sample 4080). Tail in [0.15s..0.45s] must be silent in dry, audible in room
+  const dryTailRms = rmsSlice(dryMix.left, Math.round(0.15 * sr), Math.round(0.45 * sr));
+  const roomTailRms = rmsSlice(roomMix.left, Math.round(0.15 * sr), Math.round(0.45 * sr));
+  assert.equal(dryTailRms, 0);
+  assert.ok(roomTailRms > 1e-3, `Expected audible room reverb tail > 1e-3, got ${roomTailRms}`);
+
+  // Voice track stays dry by default unless track.reverb > 0 is set
+  const voiceBurst = new Float32Array(sr);
+  for (let i = 0; i < Math.round(0.05 * sr); i++) {
+    voiceBurst[i] = 0.6 * Math.sin((2 * Math.PI * 300 * i) / sr);
+  }
+  const dryVoiceMix = await mixAudioGraph({
+    durationSec: 1.0,
+    reverb: { preset: 'hall', wet: 0.4, seed: 3 },
+    sfxEvents: [],
+    voiceTracks: [{ time: 0.05, pcm: { left: voiceBurst, right: voiceBurst, sampleRate: sr }, volume: 1.0 }],
+    bgmTracks: [],
+  });
+  const wetVoiceMix = await mixAudioGraph({
+    durationSec: 1.0,
+    reverb: { preset: 'hall', wet: 0.4, seed: 3 },
+    sfxEvents: [],
+    voiceTracks: [{ time: 0.05, pcm: { left: voiceBurst, right: voiceBurst, sampleRate: sr }, volume: 1.0, reverb: 1.0 }],
+    bgmTracks: [],
+  });
+  assert.equal(rmsSlice(dryVoiceMix.left, Math.round(0.2 * sr), Math.round(0.6 * sr)), 0);
+  assert.ok(rmsSlice(wetVoiceMix.left, Math.round(0.2 * sr), Math.round(0.6 * sr)) > 1e-3);
+
+  await assert.rejects(
+    () => mixAudioGraph({ durationSec: 1.0, reverb: 'cathedral', sfxEvents: [], voiceTracks: [], bgmTracks: [] }),
+    RangeError
+  );
+});
+
+test('OfflineMixer mastering: true normalizes output WAV to -14.0 +- 0.15 LUFS and <= -1.0 dBTP with zero clipping', async () => {
+  const sr = 48000;
+  const voiceLen = Math.round(1.6 * sr);
+  const voicePcm = new Float32Array(voiceLen);
+  for (let i = 0; i < voiceLen; i++) {
+    voicePcm[i] = 0.16 * Math.sin((2 * Math.PI * 240 * i) / sr) + 0.09 * Math.sin((2 * Math.PI * 1100 * i) / sr);
+  }
+
+  const graph = {
+    durationSec: 2.0,
+    reverb: { preset: 'room', wet: 0.18, seed: 77 },
+    sfxEvents: [
+      { time: 0.05, preset: 'uiConfirm', volume: 0.55, pan: -0.6, seed: 11 },
+      { time: 1.55, preset: 'chime', volume: 0.5, pan: 0.6, seed: 22 },
+    ],
+    voiceTracks: [
+      { time: 0.15, pcm: { left: voicePcm, right: voicePcm, sampleRate: sr }, volume: 1.0 },
+    ],
+    bgmTracks: [],
+  };
+
+  const mixer = new OfflineMixer({ sampleRate: sr, mastering: true });
+  const res1 = await mixer.mix(graph);
+  const res2 = await mixer.mix(graph);
+
+  assert.deepEqual(res1.wavBytes, res2.wavBytes, 'Mastered WAV must be byte-identical across runs');
+  assert.ok(res1.loudness && Number.isFinite(res1.loudness.appliedGainDb));
+
+  const decoded = decodeWav(res1.wavBytes);
+  const measured = measureLoudnessLufs(decoded);
+  assert.ok(
+    Math.abs(measured.integratedLufs - -14.0) <= 0.15,
+    `Expected mastered WAV -14.0 +- 0.15 LUFS, got ${measured.integratedLufs}`
+  );
+  assert.ok(
+    measured.truePeakDbtp <= -1.0 + 1e-3,
+    `Expected mastered WAV truePeakDbtp <= -1.0 dBTP, got ${measured.truePeakDbtp}`
+  );
+
+  const probed = parseWavBuffer(res1.wavBytes);
+  assert.equal(probed.clippingCount, 0);
+
+  // Custom mastering target
+  const custom = await mixAudioGraph(graph, { mastering: { targetLufs: -16.0, truePeakDb: -1.5 } });
+  const measuredCustom = measureLoudnessLufs(decodeWav(custom.wavBytes));
+  assert.ok(
+    Math.abs(measuredCustom.integratedLufs - -16.0) <= 0.15,
+    `Expected custom -16.0 LUFS, got ${measuredCustom.integratedLufs}`
+  );
+  assert.ok(measuredCustom.truePeakDbtp <= -1.5 + 1e-3);
 });
