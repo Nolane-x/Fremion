@@ -26,6 +26,9 @@ Generated directly from [scenes/wave2-stem/scene.js](scenes/wave2-stem/scene.js)
 | **Wave 3 — Offline Silk Road Map & Archival Portrait** | **Wave 3 — Pure 2D Stick Character Rig** |
 | ![GeoMap2D & ArchivalMedia](docs/assets/wave3-hist-geomap.png) | ![StickCharacterRig & Math](docs/assets/wave3-story-rig.png) |
 
+### Wave 4 — Hyper-Cinema & AI Director v2 (`scenes/wave4-cinema-showcase/`)
+60-second (`3,600` frames @ `1920×1080`, `60fps`) continuous 2D spatial canvas showcase combining `TransformMatchingMath`, variable-width `InkStroke`, `ZoomedLens`, `VectorField2D`, Flubber `MorphShape`, Patience Diff `CodeBlock`, `12fps` `StickCharacterRig` with `ShutterMotionBlur`, `TransitionSeries`, voice-locked generator choreography (`timeline.choreograph`), ITU-R BS.1770-4 `-14 LUFS` spatial audio + `room` convolution reverb, and Hyper-Render chunked export.
+
 ---
 
 ## Why Fremion?
@@ -119,19 +122,20 @@ Spoken narration enters strictly through `VoiceoverAdapter` (`src/audio/voiceove
 - **`MockSilentVoiceAdapter`** — deterministic calibrated silent WAV + word timings for rapid authoring & tests
 - **`FileAudioVoiceAdapter`** — maps pre-recorded `.wav`/`.mp3` narration clips + optional timestamp JSON
 - **`HttpTtsAdapter`** — connects to your own self-hosted or custom-trained AI TTS HTTP service
+- **`CommandTtsAdapter`** — bridges any local CLI speech synthesizer cleanly via explicit argv arrays ([Voiceover Integration Guide](docs/VOICEOVER_INTEGRATION.md))
 
 ---
 
 ## Verification & Test Suite
 
 ```bash
-# Unit & integration tests (261 tests across Core, Primitives, Audio, Bridge, Director, QA, Studio, Render, CLI)
+# Unit & integration tests (352 tests across Core, Primitives, Audio, Bridge, Director, QA, Studio, Render, CLI)
 npm test
 
 # Opaque-box E2E harness self-tests (19 tests)
 node test/e2e/harness.self.mjs
 
-# Full 4-tier opaque-box E2E verification (257 tests across Wave 1, Wave 2 & Wave 3)
+# Full 4-tier opaque-box E2E verification (260 tests across Wave 1–4, Tiers 1–4)
 npm run test:e2e
 ```
 
@@ -143,7 +147,7 @@ npm run test:e2e
 - [Deep Research Comparison (Remotion, Manim, Median-Lab Clockwork, Alan Becker)](docs/RESEARCH_COMPARISON.md)
 - [Technical Architecture Specification & Interface Contracts](docs/ARCHITECTURE.md)
 - [AI Director & Human-in-the-Loop Authoring Guide](docs/AI_DIRECTOR_GUIDE.md)
-- [Multi-Phase Development Roadmap (Wave 1 → Wave 3)](docs/ROADMAP.md)
+- [Multi-Phase Development Roadmap (Wave 1 → Wave 4)](docs/ROADMAP.md)
 - [AI Agent Operating Manual](AGENTS.md) & [Contributing Guide](CONTRIBUTING.md)
 
 ## License

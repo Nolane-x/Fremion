@@ -17,6 +17,22 @@ import { deriveSeed } from '../core/prng.js';
 import { Composition } from '../core/composition.js';
 import { excalidrawToSceneSpec, generateSceneModule } from '../bridge/excalidraw-codec.js';
 import { auditSceneGeometry, runVisualAudit } from '../qa/visual-auditor.js';
+import {
+  briefToSpatialWorld,
+  directorV2SceneModule,
+  runDirectorV2Pipeline,
+} from './spatial-world.js';
+
+export {
+  SPATIAL_LAYOUT_PRESETS,
+  DEFAULT_SPATIAL_OPTIONS,
+  SpatialWorld,
+  CameraJourney,
+  briefToSpatialWorld,
+  briefToSpatialExcalidraw,
+  directorV2SceneModule,
+  runDirectorV2Pipeline,
+} from './spatial-world.js';
 
 const ALLOWED_ACCENTS = new Map([
   [PALETTE.accentAmber.toLowerCase(), PALETTE.accentAmber],
@@ -371,6 +387,24 @@ export function validateDirectorBrief(briefOrJson) {
     if (typeof b.latex === 'string' && b.latex.trim().length > 0) {
       normalizedBeat.latex = b.latex.trim().normalize('NFC');
     }
+    if (b.spatialZone !== undefined && b.spatialZone !== null) {
+      if (typeof b.spatialZone !== 'string' || b.spatialZone.trim().length === 0) {
+        throw new DirectorValidationError(
+          `Invalid DirectorBrief: beat "${beatId}" spatialZone must be a non-empty string`,
+          { field: `beats[${i}].spatialZone` },
+        );
+      }
+      normalizedBeat.spatialZone = b.spatialZone.trim().normalize('NFC');
+    }
+    if (b.allowStaticHold !== undefined && b.allowStaticHold !== null) {
+      if (typeof b.allowStaticHold !== 'boolean') {
+        throw new DirectorValidationError(
+          `Invalid DirectorBrief: beat "${beatId}" allowStaticHold must be a boolean`,
+          { field: `beats[${i}].allowStaticHold` },
+        );
+      }
+      normalizedBeat.allowStaticHold = b.allowStaticHold;
+    }
     beats.push(normalizedBeat);
   }
 
@@ -420,6 +454,24 @@ export function validateDirectorBrief(briefOrJson) {
     beats,
   };
   if (domain !== undefined) normalized.domain = domain;
+  if (raw.spatialZone !== undefined && raw.spatialZone !== null) {
+    if (typeof raw.spatialZone !== 'string' || raw.spatialZone.trim().length === 0) {
+      throw new DirectorValidationError(
+        'Invalid DirectorBrief: "spatialZone" must be a non-empty string',
+        { field: 'spatialZone' },
+      );
+    }
+    normalized.spatialZone = raw.spatialZone.trim().normalize('NFC');
+  }
+  if (raw.allowStaticHold !== undefined && raw.allowStaticHold !== null) {
+    if (typeof raw.allowStaticHold !== 'boolean') {
+      throw new DirectorValidationError(
+        'Invalid DirectorBrief: "allowStaticHold" must be a boolean',
+        { field: 'allowStaticHold' },
+      );
+    }
+    normalized.allowStaticHold = raw.allowStaticHold;
+  }
   if (typeof raw.durationSec === 'number' && Number.isFinite(raw.durationSec) && raw.durationSec > 0) {
     normalized.durationSec = raw.durationSec;
   }
@@ -1061,6 +1113,7 @@ function _repairSceneBlueprintWithTrace(blueprint, auditReport, opts = {}) {
   const activeViolations = rawViolations.filter(
     (v) => v && (
       v.severity === 'error'
+      || v.rule === 'visual-momentum'
       || (v.rule === 'negative-space' && Number(v.details?.negativeSpaceRatio) < 0.60)
     ),
   );
@@ -1095,6 +1148,7 @@ function _repairSceneBlueprintWithTrace(blueprint, auditReport, opts = {}) {
     'safe-margin': activeViolations.filter((v) => v.rule === 'safe-margin'),
     overlap: activeViolations.filter((v) => v.rule === 'overlap'),
     'negative-space': activeViolations.filter((v) => v.rule === 'negative-space'),
+    'visual-momentum': activeViolations.filter((v) => v.rule === 'visual-momentum'),
   };
 
   // Precedence 1: accent-budget (keep <= 2 chromatic hues including TimelineRuler #EAB308)
@@ -1449,6 +1503,57 @@ function _repairSceneBlueprintWithTrace(blueprint, auditReport, opts = {}) {
     }
   }
 
+  // Precedence 6: visual-momentum (inject subtle Camera dwell breathing or micro-push)
+  if (byRule['visual-momentum'].length > 0) {
+    const prevAmp = Number(repaired.camera?.driftAmp);
+    const prevSpeed = Number(repaired.camera?.driftSpeed);
+    const targetAmp = Number.isFinite(prevAmp) && prevAmp >= 5 ? prevAmp : 5;
+    const targetSpeed = Number.isFinite(prevSpeed) && prevSpeed > 0 ? prevSpeed : 0.42;
+    let cameraUpdated = false;
+
+    if (repaired.camera?.driftAmp !== targetAmp || repaired.camera?.driftSpeed !== targetSpeed) {
+      repaired.camera = {
+        ...(repaired.camera || {}),
+        driftAmp: targetAmp,
+        driftSpeed: targetSpeed,
+      };
+      cameraUpdated = true;
+      adjustments.push(`visual-momentum: enabled Camera dwell breathing (driftAmp=${targetAmp}, driftSpeed=${targetSpeed})`);
+    } else {
+      const prevPush = Number(repaired.camera?.dwellZoomDelta);
+      if (!Number.isFinite(prevPush) || prevPush < 0.03) {
+        repaired.camera = {
+          ...(repaired.camera || {}),
+          dwellZoomDelta: 0.03,
+        };
+        cameraUpdated = true;
+        adjustments.push('visual-momentum: added subtle 1.0 -> 1.03 camera micro-push (dwellZoomDelta=0.03)');
+      }
+    }
+
+    if (repaired.spatialWorld && Array.isArray(repaired.spatialWorld.waypoints)) {
+      let wpUpdated = 0;
+      for (const wp of repaired.spatialWorld.waypoints) {
+        if (!wp || typeof wp !== 'object') continue;
+        const wpAmp = Number(wp.driftAmp);
+        const wpSpeed = Number(wp.driftSpeed);
+        const needDrift = !Number.isFinite(wpAmp) || wpAmp < targetAmp || !Number.isFinite(wpSpeed) || wpSpeed <= 0;
+        if (needDrift) {
+          wp.driftAmp = targetAmp;
+          wp.driftSpeed = targetSpeed;
+          wpUpdated++;
+        }
+        if (repaired.camera?.dwellZoomDelta && (!Number.isFinite(wp.dwellZoomDelta) || wp.dwellZoomDelta < repaired.camera.dwellZoomDelta)) {
+          wp.dwellZoomDelta = repaired.camera.dwellZoomDelta;
+          wpUpdated++;
+        }
+      }
+      if (wpUpdated > 0 && !cameraUpdated) {
+        adjustments.push(`visual-momentum: updated ${wpUpdated} SpatialWorld waypoint(s) with drift/micro-push`);
+      }
+    }
+  }
+
   return { blueprint: repaired, adjustments };
 }
 
@@ -1539,6 +1644,7 @@ function buildRecommendedActions(violations = []) {
   if (rules.has('contrast')) actions.push('Use PALETTE.inkPure (#FFFFFF) or PALETTE.ink (#F5F5F7) foreground on #060608 obsidian void.');
   if (rules.has('negative-space')) actions.push('Reduce simultaneous on-screen element footprint below 40% to preserve >= 60% negative space.');
   if (rules.has('accent-budget')) actions.push('Consolidate chromatic hues to at most 2 accents across the entire shot.');
+  if (rules.has('visual-momentum')) actions.push('Inject subtle Camera dwell drift (driftAmp=5, driftSpeed=0.42) or micro-push across holds > 4.0s.');
   if (actions.length === 0) actions.push('Inspect scene blueprint geometry and audit report manually.');
   return actions;
 }
@@ -1737,6 +1843,21 @@ export class DirectorPipeline {
   async run(briefOrJson, options = {}) {
     const safeOpts = options && typeof options === 'object' ? options : {};
     return runDirectorPipeline(briefOrJson, { ...this.defaultOptions, ...safeOpts });
+  }
+
+  toSpatialWorld(briefOrJson, options = {}) {
+    const safeOpts = options && typeof options === 'object' ? options : {};
+    return briefToSpatialWorld(briefOrJson, { ...this.defaultOptions, ...safeOpts });
+  }
+
+  toDirectorV2Scene(briefOrJson, options = {}) {
+    const safeOpts = options && typeof options === 'object' ? options : {};
+    return directorV2SceneModule(briefOrJson, { ...this.defaultOptions, ...safeOpts });
+  }
+
+  async runV2(briefOrJson, options = {}) {
+    const safeOpts = options && typeof options === 'object' ? options : {};
+    return runDirectorV2Pipeline(briefOrJson, { ...this.defaultOptions, ...safeOpts });
   }
 }
 

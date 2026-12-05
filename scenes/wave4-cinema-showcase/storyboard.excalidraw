@@ -1,0 +1,592 @@
+{
+  "type": "excalidraw",
+  "version": 2,
+  "source": "fremion-studio",
+  "elements": [
+    {
+      "id": "zone_01_paradox",
+      "type": "frame",
+      "x": -2560,
+      "y": -750,
+      "width": 1920,
+      "height": 1080,
+      "angle": 0,
+      "strokeColor": "#27272A",
+      "backgroundColor": "transparent",
+      "opacity": 100,
+      "name": "I. Nghịch Lý 0/0 & Bút Mực Vector",
+      "seed": 101401,
+      "version": 1,
+      "isDeleted": false,
+      "customData": {
+        "fremion": {
+          "nodeType": "Group",
+          "nodeId": "zone_01_paradox",
+          "worldFrame": true,
+          "spatialZone": "zone_01_paradox"
+        }
+      }
+    },
+    {
+      "id": "z1_title",
+      "type": "text",
+      "frameId": "zone_01_paradox",
+      "x": -2050,
+      "y": -585,
+      "width": 900,
+      "height": 46,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 101402,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "1. Nghịch Lý 0/0 — Khi Khoảng Cách Tiến Về Không",
+      "originalText": "1. Nghịch Lý 0/0 — Khi Khoảng Cách Tiến Về Không",
+      "fontSize": 34,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "z1_title",
+          "spatialZone": "zone_01_paradox"
+        }
+      }
+    },
+    {
+      "id": "z1_tmath",
+      "type": "text",
+      "frameId": "zone_01_paradox",
+      "x": -2140,
+      "y": -325,
+      "width": 520,
+      "height": 90,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 101403,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "$$\\frac{(x+h)^2 - x^2}{h} \\to 2x$$",
+      "originalText": "$$\\frac{(x+h)^2 - x^2}{h} \\to 2x$$",
+      "fontSize": 42,
+      "fontFamily": 3,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TransformMatchingMath",
+          "nodeId": "z1_tmath",
+          "spatialZone": "zone_01_paradox",
+          "enterAt": 0.0,
+          "duration": 2.4
+        }
+      }
+    },
+    {
+      "id": "z1_parabola",
+      "type": "rectangle",
+      "frameId": "zone_01_paradox",
+      "x": -1440,
+      "y": -370,
+      "width": 360,
+      "height": 220,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 101404,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "strokeColor": "#60A5FA",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2.5,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "roundness": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "VectorPath",
+          "nodeId": "z1_parabola",
+          "spatialZone": "zone_01_paradox"
+        }
+      }
+    },
+    {
+      "id": "zone_02_tangent",
+      "type": "frame",
+      "x": 0,
+      "y": -750,
+      "width": 1920,
+      "height": 1080,
+      "angle": 0,
+      "strokeColor": "#27272A",
+      "backgroundColor": "transparent",
+      "opacity": 100,
+      "name": "II. Tiếp Tuyến Tức Thời & Kính Lúp",
+      "seed": 102401,
+      "version": 1,
+      "isDeleted": false,
+      "customData": {
+        "fremion": {
+          "nodeType": "Group",
+          "nodeId": "zone_02_tangent",
+          "worldFrame": true,
+          "spatialZone": "zone_02_tangent"
+        }
+      }
+    },
+    {
+      "id": "z2_title",
+      "type": "text",
+      "frameId": "zone_02_tangent",
+      "x": 510,
+      "y": -585,
+      "width": 900,
+      "height": 46,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 102402,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "2. Cát Tuyến Hội Tụ Tiếp Tuyến Tại x = 1,2",
+      "originalText": "2. Cát Tuyến Hội Tụ Tiếp Tuyến Tại x = 1,2",
+      "fontSize": 34,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "z2_title",
+          "spatialZone": "zone_02_tangent"
+        }
+      }
+    },
+    {
+      "id": "z2_axes",
+      "type": "rectangle",
+      "frameId": "zone_02_tangent",
+      "x": 380,
+      "y": -410,
+      "width": 680,
+      "height": 430,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 102403,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "strokeColor": "#60A5FA",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "roundness": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "Axes",
+          "nodeId": "z2_axes",
+          "spatialZone": "zone_02_tangent",
+          "enterAt": 11.5,
+          "duration": 2.5
+        }
+      }
+    },
+    {
+      "id": "z2_lens",
+      "type": "rectangle",
+      "frameId": "zone_02_tangent",
+      "x": 1180,
+      "y": -395,
+      "width": 380,
+      "height": 240,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 102404,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "strokeColor": "#EAB308",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "roundness": { "type": 3 },
+      "customData": {
+        "fremion": {
+          "nodeType": "ZoomedLens",
+          "nodeId": "z2_lens",
+          "spatialZone": "zone_02_tangent",
+          "enterAt": 14.5,
+          "duration": 0.7
+        }
+      }
+    },
+    {
+      "id": "zone_03_curl",
+      "type": "frame",
+      "x": 2560,
+      "y": -750,
+      "width": 1920,
+      "height": 1080,
+      "angle": 0,
+      "strokeColor": "#27272A",
+      "backgroundColor": "transparent",
+      "opacity": 100,
+      "name": "III. Trường Véctơ Xoáy & Biến Hình",
+      "seed": 103401,
+      "version": 1,
+      "isDeleted": false,
+      "customData": {
+        "fremion": {
+          "nodeType": "Group",
+          "nodeId": "zone_03_curl",
+          "worldFrame": true,
+          "spatialZone": "zone_03_curl"
+        }
+      }
+    },
+    {
+      "id": "z3_title",
+      "type": "text",
+      "frameId": "zone_03_curl",
+      "x": 3070,
+      "y": -585,
+      "width": 900,
+      "height": 46,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 103402,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "3. Độ Xoáy Trường Lưu Chất & Đẳng Cấu Hình Học",
+      "originalText": "3. Độ Xoáy Trường Lưu Chất & Đẳng Cấu Hình Học",
+      "fontSize": 34,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "z3_title",
+          "spatialZone": "zone_03_curl"
+        }
+      }
+    },
+    {
+      "id": "z3_vfield",
+      "type": "rectangle",
+      "frameId": "zone_03_curl",
+      "x": 2940,
+      "y": -410,
+      "width": 680,
+      "height": 430,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 103403,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "strokeColor": "#60A5FA",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 1.5,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "roundness": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "VectorField2D",
+          "nodeId": "z3_vfield",
+          "spatialZone": "zone_03_curl",
+          "enterAt": 24.8,
+          "duration": 3.2
+        }
+      }
+    },
+    {
+      "id": "z3_morph",
+      "type": "ellipse",
+      "frameId": "zone_03_curl",
+      "x": 3790,
+      "y": -375,
+      "width": 240,
+      "height": 240,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 103404,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "strokeColor": "#EAB308",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 3,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "customData": {
+        "fremion": {
+          "nodeType": "MorphShape",
+          "nodeId": "z3_morph",
+          "spatialZone": "zone_03_curl",
+          "enterAt": 26.5,
+          "duration": 2.4
+        }
+      }
+    },
+    {
+      "id": "zone_04_code",
+      "type": "frame",
+      "x": 1280,
+      "y": 750,
+      "width": 1920,
+      "height": 1080,
+      "angle": 0,
+      "strokeColor": "#27272A",
+      "backgroundColor": "transparent",
+      "opacity": 100,
+      "name": "IV. Thuật Toán Sai Phân & Nhịp 12fps",
+      "seed": 104401,
+      "version": 1,
+      "isDeleted": false,
+      "customData": {
+        "fremion": {
+          "nodeType": "Group",
+          "nodeId": "zone_04_code",
+          "worldFrame": true,
+          "spatialZone": "zone_04_code"
+        }
+      }
+    },
+    {
+      "id": "z4_title",
+      "type": "text",
+      "frameId": "zone_04_code",
+      "x": 1790,
+      "y": 915,
+      "width": 900,
+      "height": 46,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 104402,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "4. Patience Diff O(h²) & Chuyển Động Bước 12fps",
+      "originalText": "4. Patience Diff O(h²) & Chuyển Động Bước 12fps",
+      "fontSize": 34,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "z4_title",
+          "spatialZone": "zone_04_code"
+        }
+      }
+    },
+    {
+      "id": "z4_code",
+      "type": "rectangle",
+      "frameId": "zone_04_code",
+      "x": 1660,
+      "y": 1210,
+      "width": 780,
+      "height": 180,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 104403,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "strokeColor": "#EAB308",
+      "backgroundColor": "#101014",
+      "fillStyle": "solid",
+      "strokeWidth": 1,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "roundness": { "type": 3 },
+      "customData": {
+        "fremion": {
+          "nodeType": "CodeBlock",
+          "nodeId": "z4_code",
+          "spatialZone": "zone_04_code",
+          "enterAt": 36.8,
+          "duration": 1.6
+        }
+      }
+    },
+    {
+      "id": "z4_rig",
+      "type": "rectangle",
+      "frameId": "zone_04_code",
+      "x": 2765,
+      "y": 1300,
+      "width": 70,
+      "height": 220,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 104404,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 3,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "roundness": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "StickCharacterRig",
+          "nodeId": "z4_rig",
+          "spatialZone": "zone_04_code",
+          "fpsStep": 12,
+          "enterAt": 42.5,
+          "duration": 1.05
+        }
+      }
+    },
+    {
+      "id": "zone_05_finale",
+      "type": "frame",
+      "x": -1280,
+      "y": 750,
+      "width": 1920,
+      "height": 1080,
+      "angle": 0,
+      "strokeColor": "#27272A",
+      "backgroundColor": "transparent",
+      "opacity": 100,
+      "name": "V. Hợp Nhất Tri Thức & Toàn Cảnh",
+      "seed": 105401,
+      "version": 1,
+      "isDeleted": false,
+      "customData": {
+        "fremion": {
+          "nodeType": "Group",
+          "nodeId": "zone_05_finale",
+          "worldFrame": true,
+          "spatialZone": "zone_05_finale"
+        }
+      }
+    },
+    {
+      "id": "z5_title",
+      "type": "text",
+      "frameId": "zone_05_finale",
+      "x": -770,
+      "y": 915,
+      "width": 900,
+      "height": 46,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 105402,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "5. Một Ngôn Ngữ Hình Học Chung Từ 0/0 Đến Mã Nguồn",
+      "originalText": "5. Một Ngôn Ngữ Hình Học Chung Từ 0/0 Đến Mã Nguồn",
+      "fontSize": 34,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "z5_title",
+          "spatialZone": "zone_05_finale"
+        }
+      }
+    },
+    {
+      "id": "z5_tmath",
+      "type": "text",
+      "frameId": "zone_05_finale",
+      "x": -620,
+      "y": 1215,
+      "width": 600,
+      "height": 90,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 105403,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "$$f'(x) = \\frac{f(x+h)-f(x-h)}{2h} + \\mathcal{O}(h^2)$$",
+      "originalText": "$$f'(x) = \\frac{f(x+h)-f(x-h)}{2h} + \\mathcal{O}(h^2)$$",
+      "fontSize": 42,
+      "fontFamily": 3,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TransformMatchingMath",
+          "nodeId": "z5_tmath",
+          "spatialZone": "zone_05_finale",
+          "enterAt": 49.4,
+          "duration": 2.4
+        }
+      }
+    }
+  ],
+  "appState": {
+    "gridSize": null,
+    "viewBackgroundColor": "#060608",
+    "theme": "dark",
+    "fremionSpatialWorld": {
+      "layout": "serpentine",
+      "zoneWidth": 1920,
+      "zoneHeight": 1080,
+      "gutterX": 640,
+      "gutterY": 420,
+      "columns": 3,
+      "zones": [
+        { "id": "zone_01_paradox", "label": "I. Nghịch Lý 0/0", "x": -2560, "y": -750, "width": 1920, "height": 1080, "zoom": 1.0 },
+        { "id": "zone_02_tangent", "label": "II. Tiếp Tuyến & Kính Lúp", "x": 0, "y": -750, "width": 1920, "height": 1080, "zoom": 1.0 },
+        { "id": "zone_03_curl", "label": "III. Trường Xoáy & Biến Hình", "x": 2560, "y": -750, "width": 1920, "height": 1080, "zoom": 1.04 },
+        { "id": "zone_04_code", "label": "IV. Sai Phân & Nhịp 12fps", "x": 1280, "y": 750, "width": 1920, "height": 1080, "zoom": 1.0 },
+        { "id": "zone_05_finale", "label": "V. Hợp Nhất Tri Thức", "x": -1280, "y": 750, "width": 1920, "height": 1080, "zoom": 1.0 }
+      ],
+      "waypoints": [
+        { "id": "wp_01", "zoneId": "zone_01_paradox", "at": 0.0, "flightDuration": 0.0, "dwellDuration": 10.85, "x": -2560, "y": -750, "zoom": 1.0, "dwellZoomDelta": 0.04 },
+        { "id": "wp_02", "zoneId": "zone_02_tangent", "at": 10.85, "flightDuration": 0.65, "dwellDuration": 11.85, "x": 0, "y": -750, "zoom": 1.0, "pathArc": -120 },
+        { "id": "wp_03", "zoneId": "zone_03_curl", "at": 23.35, "flightDuration": 0.65, "dwellDuration": 11.30, "x": 2560, "y": -750, "zoom": 1.02, "dwellZoomDelta": 0.03, "pathArc": 120 },
+        { "id": "wp_04", "zoneId": "zone_04_code", "at": 35.30, "flightDuration": 0.70, "dwellDuration": 11.30, "x": 1280, "y": 750, "zoom": 1.0, "dwellZoomDelta": 0.03, "pathArc": 150 },
+        { "id": "wp_05", "zoneId": "zone_05_finale", "at": 47.30, "flightDuration": 0.70, "dwellDuration": 5.50, "x": -1280, "y": 750, "zoom": 1.0, "dwellZoomDelta": 0.04, "pathArc": -120 },
+        { "id": "wp_06_overview", "zoneId": "overview", "at": 53.50, "flightDuration": 1.80, "dwellDuration": 4.70, "x": 0, "y": 0, "zoom": 0.235, "dwellZoomDelta": -0.025, "pathArc": 90 }
+      ]
+    }
+  },
+  "files": {}
+}

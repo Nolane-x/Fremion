@@ -743,6 +743,7 @@ export class Timeline {
       duration,
       easeFn,
       persist: opts.persist ?? true,
+      meta: opts?.meta ? deepClone(opts.meta) : undefined,
     };
     this._tagChoreoOp(act);
     this.actions.push(act);
@@ -1422,7 +1423,10 @@ export class Timeline {
         _resolvedFrom: tw._resolvedFrom ? deepClone(tw._resolvedFrom) : undefined,
         _easeSpec: tw._easeSpec ? deepClone(tw._easeSpec) : undefined,
       })),
-      actions: this.actions.map((ac) => ({ ...ac })),
+      actions: this.actions.map((ac) => ({
+        ...ac,
+        meta: ac.meta ? deepClone(ac.meta) : undefined,
+      })),
       sfxEvents,
       choreographies: this._choreographies.map((entry) => ({
         ...entry,
@@ -1465,7 +1469,10 @@ export class Timeline {
       _resolvedFrom: tw._resolvedFrom ? deepClone(tw._resolvedFrom) : undefined,
       _easeSpec: tw._easeSpec ? deepClone(tw._easeSpec) : undefined,
     }));
-    this.actions = snap.actions.map((ac) => ({ ...ac }));
+    this.actions = snap.actions.map((ac) => ({
+      ...ac,
+      meta: ac.meta ? deepClone(ac.meta) : undefined,
+    }));
 
     this._sfxTargets = new WeakMap();
     this.sfxEvents = snap.sfxEvents.map(({ ev, target }) => {

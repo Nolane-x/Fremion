@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 45 M2-M5 + Wave 2-4 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 46 M2-M5 + Wave 2-4 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,7 +53,7 @@ test('src/index.js re-exports every public named symbol from all 45 M2-M5 + Wave
     }
   }
 
-  assert.equal(moduleCount, 45, `Expected 45 modules across M2-M5 and Wave 2-4, found ${moduleCount}`);
+  assert.equal(moduleCount, 46, `Expected 46 modules across M2-M5 and Wave 2-4, found ${moduleCount}`);
   assert.ok(expectedExports.size >= 150, `Expected >= 150 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
@@ -86,8 +86,10 @@ test('src/index.js re-exports every public named symbol from all 45 M2-M5 + Wave
     'VoiceoverAdapter', 'MockSilentVoiceAdapter', 'FileAudioVoiceAdapter', 'HttpTtsAdapter',
     'sceneToExcalidraw', 'excalidrawToSceneSpec', 'generateSceneModule',
     'validateDirectorBrief', 'runDirectorPipeline', 'DirectorPipeline',
+    'SPATIAL_LAYOUT_PRESETS', 'DEFAULT_SPATIAL_OPTIONS', 'SpatialWorld', 'CameraJourney',
+    'briefToSpatialWorld', 'briefToSpatialExcalidraw', 'directorV2SceneModule', 'runDirectorV2Pipeline',
     'DEFAULT_REPAIR_OPTIONS', 'repairSceneBlueprint',
-    'auditSceneGeometry', 'auditRenderedFrames', 'runVisualAudit',
+    'DEFAULT_MOMENTUM_OPTIONS', 'auditSceneGeometry', 'auditVisualMomentum', 'auditRenderedFrames', 'runVisualAudit',
   ]) {
     assert.ok(requiredSymbol in Fremion, `Expected "${requiredSymbol}" in src/index.js`);
   }
@@ -137,7 +139,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 46, `Expected >= 46 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 47, `Expected >= 47 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {

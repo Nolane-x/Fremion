@@ -713,6 +713,415 @@ function normalizeFramesInput(frames) {
   return [...new Set(frames)].sort((a, b) => a - b);
 }
 
+export const DEFAULT_MOMENTUM_OPTIONS = Object.freeze({
+  warnHoldSec: 4.0,
+  errorHoldSec: 8.0,
+  sampleIntervalSec: 0.5,
+  minPropEpsilon: 1e-4,
+  minCameraDeltaPx: 1.5,
+  minZoomDelta: 0.004,
+  minRotDelta: 0.002,
+});
+
+const CONTINUOUS_MOMENTUM_TYPES = new Set([
+  'VectorField2D',
+  'WaveOptics',
+  'Particles',
+]);
+
+const TRACKED_NUMERIC_PROPS = [
+  'x',
+  'y',
+  'wx',
+  'wy',
+  'scaleX',
+  'scaleY',
+  'rotation',
+  'opacity',
+  'drawProgress',
+  'revealProgress',
+  'morphProgress',
+  'progress',
+  'diffProgress',
+  'streamProgress',
+  'streamPhase',
+  'routeProgress',
+  'headIndex',
+  'sliceY',
+  'yaw',
+  'pitch',
+];
+
+const TRACKED_VALUE_PROPS = ['color', 'fill', 'text', 'latex'];
+
+function isCompletelyOffscreen(bounds, W, H) {
+  if (!bounds || !Number.isFinite(bounds.x) || !Number.isFinite(bounds.y) || !Number.isFinite(bounds.width) || !Number.isFinite(bounds.height)) {
+    return false;
+  }
+  return (
+    bounds.x + bounds.width <= 0
+    || bounds.y + bounds.height <= 0
+    || bounds.x >= W
+    || bounds.y >= H
+  );
+}
+
+function captureCameraMomentumState(camera) {
+  if (!camera) {
+    return { x: 0, y: 0, zoom: 1, rotation: 0, shakeTrauma: 0, driftActive: false };
+  }
+  const driftAmp = Number(camera.driftAmp ?? 0);
+  const driftSpeed = Number(camera.driftSpeed ?? 0);
+  return {
+    x: Number.isFinite(camera.x) ? Number(camera.x) : 0,
+    y: Number.isFinite(camera.y) ? Number(camera.y) : 0,
+    zoom: Number.isFinite(camera.zoom) ? Number(camera.zoom) : 1,
+    rotation: Number.isFinite(camera.rotation) ? Number(camera.rotation) : 0,
+    shakeTrauma: Number.isFinite(camera.shakeTrauma) ? Number(camera.shakeTrauma) : 0,
+    driftActive: driftAmp > 0.5 && driftSpeed > 0,
+  };
+}
+
+function captureForegroundSignatures(stage, brief, tSample) {
+  const nodes = new Map();
+
+  const visit = (node, parentVisible, parentOpacity, parentAllowStatic) => {
+    if (!node) return;
+    const effectiveVisible = parentVisible && node.visible !== false;
+    const effectiveOpacity = parentOpacity * clamp(node.opacity ?? 1, 0, 1);
+    if (!effectiveVisible || effectiveOpacity <= 0.01) return;
+
+    const nodeType = node.type || node.constructor?.name || 'Node';
+    if (nodeType === 'TimelineRuler') return;
+
+    const allowStatic = parentAllowStatic || node.meta?.allowStaticHold === true;
+    const isContainerOnly = CONTAINER_ONLY_TYPES.has(nodeType) || node.id === 'stage_root' || node.id === 'stage_hud';
+    const isBackdrop = Boolean(node.meta?.isBackdrop);
+    const isJointSubNode = nodeType === 'Node' && node.meta?.jointName != null;
+
+    if (!isContainerOnly && !isJointSubNode && (!isBackdrop || CONTINUOUS_MOMENTUM_TYPES.has(nodeType))) {
+      const worldPos = typeof node.getWorldPosition === 'function'
+        ? node.getWorldPosition()
+        : { x: Number(node.x ?? 0), y: Number(node.y ?? 0) };
+      const props = {
+        x: Number(node.x ?? 0),
+        y: Number(node.y ?? 0),
+        wx: Number(worldPos.x ?? 0),
+        wy: Number(worldPos.y ?? 0),
+        scaleX: Number(node.scaleX ?? 1),
+        scaleY: Number(node.scaleY ?? 1),
+        rotation: Number(node.rotation ?? 0),
+        opacity: effectiveOpacity,
+      };
+      for (const k of TRACKED_NUMERIC_PROPS) {
+        if (k in props) continue;
+        if (typeof node[k] === 'number' && Number.isFinite(node[k])) {
+          props[k] = node[k];
+        }
+      }
+      for (const k of TRACKED_VALUE_PROPS) {
+        if (node[k] !== undefined && node[k] !== null) {
+          props[k] = String(node[k]);
+        }
+      }
+      let joints = null;
+      if (nodeType === 'StickCharacterRig' || (node.joints && typeof node.joints === 'object')) {
+        joints = [];
+        for (const [jName, jNode] of Object.entries(node.joints)) {
+          if (!jNode || typeof jNode !== 'object') continue;
+          joints.push([
+            jName,
+            Number.isFinite(jNode.x) ? Number(jNode.x) : 0,
+            Number.isFinite(jNode.y) ? Number(jNode.y) : 0,
+            Number.isFinite(jNode.rotation) ? Number(jNode.rotation) : 0,
+          ]);
+        }
+      }
+      nodes.set(node.id, { id: node.id, props, joints, allowStatic });
+    }
+
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) {
+        visit(child, effectiveVisible, effectiveOpacity, allowStatic);
+      }
+    }
+  };
+
+  visit(stage.root, true, 1, false);
+  if (stage.hud) {
+    visit(stage.hud, true, 1, false);
+  }
+
+  let beatAllowsStatic = false;
+  if (Array.isArray(brief?.beats)) {
+    const coveringBeats = brief.beats.filter(
+      (b) => b && Number.isFinite(b.start) && Number.isFinite(b.end) && tSample >= b.start - 1e-6 && tSample <= b.end + 1e-6,
+    );
+    if (coveringBeats.length > 0 && coveringBeats.every((b) => b.allowStaticHold === true)) {
+      beatAllowsStatic = true;
+    }
+  }
+
+  const allNodesAllowStatic = nodes.size > 0 && [...nodes.values()].every((entry) => entry.allowStatic);
+  const idsKey = [...nodes.keys()].sort().join('\0');
+
+  return {
+    t: tSample,
+    cam: captureCameraMomentumState(stage.camera),
+    nodes,
+    idsKey,
+    allowStaticHold: beatAllowsStatic || allNodesAllowStatic,
+  };
+}
+
+function didNodeSignatureChange(prevEntry, currEntry, minPropEpsilon) {
+  const prevProps = prevEntry.props;
+  const currProps = currEntry.props;
+  for (const k of TRACKED_NUMERIC_PROPS) {
+    const a = prevProps[k];
+    const b = currProps[k];
+    if (a === undefined && b === undefined) continue;
+    if (typeof a !== typeof b) return true;
+    if (Math.abs(a - b) > minPropEpsilon) return true;
+  }
+  for (const k of TRACKED_VALUE_PROPS) {
+    if (prevProps[k] !== currProps[k]) return true;
+  }
+  const jA = prevEntry.joints;
+  const jB = currEntry.joints;
+  if (jA || jB) {
+    if (!jA || !jB || jA.length !== jB.length) return true;
+    for (let i = 0; i < jA.length; i++) {
+      if (jA[i][0] !== jB[i][0]) return true;
+      if (
+        Math.abs(jA[i][1] - jB[i][1]) > minPropEpsilon
+        || Math.abs(jA[i][2] - jB[i][2]) > minPropEpsilon
+        || Math.abs(jA[i][3] - jB[i][3]) > minPropEpsilon
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isExemptMomentumAction(op) {
+  if (!op || typeof op !== 'object') return true;
+  if (op.meta?.staticHold === true || op.meta?.isTimelineRuler === true) return true;
+  const targetType = op.target?.type || op.target?.constructor?.name || '';
+  if (targetType === 'TimelineRuler') return true;
+  return false;
+}
+
+function hasActiveMomentumAction(timeline, tPrev, tCurr) {
+  const actions = Array.isArray(timeline?.actions) ? timeline.actions : [];
+  for (const op of actions) {
+    if (isExemptMomentumAction(op)) continue;
+    const s = Number(op.start ?? 0);
+    const e = Number(op.end ?? s);
+    if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s) continue;
+    if (Math.min(e, tCurr) - Math.max(s, tPrev) > 1e-6) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Detect monotonous un-justified static holds across a Stage + Timeline.
+ */
+export function auditVisualMomentum(stage, timeline, options = {}) {
+  if (!stage || typeof stage !== 'object' || !stage.root) {
+    throw new TypeError('auditVisualMomentum requires a valid Stage instance');
+  }
+  if (!timeline || typeof timeline !== 'object' || typeof timeline.evaluateFrame !== 'function') {
+    throw new TypeError('auditVisualMomentum requires a valid Timeline instance');
+  }
+
+  const opts = options && typeof options === 'object' ? options : {};
+  const warnHoldSec = Number.isFinite(opts.warnHoldSec) && opts.warnHoldSec > 0
+    ? opts.warnHoldSec
+    : DEFAULT_MOMENTUM_OPTIONS.warnHoldSec;
+  const errorHoldSec = Number.isFinite(opts.errorHoldSec) && opts.errorHoldSec >= warnHoldSec
+    ? opts.errorHoldSec
+    : Math.max(warnHoldSec, DEFAULT_MOMENTUM_OPTIONS.errorHoldSec);
+  const sampleIntervalSec = Number.isFinite(opts.sampleIntervalSec) && opts.sampleIntervalSec > 0
+    ? opts.sampleIntervalSec
+    : DEFAULT_MOMENTUM_OPTIONS.sampleIntervalSec;
+  const minPropEpsilon = Number.isFinite(opts.minPropEpsilon) && opts.minPropEpsilon >= 0
+    ? opts.minPropEpsilon
+    : DEFAULT_MOMENTUM_OPTIONS.minPropEpsilon;
+  const minCameraDeltaPx = Number.isFinite(opts.minCameraDeltaPx) && opts.minCameraDeltaPx >= 0
+    ? opts.minCameraDeltaPx
+    : DEFAULT_MOMENTUM_OPTIONS.minCameraDeltaPx;
+  const minZoomDelta = Number.isFinite(opts.minZoomDelta) && opts.minZoomDelta >= 0
+    ? opts.minZoomDelta
+    : DEFAULT_MOMENTUM_OPTIONS.minZoomDelta;
+  const minRotDelta = Number.isFinite(opts.minRotDelta) && opts.minRotDelta >= 0
+    ? opts.minRotDelta
+    : DEFAULT_MOMENTUM_OPTIONS.minRotDelta;
+
+  const durationSec = Math.max(0, Number(opts.durationSec ?? timeline.getDuration?.() ?? 0));
+  const fps = stage.fps || timeline.fps || LAYOUT.fps || 60;
+
+  if (durationSec <= warnHoldSec) {
+    return {
+      passed: true,
+      maxStaticHoldSec: Number(durationSec.toFixed(4)),
+      staticIntervals: [],
+      violations: [],
+    };
+  }
+
+  if (!timeline._baked && typeof timeline.bake === 'function') {
+    timeline.bake();
+  }
+
+  const restoreFrame = Number.isFinite(opts.restoreFrame) ? Math.max(0, Math.round(opts.restoreFrame)) : 0;
+  const brief = opts.brief ?? stage.meta?.fremionBrief ?? null;
+
+  const sampleTimes = [0];
+  for (let t = sampleIntervalSec; t < durationSec - 1e-6; t += sampleIntervalSec) {
+    sampleTimes.push(Number(t.toFixed(6)));
+  }
+  if (durationSec > sampleTimes[sampleTimes.length - 1] + 1e-6) {
+    sampleTimes.push(Number(durationSec.toFixed(6)));
+  }
+
+  const samples = [];
+  let primaryErr = null;
+  try {
+    for (const tSample of sampleTimes) {
+      const f = Math.round(tSample * fps);
+      timeline.evaluateFrame(f);
+      if (typeof opts.evaluateFrame === 'function') {
+        opts.evaluateFrame(f);
+      }
+      samples.push(captureForegroundSignatures(stage, brief, tSample));
+    }
+  } catch (err) {
+    primaryErr = err;
+    throw err;
+  } finally {
+    try {
+      timeline.evaluateFrame(restoreFrame);
+      if (typeof opts.evaluateFrame === 'function') {
+        opts.evaluateFrame(restoreFrame);
+      }
+    } catch (restoreErr) {
+      if (!primaryErr) throw restoreErr;
+    }
+  }
+
+  const staticIntervals = [];
+  let currentStatic = null;
+
+  const flushStatic = () => {
+    if (!currentStatic) return;
+    const holdSec = Number((currentStatic.endSec - currentStatic.startSec).toFixed(4));
+    staticIntervals.push({
+      startSec: currentStatic.startSec,
+      endSec: currentStatic.endSec,
+      holdSec,
+      nodeIds: [...currentStatic.nodeIds],
+    });
+    currentStatic = null;
+  };
+
+  for (let k = 1; k < samples.length; k++) {
+    const prev = samples[k - 1];
+    const curr = samples[k];
+
+    const cameraMoved = (
+      Math.abs(curr.cam.x - prev.cam.x) >= minCameraDeltaPx
+      || Math.abs(curr.cam.y - prev.cam.y) >= minCameraDeltaPx
+      || Math.abs(curr.cam.zoom - prev.cam.zoom) >= minZoomDelta
+      || Math.abs(curr.cam.rotation - prev.cam.rotation) >= minRotDelta
+      || curr.cam.shakeTrauma > 0.01
+      || prev.cam.shakeTrauma > 0.01
+      || curr.cam.driftActive
+    );
+
+    let propsChanged = prev.idsKey !== curr.idsKey;
+    if (!propsChanged) {
+      for (const [id, currEntry] of curr.nodes.entries()) {
+        const prevEntry = prev.nodes.get(id);
+        if (!prevEntry || didNodeSignatureChange(prevEntry, currEntry, minPropEpsilon)) {
+          propsChanged = true;
+          break;
+        }
+      }
+    }
+
+    const actionActive = hasActiveMomentumAction(timeline, prev.t, curr.t);
+    const hasMomentum = cameraMoved || propsChanged || actionActive;
+    const justified = curr.allowStaticHold;
+
+    if (!hasMomentum && !justified) {
+      if (!currentStatic) {
+        currentStatic = {
+          startSec: prev.t,
+          endSec: curr.t,
+          nodeIds: new Set(curr.nodes.keys()),
+        };
+      } else {
+        currentStatic.endSec = curr.t;
+        for (const id of curr.nodes.keys()) {
+          currentStatic.nodeIds.add(id);
+        }
+      }
+    } else {
+      flushStatic();
+    }
+  }
+  flushStatic();
+
+  const violations = [];
+  let maxStaticHoldSec = 0;
+
+  for (const interval of staticIntervals) {
+    if (interval.holdSec > maxStaticHoldSec) {
+      maxStaticHoldSec = interval.holdSec;
+    }
+    if (interval.holdSec > errorHoldSec) {
+      violations.push({
+        frame: Math.round(interval.startSec * fps),
+        severity: 'error',
+        rule: 'visual-momentum',
+        nodeIds: interval.nodeIds,
+        details: {
+          startSec: interval.startSec,
+          endSec: interval.endSec,
+          holdSec: interval.holdSec,
+          thresholdWarn: warnHoldSec,
+          thresholdError: errorHoldSec,
+        },
+      });
+    } else if (interval.holdSec > warnHoldSec) {
+      violations.push({
+        frame: Math.round(interval.startSec * fps),
+        severity: 'warning',
+        rule: 'visual-momentum',
+        nodeIds: interval.nodeIds,
+        details: {
+          startSec: interval.startSec,
+          endSec: interval.endSec,
+          holdSec: interval.holdSec,
+          thresholdWarn: warnHoldSec,
+          thresholdError: errorHoldSec,
+        },
+      });
+    }
+  }
+
+  return {
+    passed: violations.every((v) => v.severity !== 'error'),
+    maxStaticHoldSec: Number(maxStaticHoldSec.toFixed(4)),
+    staticIntervals,
+    violations,
+  };
+}
+
 /**
  * Pass 1 — Geometry Audit (World + Screen + #fm-math-layer Bounds).
  */
@@ -794,13 +1203,15 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
     const activeNodes = [];
     let hasVisibleRuler = Boolean(opts.hasTimelineRuler);
 
-    const visit = (node, parentVisible, parentOpacity, isHud) => {
+    const visit = (node, parentVisible, parentOpacity, isHud, parentSpatialZone = null, parentAllowOffscreen = true) => {
       if (!node) return;
       const effectiveVisible = parentVisible && node.visible !== false;
       const effectiveOpacity = parentOpacity * clamp(node.opacity ?? 1, 0, 1);
       const nodeType = node.type || node.constructor?.name || 'Node';
       const isBackdrop = Boolean(node.meta?.isBackdrop);
       const isContainerOnly = CONTAINER_ONLY_TYPES.has(nodeType) || node.id === 'stage_root' || node.id === 'stage_hud';
+      const resolvedSpatialZone = node.meta?.spatialZone != null ? node.meta.spatialZone : parentSpatialZone;
+      const resolvedAllowOffscreen = node.meta?.allowOffscreen === false ? false : parentAllowOffscreen;
 
       if (nodeType === 'TimelineRuler' && effectiveVisible && effectiveOpacity > 0.15) {
         hasVisibleRuler = true;
@@ -811,28 +1222,39 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
           ? node.getScreenBounds(stage.camera, W, H, t)
           : { x: 0, y: 0, width: 0, height: 0 };
 
-        activeNodes.push({
-          node,
-          id: node.id,
-          type: nodeType,
-          isHud,
-          isBackdrop,
-          allowOverlap: Boolean(node.meta?.allowOverlap),
-          visible: effectiveVisible,
-          opacity: effectiveOpacity,
-          screenBounds,
-          axesAncestor: findAxesAncestor(node),
-          chromaticColors: collectNodeChromaticColors(node),
-          color: node.color ?? node.stroke ?? node.axisColor ?? null,
-          strokeColor: node.strokeColor ?? node.stroke ?? null,
-          fill: node.fill ?? null,
-          meta: node.meta ? { ...node.meta } : {},
-        });
+        const spatialOffscreenEligible = (resolvedSpatialZone != null && resolvedAllowOffscreen !== false)
+          || opts.spatialWorld === true;
+        if (!(spatialOffscreenEligible && isCompletelyOffscreen(screenBounds, W, H))) {
+          const entryMeta = node.meta ? { ...node.meta } : {};
+          if (resolvedSpatialZone != null && entryMeta.spatialZone == null) {
+            entryMeta.spatialZone = resolvedSpatialZone;
+          }
+          if (resolvedAllowOffscreen === false && entryMeta.allowOffscreen === undefined) {
+            entryMeta.allowOffscreen = false;
+          }
+          activeNodes.push({
+            node,
+            id: node.id,
+            type: nodeType,
+            isHud,
+            isBackdrop,
+            allowOverlap: Boolean(node.meta?.allowOverlap),
+            visible: effectiveVisible,
+            opacity: effectiveOpacity,
+            screenBounds,
+            axesAncestor: findAxesAncestor(node),
+            chromaticColors: collectNodeChromaticColors(node),
+            color: node.color ?? node.stroke ?? node.axisColor ?? null,
+            strokeColor: node.strokeColor ?? node.stroke ?? null,
+            fill: node.fill ?? null,
+            meta: entryMeta,
+          });
+        }
       }
 
       if (Array.isArray(node.children)) {
         for (const child of node.children) {
-          visit(child, effectiveVisible, effectiveOpacity, isHud);
+          visit(child, effectiveVisible, effectiveOpacity, isHud, resolvedSpatialZone, resolvedAllowOffscreen);
         }
       }
     };
@@ -1041,6 +1463,18 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
     });
   }
 
+  let maxStaticHoldSec = 0;
+  if (timeline && opts.checkMomentum !== false && opts.skipMomentum !== true) {
+    const momentumRes = auditVisualMomentum(stage, timeline, {
+      ...opts,
+      restoreFrame: sampledFrames[sampledFrames.length - 1] ?? 0,
+    });
+    maxStaticHoldSec = momentumRes.maxStaticHoldSec;
+    if (Array.isArray(momentumRes.violations) && momentumRes.violations.length > 0) {
+      violations.push(...momentumRes.violations);
+    }
+  }
+
   return {
     passed: violations.every((v) => v.severity !== 'error'),
     sampledFrames,
@@ -1048,6 +1482,7 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
     metrics: {
       minNegativeSpaceRatio: Number(minNegativeSpaceRatio.toFixed(6)),
       maxOverlapAreaPx: Number(maxOverlapAreaPx.toFixed(4)),
+      maxStaticHoldSec: Number(maxStaticHoldSec.toFixed(4)),
     },
     geometryPerFrame,
   };
@@ -1554,6 +1989,9 @@ export async function auditRenderedFrames(framePngPathsOrBuffers, geometryPerFra
   let maxOverlapAreaPx = isPass1Result && Number.isFinite(geometryPerFrame.metrics?.maxOverlapAreaPx)
     ? geometryPerFrame.metrics.maxOverlapAreaPx
     : 0;
+  const maxStaticHoldSec = isPass1Result && Number.isFinite(geometryPerFrame.metrics?.maxStaticHoldSec)
+    ? geometryPerFrame.metrics.maxStaticHoldSec
+    : (Number.isFinite(opts.maxStaticHoldSec) ? opts.maxStaticHoldSec : 0);
 
   if (!isPass1Result && geoList.length > 0) {
     for (const g of geoList) {
@@ -1699,6 +2137,7 @@ export async function auditRenderedFrames(framePngPathsOrBuffers, geometryPerFra
       minContrast: normalizedMinContrast,
       minNegativeSpaceRatio: Number(minNegativeSpaceRatio.toFixed(6)),
       maxOverlapAreaPx: Number(maxOverlapAreaPx.toFixed(4)),
+      maxStaticHoldSec: Number(maxStaticHoldSec.toFixed(4)),
     },
     geometryPerFrame: geoList,
   };
@@ -1786,7 +2225,8 @@ function serializeSceneFn(fn, fallbackExpr) {
   return `Object.values({ ${s} })[0]`;
 }
 
-function buildSceneObjectWrapperSource(sceneObj) {
+function buildSceneObjectWrapperSource(sceneObj, opts = {}) {
+  const includeSpatialWorld = opts?.hasSpatialWorld !== false;
   return `
 import * as CameraMod from '/src/core/camera.js';
 import * as ChoreographyMod from '/src/core/choreography.js';
@@ -1814,6 +2254,7 @@ import * as TransformMatchingMathMod from '/src/primitives/transform-matching-ma
 import * as CodeBlockMod from '/src/primitives/code-block.js';
 import * as ContourMorphMod from '/src/primitives/contour-morph.js';
 import * as CinemaOpticsMod from '/src/primitives/cinema-optics.js';
+${includeSpatialWorld ? "import * as SpatialWorldMod from '/src/director/spatial-world.js';" : 'const SpatialWorldMod = {};'}
 
 const { Camera } = CameraMod;
 const { CHOREO_EFFECT, all, chain, sequence, waitFor, waitUntil, runChoreography } = ChoreographyMod;
@@ -1841,6 +2282,7 @@ const { matchMathTokens, TransformMatchingMath, transformMatchingMath } = Transf
 const { CODE_LANGUAGES, CODE_THEMES, tokenizeCode, patienceDiff, CodeBlock } = CodeBlockMod;
 const { flattenPathToPolylines, resampleRing, alignRingRotation, alignContours, morphPaths, MorphShape } = ContourMorphMod;
 const { TRANSITION_PRESETS, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash, scheduleImpactFrames, showPassingFlash } = CinemaOpticsMod;
+const { SPATIAL_LAYOUT_PRESETS, DEFAULT_SPATIAL_OPTIONS, SpatialWorld, CameraJourney, briefToSpatialWorld, briefToSpatialExcalidraw, directorV2SceneModule, runDirectorV2Pipeline } = SpatialWorldMod;
 
 export const id = ${JSON.stringify(sceneObj.id)};
 export const width = ${Number(sceneObj.width ?? LAYOUT.width)};
@@ -2418,9 +2860,15 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       durationInFrames: Number(sceneOrPath.durationInFrames ?? 60),
     };
     const rawSource = opts.sceneSource || sceneOrPath.moduleSource;
+    let hasSpatialWorld = true;
+    try {
+      await fsPromises.access(pathMod.join(repoRoot, 'src', 'director', 'spatial-world.js'));
+    } catch {
+      hasSpatialWorld = false;
+    }
     sceneSource = rawSource
       ? rewriteSceneImportsForHttp(rawSource, repoRoot, null, pathMod)
-      : buildSceneObjectWrapperSource(sceneOrPath);
+      : buildSceneObjectWrapperSource(sceneOrPath, { hasSpatialWorld });
   } else {
     throw new TypeError('runVisualAudit requires a scene module path or scene definition object');
   }
@@ -2695,7 +3143,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
 
     // Setup Composition inside real Chrome DOM + preload scene-relevant fonts
     await evalInPage(async (inputProps) => {
-      const [{ Composition }, { auditSceneGeometry }, sceneMod] = await Promise.all([
+      const [{ Composition }, { auditSceneGeometry, auditVisualMomentum }, sceneMod] = await Promise.all([
         import('/src/core/composition.js'),
         import('/src/qa/visual-auditor.js'),
         import('/__audit_scene.js'),
@@ -2762,14 +3210,14 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       const canvas = document.getElementById('fm-stage');
       const canvasCtx = canvas.getContext('2d');
 
-      window.__cwAudit = { comp, ctx, canvasCtx, auditSceneGeometry };
+      window.__cwAudit = { comp, ctx, canvasCtx, auditSceneGeometry, auditVisualMomentum };
     }, opts.inputProps || {});
 
     const pass1Combined = {
       passed: true,
       sampledFrames: [],
       violations: [],
-      metrics: { minNegativeSpaceRatio: 1, maxOverlapAreaPx: 0 },
+      metrics: { minNegativeSpaceRatio: 1, maxOverlapAreaPx: 0, maxStaticHoldSec: 0 },
       geometryPerFrame: [],
     };
     const capturedPngs = [];
@@ -2859,6 +3307,8 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         safeY: opts.safeY,
         rulerHeight: opts.rulerHeight,
         hasTimelineRuler: opts.hasTimelineRuler,
+        spatialWorld: opts.spatialWorld,
+        skipMomentum: true,
       });
 
       pass1Combined.sampledFrames.push(frame);
@@ -2874,6 +3324,36 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       if (!opts.mp4Path && !opts.framePngPathsOrBuffers) {
         const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
         capturedPngs.push(Buffer.from(shot.data, 'base64'));
+      }
+    }
+
+    if (opts.checkMomentum !== false) {
+      const momentumRes = await evalInPage((momentumOpts) => {
+        const { comp, ctx, auditVisualMomentum } = window.__cwAudit;
+        if (!ctx?.timeline || typeof auditVisualMomentum !== 'function') {
+          return { passed: true, maxStaticHoldSec: 0, staticIntervals: [], violations: [] };
+        }
+        return auditVisualMomentum(ctx.stage, ctx.timeline, {
+          ...momentumOpts,
+          restoreFrame: 0,
+          evaluateFrame: (fr) => comp.evaluate(fr, ctx),
+        });
+      }, {
+        warnHoldSec: opts.warnHoldSec,
+        errorHoldSec: opts.errorHoldSec,
+        sampleIntervalSec: opts.sampleIntervalSec,
+        minPropEpsilon: opts.minPropEpsilon,
+        minCameraDeltaPx: opts.minCameraDeltaPx,
+        minZoomDelta: opts.minZoomDelta,
+        minRotDelta: opts.minRotDelta,
+      });
+      if (momentumRes) {
+        if (Number.isFinite(momentumRes.maxStaticHoldSec)) {
+          pass1Combined.metrics.maxStaticHoldSec = momentumRes.maxStaticHoldSec;
+        }
+        if (Array.isArray(momentumRes.violations) && momentumRes.violations.length > 0) {
+          pass1Combined.violations.push(...momentumRes.violations);
+        }
       }
     }
 
@@ -3025,6 +3505,8 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
 }
 
 export default {
+  DEFAULT_MOMENTUM_OPTIONS,
+  auditVisualMomentum,
   auditSceneGeometry,
   auditCanvasPixels,
   auditRenderedFrames,

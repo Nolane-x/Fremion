@@ -1,4 +1,4 @@
-# Fremion Architecture Decision Records (ADRs) — Wave 2 & Wave 3
+# Fremion Architecture Decision Records (ADRs) — Wave 2 → Wave 4
 
 **Status:** Authoritative Design Specifications (Milestone M1)  
 **Parent Research:** [`../RESEARCH_COMPARISON.md`](../RESEARCH_COMPARISON.md)  
@@ -25,6 +25,7 @@
 | [ADR-011](./011-cinema-optics-ink-morph.md) | Cinema Optics, Variable-Width Ink, Code Diff & Morph Core | Wave 4 (M2) | `src/primitives/{ink-stroke,transform-matching-math,code-block,contour-morph,cinema-optics}.js`, `src/core/{node,timeline,composition}.js` | Accepted |
 | [ADR-012](./012-broadcast-audio-spatial-soundscape.md) | Broadcast Audio, 24+ Procedural Foley, Auto-Spatial Panning, Convolution Reverb & ITU-R BS.1770-4 Mastering | Wave 4 (M3) | `src/audio/{foley,spatial,reverb,loudness,wav-encoder,offline-mixer,webaudio-player}.js`, `src/core/timeline.js`, `src/render/headless-renderer.js`, `bin/fremion.js` | Accepted |
 | [ADR-013](./013-generator-dsl-studio-v2.md) | Voice-Locked Generator Choreography DSL & Browser Studio v2 | Wave 4 (M4) | `src/core/choreography.js`, `src/core/{timeline,easing}.js`, `src/qa/visual-auditor.js`, `src/studio/{server,ui/*}.js`, `src/index.js` | Accepted |
+| [ADR-014](./014-director-v2-cinema-showcase.md) | AI Director v2 Continuous 2D Spatial World, Visual Momentum & 60s Cinema Showcase | Wave 4 (M5) | `src/director/spatial-world.js`, `src/director/director-pipeline.js`, `src/bridge/excalidraw-codec.js`, `src/qa/visual-auditor.js`, `scenes/wave4-cinema-showcase/*`, `src/index.js` | Accepted |
 
 ---
 

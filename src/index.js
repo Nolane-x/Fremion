@@ -57,7 +57,8 @@ export * from './audio/offline-mixer.js';
 export * from './audio/webaudio-player.js';
 export * from './audio/voiceover-adapter.js';
 
-// Bidirectional Excalidraw v2 Bridge, AI Director & 2-Pass Visual QA (M5)
+// Bidirectional Excalidraw v2 Bridge, AI Director & 2-Pass Visual QA (M5 + Wave 4)
 export * from './bridge/excalidraw-codec.js';
 export * from './director/director-pipeline.js';
+export * from './director/spatial-world.js';
 export * from './qa/visual-auditor.js';

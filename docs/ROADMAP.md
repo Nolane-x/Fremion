@@ -1,20 +1,21 @@
-# Fremion Studio — Multi-Phase Development Roadmap (Wave 1 → Wave 3)
+# Fremion Studio — Multi-Phase Development Roadmap (Wave 1 → Wave 4)
 
-**Document Status:** Wave 1 (`M1`–`M7`), Wave 2, and Wave 3 Shipped & Verified  
+**Document Status:** Wave 1 (`M1`–`M7`), Wave 2, Wave 3, and Wave 4 (`W4-M1`–`W4-M5`) Shipped & Verified  
 **Governance:** Controlled Scope Progression (R5) — Zero Hollow Shells, Contract-Locked Core, Anti-Bloat Entry Gates  
-**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`009`) for locked contracts covering Wave 2 & Wave 3.
+**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`014`) for locked contracts covering Wave 2, Wave 3 & Wave 4.
 
 ---
 
 ## 1. Roadmap Architecture & Contract Stability
 
-Fremion Studio scales across three sequential **Waves**:
+Fremion Studio scales across four sequential **Waves**:
 
 - **Wave 1 (`M1`–`M7`, Completed):** Establishes the immutable core contracts (`Composition`, `AudioEventGraph` & `VoiceoverAdapter`, `ExcalidrawCodec`, `VisualAuditReport`, `CLI & Studio`), bundles offline Vietnamese/KaTeX fonts, implements domain-native Math/Physics primitives, ships Studio + Headless 1080p60 MP4 export + 2-pass `VisualAuditor`, and proves the entire pipeline end-to-end with `scenes/wave1-physics-math/`.
 - **Wave 2 (Completed — Chemistry, Wave Optics, 3D Conics & Autonomous Self-Repair):** Adds specialized STEM visualization modules (`Molecule2D`, `VectorField2D`, `WaveOptics`, expanded `Iso3D`), closes the automated AI Director self-repair loop (`repairSceneBlueprint()` in `src/director/director-pipeline.js`) atop Wave 1 contracts, and ships `scenes/wave2-stem/`.
 - **Wave 3 (Completed — Controlled Multi-Domain Extension):** Extends into Finance/Economics (`DataSeries`), History/Documentary (`GeoMap2D` + offline GeoJSON/archival plates under `assets/maps/` & `assets/archival/`), Technology/CS (`SystemArchitecture`), and Storytelling (`StickCharacterRig`) strictly as thin domain modules composing Wave 1–2 primitives—satisfying all 6 mandatory R5 anti-bloat checks and shipping `scenes/wave3-multidomain/`.
+- **Wave 4 (Completed — Hyper-Cinema & Director v2, `W4-M1`–`W4-M5`):** Delivers the Hyper-Render chunked CDP/JPEG/resume engine (`ADR-010`), Cinema Optics, variable-width `InkStroke`, Patience Diff `CodeBlock`, Flubber contour morphing & `12fps` `fpsStep` (`ADR-011`), Broadcast Audio with 28 Foley presets, spatial panning, convolution reverb & ITU-R BS.1770-4 `-14 LUFS` mastering (`ADR-012`), Voice-Locked Generator Choreography DSL & Browser Studio v2 (`ADR-013`), and AI Director v2 Continuous 2D `SpatialWorld` + `CameraJourney` + `auditVisualMomentum` + 60-second showcase `scenes/wave4-cinema-showcase/` (`ADR-014`).
 
-**Dependency DAG:** `M1 -> M2 -> { M3, M4 } -> M5 -> M6 -> M7 -> Wave 2 -> Wave 3`.
+**Dependency DAG:** `M1 -> M2 -> { M3, M4 } -> M5 -> M6 -> M7 -> Wave 2 -> Wave 3 -> Wave 4`.
 
 ---
 

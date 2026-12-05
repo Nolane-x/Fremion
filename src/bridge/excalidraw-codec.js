@@ -84,6 +84,11 @@ function normalizeFremionMeta(rawCw) {
   if (rawCw.src != null) out.src = nfc(rawCw.src);
   if (rawCw.initialOpacity !== undefined) out.initialOpacity = clamp(num(rawCw.initialOpacity, 1), 0, 1);
   if (rawCw.targetOpacity !== undefined) out.targetOpacity = clamp(num(rawCw.targetOpacity, 1), 0, 1);
+  if (rawCw.worldFrame !== undefined) out.worldFrame = Boolean(rawCw.worldFrame);
+  if (rawCw.spatialZone != null) out.spatialZone = nfc(rawCw.spatialZone);
+  if (rawCw.allowOffscreen !== undefined) out.allowOffscreen = Boolean(rawCw.allowOffscreen);
+  if (rawCw.allowStaticHold !== undefined) out.allowStaticHold = Boolean(rawCw.allowStaticHold);
+  if (rawCw.isBackdrop !== undefined) out.isBackdrop = Boolean(rawCw.isBackdrop);
   if (rawCw.props && typeof rawCw.props === 'object' && !Array.isArray(rawCw.props)) {
     out.props = deepNormalizeStrings(rawCw.props);
   }
@@ -304,6 +309,9 @@ export function normalizeExcalidrawDocument(excalidrawJson) {
   };
   if (rawAppState.fremionBrief && typeof rawAppState.fremionBrief === 'object') {
     appState.fremionBrief = deepNormalizeStrings(rawAppState.fremionBrief);
+  }
+  if (rawAppState.fremionSpatialWorld && typeof rawAppState.fremionSpatialWorld === 'object') {
+    appState.fremionSpatialWorld = deepNormalizeStrings(rawAppState.fremionSpatialWorld);
   }
 
   const files = {};
@@ -607,6 +615,10 @@ export function excalidrawToSceneSpec(excalidrawJson, options = {}) {
       const fh = el.height ?? stageHeight;
       const cx = roundPx(el.x + fw * 0.5 - stageWidth * 0.5);
       const cy = roundPx(el.y + fh * 0.5 - stageHeight * 0.5);
+      const isWorldFrame = cw.worldFrame === true;
+      const spatialZone = cw.spatialZone != null
+        ? nfc(cw.spatialZone)
+        : (isWorldFrame ? nfc(nodeId) : null);
       const frameEntry = {
         id: el.id,
         nodeId,
@@ -619,18 +631,22 @@ export function excalidrawToSceneSpec(excalidrawJson, options = {}) {
         shotOriginY: el.y + fh * 0.5,
       };
       frames.push(frameEntry);
+      const groupMeta = {};
+      if (spatialZone != null) groupMeta.spatialZone = spatialZone;
+      if (cw.allowOffscreen !== undefined) groupMeta.allowOffscreen = Boolean(cw.allowOffscreen);
       nodes.push({
         id: nodeId,
         nodeId,
         excalidrawId: el.id,
         nodeType: 'Group',
-        x: 0,
-        y: 0,
+        x: isWorldFrame ? cx : 0,
+        y: isWorldFrame ? cy : 0,
         width: fw,
         height: fh,
         rotation: 0,
         opacity,
         frameId: null,
+        ...(Object.keys(groupMeta).length > 0 ? { meta: groupMeta } : {}),
         props: {
           name: frameEntry.name,
           stageOffsetX: cx,
@@ -1017,6 +1033,34 @@ export function excalidrawToSceneSpec(excalidrawJson, options = {}) {
     }
   }
 
+  const frameZoneByExId = new Map();
+  for (const n of nodes) {
+    if (n.nodeType === 'Group' && n.excalidrawId) {
+      const z = n.meta?.spatialZone ?? n.fremion?.spatialZone ?? (n.fremion?.worldFrame === true ? n.nodeId : null);
+      if (z != null) frameZoneByExId.set(n.excalidrawId, nfc(z));
+    }
+  }
+  for (const n of nodes) {
+    if (n.nodeType === 'Group') continue;
+    const cwMeta = n.fremion;
+    const parentZone = n.frameId ? frameZoneByExId.get(n.frameId) : null;
+    const z = cwMeta?.spatialZone != null ? nfc(cwMeta.spatialZone) : parentZone;
+    if (
+      z != null
+      || cwMeta?.allowOffscreen !== undefined
+      || cwMeta?.allowStaticHold !== undefined
+      || cwMeta?.isBackdrop !== undefined
+    ) {
+      n.meta = {
+        ...(n.meta ?? {}),
+        ...(z != null ? { spatialZone: z } : {}),
+        ...(cwMeta?.allowOffscreen !== undefined ? { allowOffscreen: Boolean(cwMeta.allowOffscreen) } : {}),
+        ...(cwMeta?.allowStaticHold !== undefined ? { allowStaticHold: Boolean(cwMeta.allowStaticHold) } : {}),
+        ...(cwMeta?.isBackdrop !== undefined ? { isBackdrop: Boolean(cwMeta.isBackdrop) } : {}),
+      };
+    }
+  }
+
   const brief = doc.appState?.fremionBrief ?? null;
   if (brief && Array.isArray(brief.beats)) {
     for (const b of brief.beats) {
@@ -1027,6 +1071,17 @@ export function excalidrawToSceneSpec(excalidrawJson, options = {}) {
   }
   if (brief && Number.isFinite(brief.durationSec) && brief.durationSec > maxTimeSec) {
     maxTimeSec = brief.durationSec;
+  }
+
+  const spatialWorld = doc.appState?.fremionSpatialWorld && typeof doc.appState.fremionSpatialWorld === 'object'
+    ? deepNormalizeStrings(doc.appState.fremionSpatialWorld)
+    : null;
+  if (spatialWorld && Array.isArray(spatialWorld.waypoints)) {
+    for (const wp of spatialWorld.waypoints) {
+      if (!wp) continue;
+      const wpEnd = num(wp.at, 0) + num(wp.flightDuration, 0) + num(wp.dwellDuration, 0);
+      if (wpEnd > maxTimeSec) maxTimeSec = wpEnd;
+    }
   }
 
   const durationSec = Math.max(1.0, maxTimeSec);
@@ -1045,6 +1100,7 @@ export function excalidrawToSceneSpec(excalidrawJson, options = {}) {
     nodes,
     files: doc.files,
     ...(brief ? { brief } : {}),
+    ...(spatialWorld ? { spatialWorld } : {}),
   };
 }
 
@@ -1357,17 +1413,22 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
 
     // Handle frame Groups vs plain container Groups
     if (className === 'Group') {
-      if (exMeta?.type === 'frame') {
-        const fw = num(exMeta.width, stageWidth);
-        const fh = num(exMeta.height, stageHeight);
-        const fx = num(exMeta.x, 0);
-        const fy = num(exMeta.y, 0);
-        const exId = allocId(exMeta.id ?? node.id);
+      const isWorldFrame = cwMeta?.worldFrame === true;
+      if (exMeta?.type === 'frame' || isWorldFrame) {
+        const fw = num(exMeta?.width, stageWidth);
+        const fh = num(exMeta?.height, stageHeight);
+        const fx = isWorldFrame
+          ? num(node.x, 0) + stageWidth * 0.5 - fw * 0.5
+          : num(exMeta?.x, 0);
+        const fy = isWorldFrame
+          ? num(node.y, 0) + stageHeight * 0.5 - fh * 0.5
+          : num(exMeta?.y, 0);
+        const exId = allocId(exMeta?.id ?? node.id);
         const frameMat = getNodeWorldMatrix(node);
         const { rotation: frameWorldRot } = decomposeWorldMatrix(frameMat, node);
         const frameAngle = Math.abs(frameWorldRot) > 1e-9
           ? roundPx(frameWorldRot, 6)
-          : roundPx(num(exMeta.angle, 0), 6);
+          : roundPx(num(exMeta?.angle, 0), 6);
         const frameEl = {
           id: exId,
           type: 'frame',
@@ -1379,7 +1440,7 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
           strokeColor: PALETTE.inkFaint,
           backgroundColor: 'transparent',
           opacity: Math.round(clamp(num(node.opacity, 1), 0, 1) * 100),
-          name: nfc(exMeta.name ?? node.id),
+          name: nfc(exMeta?.name ?? node.id),
           seed: deriveSeed(1337, exId) & 0x7fffffff,
           version: 1,
           isDeleted: false,
@@ -1388,6 +1449,8 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
           frameEl.customData = {
             fremion: normalizeFremionMeta({
               ...(cwMeta ?? {}),
+              ...(node.meta?.spatialZone != null && cwMeta?.spatialZone == null ? { spatialZone: node.meta.spatialZone } : {}),
+              ...(node.meta?.allowOffscreen !== undefined && cwMeta?.allowOffscreen === undefined ? { allowOffscreen: Boolean(node.meta.allowOffscreen) } : {}),
               nodeType: 'Group',
               nodeId: nfc(cwMeta?.nodeId ?? node.id),
               ...(twInfo ? { enterAt: twInfo.enterAt, duration: twInfo.duration, ease: twInfo.ease } : {}),
@@ -1396,11 +1459,13 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
         }
         elements.push(frameEl);
 
-        const nextOffset = {
-          frameId: exId,
-          dx: (fx + fw * 0.5) - stageWidth * 0.5,
-          dy: (fy + fh * 0.5) - stageHeight * 0.5,
-        };
+        const nextOffset = isWorldFrame
+          ? { frameId: exId, dx: 0, dy: 0 }
+          : {
+              frameId: exId,
+              dx: (fx + fw * 0.5) - stageWidth * 0.5,
+              dy: (fy + fh * 0.5) - stageHeight * 0.5,
+            };
         if (Array.isArray(node.children)) {
           for (const child of node.children) {
             convertNode(child, nextOffset);
@@ -1443,6 +1508,10 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
       nodeType: className,
       nodeId,
     };
+    if (node.meta?.spatialZone != null && cwOut.spatialZone == null) cwOut.spatialZone = nfc(node.meta.spatialZone);
+    if (node.meta?.allowOffscreen !== undefined && cwOut.allowOffscreen === undefined) cwOut.allowOffscreen = Boolean(node.meta.allowOffscreen);
+    if (node.meta?.allowStaticHold !== undefined && cwOut.allowStaticHold === undefined) cwOut.allowStaticHold = Boolean(node.meta.allowStaticHold);
+    if (node.meta?.isBackdrop !== undefined && cwOut.isBackdrop === undefined) cwOut.isBackdrop = Boolean(node.meta.isBackdrop);
     if (twInfo) {
       if (cwOut.enterAt === undefined) cwOut.enterAt = roundPx(twInfo.enterAt, 6);
       if (cwOut.duration === undefined) cwOut.duration = roundPx(twInfo.duration, 6);
@@ -2070,6 +2139,9 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
   if (includeMeta && stage.meta?.fremionBrief) {
     appState.fremionBrief = deepNormalizeStrings(stage.meta.fremionBrief);
   }
+  if (includeMeta && stage.meta?.fremionSpatialWorld) {
+    appState.fremionSpatialWorld = deepNormalizeStrings(stage.meta.fremionSpatialWorld);
+  }
 
   return {
     type: 'excalidraw',
@@ -2145,11 +2217,16 @@ export function generateSceneModule(blueprint, options = {}) {
   const durationSec = roundPx(durationInFrames / fps, 6);
 
   const explicitImport = opts.importFrom ?? opts.sdkImportPath ?? null;
+  const hasSpatialWorld = Boolean(blueprint.spatialWorld && typeof blueprint.spatialWorld === 'object');
+  const hasSpatialJourney = Boolean(
+    hasSpatialWorld && Array.isArray(blueprint.spatialWorld.waypoints) && blueprint.spatialWorld.waypoints.length > 0
+  );
 
   const lines = [];
   if (explicitImport) {
+    const journeyImport = hasSpatialJourney ? ', CameraJourney' : '';
     lines.push(
-      `import { PALETTE, LAYOUT, Group, TextNode, MathExpr, VectorPath, HighlightBox, Underbrace, VectorArrow, CrossOut, Callout, ArchivalMedia, TimelineRuler, Molecule2D, VectorField2D, WaveOptics, Iso3D, DataSeries, GeoMap2D, SystemArchitecture, StickCharacterRig, InkStroke, TransformMatchingMath, CodeBlock, MorphShape, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash } from ${JSON.stringify(explicitImport)};`
+      `import { PALETTE, LAYOUT, Group, TextNode, MathExpr, VectorPath, HighlightBox, Underbrace, VectorArrow, CrossOut, Callout, ArchivalMedia, TimelineRuler, Molecule2D, VectorField2D, WaveOptics, Iso3D, DataSeries, GeoMap2D, SystemArchitecture, StickCharacterRig, InkStroke, TransformMatchingMath, CodeBlock, MorphShape, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash${journeyImport} } from ${JSON.stringify(explicitImport)};`
     );
   } else {
     const paletteUrl = new URL('../core/palette.js', import.meta.url).href;
@@ -2195,6 +2272,10 @@ export function generateSceneModule(blueprint, options = {}) {
     lines.push(`import { CodeBlock } from ${JSON.stringify(codeUrl)};`);
     lines.push(`import { MorphShape } from ${JSON.stringify(morphUrl)};`);
     lines.push(`import { ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash } from ${JSON.stringify(opticsUrl)};`);
+    if (hasSpatialJourney) {
+      const spatialWorldUrl = new URL('../director/spatial-world.js', import.meta.url).href;
+      lines.push(`import { CameraJourney } from ${JSON.stringify(spatialWorldUrl)};`);
+    }
   }
 
   lines.push('');
@@ -2220,7 +2301,7 @@ export function generateSceneModule(blueprint, options = {}) {
     lines.push('  timeline.loadBeats(brief);');
   }
 
-  const usedVars = new Set(['stage', 'timeline', 'renderGate', 'brief', 'ruler']);
+  const usedVars = new Set(['stage', 'camera', 'timeline', 'renderGate', 'brief', 'ruler', 'spatialWorld', 'cameraJourney']);
   const allocVar = (prefix, rawId) => {
     let candidate = `${prefix}_${sanitizeId(rawId, 'item')}`;
     if (!usedVars.has(candidate)) {
@@ -2235,12 +2316,19 @@ export function generateSceneModule(blueprint, options = {}) {
   };
 
   const frameVarByExId = new Map();
+  const frameZoneByExId = new Map();
   // Emit frame Groups first so child nodes can attach if needed
   for (const node of blueprint.nodes) {
     if (node.nodeType !== 'Group') continue;
     const varName = allocVar('grp', node.id);
     if (node.excalidrawId) frameVarByExId.set(node.excalidrawId, varName);
+    const zoneId = node.meta?.spatialZone ?? node.fremion?.spatialZone ?? (node.fremion?.worldFrame ? node.id : null);
+    if (node.excalidrawId && zoneId != null) {
+      frameZoneByExId.set(node.excalidrawId, nfc(zoneId));
+    }
     const metaObj = {
+      ...(node.meta ?? {}),
+      ...(zoneId != null ? { spatialZone: nfc(zoneId) } : {}),
       ...(node.fremion ? { fremion: node.fremion } : {}),
       ...(node.excalidraw ? { excalidraw: node.excalidraw } : {}),
     };
@@ -2265,8 +2353,10 @@ export function generateSceneModule(blueprint, options = {}) {
       ? clamp(num(cw.initialOpacity, 1), 0, 1)
       : clamp(num(node.opacity, 1), 0, 1);
 
+    const inheritedZone = node.meta?.spatialZone ?? cw?.spatialZone ?? (node.frameId ? frameZoneByExId.get(node.frameId) : null);
     const metaObj = {
       ...(node.meta ?? {}),
+      ...(inheritedZone != null ? { spatialZone: nfc(inheritedZone) } : {}),
       ...(cw ? { fremion: cw } : {}),
       ...(node.excalidraw ? { excalidraw: node.excalidraw } : {}),
     };
@@ -2519,6 +2609,17 @@ export function generateSceneModule(blueprint, options = {}) {
       if (Number.isFinite(cam.x)) lines.push(`  camera.x = ${fmtNum(cam.x)};`);
       if (Number.isFinite(cam.y)) lines.push(`  camera.y = ${fmtNum(cam.y)};`);
       if (Number.isFinite(cam.zoom)) lines.push(`  camera.zoom = ${fmtNum(Math.max(0.05, cam.zoom))};`);
+    }
+  }
+
+  if (hasSpatialWorld) {
+    const cleanSpatialWorld = deepNormalizeStrings(blueprint.spatialWorld);
+    lines.push(`  const spatialWorld = ${JSON.stringify(cleanSpatialWorld)};`);
+    lines.push('  stage.meta = { ...(stage.meta || {}), fremionSpatialWorld: spatialWorld };');
+    if (hasSpatialJourney) {
+      lines.push('  const cameraJourney = new CameraJourney();');
+      lines.push('  for (const wp of spatialWorld.waypoints) cameraJourney.addWaypoint(wp);');
+      lines.push('  cameraJourney.schedule(timeline, camera);');
     }
   }
 
