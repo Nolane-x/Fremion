@@ -22,6 +22,7 @@ import { Particles } from '../src/primitives/particles.js';
 
 import {
   auditSceneGeometry,
+  auditCanvasPixels,
   auditRenderedFrames,
   runVisualAudit,
   parsePngBuffer,
@@ -45,6 +46,7 @@ test('visual-auditor.js obeys browser-safety invariants (zero static node: impor
   assert.equal(/\bGeorgia\b/.test(code), false, 'Must not reference Georgia font');
 
   assert.equal(typeof auditSceneGeometry, 'function');
+  assert.equal(typeof auditCanvasPixels, 'function');
   assert.equal(typeof auditRenderedFrames, 'function');
   assert.equal(typeof runVisualAudit, 'function');
   assert.equal(typeof parsePngBuffer, 'function');
@@ -73,6 +75,209 @@ test('Pass 1 auditSceneGeometry validates arguments and sorts/deduplicates frame
 
   const emptyFramesRes = auditSceneGeometry(stage, timeline, []);
   assert.deepEqual(emptyFramesRes.sampledFrames, [0]);
+});
+
+test('Pass 1 auditSceneGeometry shorthand { frame } / { frames } / { timeline } overload and error validation', () => {
+  const stage = new Stage();
+  const title = new TextNode({ id: 'sh_title', text: 'Đạo hàm & Tích phân', x: 0, y: -160, fontSize: 44, color: PALETTE.inkPure });
+  const eq = new MathExpr({ id: 'sh_math', latex: 'f\'(x) = 2x', x: 0, y: 20, fontSize: 40, color: PALETTE.ink });
+  stage.add(title, eq);
+
+  // Shorthand without timeline audits live stage state cleanly
+  const cleanRes = auditSceneGeometry(stage, { frame: 0 });
+  assert.equal(cleanRes.passed, true, `Expected shorthand pass, got ${JSON.stringify(cleanRes.violations)}`);
+  assert.deepEqual(cleanRes.sampledFrames, [0]);
+  assert.equal(cleanRes.geometryPerFrame[0].nodes.length, 2);
+
+  // Shorthand detects geometry overlap without a Timeline
+  const overlapNode = new TextNode({ id: 'sh_overlap', text: 'Chồng lấn', x: 0, y: -160, fontSize: 44, color: PALETTE.inkPure });
+  stage.add(overlapNode);
+  const overlapRes = auditSceneGeometry(stage, { frames: [12, 0, 12] });
+  assert.equal(overlapRes.passed, false);
+  assert.deepEqual(overlapRes.sampledFrames, [0, 12]);
+  assert.ok(overlapRes.violations.some((v) => v.rule === 'overlap' && v.nodeIds.includes('sh_title') && v.nodeIds.includes('sh_overlap')));
+
+  // Shorthand with explicit timeline evaluates timeline at requested frame
+  const stageTl = new Stage();
+  const tl = new Timeline({ fps: 60, duration: 2 });
+  tl.registerRoot(stageTl.root);
+  const animated = new TextNode({ id: 'sh_anim', text: 'Hiển thị', x: 0, y: 0, fontSize: 44, opacity: 0, color: PALETTE.inkPure });
+  stageTl.add(animated);
+  tl.to(animated, { opacity: 1 }, { at: 0, duration: 0.5 });
+  tl.bake();
+
+  const at0 = auditSceneGeometry(stageTl, { timeline: tl, frame: 0 });
+  assert.equal(at0.geometryPerFrame[0].nodes.length, 0);
+  const at30 = auditSceneGeometry(stageTl, { timeline: tl, frame: 30 });
+  assert.equal(at30.geometryPerFrame[0].nodes.length, 1);
+
+  // Error conditions: null, missing keys, invalid timeline, negative/non-integer frames
+  assert.throws(() => auditSceneGeometry(stage, null, [0]), TypeError);
+  assert.throws(() => auditSceneGeometry(stage, { foo: 1 }), TypeError);
+  assert.throws(() => auditSceneGeometry(stage, { timeline: { notATimeline: true }, frame: 0 }), TypeError);
+  assert.throws(() => auditSceneGeometry(stage, { frame: -1 }), RangeError);
+  assert.throws(() => auditSceneGeometry(stage, { frame: 1.5 }), RangeError);
+  assert.throws(() => auditSceneGeometry(stage, { frames: [-2] }), RangeError);
+  assert.throws(() => auditSceneGeometry(stage, { frames: '0' }), TypeError);
+});
+
+test('Pass 2 browser-safe auditCanvasPixels checks edge-bleed, Canvas2D contrast, and DOM math opacity-scaled contrast', () => {
+  const makeRgbaBuffer = (w, h, bg = [6, 6, 8, 255], rects = [], Clamped = Uint8ClampedArray) => {
+    const buf = new Clamped(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      const o = i * 4;
+      buf[o] = bg[0];
+      buf[o + 1] = bg[1];
+      buf[o + 2] = bg[2];
+      buf[o + 3] = bg[3];
+    }
+    for (const r of rects) {
+      const x0 = Math.max(0, Math.floor(r.x));
+      const y0 = Math.max(0, Math.floor(r.y));
+      const x1 = Math.min(w, Math.ceil(r.x + r.width));
+      const y1 = Math.min(h, Math.ceil(r.y + r.height));
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const o = (y * w + x) * 4;
+          buf[o] = r.rgba[0];
+          buf[o + 1] = r.rgba[1];
+          buf[o + 2] = r.rgba[2];
+          buf[o + 3] = r.rgba[3];
+        }
+      }
+    }
+    return buf;
+  };
+
+  // Input validation
+  assert.throws(() => auditCanvasPixels(null), TypeError);
+  assert.throws(() => auditCanvasPixels({}), TypeError);
+  assert.throws(() => auditCanvasPixels({ width: 0, height: 10, rgbaBuffer: new Uint8Array(0) }), RangeError);
+  assert.throws(() => auditCanvasPixels({ width: 10, height: 10, rgbaBuffer: 'bad' }), TypeError);
+  assert.throws(() => auditCanvasPixels({ width: 10, height: 10, rgbaBuffer: new Uint8Array(10) }), RangeError);
+
+  // 1. Clean RGBA buffer + Canvas2D TextNode passes
+  const cleanRgba = makeRgbaBuffer(100, 100, [6, 6, 8, 255], [
+    { x: 20, y: 20, width: 60, height: 24, rgba: [245, 245, 247, 255] },
+  ]);
+  const cleanGeo = {
+    frame: 4,
+    nodes: [
+      { id: 'txt_ok', type: 'TextNode', visible: true, opacity: 1, screenBounds: { x: 20, y: 20, width: 60, height: 24 } },
+    ],
+  };
+  const cleanRes = auditCanvasPixels({ width: 100, height: 100, rgbaBuffer: cleanRgba }, cleanGeo);
+  assert.equal(cleanRes.passed, true);
+  assert.equal(cleanRes.edgeBleed.passed, true);
+  assert.ok(cleanRes.minContrast >= 15);
+  assert.deepEqual(cleanRes.violations, []);
+
+  // Also verify HTMLCanvasElement & CanvasRenderingContext2D duck-typed inputs
+  const mockCtx = {
+    canvas: { width: 100, height: 100 },
+    getImageData: () => ({ width: 100, height: 100, data: cleanRgba }),
+  };
+  const mockCanvas = {
+    width: 100,
+    height: 100,
+    getContext: (kind) => (kind === '2d' ? mockCtx : null),
+  };
+  assert.equal(auditCanvasPixels(mockCanvas, cleanGeo).passed, true);
+  assert.equal(auditCanvasPixels(mockCtx, cleanGeo).passed, true);
+
+  // 2. Edge-bleed fail
+  const bleedRgba = makeRgbaBuffer(80, 80, [6, 6, 8, 255], [
+    { x: 1, y: 20, width: 24, height: 24, rgba: [245, 245, 247, 255] },
+  ], Uint8Array);
+  const bleedRes = auditCanvasPixels(
+    { width: 80, height: 80, rgbaBuffer: bleedRgba },
+    {
+      frame: 7,
+      nodes: [{ id: 'bleed_txt', type: 'TextNode', visible: true, opacity: 1, screenBounds: { x: 1, y: 20, width: 24, height: 24 } }],
+    },
+  );
+  assert.equal(bleedRes.passed, false);
+  assert.equal(bleedRes.edgeBleed.passed, false);
+  const bleedViol = bleedRes.violations.find((v) => v.rule === 'clipping' && v.details?.check === 'edge-bleed');
+  assert.ok(bleedViol);
+  assert.equal(bleedViol.frame, 7);
+  assert.deepEqual(bleedViol.nodeIds, ['bleed_txt']);
+
+  // 3. Canvas2D contrast fail (#121216 on #060608)
+  const lowCanvasRgba = makeRgbaBuffer(80, 80, [6, 6, 8, 255], [
+    { x: 20, y: 20, width: 40, height: 24, rgba: [18, 18, 22, 255] },
+  ]);
+  const lowCanvasRes = auditCanvasPixels(
+    { width: 80, height: 80, rgbaBuffer: lowCanvasRgba },
+    {
+      frame: 2,
+      nodes: [{ id: 'txt_dim', type: 'TextNode', visible: true, opacity: 1, screenBounds: { x: 20, y: 20, width: 40, height: 24 } }],
+    },
+  );
+  assert.equal(lowCanvasRes.passed, false);
+  assert.ok(lowCanvasRes.minContrast < 4.5);
+  assert.ok(lowCanvasRes.violations.some((v) => v.rule === 'contrast' && v.nodeIds.includes('txt_dim')));
+
+  // 4. DOM #fm-math-layer MathExpr / TransformMatchingMath opacity-scaled contrast + ring bg sampling
+  const darkBgRgba = makeRgbaBuffer(120, 120, [6, 6, 8, 255]);
+  // Opaque white MathExpr on #060608 passes cleanly
+  const mathPass = auditCanvasPixels(
+    { width: 120, height: 120, rgbaBuffer: darkBgRgba },
+    {
+      frame: 10,
+      nodes: [{
+        id: 'math_bright',
+        type: 'MathExpr',
+        visible: true,
+        opacity: 1,
+        color: '#FFFFFF',
+        screenBounds: { x: 20, y: 20, width: 60, height: 30 },
+      }],
+    },
+  );
+  assert.equal(mathPass.passed, true);
+  assert.ok(mathPass.minContrast > 19);
+
+  // Low-opacity white MathExpr (opacity 0.25 -> effective gray ~68 on #060608 -> contrast < 4.5) fails!
+  const mathDimFail = auditCanvasPixels(
+    { width: 120, height: 120, rgbaBuffer: darkBgRgba },
+    {
+      frame: 10,
+      nodes: [{
+        id: 'math_dim',
+        type: 'MathExpr',
+        visible: true,
+        opacity: 0.25,
+        color: '#FFFFFF',
+        screenBounds: { x: 20, y: 20, width: 60, height: 30 },
+      }],
+    },
+  );
+  assert.equal(mathDimFail.passed, false);
+  assert.ok(mathDimFail.minContrast < 4.5);
+  assert.ok(mathDimFail.violations.some((v) => v.rule === 'contrast' && v.nodeIds.includes('math_dim')));
+
+  // TransformMatchingMath positioned over a bright canvas region -> ring sampling detects white-on-white low contrast
+  const brightPatchRgba = makeRgbaBuffer(120, 120, [6, 6, 8, 255], [
+    { x: 12, y: 12, width: 80, height: 50, rgba: [245, 245, 247, 255] },
+  ]);
+  const tmathFail = auditCanvasPixels(
+    { width: 120, height: 120, rgbaBuffer: brightPatchRgba },
+    {
+      frame: 11,
+      nodes: [{
+        id: 'tmath_bright_bg',
+        type: 'TransformMatchingMath',
+        visible: true,
+        opacity: 1,
+        color: '#FFFFFF',
+        screenBounds: { x: 22, y: 22, width: 60, height: 30 },
+      }],
+    },
+  );
+  assert.equal(tmathFail.passed, false);
+  assert.ok(tmathFail.minContrast < 1.5);
+  assert.ok(tmathFail.violations.some((v) => v.rule === 'contrast' && v.nodeIds.includes('tmath_bright_bg')));
 });
 
 test('Pass 1 detects overlap > 4 px^2 and respects allowOverlap & Axes descendant exemptions', () => {

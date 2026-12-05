@@ -4,11 +4,12 @@
  * typed/CSS-color/discrete interpolation, unified chronological op ordering, and AudioEventGraph export.
  */
 
-import { clamp, lerp, resolveEasing } from './easing.js';
+import { clamp, lerp, resolveEasing, describeEasing } from './easing.js';
 import { deriveSeed } from './prng.js';
 import { deepClone, Node, quantizeTime } from './node.js';
 import { LAYOUT } from './palette.js';
 import { DEFAULT_MAX_AUTO_PAN, computeSpatialPan } from '../audio/spatial.js';
+import { runChoreography } from './choreography.js';
 
 const TIME_EPS = 1e-9;
 
@@ -182,6 +183,7 @@ export class Timeline {
     this.sfxEvents = [];      // Motion-coupled SFX cue log
     this.beats = new Map();   // Named script beats: name -> { id, start, end, duration, text, chapter }
     this.chapters = [];       // YouTube / Studio chapter markers { title, time }
+    this.markers = new Map(); // Named timeline markers: name -> { name, time, locked, source, metadata }
     this.voiceTracks = [];    // Voiceover audio cues
     this.bgmTracks = [];      // Background music tracks
     this.durationOverride = opts.duration ?? null;
@@ -197,6 +199,20 @@ export class Timeline {
     this._baked = false;
     this._hasFpsStepOps = false;
     this._evalCount = 0;
+    this._choreographies = [];
+    this._choreoSeq = 0;
+    this._activeChoreoId = null;
+    this._activeChoreoOpSeq = 0;
+    this._choreoEasingOverrides = new Map();
+  }
+
+  _tagChoreoOp(op) {
+    if (this._activeChoreoId !== null && this._activeChoreoId !== undefined && op && typeof op === 'object') {
+      const localIdx = this._activeChoreoOpSeq++;
+      op._choreoId = this._activeChoreoId;
+      op._choreoKey = `${this._activeChoreoId}:${localIdx}`;
+    }
+    return op;
   }
 
   setReverb(config) {
@@ -284,10 +300,117 @@ export class Timeline {
   addChapter(title, time = this.cursor) {
     const normTitle = String(title ?? '').normalize('NFC');
     if (!this.chapters.some((c) => c.title === normTitle && Math.abs(c.time - time) < 0.01)) {
-      this.chapters.push({ title: normTitle, time });
+      const ch = { title: normTitle, time };
+      this._tagChoreoOp(ch);
+      this.chapters.push(ch);
       this.chapters.sort((a, b) => a.time - b.time);
     }
     return this;
+  }
+
+  _normalizeMarkerName(name) {
+    if (typeof name !== 'string') {
+      throw new TypeError(`Marker name must be a non-empty string, got ${typeof name}`);
+    }
+    const norm = name.normalize('NFC').trim();
+    if (norm.length === 0) {
+      throw new TypeError('Marker name must be a non-empty string');
+    }
+    return norm;
+  }
+
+  addMarker(name, time = this.cursor, meta = {}) {
+    const normName = this._normalizeMarkerName(name);
+    if (typeof time !== 'number' || !Number.isFinite(time) || time < 0) {
+      throw new RangeError(`Marker "${normName}" time must be a finite number >= 0, got ${time}`);
+    }
+    const m = meta && typeof meta === 'object' ? meta : {};
+    const entry = {
+      name: normName,
+      time,
+      locked: Boolean(m.locked),
+      source: m.source ?? 'manual',
+    };
+    if (m.metadata !== undefined) {
+      entry.metadata = deepClone(m.metadata);
+    }
+    this.markers.set(normName, entry);
+    this._baked = false;
+    return this;
+  }
+
+  updateMarker(name, newTime, opts = {}) {
+    const normName = this._normalizeMarkerName(name);
+    if (typeof newTime !== 'number' || !Number.isFinite(newTime) || newTime < 0) {
+      throw new RangeError(`Marker "${normName}" time must be a finite number >= 0, got ${newTime}`);
+    }
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const existing = this.markers.get(normName);
+    if (!existing) {
+      if (safeOpts.upsert === true) {
+        this.addMarker(normName, newTime, {
+          locked: safeOpts.locked,
+          source: safeOpts.source,
+          metadata: safeOpts.metadata,
+        });
+      } else {
+        throw new RangeError(`Unknown marker "${normName}"`);
+      }
+    } else {
+      const prevTime = existing.time;
+      if (safeOpts.ripple === true) {
+        const delta = newTime - prevTime;
+        if (Math.abs(delta) > TIME_EPS) {
+          this.shiftAfter(prevTime, delta, {
+            excludeMarker: normName,
+            recompile: false,
+            extendDuration: safeOpts.extendDuration,
+            shiftAudio: safeOpts.shiftAudio,
+            stretchActiveBeat: safeOpts.stretchActiveBeat,
+          });
+        }
+      }
+      existing.time = newTime;
+      if (safeOpts.locked !== undefined) existing.locked = Boolean(safeOpts.locked);
+      if (safeOpts.source !== undefined) existing.source = safeOpts.source;
+      if (safeOpts.metadata !== undefined) existing.metadata = deepClone(safeOpts.metadata);
+    }
+
+    if (this._choreographies.length > 0 && safeOpts.recompile !== false) {
+      this.recompileChoreographies();
+      if (safeOpts.ripple === true && this.durationOverride != null && safeOpts.extendDuration !== false) {
+        this.durationOverride = Math.max(this.durationOverride, this._computeMaxEventEnd());
+      }
+    }
+    this._baked = false;
+    return this;
+  }
+
+  getMarker(name) {
+    if (typeof name !== 'string') return undefined;
+    const m = this.markers.get(name.normalize('NFC').trim());
+    if (!m) return undefined;
+    return m.metadata !== undefined
+      ? { ...m, metadata: deepClone(m.metadata) }
+      : { ...m };
+  }
+
+  hasMarker(name) {
+    if (typeof name !== 'string') return false;
+    return this.markers.has(name.normalize('NFC').trim());
+  }
+
+  removeMarker(name) {
+    if (typeof name !== 'string') return false;
+    const deleted = this.markers.delete(name.normalize('NFC').trim());
+    if (deleted) this._baked = false;
+    return deleted;
+  }
+
+  listMarkers() {
+    return [...this.markers.values()]
+      .map((m) => (m.metadata !== undefined ? { ...m, metadata: deepClone(m.metadata) } : { ...m }))
+      .sort((a, b) => (a.time - b.time) || a.name.localeCompare(b.name, 'vi'));
   }
 
   atBeat(beatId, offset = 0) {
@@ -331,6 +454,7 @@ export class Timeline {
           this._sfxTargets.set(ev, target);
           this._targets.add(target);
         }
+        this._tagChoreoOp(ev);
         this.sfxEvents.push(ev);
       }
     }
@@ -363,6 +487,7 @@ export class Timeline {
         ev.pan = clamp(Number.isFinite(sfxOpts.pan) ? sfxOpts.pan : 0, -1, 1);
         ev._explicitPan = true;
       }
+      this._tagChoreoOp(ev);
       this.sfxEvents.push(ev);
       this._baked = false;
     }
@@ -373,7 +498,18 @@ export class Timeline {
     const time = track.time ?? track.start ?? 0;
     const volume = track.volume ?? track.gain ?? 1.0;
     const audioPath = track.audioPath ?? track.adapterResult?.audioPath ?? track.src ?? undefined;
-    this.voiceTracks.push({
+    const rawTimings = track.wordTimings ?? track.adapterResult?.wordTimings;
+    const wordTimings = Array.isArray(rawTimings)
+      ? rawTimings
+          .filter((wt) => wt && typeof wt.word === 'string')
+          .map((wt) => ({
+            word: wt.word.normalize('NFC'),
+            start: Number.isFinite(wt.start) ? wt.start : 0,
+            end: Number.isFinite(wt.end) ? wt.end : (Number.isFinite(wt.start) ? wt.start : 0),
+          }))
+      : undefined;
+    const beatId = track.beatId != null ? String(track.beatId).normalize('NFC') : undefined;
+    const entry = {
       time,
       start: time,
       audioPath,
@@ -383,7 +519,10 @@ export class Timeline {
       volume,
       gain: volume,
       text: String(track.text ?? '').normalize('NFC'),
-    });
+    };
+    if (wordTimings !== undefined) entry.wordTimings = wordTimings;
+    if (beatId !== undefined) entry.beatId = beatId;
+    this.voiceTracks.push(entry);
     this._baked = false;
     return this;
   }
@@ -417,10 +556,12 @@ export class Timeline {
     const duration = Math.max(0.0001, opts.duration ?? 0.65);
     const startTime = opts.at !== undefined ? opts.at : this.cursor;
     const easeFn = resolveEasing(opts.ease ?? 'power3.inOut');
-    const easeName = typeof opts.ease === 'string' ? opts.ease : 'custom';
+    const rawEase = opts.ease === undefined ? 'power3.inOut' : (typeof opts.ease === 'string' ? opts.ease : null);
+    const desc = describeEasing(easeFn, rawEase);
+    const easeName = desc.kind === 'custom' && typeof opts.ease !== 'string' ? 'custom' : desc.name;
 
     this._targets.add(target);
-    this.tweens.push({
+    const tw = {
       _kind: 'tween',
       _order: this._opSeq++,
       target,
@@ -433,7 +574,14 @@ export class Timeline {
       easeFn,
       easeName,
       label: opts.label || target?.id || target?.name || 'tween',
-    });
+    };
+    this._tagChoreoOp(tw);
+    if (tw._choreoKey != null && this._choreoEasingOverrides.has(tw._choreoKey)) {
+      const ov = this._choreoEasingOverrides.get(tw._choreoKey);
+      tw.easeFn = ov.easeFn;
+      tw.easeName = ov.easeName;
+    }
+    this.tweens.push(tw);
 
     if (opts.sfx) {
       this._pushSfx(
@@ -460,7 +608,7 @@ export class Timeline {
     }
     const startTime = opts.at !== undefined ? opts.at : this.cursor;
     this._targets.add(target);
-    this.tweens.push({
+    const tw = {
       _kind: 'tween',
       _order: this._opSeq++,
       target,
@@ -473,7 +621,9 @@ export class Timeline {
       easeFn: () => 1,
       easeName: 'step',
       label: opts.label || target?.id || target?.name || 'set',
-    });
+    };
+    this._tagChoreoOp(tw);
+    this.tweens.push(tw);
 
     if (opts.sfx) {
       this._pushSfx(
@@ -583,7 +733,7 @@ export class Timeline {
     if (actionTarget) {
       this._targets.add(actionTarget);
     }
-    this.actions.push({
+    const act = {
       _kind: 'action',
       _order: this._opSeq++,
       fn,
@@ -593,7 +743,9 @@ export class Timeline {
       duration,
       easeFn,
       persist: opts.persist ?? true,
-    });
+    };
+    this._tagChoreoOp(act);
+    this.actions.push(act);
     if (opts.sfx) {
       this._pushSfx(
         opts.sfx,
@@ -666,10 +818,397 @@ export class Timeline {
     }
   }
 
+  _computeMaxEventEnd() {
+    let maxT = this.cursor;
+    for (const tw of this.tweens) maxT = Math.max(maxT, tw.end);
+    for (const ac of this.actions) maxT = Math.max(maxT, ac.end);
+    for (const b of this.beats.values()) maxT = Math.max(maxT, b.end);
+    for (const m of this.markers.values()) maxT = Math.max(maxT, m.time);
+    for (const ch of this.chapters) maxT = Math.max(maxT, ch.time);
+    for (const ev of this.sfxEvents) {
+      maxT = Math.max(maxT, ev.time + (ev.duration ?? 0));
+    }
+    for (const v of this.voiceTracks) {
+      const dur = v.adapterResult?.durationSec ?? v.durationSec ?? 0;
+      maxT = Math.max(maxT, v.time + dur);
+    }
+    for (const bgm of this.bgmTracks) {
+      if (bgm.end != null && Number.isFinite(bgm.end)) {
+        maxT = Math.max(maxT, bgm.end);
+      } else if (!bgm.loop && Number.isFinite(bgm.durationSec)) {
+        maxT = Math.max(maxT, bgm.time + bgm.durationSec);
+      }
+    }
+    return maxT;
+  }
+
+  /**
+   * Shift unlocked markers, beats, audio tracks, and non-choreography ops at or after pivotTimeSec by deltaSec.
+   */
+  shiftAfter(pivotTimeSec, deltaSec, opts = {}) {
+    if (typeof pivotTimeSec !== 'number' || !Number.isFinite(pivotTimeSec) || pivotTimeSec < 0) {
+      throw new RangeError(`shiftAfter pivotTimeSec must be a finite number >= 0, got ${pivotTimeSec}`);
+    }
+    if (typeof deltaSec !== 'number' || !Number.isFinite(deltaSec)) {
+      throw new RangeError(`shiftAfter deltaSec must be a finite number, got ${deltaSec}`);
+    }
+    if (pivotTimeSec + deltaSec < -TIME_EPS) {
+      throw new RangeError('shiftAfter cannot shift events before t = 0');
+    }
+
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const eps = safeOpts.eps ?? TIME_EPS;
+    const includeChoreoOps = safeOpts.includeChoreoOps ?? (this._choreographies.length === 0);
+    const excludeMarker = typeof safeOpts.excludeMarker === 'string'
+      ? safeOpts.excludeMarker.normalize('NFC').trim()
+      : null;
+
+    for (const tw of this.tweens) {
+      if ((tw._choreoId == null || includeChoreoOps) && tw.start >= pivotTimeSec - eps) {
+        tw.start = Math.max(0, tw.start + deltaSec);
+        tw.end = Math.max(tw.start, tw.end + deltaSec);
+      }
+    }
+
+    for (const ac of this.actions) {
+      if ((ac._choreoId == null || includeChoreoOps) && ac.start >= pivotTimeSec - eps) {
+        ac.start = Math.max(0, ac.start + deltaSec);
+        ac.end = Math.max(ac.start, ac.end + deltaSec);
+      }
+    }
+
+    for (const ev of this.sfxEvents) {
+      if ((ev._choreoId == null || includeChoreoOps) && ev.time >= pivotTimeSec - eps) {
+        ev.time = Math.max(0, ev.time + deltaSec);
+        if (ev._tweenStart !== undefined && ev._tweenStart >= pivotTimeSec - eps) {
+          ev._tweenStart = Math.max(0, ev._tweenStart + deltaSec);
+        }
+      }
+    }
+
+    for (const [key, marker] of this.markers.entries()) {
+      if (key !== excludeMarker && !marker.locked && marker.time >= pivotTimeSec - eps) {
+        marker.time = Math.max(0, marker.time + deltaSec);
+      }
+    }
+
+    for (const beat of this.beats.values()) {
+      if (beat.start >= pivotTimeSec - eps) {
+        beat.start = Math.max(0, beat.start + deltaSec);
+        beat.end = Math.max(beat.start, beat.end + deltaSec);
+      } else if (safeOpts.stretchActiveBeat && beat.end > pivotTimeSec + eps) {
+        beat.end = Math.max(beat.start + 0.05, beat.end + deltaSec);
+        beat.duration = Math.max(0.05, beat.end - beat.start);
+      }
+    }
+
+    for (const ch of this.chapters) {
+      if ((ch._choreoId == null || includeChoreoOps) && ch.time >= pivotTimeSec - eps) {
+        ch.time = Math.max(0, ch.time + deltaSec);
+      }
+    }
+    this.chapters.sort((a, b) => a.time - b.time);
+
+    if (safeOpts.shiftAudio !== false) {
+      for (const tr of this.voiceTracks) {
+        if (tr.time >= pivotTimeSec - eps) {
+          tr.time = Math.max(0, tr.time + deltaSec);
+          tr.start = tr.time;
+        }
+      }
+      for (const tr of this.bgmTracks) {
+        if (tr.time >= pivotTimeSec - eps) {
+          tr.time = Math.max(0, tr.time + deltaSec);
+          tr.start = tr.time;
+          if (tr.end != null && Number.isFinite(tr.end)) {
+            tr.end = Math.max(tr.time, tr.end + deltaSec);
+          }
+        } else if (tr.end != null && Number.isFinite(tr.end) && tr.end >= pivotTimeSec - eps) {
+          tr.end = Math.max(tr.time, tr.end + deltaSec);
+        }
+      }
+    }
+
+    for (const entry of this._choreographies) {
+      if (entry.startCursor >= pivotTimeSec - eps) {
+        entry.startCursor = Math.max(0, entry.startCursor + deltaSec);
+      }
+    }
+
+    if (this.cursor >= pivotTimeSec - eps) {
+      this.cursor = Math.max(0, this.cursor + deltaSec);
+    }
+
+    if (this.durationOverride != null && safeOpts.extendDuration !== false) {
+      this.durationOverride = Math.max(this.durationOverride, this._computeMaxEventEnd());
+    }
+
+    if (safeOpts.recompile === true && this._choreographies.length > 0) {
+      this.recompileChoreographies();
+      if (this.durationOverride != null && safeOpts.extendDuration !== false) {
+        this.durationOverride = Math.max(this.durationOverride, this._computeMaxEventEnd());
+      }
+    }
+
+    this._baked = false;
+    return this;
+  }
+
+  _compileChoreoEntry(entry) {
+    if (entry.compiled) return;
+    const startAt = Math.max(0, entry.startCursor);
+    const res = runChoreography(this, entry.generatorFn, {
+      ...entry.opts,
+      at: startAt,
+      _choreoId: entry.id,
+      advance: false,
+    });
+    entry.compiled = true;
+    entry.endCursor = res.endTime;
+    const shouldAdvance = entry.opts.advance !== undefined ? Boolean(entry.opts.advance) : entry.opts.at === undefined;
+    if (shouldAdvance) {
+      this.cursor = Math.max(this.cursor, entry.endCursor);
+    }
+  }
+
+  _compileChoreographies() {
+    for (const entry of this._choreographies) {
+      if (!entry.compiled) {
+        this._compileChoreoEntry(entry);
+      }
+    }
+  }
+
+  /**
+   * Register and optionally compile a voice-locked generator choreography.
+   */
+  choreograph(generatorFn, opts = {}) {
+    if (typeof generatorFn !== 'function') {
+      throw new TypeError(`Timeline.choreograph requires a generator function, got ${generatorFn === null ? 'null' : typeof generatorFn}`);
+    }
+    const ctorName = generatorFn.constructor?.name;
+    if (ctorName === 'AsyncFunction' || ctorName === 'AsyncGeneratorFunction') {
+      throw new TypeError('Timeline.choreograph requires a synchronous generator function');
+    }
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const entry = {
+      id: this._choreoSeq++,
+      generatorFn,
+      opts: { ...safeOpts },
+      startCursor: safeOpts.at !== undefined ? Math.max(0, safeOpts.at) : this.cursor,
+      compiled: false,
+      endCursor: null,
+    };
+    this._choreographies.push(entry);
+    if (safeOpts.defer !== true) {
+      this._compileChoreoEntry(entry);
+    }
+    this._baked = false;
+    return this;
+  }
+
+  /**
+   * Recompile all registered choreographies cleanly while preserving non-choreo ops and tween easing overrides.
+   */
+  recompileChoreographies() {
+    let preLastAdvancingEnd = 0;
+    for (const entry of this._choreographies) {
+      const advances = entry.opts.advance !== undefined ? Boolean(entry.opts.advance) : entry.opts.at === undefined;
+      if (advances && entry.endCursor != null) {
+        preLastAdvancingEnd = Math.max(preLastAdvancingEnd, entry.endCursor);
+      }
+    }
+
+    this.tweens = this.tweens.filter((op) => op._choreoId == null);
+    this.actions = this.actions.filter((op) => op._choreoId == null);
+    this.sfxEvents = this.sfxEvents.filter((ev) => ev._choreoId == null);
+    this.chapters = this.chapters.filter((ch) => ch._choreoId == null);
+
+    let nonChoreoMaxEnd = 0;
+    for (const tw of this.tweens) nonChoreoMaxEnd = Math.max(nonChoreoMaxEnd, tw.end);
+    for (const ac of this.actions) nonChoreoMaxEnd = Math.max(nonChoreoMaxEnd, ac.end);
+
+    const preCursor = this.cursor;
+    let newAdvancingEnd = 0;
+    for (const entry of this._choreographies) {
+      entry.compiled = false;
+      this.cursor = entry.startCursor;
+      this._compileChoreoEntry(entry);
+      const advances = entry.opts.advance !== undefined ? Boolean(entry.opts.advance) : entry.opts.at === undefined;
+      if (advances && entry.endCursor != null) {
+        newAdvancingEnd = Math.max(newAdvancingEnd, entry.endCursor);
+      }
+    }
+
+    if (preCursor <= preLastAdvancingEnd + TIME_EPS) {
+      this.cursor = Math.max(nonChoreoMaxEnd, newAdvancingEnd);
+    } else {
+      this.cursor = Math.max(preCursor, newAdvancingEnd);
+    }
+    this._baked = false;
+    return this;
+  }
+
+  /**
+   * Update the easing curve on an existing tween by _choreoKey, _order, or index,
+   * persisting choreography overrides across recompileChoreographies().
+   */
+  setTweenEasing(orderOrKeyOrIndex, easeSpecOrStr) {
+    const easeFn = resolveEasing(easeSpecOrStr);
+    const rawEase = typeof easeSpecOrStr === 'string' ? easeSpecOrStr : null;
+    const easeSpec = describeEasing(easeFn, rawEase);
+    const easeName = easeSpec.kind === 'custom' && typeof easeSpecOrStr !== 'string' ? 'custom' : easeSpec.name;
+
+    let tw = null;
+    if (typeof orderOrKeyOrIndex === 'string') {
+      tw = this.tweens.find((t) => t._choreoKey === orderOrKeyOrIndex) ?? null;
+    } else if (typeof orderOrKeyOrIndex === 'number' && Number.isInteger(orderOrKeyOrIndex)) {
+      tw = this.tweens.find((t) => t._order === orderOrKeyOrIndex)
+        ?? (orderOrKeyOrIndex >= 0 && orderOrKeyOrIndex < this.tweens.length ? this.tweens[orderOrKeyOrIndex] : null);
+    } else {
+      throw new TypeError(`setTweenEasing expects a string choreoKey or integer order/index, got ${typeof orderOrKeyOrIndex}`);
+    }
+
+    if (!tw) {
+      throw new RangeError(`Unknown tween "${String(orderOrKeyOrIndex)}"`);
+    }
+
+    tw.easeFn = easeFn;
+    tw.easeName = easeName;
+    if (tw._choreoKey != null) {
+      this._choreoEasingOverrides.set(tw._choreoKey, { easeFn, easeName, easeSpec });
+    }
+    this._baked = false;
+    return this;
+  }
+
+  /**
+   * Export deterministic markers, beats, chapters, and tween easings as JSON-serializable timings patch.
+   */
+  exportTimings() {
+    return {
+      version: 1,
+      fps: this.fps,
+      markers: this.listMarkers(),
+      beats: [...this.beats.values()].map((b) => ({
+        id: b.id,
+        start: b.start,
+        end: b.end,
+        duration: b.duration,
+        text: b.text,
+        chapter: b.chapter,
+      })),
+      chapters: this.chapters.map((ch) => ({
+        title: ch.title,
+        time: ch.time,
+      })),
+      tweens: this.tweens.map((tw) => ({
+        order: tw._order,
+        choreoKey: tw._choreoKey ?? null,
+        label: tw.label,
+        start: tw.start,
+        end: tw.end,
+        easeName: tw.easeName,
+        easeSpec: describeEasing(tw.easeFn, tw.easeName),
+      })),
+    };
+  }
+
+  /**
+   * Deterministically apply a timings patch (markers, beats, chapters, tween easings), recompile & bake.
+   */
+  loadTimings(patch) {
+    if (!patch || typeof patch !== 'object') {
+      throw new TypeError('Timeline.loadTimings requires a timings patch object');
+    }
+
+    if (Array.isArray(patch.markers)) {
+      for (const m of patch.markers) {
+        if (!m || typeof m.name !== 'string') continue;
+        this.updateMarker(m.name, m.time, {
+          upsert: true,
+          ripple: false,
+          recompile: false,
+          locked: m.locked,
+          source: m.source,
+          metadata: m.metadata,
+        });
+      }
+    } else if (patch.markers && typeof patch.markers === 'object') {
+      for (const [name, val] of Object.entries(patch.markers)) {
+        const t = typeof val === 'number' ? val : val?.time;
+        this.updateMarker(name, t, { upsert: true, ripple: false, recompile: false });
+      }
+    }
+
+    if (Array.isArray(patch.beats)) {
+      for (const pb of patch.beats) {
+        if (!pb || pb.id == null) continue;
+        const key = typeof pb.id === 'string' ? pb.id.normalize('NFC') : pb.id;
+        const existing = this.beats.get(key);
+        if (existing) {
+          if (Number.isFinite(pb.start)) existing.start = Math.max(0, pb.start);
+          if (Number.isFinite(pb.end)) existing.end = Math.max(existing.start, pb.end);
+          existing.duration = Math.max(0.05, existing.end - existing.start);
+        }
+      }
+    }
+
+    if (Array.isArray(patch.chapters)) {
+      for (const pc of patch.chapters) {
+        if (!pc || typeof pc.title !== 'string' || !Number.isFinite(pc.time)) continue;
+        const normTitle = pc.title.normalize('NFC');
+        const existing = this.chapters.find((c) => c.title === normTitle && c._choreoId == null)
+          ?? this.chapters.find((c) => c.title === normTitle);
+        if (existing) {
+          existing.time = Math.max(0, pc.time);
+        }
+      }
+      this.chapters.sort((a, b) => a.time - b.time);
+    }
+
+    if (Array.isArray(patch.tweens)) {
+      for (const pt of patch.tweens) {
+        if (!pt) continue;
+        const easeInput = pt.easeSpec && pt.easeSpec.kind !== 'custom'
+          ? pt.easeSpec
+          : (pt.easeName && pt.easeName !== 'custom' && pt.easeName !== 'step' ? pt.easeName : null);
+        if (!easeInput) continue;
+        const easeFn = resolveEasing(easeInput);
+        const rawEase = typeof easeInput === 'string' ? easeInput : null;
+        const easeSpec = describeEasing(easeFn, rawEase);
+        const easeName = easeSpec.kind === 'custom' && typeof easeInput !== 'string' ? 'custom' : easeSpec.name;
+        if (pt.choreoKey != null) {
+          this._choreoEasingOverrides.set(pt.choreoKey, { easeFn, easeName, easeSpec });
+          const tw = this.tweens.find((t) => t._choreoKey === pt.choreoKey);
+          if (tw) {
+            tw.easeFn = easeFn;
+            tw.easeName = easeName;
+          }
+        } else if (pt.order != null) {
+          const tw = this.tweens.find((t) => t._order === pt.order);
+          if (tw) {
+            tw.easeFn = easeFn;
+            tw.easeName = easeName;
+          }
+        }
+      }
+    }
+
+    if (this._choreographies.length > 0) {
+      this.recompileChoreographies();
+    }
+    this.bake();
+    return this;
+  }
+
   /**
    * Snapshot all targets, sort operations chronologically, and pre-capture frozen `from` baselines.
    */
   bake() {
+    // Compile any deferred choreographies idempotently before snapshotting
+    this._compileChoreographies();
+
     // Restore any previously snapshotted targets before capturing fresh state on re-bake
     this._resetAllTargets();
 
@@ -842,6 +1381,116 @@ export class Timeline {
         }
       }
     }
+  }
+
+  captureTimingSnapshot() {
+    const markers = [];
+    for (const [key, m] of this.markers.entries()) {
+      markers.push([key, { ...m, metadata: m.metadata ? deepClone(m.metadata) : undefined }]);
+    }
+    const beats = [];
+    for (const [key, b] of this.beats.entries()) {
+      beats.push([key, { ...b }]);
+    }
+    const choreoEasingOverrides = [];
+    for (const [key, val] of this._choreoEasingOverrides.entries()) {
+      choreoEasingOverrides.push([key, val ? { ...val, easeSpec: val.easeSpec ? deepClone(val.easeSpec) : undefined } : val]);
+    }
+    const sfxEvents = this.sfxEvents.map((ev) => ({
+      ev: { ...ev },
+      target: this._sfxTargets.get(ev) ?? null,
+    }));
+
+    return {
+      cursor: this.cursor,
+      durationOverride: this.durationOverride,
+      opSeq: this._opSeq,
+      sfxSeq: this._sfxSeq,
+      choreoSeq: this._choreoSeq,
+      markers,
+      beats,
+      chapters: this.chapters.map((ch) => ({ ...ch })),
+      voiceTracks: this.voiceTracks.map((v) => ({
+        ...v,
+        wordTimings: Array.isArray(v.wordTimings) ? v.wordTimings.map((wt) => ({ ...wt })) : undefined,
+      })),
+      bgmTracks: this.bgmTracks.map((b) => ({ ...b })),
+      tweens: this.tweens.map((tw) => ({
+        ...tw,
+        props: deepClone(tw.props),
+        from: tw.from ? deepClone(tw.from) : undefined,
+        _resolvedFrom: tw._resolvedFrom ? deepClone(tw._resolvedFrom) : undefined,
+        _easeSpec: tw._easeSpec ? deepClone(tw._easeSpec) : undefined,
+      })),
+      actions: this.actions.map((ac) => ({ ...ac })),
+      sfxEvents,
+      choreographies: this._choreographies.map((entry) => ({
+        ...entry,
+        opts: { ...entry.opts },
+      })),
+      choreoEasingOverrides,
+    };
+  }
+
+  restoreTimingSnapshot(snap) {
+    if (!snap || typeof snap !== 'object') {
+      throw new TypeError('restoreTimingSnapshot requires a snapshot object');
+    }
+    this.cursor = snap.cursor;
+    this.durationOverride = snap.durationOverride;
+    this._opSeq = snap.opSeq;
+    this._sfxSeq = snap.sfxSeq;
+    this._choreoSeq = snap.choreoSeq;
+
+    this.markers.clear();
+    for (const [k, m] of snap.markers) {
+      this.markers.set(k, { ...m, metadata: m.metadata ? deepClone(m.metadata) : undefined });
+    }
+
+    this.beats.clear();
+    for (const [k, b] of snap.beats) {
+      this.beats.set(k, { ...b });
+    }
+
+    this.chapters = snap.chapters.map((ch) => ({ ...ch }));
+    this.voiceTracks = snap.voiceTracks.map((v) => ({
+      ...v,
+      wordTimings: Array.isArray(v.wordTimings) ? v.wordTimings.map((wt) => ({ ...wt })) : undefined,
+    }));
+    this.bgmTracks = snap.bgmTracks.map((b) => ({ ...b }));
+    this.tweens = snap.tweens.map((tw) => ({
+      ...tw,
+      props: deepClone(tw.props),
+      from: tw.from ? deepClone(tw.from) : undefined,
+      _resolvedFrom: tw._resolvedFrom ? deepClone(tw._resolvedFrom) : undefined,
+      _easeSpec: tw._easeSpec ? deepClone(tw._easeSpec) : undefined,
+    }));
+    this.actions = snap.actions.map((ac) => ({ ...ac }));
+
+    this._sfxTargets = new WeakMap();
+    this.sfxEvents = snap.sfxEvents.map(({ ev, target }) => {
+      const copy = { ...ev };
+      if (target) this._sfxTargets.set(copy, target);
+      return copy;
+    });
+
+    this._choreographies = snap.choreographies.map((entry) => ({
+      ...entry,
+      opts: { ...entry.opts },
+    }));
+    this._choreoEasingOverrides.clear();
+    for (const [k, val] of snap.choreoEasingOverrides) {
+      this._choreoEasingOverrides.set(
+        k,
+        val ? { ...val, easeSpec: val.easeSpec ? deepClone(val.easeSpec) : undefined } : val
+      );
+    }
+
+    this._ops = [...this.tweens, ...this.actions].sort(
+      (a, b) => (a.start - b.start) || (a._order - b._order)
+    );
+    this._baked = false;
+    return this;
   }
 
   /**

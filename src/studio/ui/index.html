@@ -21,6 +21,10 @@
         <button id="play-btn" data-action="toggle-play" type="button" class="fm-btn fm-btn-primary" aria-label="Play / Pause">Play</button>
         <button id="audio-btn" data-action="toggle-audio" type="button" class="fm-btn" aria-label="Audio / Mute" aria-pressed="false">Audio: On</button>
         <button id="safe-grid-btn" data-action="safe-grid" type="button" class="fm-btn" aria-label="Toggle Safe Grid" aria-pressed="false">Safe Grid</button>
+        <button id="ripple-mode-btn" data-action="toggle-ripple" type="button" class="fm-btn" aria-label="Toggle Ripple Edit Mode" aria-pressed="false">Ripple</button>
+        <button id="curve-editor-btn" data-action="toggle-curve-editor" type="button" class="fm-btn" aria-label="Toggle Curve Editor" aria-pressed="false">Curve Editor</button>
+        <button id="qa-overlay-btn" data-action="toggle-qa-overlay" type="button" class="fm-btn" aria-label="Toggle Visual QA Overlay" aria-pressed="false">QA Audit</button>
+        <button id="export-timings-btn" data-action="export-timings" type="button" class="fm-btn" aria-label="Export Timings">Export Timings</button>
         <button id="export-excalidraw-btn" data-action="export-excalidraw" type="button" class="fm-btn" aria-label="Export Excalidraw">Export Excalidraw</button>
         <button id="import-excalidraw-btn" data-action="import-excalidraw" type="button" class="fm-btn" aria-label="Import Excalidraw">Import Excalidraw</button>
         <input id="import-excalidraw-file" type="file" accept=".excalidraw,.json" hidden>
@@ -32,6 +36,7 @@
         <div id="stage-scale-box" class="fm-stage-scale-box">
           <canvas id="fm-stage" width="1920" height="1080"></canvas>
           <div id="fm-math-layer"></div>
+          <canvas id="qa-overlay" class="fm-qa-overlay" width="1920" height="1080" aria-hidden="true" hidden></canvas>
         </div>
       </section>
 
@@ -47,6 +52,11 @@
           <div id="markers-list" class="fm-markers-list"></div>
         </div>
 
+        <div class="fm-panel-section">
+          <div class="fm-panel-heading">Visual QA</div>
+          <div id="qa-summary" class="fm-qa-summary">QA Audit off</div>
+        </div>
+
         <div class="fm-panel-section fm-inspector-nodes">
           <div class="fm-panel-heading">Bounds Inspector</div>
           <div id="bounds-inspector" class="fm-bounds-list"></div>
@@ -55,6 +65,10 @@
     </main>
 
     <footer class="fm-timeline-bar">
+      <div class="fm-waveform-wrap">
+        <canvas id="waveform-canvas" class="fm-waveform-canvas" aria-label="Audio waveform"></canvas>
+        <div id="waveform-marker-track" class="fm-waveform-marker-track" aria-label="Draggable timeline markers"></div>
+      </div>
       <div class="fm-scrubber-row">
         <input
           id="frame-scrubber"
@@ -70,6 +84,71 @@
       </div>
       <div id="timeline-markers" class="fm-timeline-markers"></div>
     </footer>
+
+    <section id="curve-editor-popover" class="fm-popover" hidden aria-label="Easing Curve Editor">
+      <div class="fm-popover-header">
+        <span class="fm-panel-heading fm-popover-title">Curve Editor</span>
+        <button id="curve-close-btn" type="button" class="fm-btn fm-btn-xs" aria-label="Close Curve Editor">Close</button>
+      </div>
+
+      <label class="fm-field-row" for="curve-tween-select">
+        <span class="fm-field-label">Tween</span>
+        <select id="curve-tween-select" class="fm-select"></select>
+      </label>
+
+      <div class="fm-tab-row" role="tablist" aria-label="Easing Mode">
+        <button type="button" class="fm-tab" data-curve-mode="preset" role="tab" aria-selected="false">Preset</button>
+        <button type="button" class="fm-tab is-active" data-curve-mode="cubicBezier" role="tab" aria-selected="true">Cubic-Bezier</button>
+        <button type="button" class="fm-tab" data-curve-mode="spring" role="tab" aria-selected="false">Spring</button>
+      </div>
+
+      <div class="fm-curve-svg-wrap">
+        <svg id="curve-editor-svg" class="fm-curve-svg" viewBox="0 0 240 240" aria-label="Easing curve preview"></svg>
+      </div>
+
+      <div id="curve-preset-panel" class="fm-curve-panel" hidden>
+        <label class="fm-field-row" for="curve-preset-select">
+          <span class="fm-field-label">Preset</span>
+          <select id="curve-preset-select" class="fm-select"></select>
+        </label>
+      </div>
+
+      <div id="curve-bezier-panel" class="fm-curve-panel">
+        <div class="fm-bezier-grid">
+          <label class="fm-num-field"><span>x1</span><input id="curve-x1" type="number" min="0" max="1" step="0.01" value="0.42"></label>
+          <label class="fm-num-field"><span>y1</span><input id="curve-y1" type="number" min="-2" max="3" step="0.01" value="0"></label>
+          <label class="fm-num-field"><span>x2</span><input id="curve-x2" type="number" min="0" max="1" step="0.01" value="0.2"></label>
+          <label class="fm-num-field"><span>y2</span><input id="curve-y2" type="number" min="-2" max="3" step="0.01" value="1"></label>
+        </div>
+      </div>
+
+      <div id="curve-spring-panel" class="fm-curve-panel" hidden>
+        <div class="fm-spring-row">
+          <label for="curve-stiffness">Stiffness</label>
+          <input id="curve-stiffness" type="range" min="40" max="800" step="1" value="280">
+          <input id="curve-stiffness-num" type="number" min="40" max="800" step="1" value="280">
+        </div>
+        <div class="fm-spring-row">
+          <label for="curve-damping">Damping</label>
+          <input id="curve-damping" type="range" min="4" max="80" step="0.5" value="20">
+          <input id="curve-damping-num" type="number" min="4" max="80" step="0.5" value="20">
+        </div>
+        <div class="fm-spring-row">
+          <label for="curve-mass">Mass</label>
+          <input id="curve-mass" type="range" min="0.2" max="5" step="0.1" value="1">
+          <input id="curve-mass-num" type="number" min="0.2" max="5" step="0.1" value="1">
+        </div>
+        <div class="fm-spring-meta-row">
+          <label class="fm-check-label"><input id="curve-overshoot" type="checkbox"> Clamp overshoot</label>
+          <span id="curve-settle-badge" class="fm-settle-badge">Settling: 0.40s</span>
+        </div>
+      </div>
+
+      <div class="fm-snippet-row">
+        <code id="curve-snippet" class="fm-snippet">cubicBezier(0.42, 0, 0.2, 1)</code>
+        <button id="curve-copy-btn" type="button" class="fm-btn fm-btn-xs">Copy</button>
+      </div>
+    </section>
   </div>
 
   <script type="module" src="/studio.js"></script>

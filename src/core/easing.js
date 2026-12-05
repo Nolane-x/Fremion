@@ -7,11 +7,17 @@ export const lerp = (a, b, t) => a + (b - a) * t;
 export const invLerp = (a, b, v) => (b === a ? 0 : clamp((v - a) / (b - a), 0, 1));
 export const remap = (inMin, inMax, outMin, outMax, v) => lerp(outMin, outMax, invLerp(inMin, inMax, v));
 
-/**
- * Analytic cubic-bezier solver with Newton-Raphson + 26-iteration bisection fallback.
- * Guarantees |B_x(t) - x| < 1e-7 across [0, 1] including extreme inflection curves.
- */
-export function cubicBezier(x1, y1, x2, y2) {
+function attachEaseSpec(fn, spec) {
+  Object.defineProperty(fn, '_easeSpec', {
+    value: Object.freeze(spec),
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  });
+  return fn;
+}
+
+function createCubicBezier(x1, y1, x2, y2, specOverride = null) {
   if (
     !Number.isFinite(x1) || !Number.isFinite(y1) ||
     !Number.isFinite(x2) || !Number.isFinite(y2) ||
@@ -32,7 +38,7 @@ export function cubicBezier(x1, y1, x2, y2) {
   const sampleY = (t) => ((ay * t + by) * t + cy) * t;
   const sampleDX = (t) => (3 * ax * t + 2 * bx) * t + cx;
 
-  return (x) => {
+  const fn = (x) => {
     if (x <= 0) return 0;
     if (x >= 1) return 1;
 
@@ -70,6 +76,16 @@ export function cubicBezier(x1, y1, x2, y2) {
 
     return sampleY(t);
   };
+
+  return attachEaseSpec(fn, specOverride ?? { kind: 'cubicBezier', x1, y1, x2, y2 });
+}
+
+/**
+ * Analytic cubic-bezier solver with Newton-Raphson + 26-iteration bisection fallback.
+ * Guarantees |B_x(t) - x| < 1e-7 across [0, 1] including extreme inflection curves.
+ */
+export function cubicBezier(x1, y1, x2, y2) {
+  return createCubicBezier(x1, y1, x2, y2);
 }
 
 function buildSpringEvaluator(config = {}) {
@@ -204,26 +220,51 @@ export function spring(params = {}) {
   return from + (to - from) * progress;
 }
 
+function createSpringEasing(config = {}, specOverride = null) {
+  if (config !== undefined && config !== null && typeof config !== 'object') {
+    throw new TypeError(`springEasing config must be an object, got ${typeof config}`);
+  }
+  const cfg = config ?? {};
+  const mass = cfg.mass ?? 1;
+  const stiffness = cfg.stiffness ?? 260;
+  const damping = cfg.damping ?? 22;
+  const durationRestThreshold = cfg.durationRestThreshold ?? 0.005;
+  const overshootClamping = cfg.overshootClamping === true;
+
+  if (!Number.isFinite(durationRestThreshold) || durationRestThreshold <= 0 || durationRestThreshold >= 1) {
+    throw new RangeError(`springEasing durationRestThreshold must be in (0, 1), got ${durationRestThreshold}`);
+  }
+
+  const evalUnit = buildSpringEvaluator({ mass, stiffness, damping });
+  const tRest = computeSpringSettlingTime(evalUnit, durationRestThreshold, 1 / 60, 10);
+  const endVal = evalUnit(tRest);
+
+  const fn = (t) => {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    let progress = normalizeSpringProgress(evalUnit, t * tRest, tRest, endVal);
+    if (overshootClamping) progress = clamp(progress, 0, 1);
+    return progress;
+  };
+
+  return attachEaseSpec(
+    fn,
+    specOverride ?? {
+      kind: 'spring',
+      mass,
+      stiffness,
+      damping,
+      overshootClamping,
+      durationRestThreshold,
+    }
+  );
+}
+
 /**
  * Normalized [0, 1] -> [0, 1] analytical spring easing factory for Timeline / EASINGS.
  */
 export function springEasing(config = {}) {
-  const evalUnit = buildSpringEvaluator({
-    mass: config.mass ?? 1,
-    stiffness: config.stiffness ?? 260,
-    damping: config.damping ?? 22,
-  });
-  const tRest = computeSpringSettlingTime(evalUnit, config.durationRestThreshold ?? 0.005, 1 / 60, 10);
-  const endVal = evalUnit(tRest);
-  const clampOvershoot = config.overshootClamping === true;
-
-  return (t) => {
-    if (t <= 0) return 0;
-    if (t >= 1) return 1;
-    let progress = normalizeSpringProgress(evalUnit, t * tRest, tRest, endVal);
-    if (clampOvershoot) progress = clamp(progress, 0, 1);
-    return progress;
-  };
+  return createSpringEasing(config);
 }
 
 const VALID_EXTRAPOLATIONS = new Set(['extend', 'clamp', 'identity', 'wrap']);
@@ -316,71 +357,238 @@ export function interpolate(input, inputRange, outputRange, opts = {}) {
 }
 
 export const EASINGS = {
-  linear: (t) => t,
+  linear: attachEaseSpec((t) => t, { kind: 'preset', name: 'linear' }),
 
   // Power2 (Quad)
-  'power2.in': (t) => t * t,
-  'power2.out': (t) => 1 - (1 - t) * (1 - t),
-  'power2.inOut': (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2),
+  'power2.in': attachEaseSpec((t) => t * t, { kind: 'preset', name: 'power2.in' }),
+  'power2.out': attachEaseSpec((t) => 1 - (1 - t) * (1 - t), { kind: 'preset', name: 'power2.out' }),
+  'power2.inOut': attachEaseSpec(
+    (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2),
+    { kind: 'preset', name: 'power2.inOut' }
+  ),
 
   // Power3 (Cubic) — Median-Lab's signature workhorse curve
-  'power3.in': (t) => t * t * t,
-  'power3.out': (t) => 1 - Math.pow(1 - t, 3),
-  'power3.inOut': (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2),
+  'power3.in': attachEaseSpec((t) => t * t * t, { kind: 'preset', name: 'power3.in' }),
+  'power3.out': attachEaseSpec((t) => 1 - Math.pow(1 - t, 3), { kind: 'preset', name: 'power3.out' }),
+  'power3.inOut': attachEaseSpec(
+    (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2),
+    { kind: 'preset', name: 'power3.inOut' }
+  ),
 
   // Power4 (Quart) — punchy reveals
-  'power4.in': (t) => t * t * t * t,
-  'power4.out': (t) => 1 - Math.pow(1 - t, 4),
-  'power4.inOut': (t) => (t < 0.5 ? 8 * Math.pow(t, 4) : 1 - Math.pow(-2 * t + 2, 4) / 2),
+  'power4.in': attachEaseSpec((t) => t * t * t * t, { kind: 'preset', name: 'power4.in' }),
+  'power4.out': attachEaseSpec((t) => 1 - Math.pow(1 - t, 4), { kind: 'preset', name: 'power4.out' }),
+  'power4.inOut': attachEaseSpec(
+    (t) => (t < 0.5 ? 8 * Math.pow(t, 4) : 1 - Math.pow(-2 * t + 2, 4) / 2),
+    { kind: 'preset', name: 'power4.inOut' }
+  ),
 
   // Expo — razor-sharp Median camera moves & math snaps
-  'expo.in': (t) => (t === 0 ? 0 : Math.pow(2, 10 * t - 10)),
-  'expo.out': (t) => (t === 1 ? 1 : 1 - Math.pow(2, -10 * t)),
-  'expo.inOut': (t) => {
+  'expo.in': attachEaseSpec(
+    (t) => (t === 0 ? 0 : Math.pow(2, 10 * t - 10)),
+    { kind: 'preset', name: 'expo.in' }
+  ),
+  'expo.out': attachEaseSpec(
+    (t) => (t === 1 ? 1 : 1 - Math.pow(2, -10 * t)),
+    { kind: 'preset', name: 'expo.out' }
+  ),
+  'expo.inOut': attachEaseSpec((t) => {
     if (t === 0 || t === 1) return t;
     return t < 0.5 ? Math.pow(2, 20 * t - 10) / 2 : (2 - Math.pow(2, -20 * t + 10)) / 2;
-  },
+  }, { kind: 'preset', name: 'expo.inOut' }),
 
   // Sine — subtle organic drift
-  'sine.inOut': (t) => -(Math.cos(Math.PI * t) - 1) / 2,
+  'sine.inOut': attachEaseSpec(
+    (t) => -(Math.cos(Math.PI * t) - 1) / 2,
+    { kind: 'preset', name: 'sine.inOut' }
+  ),
 
   // Back — kinetic anticipation / overshoot (Alan Becker feel)
-  'back.out': (t) => {
+  'back.out': attachEaseSpec((t) => {
     const c1 = 1.70158;
     const c3 = c1 + 1;
     return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
-  },
-  'back.in': (t) => {
+  }, { kind: 'preset', name: 'back.out' }),
+  'back.in': attachEaseSpec((t) => {
     const c1 = 1.70158;
     const c3 = c1 + 1;
     return c3 * t * t * t - c1 * t * t;
-  },
-  'back.inOut': (t) => {
+  }, { kind: 'preset', name: 'back.in' }),
+  'back.inOut': attachEaseSpec((t) => {
     const c1 = 1.70158;
     const c2 = c1 * 1.525;
     return t < 0.5
       ? (Math.pow(2 * t, 2) * ((c2 + 1) * 2 * t - c2)) / 2
       : (Math.pow(2 * t - 2, 2) * ((c2 + 1) * (t * 2 - 2) + c2) + 2) / 2;
-  },
+  }, { kind: 'preset', name: 'back.inOut' }),
 
   // Elastic — energetic bounce for physical collisions
-  'elastic.out': (t) => {
+  'elastic.out': attachEaseSpec((t) => {
     if (t === 0 || t === 1) return t;
     const c4 = (2 * Math.PI) / 3;
     return Math.pow(2, -10 * t) * Math.sin((t * 10 - 0.75) * c4) + 1;
-  },
+  }, { kind: 'preset', name: 'elastic.out' }),
 
   // Named studio presets
-  smooth: cubicBezier(0.42, 0, 0.2, 1),
-  snappy: cubicBezier(0.16, 1, 0.3, 1),
-  dramatic: cubicBezier(0.76, 0, 0.24, 1),
-  spring: springEasing({ stiffness: 280, damping: 20 }),
-  springGentle: springEasing({ stiffness: 180, damping: 24 }),
-  springSnappy: springEasing({ stiffness: 420, damping: 22 }),
+  smooth: createCubicBezier(0.42, 0, 0.2, 1, {
+    kind: 'preset',
+    name: 'smooth',
+    x1: 0.42,
+    y1: 0,
+    x2: 0.2,
+    y2: 1,
+  }),
+  snappy: createCubicBezier(0.16, 1, 0.3, 1, {
+    kind: 'preset',
+    name: 'snappy',
+    x1: 0.16,
+    y1: 1,
+    x2: 0.3,
+    y2: 1,
+  }),
+  dramatic: createCubicBezier(0.76, 0, 0.24, 1, {
+    kind: 'preset',
+    name: 'dramatic',
+    x1: 0.76,
+    y1: 0,
+    x2: 0.24,
+    y2: 1,
+  }),
+  spring: createSpringEasing(
+    { stiffness: 280, damping: 20 },
+    {
+      kind: 'preset',
+      name: 'spring',
+      mass: 1,
+      stiffness: 280,
+      damping: 20,
+      overshootClamping: false,
+      durationRestThreshold: 0.005,
+    }
+  ),
+  springGentle: createSpringEasing(
+    { stiffness: 180, damping: 24 },
+    {
+      kind: 'preset',
+      name: 'springGentle',
+      mass: 1,
+      stiffness: 180,
+      damping: 24,
+      overshootClamping: false,
+      durationRestThreshold: 0.005,
+    }
+  ),
+  springSnappy: createSpringEasing(
+    { stiffness: 420, damping: 22 },
+    {
+      kind: 'preset',
+      name: 'springSnappy',
+      mass: 1,
+      stiffness: 420,
+      damping: 22,
+      overshootClamping: false,
+      durationRestThreshold: 0.005,
+    }
+  ),
 };
+
+const STRICT_NUMERIC_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+const CUBIC_BEZIER_RE = /^cubic-?[bB]ezier\(([^,]*),([^,]*),([^,]*),([^)]*)\)$/;
+const SPRING_EASE_RE = /^spring\(([^,]*),([^,)]*)(?:,([^)]*))?\)$/;
+
+function parseStrictNumeric(capture, rawExpr) {
+  const trimmed = typeof capture === 'string' ? capture.trim() : '';
+  if (!STRICT_NUMERIC_RE.test(trimmed)) {
+    throw new RangeError(`Invalid numeric parameter "${capture}" in easing "${rawExpr}"`);
+  }
+  const num = Number(trimmed);
+  if (!Number.isFinite(num)) {
+    throw new RangeError(`Non-finite numeric parameter "${capture}" in easing "${rawExpr}"`);
+  }
+  return num;
+}
 
 export function resolveEasing(ease) {
   if (typeof ease === 'function') return ease;
-  if (typeof ease === 'string' && Object.hasOwn(EASINGS, ease)) return EASINGS[ease];
+  if (typeof ease === 'string') {
+    if (Object.hasOwn(EASINGS, ease)) return EASINGS[ease];
+    const trimmed = ease.trim();
+    const cbMatch = trimmed.match(CUBIC_BEZIER_RE);
+    if (cbMatch) {
+      const x1 = parseStrictNumeric(cbMatch[1], ease);
+      const y1 = parseStrictNumeric(cbMatch[2], ease);
+      const x2 = parseStrictNumeric(cbMatch[3], ease);
+      const y2 = parseStrictNumeric(cbMatch[4], ease);
+      return cubicBezier(x1, y1, x2, y2);
+    }
+    const spMatch = trimmed.match(SPRING_EASE_RE);
+    if (spMatch) {
+      const stiffness = parseStrictNumeric(spMatch[1], ease);
+      const damping = parseStrictNumeric(spMatch[2], ease);
+      const mass = spMatch[3] !== undefined ? parseStrictNumeric(spMatch[3], ease) : 1;
+      return springEasing({ stiffness, damping, mass });
+    }
+    throw new Error(`Unknown easing preset: ${String(ease)}`);
+  }
+  if (ease && typeof ease === 'object' && !Array.isArray(ease)) {
+    const kind = ease.kind ?? ease.type;
+    if (kind === 'cubicBezier') {
+      if (
+        !Number.isFinite(ease.x1) || !Number.isFinite(ease.y1) ||
+        !Number.isFinite(ease.x2) || !Number.isFinite(ease.y2)
+      ) {
+        throw new RangeError('cubicBezier descriptor requires finite numeric x1, y1, x2, y2');
+      }
+      return cubicBezier(ease.x1, ease.y1, ease.x2, ease.y2);
+    }
+    if (kind === 'spring') {
+      return springEasing(ease);
+    }
+    if (kind === 'preset' && typeof ease.name === 'string') {
+      if (Object.hasOwn(EASINGS, ease.name)) return EASINGS[ease.name];
+      throw new Error(`Unknown easing preset: ${ease.name}`);
+    }
+    throw new TypeError(`Invalid easing descriptor object: ${JSON.stringify(ease)}`);
+  }
   throw new Error(`Unknown easing preset: ${String(ease)}`);
+}
+
+export function describeEasing(easeOrFn, rawInput = null) {
+  const fn = typeof easeOrFn === 'function' ? easeOrFn : resolveEasing(easeOrFn);
+  const raw = rawInput ?? (typeof easeOrFn === 'string' ? easeOrFn : null);
+  const spec = fn._easeSpec;
+  if (spec) {
+    if (spec.kind === 'preset') {
+      return { ...spec };
+    }
+    if (spec.kind === 'cubicBezier') {
+      const name = typeof raw === 'string' && raw.length > 0
+        ? raw
+        : `cubic-bezier(${spec.x1}, ${spec.y1}, ${spec.x2}, ${spec.y2})`;
+      return {
+        kind: 'cubicBezier',
+        name,
+        x1: spec.x1,
+        y1: spec.y1,
+        x2: spec.x2,
+        y2: spec.y2,
+      };
+    }
+    if (spec.kind === 'spring') {
+      const name = typeof raw === 'string' && raw.length > 0
+        ? raw
+        : `spring(${spec.stiffness}, ${spec.damping}, ${spec.mass})`;
+      return {
+        kind: 'spring',
+        name,
+        mass: spec.mass,
+        stiffness: spec.stiffness,
+        damping: spec.damping,
+        overshootClamping: spec.overshootClamping,
+        durationRestThreshold: spec.durationRestThreshold,
+      };
+    }
+  }
+  const name = typeof raw === 'string' && raw.length > 0 ? raw : (fn.name || 'custom');
+  return { kind: 'custom', name };
 }

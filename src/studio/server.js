@@ -15,7 +15,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LAYOUT } from '../core/palette.js';
 import { Composition } from '../core/composition.js';
 import { Timeline } from '../core/timeline.js';
-import { createTimelineAudioBridge } from '../audio/offline-mixer.js';
+import { createTimelineAudioBridge, OfflineMixer } from '../audio/offline-mixer.js';
+import { computeWaveformPeaks } from './ui/waveform.js';
 import {
   ExcalidrawCodecError,
   excalidrawToSceneSpec,
@@ -557,6 +558,7 @@ export async function startStudioServer(scenePath, opts = {}) {
       nodeEvalError,
       allowedSceneDeps,
       allowedLocalAudio,
+      peakCache: new Map(),
     };
   }
 
@@ -594,6 +596,7 @@ export async function startStudioServer(scenePath, opts = {}) {
       nodeEvalError: null,
       allowedSceneDeps,
       allowedLocalAudio,
+      peakCache: new Map(),
     };
   }
 
@@ -626,6 +629,27 @@ export async function startStudioServer(scenePath, opts = {}) {
           chapter: b.chapter != null ? nfc(b.chapter) : null,
         }))
       : [];
+    const markers = tl && typeof tl.listMarkers === 'function' ? tl.listMarkers() : [];
+    const wordTimings = [];
+    for (let ti = 0; ti < (tl?.voiceTracks?.length ?? 0); ti++) {
+      const vt = tl.voiceTracks[ti];
+      const wtList = vt.wordTimings ?? vt.adapterResult?.wordTimings ?? [];
+      const trackOffset = Number.isFinite(vt.time) ? vt.time : 0;
+      for (const wt of wtList) {
+        if (!wt || typeof wt.word !== 'string') continue;
+        wordTimings.push({
+          trackIndex: ti,
+          beatId: vt.beatId != null ? nfc(vt.beatId) : null,
+          word: nfc(wt.word),
+          start: trackOffset + (Number.isFinite(wt.start) ? wt.start : 0),
+          end: trackOffset + (Number.isFinite(wt.end) ? wt.end : (Number.isFinite(wt.start) ? wt.start : 0)),
+        });
+      }
+    }
+    const timingsPatch = tl && typeof tl.exportTimings === 'function' ? tl.exportTimings() : null;
+    const tweens = timingsPatch?.tweens ?? [];
+    const durationSec = tl ? Math.max(1 / s.sceneDef.fps, tl.getDuration()) : (s.sceneDef.durationInFrames / s.sceneDef.fps);
+    const durationInFrames = Math.max(1, Math.round(durationSec * s.sceneDef.fps));
     const nodes = s.compCtx
       ? serializeStageNodes(s.compCtx.stage, s.compCtx.camera, s.sceneDef.width, s.sceneDef.height, 0)
       : [];
@@ -635,11 +659,14 @@ export async function startStudioServer(scenePath, opts = {}) {
       width: s.sceneDef.width,
       height: s.sceneDef.height,
       fps: s.sceneDef.fps,
-      durationInFrames: s.sceneDef.durationInFrames,
-      durationSec: s.sceneDef.durationInFrames / s.sceneDef.fps,
+      durationInFrames,
+      durationSec,
       defaultProps: s.sceneDef.defaultProps ?? {},
       chapters,
       beats,
+      markers,
+      wordTimings,
+      tweens,
       sfxEvents: tl ? tl.toAudioEventGraph().sfxEvents : [],
       voiceTracks: tl?.voiceTracks ?? [],
       bgmTracks: tl?.bgmTracks ?? [],
@@ -648,6 +675,102 @@ export async function startStudioServer(scenePath, opts = {}) {
       version: s.version,
       source: s.rawSource,
     };
+  }
+
+  function makeZeroPeaksPayload(buckets, durationSec) {
+    const zeros = new Array(buckets).fill(0);
+    return {
+      ok: true,
+      hasAudio: false,
+      buckets,
+      durationSec,
+      sampleRate: 48000,
+      min: zeros.slice(),
+      max: zeros.slice(),
+      rms: zeros.slice(),
+      voiceRms: zeros.slice(),
+    };
+  }
+
+  async function computeActiveAudioPeaks(buckets, mode) {
+    const s = activeState;
+    const cacheKey = `${s.version}:${buckets}:${mode}`;
+    if (s.peakCache?.has(cacheKey)) {
+      return s.peakCache.get(cacheKey);
+    }
+
+    const tl = s.compCtx?.timeline ?? null;
+    const durationSec = tl
+      ? Math.max(1 / s.sceneDef.fps, tl.getDuration())
+      : Math.max(1 / s.sceneDef.fps, s.sceneDef.durationInFrames / s.sceneDef.fps);
+
+    if (!tl) {
+      const zero = makeZeroPeaksPayload(buckets, durationSec);
+      s.peakCache?.set(cacheKey, zero);
+      return zero;
+    }
+
+    const graph = tl.toAudioEventGraph();
+    const sfxEvents = Array.isArray(graph.sfxEvents) ? graph.sfxEvents : [];
+    const bgmTracks = Array.isArray(graph.bgmTracks) ? graph.bgmTracks : [];
+    const voiceTracks = Array.isArray(graph.voiceTracks) ? graph.voiceTracks : [];
+    const playableVoiceTracks = voiceTracks.filter((vt) => Boolean(
+      vt && (vt.audioPath || vt.adapterResult?.audioPath || vt.src || vt.pcm || vt.adapterResult?.pcm),
+    ));
+
+    if (sfxEvents.length === 0 && bgmTracks.length === 0 && playableVoiceTracks.length === 0) {
+      const zero = makeZeroPeaksPayload(buckets, durationSec);
+      s.peakCache?.set(cacheKey, zero);
+      return zero;
+    }
+
+    const sampleRate = 24000;
+    try {
+      const mixer = new OfflineMixer({
+        sampleRate,
+        baseDir: s.sceneDir ?? REPO_ROOT,
+        mastering: false,
+      });
+      const mixGraph = {
+        ...graph,
+        durationSec,
+        sampleRate,
+        voiceTracks: playableVoiceTracks,
+      };
+      const mixed = await mixer.mix(mixGraph, { durationSec, sampleRate, mastering: false });
+      const peaks = computeWaveformPeaks(mixed, buckets);
+
+      let voiceRms = new Array(buckets).fill(0);
+      if (mode === 'split' && playableVoiceTracks.length > 0) {
+        try {
+          const voiceMixed = await mixer.mix(
+            { durationSec, sampleRate, sfxEvents: [], voiceTracks: playableVoiceTracks, bgmTracks: [] },
+            { durationSec, sampleRate, mastering: false },
+          );
+          voiceRms = computeWaveformPeaks(voiceMixed, buckets).rms;
+        } catch {
+          voiceRms = new Array(buckets).fill(0);
+        }
+      }
+
+      const payload = {
+        ok: true,
+        hasAudio: true,
+        buckets,
+        durationSec,
+        sampleRate: peaks.sampleRate,
+        min: peaks.min,
+        max: peaks.max,
+        rms: peaks.rms,
+        voiceRms,
+      };
+      s.peakCache?.set(cacheKey, payload);
+      return payload;
+    } catch {
+      const zero = makeZeroPeaksPayload(buckets, durationSec);
+      s.peakCache?.set(cacheKey, zero);
+      return zero;
+    }
   }
 
   async function serveStaticFile(res, filePath, cacheControl = 'no-store') {
@@ -683,13 +806,14 @@ export async function startStudioServer(scenePath, opts = {}) {
         return;
       }
 
-      if (method === 'GET' && pathname === '/studio.js') {
-        await serveStaticFile(res, path.join(UI_DIR, 'studio.js'), 'no-store');
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/studio.css') {
-        await serveStaticFile(res, path.join(UI_DIR, 'studio.css'), 'no-store');
+      if (method === 'GET' && (
+        pathname === '/studio.js'
+        || pathname === '/studio.css'
+        || pathname === '/waveform.js'
+        || pathname === '/curve-editor.js'
+        || pathname === '/qa-overlay.js'
+      )) {
+        await serveStaticFile(res, path.join(UI_DIR, pathname.slice(1)), 'no-store');
         return;
       }
 
@@ -851,6 +975,232 @@ export async function startStudioServer(scenePath, opts = {}) {
 
       if (method === 'GET' && pathname === '/api/scene') {
         sendJson(res, 200, buildScenePayload());
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/audio-peaks') {
+        const rawBuckets = parsedUrl.searchParams.get('buckets');
+        let buckets = 480;
+        if (rawBuckets !== null && rawBuckets !== '') {
+          if (!/^\d+$/.test(rawBuckets)) {
+            sendJson(res, 400, { error: `Invalid buckets query parameter: "${rawBuckets}"` });
+            return;
+          }
+          buckets = Number(rawBuckets);
+          if (!Number.isInteger(buckets) || buckets < 16 || buckets > 4096) {
+            sendJson(res, 400, { error: `buckets must be an integer in [16, 4096], got ${rawBuckets}` });
+            return;
+          }
+        }
+
+        const mode = parsedUrl.searchParams.get('mode') || 'split';
+        if (mode !== 'mix' && mode !== 'split') {
+          sendJson(res, 400, { error: `Invalid mode query parameter: "${mode}"` });
+          return;
+        }
+
+        const payload = await computeActiveAudioPeaks(buckets, mode);
+        sendJson(res, 200, payload);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/timeline/patch') {
+        const tl = activeState?.compCtx?.timeline;
+        if (!tl) {
+          sendJson(res, 404, { error: 'Active scene timeline is unavailable' });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          sceneId: nfc(activeState.sceneDef.id),
+          patch: tl.exportTimings(),
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/timeline/markers') {
+        const tl = activeState?.compCtx?.timeline;
+        if (!tl) {
+          sendJson(res, 404, { error: 'Active scene timeline is unavailable' });
+          return;
+        }
+
+        let rawBody;
+        try {
+          rawBody = await readRequestBody(req, MAX_IMPORT_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { error: err.message });
+          return;
+        }
+
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch (err) {
+          sendJson(res, 400, { error: `Invalid JSON body: ${err.message}` });
+          return;
+        }
+
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          sendJson(res, 400, { error: 'Request body must be a JSON object' });
+          return;
+        }
+
+        try {
+          if (body.markers && typeof body.markers === 'object' && !Array.isArray(body.markers)) {
+            const entries = Object.entries(body.markers);
+            if (entries.length === 0) {
+              sendJson(res, 400, { error: 'markers map must not be empty' });
+              return;
+            }
+            for (const [mName, mVal] of entries) {
+              const t = typeof mVal === 'number' ? mVal : mVal?.time;
+              if (typeof mName !== 'string' || !mName.trim() || typeof t !== 'number' || !Number.isFinite(t) || t < 0) {
+                sendJson(res, 400, { error: `Invalid marker entry "${mName}": time must be finite >= 0` });
+                return;
+              }
+            }
+            for (const [mName, mVal] of entries) {
+              const t = typeof mVal === 'number' ? mVal : mVal?.time;
+              tl.updateMarker(mName, t, { upsert: true, ripple: false, recompile: false });
+            }
+            if (tl._choreographies.length > 0) {
+              tl.recompileChoreographies();
+            }
+          } else {
+            const { markerName, time, ripple = false, durationSec } = body;
+            if (typeof markerName !== 'string' || !markerName.trim()) {
+              sendJson(res, 400, { error: 'markerName must be a non-empty string' });
+              return;
+            }
+            if (typeof time !== 'number' || !Number.isFinite(time) || time < 0) {
+              sendJson(res, 400, { error: `Marker time must be a finite number >= 0, got ${time}` });
+              return;
+            }
+            tl.updateMarker(markerName, time, { ripple: Boolean(ripple), upsert: true });
+            if (durationSec !== undefined && durationSec !== null) {
+              if (typeof durationSec !== 'number' || !Number.isFinite(durationSec) || durationSec <= 0) {
+                sendJson(res, 400, { error: `durationSec must be a positive finite number, got ${durationSec}` });
+                return;
+              }
+              tl.durationOverride = Math.max(tl.durationOverride ?? 0, durationSec);
+            }
+          }
+
+          tl.bake();
+          activeState.comp?.evaluate(0, activeState.compCtx);
+        } catch (err) {
+          sendJson(res, err instanceof RangeError || err instanceof TypeError ? 400 : 422, {
+            error: err?.message || 'Failed to update timeline markers',
+          });
+          return;
+        }
+
+        activeState.peakCache?.clear();
+        activeState.version = stateVersion++;
+        const patch = tl.exportTimings();
+        const nextDurationSec = Math.max(1 / activeState.sceneDef.fps, tl.getDuration());
+        const nextDurationInFrames = Math.max(1, Math.round(nextDurationSec * activeState.sceneDef.fps));
+
+        const markerOp = !body.markers
+          ? { markerName: body.markerName, time: body.time, ripple: Boolean(body.ripple) }
+          : null;
+
+        broadcastSse('timeline-updated', {
+          version: activeState.version,
+          reason: 'markers',
+          durationSec: nextDurationSec,
+          durationInFrames: nextDurationInFrames,
+          markerOp,
+          markers: patch.markers,
+          beats: patch.beats,
+          chapters: patch.chapters,
+          tweens: patch.tweens,
+        });
+
+        sendJson(res, 200, {
+          ok: true,
+          version: activeState.version,
+          durationSec: nextDurationSec,
+          durationInFrames: nextDurationInFrames,
+          markers: patch.markers,
+          beats: patch.beats,
+          chapters: patch.chapters,
+          tweens: patch.tweens,
+          patch,
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/timeline/easing') {
+        const tl = activeState?.compCtx?.timeline;
+        if (!tl) {
+          sendJson(res, 404, { error: 'Active scene timeline is unavailable' });
+          return;
+        }
+
+        let rawBody;
+        try {
+          rawBody = await readRequestBody(req, MAX_IMPORT_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { error: err.message });
+          return;
+        }
+
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch (err) {
+          sendJson(res, 400, { error: `Invalid JSON body: ${err.message}` });
+          return;
+        }
+
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          sendJson(res, 400, { error: 'Request body must be a JSON object' });
+          return;
+        }
+
+        const hasKey = typeof body.choreoKey === 'string' && body.choreoKey.trim().length > 0;
+        const hasOrder = typeof body.order === 'number' && Number.isInteger(body.order);
+        if (!hasKey && !hasOrder) {
+          sendJson(res, 400, { error: 'Request body requires integer order or non-empty choreoKey' });
+          return;
+        }
+        if (body.ease === undefined || body.ease === null || typeof body.ease === 'function') {
+          sendJson(res, 400, { error: 'Request body requires ease preset string or descriptor object' });
+          return;
+        }
+
+        const targetKey = hasKey ? body.choreoKey.trim() : body.order;
+        try {
+          tl.setTweenEasing(targetKey, body.ease);
+          tl.bake();
+          activeState.comp?.evaluate(0, activeState.compCtx);
+        } catch (err) {
+          const msg = String(err?.message || '');
+          const status = msg.startsWith('Unknown tween') ? 404 : 400;
+          sendJson(res, status, { error: msg || 'Invalid easing update' });
+          return;
+        }
+
+        activeState.version = stateVersion++;
+        const patch = tl.exportTimings();
+        const updatedTween = patch.tweens.find((tw) =>
+          (hasKey ? tw.choreoKey === targetKey : tw.order === targetKey),
+        ) ?? null;
+
+        broadcastSse('timeline-updated', {
+          version: activeState.version,
+          reason: 'easing',
+        });
+
+        sendJson(res, 200, {
+          ok: true,
+          version: activeState.version,
+          tween: updatedTween,
+          tweens: patch.tweens,
+          patch,
+        });
         return;
       }
 

@@ -18,6 +18,7 @@ export * from './core/camera.js';
 export * from './core/node.js';
 export * from './core/composition.js';
 export * from './core/timeline.js';
+export * from './core/choreography.js';
 export * from './core/stage.js';
 
 // Visual Primitives & Kinetic FX (M3A + M3B)

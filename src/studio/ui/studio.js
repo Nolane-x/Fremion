@@ -14,6 +14,13 @@ import {
   createTimelineAudioBridge,
   WebAudioPlayer,
 } from '/src/index.js';
+import { WaveformStripController } from '/waveform.js';
+import { CurveEditorPopover } from '/curve-editor.js';
+import {
+  runLiveQaAudit,
+  drawVisualAuditOverlay,
+  renderQaSummary,
+} from '/qa-overlay.js';
 
 function nfc(val) {
   if (val === undefined || val === null) return '';
@@ -40,6 +47,10 @@ const dom = {
   playBtn: document.getElementById('play-btn'),
   audioBtn: document.getElementById('audio-btn'),
   safeGridBtn: document.getElementById('safe-grid-btn'),
+  rippleModeBtn: document.getElementById('ripple-mode-btn'),
+  curveEditorBtn: document.getElementById('curve-editor-btn'),
+  qaOverlayBtn: document.getElementById('qa-overlay-btn'),
+  exportTimingsBtn: document.getElementById('export-timings-btn'),
   exportBtn: document.getElementById('export-excalidraw-btn'),
   importBtn: document.getElementById('import-excalidraw-btn'),
   importFile: document.getElementById('import-excalidraw-file'),
@@ -47,6 +58,11 @@ const dom = {
   stageScaleBox: document.getElementById('stage-scale-box'),
   canvas: document.getElementById('fm-stage'),
   mathLayer: document.getElementById('fm-math-layer'),
+  qaOverlay: document.getElementById('qa-overlay'),
+  qaSummary: document.getElementById('qa-summary'),
+  waveformCanvas: document.getElementById('waveform-canvas'),
+  waveformMarkerTrack: document.getElementById('waveform-marker-track'),
+  curvePopover: document.getElementById('curve-editor-popover'),
   scrubber: document.getElementById('frame-scrubber'),
   scrubberCounter: document.getElementById('scrubber-counter'),
   frameReadout: document.getElementById('frame-readout'),
@@ -68,6 +84,8 @@ const state = {
   durationInFrames: 1,
   currentFrame: 0,
   showGrid: false,
+  rippleMode: false,
+  showQaOverlay: false,
   isPlaying: false,
   muted: false,
   playToken: 0,
@@ -75,7 +93,9 @@ const state = {
   playStartPerfMs: 0,
   playStartFrame: 0,
   player: null,
-  audioPreparedVersion: 0,
+  waveform: null,
+  curveEditor: null,
+  audioPreparedVersion: null,
   audioPreparingVersion: 0,
   audioPreparePromise: null,
   audioPrepareChain: Promise.resolve(),
@@ -254,12 +274,43 @@ function renderMarkers() {
   const beats = tl?.beats instanceof Map && tl.beats.size > 0
     ? Array.from(tl.beats.values())
     : (state.sceneMeta?.beats ?? []);
+  const markers = tl && typeof tl.listMarkers === 'function'
+    ? tl.listMarkers()
+    : (state.sceneMeta?.markers ?? []);
 
   const fps = state.fps > 0 ? state.fps : 60;
   const maxFrame = Math.max(0, state.durationInFrames - 1);
 
   const listFrag = document.createDocumentFragment();
   const chipFrag = document.createDocumentFragment();
+
+  for (const m of markers) {
+    const name = nfc(m?.name ?? '');
+    const time = Number.isFinite(m?.time) ? m.time : 0;
+    if (!name) continue;
+    const targetFrame = clampInt(Math.round(time * fps), 0, maxFrame);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'fm-marker-item';
+    btn.dataset.markerName = name;
+    btn.dataset.markerStart = String(time);
+    btn.dataset.markerEnd = String(time);
+    btn.addEventListener('click', () => {
+      pausePlayback();
+      seekToFrame(targetFrame);
+    });
+
+    const tSpan = document.createElement('span');
+    tSpan.className = 'fm-marker-title';
+    tSpan.textContent = name;
+    const sSpan = document.createElement('span');
+    sSpan.className = 'fm-marker-sub';
+    sSpan.textContent = `marker · ${safeNum(time, 2)}s · f${targetFrame}`;
+    btn.appendChild(tSpan);
+    btn.appendChild(sSpan);
+    listFrag.appendChild(btn);
+  }
 
   for (const ch of chapters) {
     const title = nfc(ch?.title ?? '');
@@ -345,6 +396,51 @@ function renderMarkers() {
 
   dom.markersList.appendChild(listFrag);
   dom.timelineMarkers.appendChild(chipFrag);
+  state.waveform?.setMarkers({ markers, beats, chapters });
+}
+
+function syncSceneDurationFromTimeline() {
+  const tl = state.compCtx?.timeline;
+  if (!tl) return;
+  const fps = state.fps > 0 ? state.fps : 60;
+  const durSec = Math.max(1 / fps, tl.getDuration());
+  const nextFrames = Math.max(1, Math.round(durSec * fps));
+  state.durationInFrames = nextFrames;
+  const maxFrame = Math.max(0, nextFrames - 1);
+  if (state.currentFrame > maxFrame) {
+    state.currentFrame = maxFrame;
+  }
+  dom.sceneMeta.textContent = `${state.width}×${state.height} · ${fps}fps · ${nextFrames}f`;
+}
+
+async function refreshWaveformPeaks() {
+  try {
+    const res = await fetch('/api/audio-peaks?buckets=480&mode=split', { cache: 'no-store' });
+    if (!res.ok) return;
+    const peaks = await res.json();
+    state.waveform?.setPeaks(peaks);
+  } catch {
+    // ignore transient peak fetch error
+  }
+}
+
+function renderQaPass(frame) {
+  if (!dom.qaOverlay) return;
+  if (!state.showQaOverlay || !state.compCtx) {
+    dom.qaOverlay.hidden = true;
+    renderQaSummary(dom.qaSummary, null, false);
+    return;
+  }
+  dom.qaOverlay.hidden = false;
+  if (dom.qaOverlay.width !== state.width) dom.qaOverlay.width = state.width;
+  if (dom.qaOverlay.height !== state.height) dom.qaOverlay.height = state.height;
+  try {
+    const qaResult = runLiveQaAudit(state.compCtx.stage, dom.canvas, frame);
+    drawVisualAuditOverlay(dom.qaOverlay, qaResult);
+    renderQaSummary(dom.qaSummary, qaResult, true);
+  } catch (err) {
+    setStatus(`QA Audit error: ${err?.message || 'error'}`, true);
+  }
 }
 
 function renderCurrentFrame() {
@@ -363,6 +459,8 @@ function renderCurrentFrame() {
   });
 
   renderInspector();
+  state.waveform?.draw();
+  renderQaPass(frame);
 }
 
 function seekToFrame(targetFrame) {
@@ -621,7 +719,7 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
   state.fps = fps;
   state.durationInFrames = durationInFrames;
   state.sceneVersion = meta.version ?? loadSeq;
-  state.audioPreparedVersion = 0;
+  state.audioPreparedVersion = null;
   state.audioPreparingVersion = 0;
   state.audioPreparePromise = null;
 
@@ -670,10 +768,223 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
 
   invalidateTreeBounds(compCtx.stage.root);
   invalidateTreeBounds(compCtx.stage.hud);
+  syncSceneDurationFromTimeline();
+  renderMarkers();
+  state.curveEditor?.refreshTweens();
   renderCurrentFrame();
+  await refreshWaveformPeaks();
+  if (loadSeq !== state.loadSeq) return;
 
   document.documentElement.dataset.fmReady = 'true';
   setStatus(`Loaded ${id}`);
+}
+
+function applyTimelineMetaUpdate(meta) {
+  if (!meta || typeof meta !== 'object') return;
+  const tl = state.compCtx?.timeline;
+  const prevVersion = state.sceneVersion;
+  state.sceneMeta = meta;
+  if (typeof meta.version === 'number') {
+    state.sceneVersion = meta.version;
+  }
+
+  if (tl && typeof meta.version === 'number' && meta.version > prevVersion) {
+    state.audioPreparedVersion = null;
+    if (meta.version !== state.lastLocalCommitVersion) {
+      if (meta.markerOp && typeof meta.markerOp.markerName === 'string' && Number.isFinite(meta.markerOp.time)) {
+        tl.updateMarker(meta.markerOp.markerName, meta.markerOp.time, {
+          ripple: Boolean(meta.markerOp.ripple),
+          upsert: true,
+        });
+      }
+      if (Number.isFinite(meta.durationSec) && meta.durationSec > 0) {
+        tl.durationOverride = Math.max(tl.durationOverride ?? 0, meta.durationSec);
+      }
+      tl.loadTimings({
+        markers: meta.markers ?? [],
+        beats: meta.beats ?? [],
+        chapters: meta.chapters ?? [],
+        tweens: meta.tweens ?? [],
+      });
+    }
+    syncSceneDurationFromTimeline();
+    renderMarkers();
+    state.curveEditor?.refreshTweens();
+    renderCurrentFrame();
+  }
+  refreshWaveformPeaks();
+}
+
+function initStudioControllers() {
+  if (dom.waveformCanvas && dom.waveformMarkerTrack && !state.waveform) {
+    state.waveform = new WaveformStripController({
+      canvas: dom.waveformCanvas,
+      markerTrack: dom.waveformMarkerTrack,
+      getDurationSec: () => Math.max(1e-6, state.compCtx?.timeline?.getDuration?.() ?? (state.durationInFrames / Math.max(1, state.fps))),
+      getFps: () => state.fps,
+      getCurrentFrame: () => state.currentFrame,
+      getDurationInFrames: () => state.durationInFrames,
+      getRippleMode: () => state.rippleMode,
+      onSeek: (targetFrame) => {
+        if (state.isPlaying) pausePlayback();
+        if (targetFrame !== state.currentFrame) {
+          seekToFrame(targetFrame);
+        }
+      },
+      onMarkerStart: () => {
+        const tl = state.compCtx?.timeline;
+        state.markerDragSnapshot = tl ? tl.captureTimingSnapshot() : null;
+      },
+      onMarkerDrag: (name, snappedTime, effectiveRipple) => {
+        const tl = state.compCtx?.timeline;
+        if (!tl) return;
+        try {
+          if (state.markerDragSnapshot) {
+            tl.restoreTimingSnapshot(state.markerDragSnapshot);
+          }
+          tl.updateMarker(name, snappedTime, { ripple: effectiveRipple, upsert: true });
+          tl.bake();
+          if (effectiveRipple) {
+            state.audioPreparedVersion = null;
+          }
+          syncSceneDurationFromTimeline();
+          renderCurrentFrame();
+        } catch (err) {
+          if (state.markerDragSnapshot) {
+            tl.restoreTimingSnapshot(state.markerDragSnapshot);
+            tl.bake();
+            syncSceneDurationFromTimeline();
+            renderCurrentFrame();
+          }
+          setStatus(`Marker drag error: ${err?.message || 'error'}`, true);
+        }
+      },
+      onMarkerCommit: async (name, snappedTime, effectiveRipple) => {
+        const tl = state.compCtx?.timeline;
+        if (!tl) return;
+        const preDrag = state.markerDragSnapshot;
+        state.markerDragSnapshot = null;
+        try {
+          if (preDrag) {
+            tl.restoreTimingSnapshot(preDrag);
+          }
+          tl.updateMarker(name, snappedTime, { ripple: effectiveRipple, upsert: true });
+          tl.bake();
+          syncSceneDurationFromTimeline();
+          if (effectiveRipple) {
+            state.audioPreparedVersion = null;
+          }
+          renderMarkers();
+          renderCurrentFrame();
+
+          const res = await fetch('/api/timeline/markers', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ markerName: name, time: snappedTime, ripple: effectiveRipple }),
+          });
+          if (!res.ok) {
+            const errJson = await res.json().catch(() => ({}));
+            if (preDrag) {
+              tl.restoreTimingSnapshot(preDrag);
+              tl.bake();
+              syncSceneDurationFromTimeline();
+              renderMarkers();
+              renderCurrentFrame();
+            }
+            setStatus(`Marker sync failed: ${errJson.error || res.status}`, true);
+            return;
+          }
+          const data = await res.json();
+          state.lastLocalCommitVersion = data.version;
+          state.sceneVersion = data.version;
+          state.sceneMeta = {
+            ...(state.sceneMeta || {}),
+            version: data.version,
+            durationSec: data.durationSec,
+            durationInFrames: data.durationInFrames,
+            markers: data.markers,
+            beats: data.beats,
+            chapters: data.chapters,
+            tweens: data.tweens,
+          };
+          if (effectiveRipple) {
+            state.audioPreparedVersion = null;
+          }
+          syncSceneDurationFromTimeline();
+          renderMarkers();
+          state.curveEditor?.refreshTweens();
+          renderCurrentFrame();
+          await refreshWaveformPeaks();
+          setStatus(`Marker '${name}' -> ${snappedTime.toFixed(2)}s (ripple=${effectiveRipple ? 'on' : 'off'})`);
+        } catch (err) {
+          if (preDrag) {
+            tl.restoreTimingSnapshot(preDrag);
+            tl.bake();
+            syncSceneDurationFromTimeline();
+            renderMarkers();
+            renderCurrentFrame();
+          }
+          setStatus(`Marker commit failed: ${err?.message || 'error'}`, true);
+        }
+      },
+    });
+  }
+
+  if (dom.curvePopover && dom.curveEditorBtn && !state.curveEditor) {
+    state.curveEditor = new CurveEditorPopover({
+      popover: dom.curvePopover,
+      toggleBtn: dom.curveEditorBtn,
+      getTweens: () => {
+        if (state.compCtx?.timeline) {
+          return state.compCtx.timeline.exportTimings().tweens;
+        }
+        return state.sceneMeta?.tweens ?? [];
+      },
+      onPreviewEasing: ({ targetKey, ease }) => {
+        const tl = state.compCtx?.timeline;
+        if (!tl) return;
+        try {
+          tl.setTweenEasing(targetKey, ease);
+          tl.bake();
+          renderCurrentFrame();
+        } catch (err) {
+          setStatus(`Easing preview error: ${err?.message || 'error'}`, true);
+        }
+      },
+      onCommitEasing: async ({ order, choreoKey, targetKey, ease }) => {
+        const tl = state.compCtx?.timeline;
+        if (!tl) return;
+        try {
+          tl.setTweenEasing(targetKey, ease);
+          tl.bake();
+          renderCurrentFrame();
+
+          const res = await fetch('/api/timeline/easing', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ order, choreoKey, ease }),
+          });
+          if (!res.ok) {
+            const errJson = await res.json().catch(() => ({}));
+            setStatus(`Easing save failed: ${errJson.error || res.status}`, true);
+            return;
+          }
+          const data = await res.json();
+          state.sceneVersion = data.version;
+          state.sceneMeta = {
+            ...(state.sceneMeta || {}),
+            version: data.version,
+            tweens: data.tweens,
+          };
+          state.curveEditor?.refreshTweens();
+          setStatus(`Updated easing -> ${data.tween?.easeName || 'custom'}`);
+        } catch (err) {
+          setStatus(`Easing update failed: ${err?.message || 'error'}`, true);
+        }
+      },
+      onStatus: (msg) => setStatus(msg),
+    });
+  }
 }
 
 function bindEvents() {
@@ -722,6 +1033,47 @@ function bindEvents() {
     state.showGrid = !state.showGrid;
     dom.safeGridBtn.setAttribute('aria-pressed', String(state.showGrid));
     renderCurrentFrame();
+  });
+
+  dom.rippleModeBtn?.addEventListener('click', () => {
+    state.rippleMode = !state.rippleMode;
+    dom.rippleModeBtn.setAttribute('aria-pressed', String(state.rippleMode));
+    setStatus(`Ripple mode ${state.rippleMode ? 'enabled' : 'disabled'}`);
+  });
+
+  dom.qaOverlayBtn?.addEventListener('click', () => {
+    state.showQaOverlay = !state.showQaOverlay;
+    dom.qaOverlayBtn.setAttribute('aria-pressed', String(state.showQaOverlay));
+    renderCurrentFrame();
+  });
+
+  dom.exportTimingsBtn?.addEventListener('click', async () => {
+    try {
+      let patch = null;
+      const res = await fetch('/api/timeline/patch', { cache: 'no-store' });
+      if (res.ok) {
+        const json = await res.json();
+        patch = json.patch;
+      } else if (state.compCtx?.timeline) {
+        patch = state.compCtx.timeline.exportTimings();
+      }
+      if (!patch) {
+        setStatus('Timings export unavailable', true);
+        return;
+      }
+      const blob = new Blob([JSON.stringify(patch, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${nfc(state.sceneMeta?.id || 'scene')}.timings.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setStatus('Exported .timings.json');
+    } catch (err) {
+      setStatus(`Timings export failed: ${err?.message || 'error'}`, true);
+    }
   });
 
   dom.exportBtn.addEventListener('click', async () => {
@@ -788,6 +1140,16 @@ function bindEvents() {
       setStatus(`Reload failed: ${err?.message || 'error'}`, true);
     });
   });
+  es.addEventListener('timeline-updated', async () => {
+    try {
+      const res = await fetch('/api/scene', { cache: 'no-store' });
+      if (!res.ok) return;
+      const meta = await res.json();
+      applyTimelineMetaUpdate(meta);
+    } catch {
+      // ignore transient SSE update errors
+    }
+  });
 
   const cleanup = () => {
     pausePlayback();
@@ -798,6 +1160,10 @@ function bindEvents() {
         // ignore
       }
       state.eventSource = null;
+    }
+    if (state.waveform) {
+      state.waveform.dispose();
+      state.waveform = null;
     }
     if (state.player) {
       try {
@@ -814,6 +1180,7 @@ function bindEvents() {
 }
 
 bindEvents();
+initStudioControllers();
 updatePlayButtonUi();
 updateAudioButtonUi();
 updateStageScale();

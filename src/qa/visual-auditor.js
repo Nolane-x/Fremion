@@ -57,6 +57,11 @@ const CONTAINER_ONLY_TYPES = new Set([
   'ShutterMotionBlur',
 ]);
 
+const DOM_MATH_TYPES = new Set([
+  'MathExpr',
+  'TransformMatchingMath',
+]);
+
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
 }
@@ -711,19 +716,60 @@ function normalizeFramesInput(frames) {
 /**
  * Pass 1 — Geometry Audit (World + Screen + #fm-math-layer Bounds).
  */
-export function auditSceneGeometry(stage, timeline, frames = [0], options = {}) {
-  const opts = options && typeof options === 'object' ? options : {};
+export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options = {}) {
   if (!stage || typeof stage !== 'object' || !stage.root || !Number.isFinite(stage.width) || !Number.isFinite(stage.height) || stage.width <= 0 || stage.height <= 0) {
     throw new TypeError('auditSceneGeometry requires a valid Stage instance');
   }
-  if (!timeline || typeof timeline !== 'object' || typeof timeline.evaluateFrame !== 'function') {
+
+  const isTimeline = Boolean(
+    timelineOrOpts
+    && typeof timelineOrOpts === 'object'
+    && typeof timelineOrOpts.evaluateFrame === 'function',
+  );
+  const isFrameOptsObj = Boolean(
+    !isTimeline
+    && timelineOrOpts
+    && typeof timelineOrOpts === 'object'
+    && !Array.isArray(timelineOrOpts)
+    && ('frame' in timelineOrOpts || 'frames' in timelineOrOpts || 'timeline' in timelineOrOpts),
+  );
+
+  if (!isTimeline && !isFrameOptsObj) {
     throw new TypeError('auditSceneGeometry requires a valid Timeline instance');
   }
 
-  const sampledFrames = normalizeFramesInput(frames);
+  let timeline = null;
+  let framesArg = frames;
+  let opts = options && typeof options === 'object' ? options : {};
+
+  if (isTimeline) {
+    timeline = timelineOrOpts;
+  } else {
+    if (timelineOrOpts.timeline !== undefined && timelineOrOpts.timeline !== null) {
+      if (typeof timelineOrOpts.timeline !== 'object' || typeof timelineOrOpts.timeline.evaluateFrame !== 'function') {
+        throw new TypeError('auditSceneGeometry options.timeline must be a valid Timeline instance');
+      }
+      timeline = timelineOrOpts.timeline;
+    }
+
+    if (timelineOrOpts.frames !== undefined) {
+      framesArg = timelineOrOpts.frames;
+    } else if (timelineOrOpts.frame !== undefined) {
+      framesArg = [timelineOrOpts.frame];
+    }
+
+    const extraOpts = (!Array.isArray(frames) && frames && typeof frames === 'object') ? frames : null;
+    opts = { ...timelineOrOpts, ...extraOpts, ...opts };
+  }
+
+  if (isFrameOptsObj && timelineOrOpts.frame !== undefined && timelineOrOpts.frames !== undefined) {
+    normalizeFramesInput([timelineOrOpts.frame]);
+  }
+
+  const sampledFrames = normalizeFramesInput(framesArg);
   const W = stage.width;
   const H = stage.height;
-  const fps = stage.fps || timeline.fps || LAYOUT.fps || 60;
+  const fps = stage.fps || timeline?.fps || LAYOUT.fps || 60;
   const safeX = opts.safeX ?? LAYOUT.safeX;
   const safeY = opts.safeY ?? LAYOUT.safeY;
   const rulerHeight = opts.rulerHeight ?? LAYOUT.rulerHeight;
@@ -734,7 +780,9 @@ export function auditSceneGeometry(stage, timeline, frames = [0], options = {}) 
   let maxOverlapAreaPx = 0;
 
   for (const frame of sampledFrames) {
-    timeline.evaluateFrame(frame);
+    if (timeline) {
+      timeline.evaluateFrame(frame);
+    }
     if (typeof opts.evaluateFrame === 'function') {
       opts.evaluateFrame(frame);
     }
@@ -1164,18 +1212,13 @@ function medianRgba(pixels) {
   return [medianChannel(rs), medianChannel(gs), medianChannel(bs), medianChannel(as)];
 }
 
-function measureBoxContrast(parsed, box, opts = {}) {
+function sampleBoxRingBackground(parsed, box, opts = {}) {
   const { width, height, rgbaBuffer } = parsed;
   const left = Math.max(0, Math.floor(box.x));
   const top = Math.max(0, Math.floor(box.y));
   const right = Math.min(width, Math.ceil(box.x + box.width));
   const bottom = Math.min(height, Math.ceil(box.y + box.height));
   if (right <= left || bottom <= top) return null;
-
-  const getPx = (x, y) => {
-    const idx = (y * width + x) * 4;
-    return [rgbaBuffer[idx], rgbaBuffer[idx + 1], rgbaBuffer[idx + 2], rgbaBuffer[idx + 3]];
-  };
 
   const ring = opts.ringPx ?? 4;
   const rLeft = Math.max(0, left - ring);
@@ -1187,11 +1230,26 @@ function measureBoxContrast(parsed, box, opts = {}) {
   for (let y = rTop; y < rBottom; y++) {
     for (let x = rLeft; x < rRight; x++) {
       if (x >= left && x < right && y >= top && y < bottom) continue;
-      bgPixels.push(getPx(x, y));
+      const idx = (y * width + x) * 4;
+      bgPixels.push([rgbaBuffer[idx], rgbaBuffer[idx + 1], rgbaBuffer[idx + 2], rgbaBuffer[idx + 3]]);
     }
   }
 
   const bgRgba = bgPixels.length > 0 ? medianRgba(bgPixels) : (opts.fallbackBg ?? [6, 6, 8, 255]);
+  return { bgRgba, left, top, right, bottom };
+}
+
+function measureBoxContrast(parsed, box, opts = {}) {
+  const sampled = sampleBoxRingBackground(parsed, box, opts);
+  if (!sampled) return null;
+  const { width, rgbaBuffer } = parsed;
+  const { bgRgba, left, top, right, bottom } = sampled;
+
+  const getPx = (x, y) => {
+    const idx = (y * width + x) * 4;
+    return [rgbaBuffer[idx], rgbaBuffer[idx + 1], rgbaBuffer[idx + 2], rgbaBuffer[idx + 3]];
+  };
+
   const fgMinDistance = opts.fgMinDistance ?? 8;
   const qualifying = [];
 
@@ -1223,6 +1281,226 @@ function measureBoxContrast(parsed, box, opts = {}) {
     fgRgba,
     bgRgba,
     fgSampleCount: topPixels.length,
+  };
+}
+
+function resolveCanvasRgbaInput(canvasOrRgba) {
+  if (!canvasOrRgba || typeof canvasOrRgba !== 'object') {
+    throw new TypeError('auditCanvasPixels requires an HTMLCanvasElement, CanvasRenderingContext2D, or { width, height, rgbaBuffer }');
+  }
+
+  let width;
+  let height;
+  let rgbaBuffer;
+
+  if (typeof canvasOrRgba.getContext === 'function') {
+    width = canvasOrRgba.width;
+    height = canvasOrRgba.height;
+    if (typeof width !== 'number' || typeof height !== 'number') {
+      throw new TypeError('Canvas width and height must be numbers');
+    }
+    if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
+      throw new RangeError(`Canvas dimensions must be positive integers, got ${width}x${height}`);
+    }
+    const ctx = canvasOrRgba.getContext('2d');
+    if (!ctx || typeof ctx.getImageData !== 'function') {
+      throw new TypeError('Canvas 2D rendering context is unavailable');
+    }
+    const imageData = ctx.getImageData(0, 0, width, height);
+    rgbaBuffer = imageData?.data;
+  } else if (typeof canvasOrRgba.getImageData === 'function') {
+    width = canvasOrRgba.canvas?.width ?? canvasOrRgba.width;
+    height = canvasOrRgba.canvas?.height ?? canvasOrRgba.height;
+    if (typeof width !== 'number' || typeof height !== 'number') {
+      throw new TypeError('CanvasRenderingContext2D canvas dimensions must be numbers');
+    }
+    if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
+      throw new RangeError(`CanvasRenderingContext2D dimensions must be positive integers, got ${width}x${height}`);
+    }
+    const imageData = canvasOrRgba.getImageData(0, 0, width, height);
+    rgbaBuffer = imageData?.data;
+  } else if ('rgbaBuffer' in canvasOrRgba) {
+    width = canvasOrRgba.width;
+    height = canvasOrRgba.height;
+    rgbaBuffer = canvasOrRgba.rgbaBuffer;
+    if (typeof width !== 'number' || typeof height !== 'number') {
+      throw new TypeError('width and height must be numbers');
+    }
+    if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
+      throw new RangeError(`width and height must be positive integers, got ${width}x${height}`);
+    }
+  } else {
+    throw new TypeError('auditCanvasPixels requires an HTMLCanvasElement, CanvasRenderingContext2D, or { width, height, rgbaBuffer }');
+  }
+
+  if (!(rgbaBuffer instanceof Uint8Array) && !(rgbaBuffer instanceof Uint8ClampedArray)) {
+    throw new TypeError('rgbaBuffer must be a Uint8Array or Uint8ClampedArray');
+  }
+  const expectedLength = width * height * 4;
+  if (rgbaBuffer.length < expectedLength) {
+    throw new RangeError(`rgbaBuffer length (${rgbaBuffer.length}) is smaller than width * height * 4 (${expectedLength})`);
+  }
+
+  return { width, height, rgbaBuffer };
+}
+
+/**
+ * Browser-safe Pass 2 pixel audit on a live Canvas, CanvasRenderingContext2D, or RGBA buffer.
+ * Zero Node/PNG/zlib dependencies.
+ */
+export function auditCanvasPixels(canvasOrRgba, geometryFrame = null, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const parsed = resolveCanvasRgbaInput(canvasOrRgba);
+  const { width, height, rgbaBuffer } = parsed;
+
+  const geo = geometryFrame && typeof geometryFrame === 'object'
+    ? (Array.isArray(geometryFrame.geometryPerFrame) ? (geometryFrame.geometryPerFrame[0] ?? null) : geometryFrame)
+    : null;
+  const frame = Number.isInteger(opts.frame) ? opts.frame : (Number.isInteger(geo?.frame) ? geo.frame : 0);
+
+  const edgeMarginPx = opts.edgeMarginPx ?? 4;
+  const edgeBleed = checkEdgeBleed(parsed, edgeMarginPx, {
+    tolerance: opts.edgeBleedTolerance ?? 32,
+    bgColor: opts.bgColor,
+  });
+
+  const violations = [];
+  if (!edgeBleed.passed) {
+    const bleedNodeIds = (geo?.nodes || [])
+      .filter((n) => n && n.type !== 'TimelineRuler' && !n.meta?.isBackdrop && (n.opacity ?? 1) > 0.15)
+      .filter((n) => {
+        const b = n.screenBounds;
+        if (!b || !Number.isFinite(b.x) || !Number.isFinite(b.y) || !Number.isFinite(b.width) || !Number.isFinite(b.height)) {
+          return false;
+        }
+        return b.x < edgeMarginPx || b.y < edgeMarginPx || b.x + b.width > width - edgeMarginPx || b.y + b.height > height - edgeMarginPx;
+      })
+      .map((n) => n.id);
+
+    violations.push({
+      frame,
+      severity: 'error',
+      rule: 'clipping',
+      nodeIds: bleedNodeIds,
+      details: {
+        check: 'edge-bleed',
+        borderPx: edgeMarginPx,
+        bleedCount: edgeBleed.bleedCount,
+        maxDelta: edgeBleed.maxDelta,
+        edges: edgeBleed.edges,
+        firstViolation: edgeBleed.firstViolation,
+      },
+    });
+  }
+
+  const defaultBg = normalizeRgbaOrThrow(opts.bgColor ?? PALETTE.bg);
+  let minContrast = Infinity;
+
+  if (geo && Array.isArray(geo.nodes)) {
+    const minActiveOpacity = opts.minOpacity ?? 0.15;
+    const minCanvasOpacity = opts.minCanvasOpacity ?? opts.minOpacity ?? 0.8;
+
+    for (const node of geo.nodes) {
+      if (!node || node.visible === false) continue;
+      if (node.meta?.isBackdrop || node.type === 'TimelineRuler' || node.type === 'Particles' || CONTAINER_ONLY_TYPES.has(node.type)) {
+        continue;
+      }
+      const b = node.screenBounds;
+      if (!b || !Number.isFinite(b.x) || !Number.isFinite(b.y) || b.width <= 0 || b.height <= 0) {
+        continue;
+      }
+
+      const opacity = clamp(node.opacity ?? 1, 0, 1);
+      const isDomMath = DOM_MATH_TYPES.has(node.type);
+      if (isDomMath ? opacity <= minActiveOpacity : opacity < minCanvasOpacity) {
+        continue;
+      }
+
+      const minRequired = TEXT_CONTRAST_TYPES.has(node.type) ? 4.5 : 3.0;
+      let measured = null;
+
+      if (isDomMath) {
+        const sampled = sampleBoxRingBackground(parsed, b, {
+          ringPx: opts.ringPx ?? 4,
+          fallbackBg: defaultBg,
+        });
+        if (sampled) {
+          const ringBgRgba = sampled.bgRgba;
+          const baseFg = parseColorToRgba(node.color ?? PALETTE.inkPure) ?? [255, 255, 255, 255];
+          const scaledFg = [baseFg[0], baseFg[1], baseFg[2], clamp(Math.round(baseFg[3] * opacity), 0, 255)];
+          const bgOpaque = ringBgRgba[3] < 255 ? compositeOver(ringBgRgba, defaultBg) : ringBgRgba;
+          const alphaPremulColor = scaledFg[3] < 255 ? compositeOver(scaledFg, bgOpaque) : scaledFg;
+          measured = {
+            ratio: computeContrastRatio(alphaPremulColor, bgOpaque),
+            fgRgba: scaledFg,
+            bgRgba: ringBgRgba,
+          };
+        }
+      } else {
+        measured = measureBoxContrast(parsed, b, {
+          ringPx: opts.ringPx ?? 4,
+          fallbackBg: defaultBg,
+        });
+      }
+
+      if (!measured) continue;
+
+      if (measured.ratio < minContrast) {
+        minContrast = measured.ratio;
+      }
+      if (measured.ratio < minRequired) {
+        violations.push({
+          frame,
+          severity: 'error',
+          rule: 'contrast',
+          nodeIds: [node.id],
+          details: {
+            nodeType: node.type,
+            ratio: Number(measured.ratio.toFixed(3)),
+            minRequired,
+            fgRgba: measured.fgRgba,
+            bgRgba: measured.bgRgba,
+            bounds: b,
+          },
+        });
+      }
+    }
+  } else {
+    const pad = Math.min(4, Math.floor(Math.min(width, height) / 4));
+    const interiorW = Math.max(1, width - pad * 2);
+    const interiorH = Math.max(1, height - pad * 2);
+    let bg = estimatePerimeterBgColor(width, height, rgbaBuffer);
+    if (relativeLuminance(bg) > 0.15) bg = defaultBg;
+    const measured = measureBoxContrast(
+      parsed,
+      { x: pad, y: pad, width: interiorW, height: interiorH },
+      { ringPx: pad || 1, fallbackBg: bg },
+    );
+    if (measured && measured.fgSampleCount > 0) {
+      if (measured.ratio < minContrast) minContrast = measured.ratio;
+      const minRequired = opts.minContrast ?? 4.5;
+      if (measured.ratio < minRequired) {
+        violations.push({
+          frame,
+          severity: 'error',
+          rule: 'contrast',
+          nodeIds: [],
+          details: {
+            ratio: Number(measured.ratio.toFixed(3)),
+            minRequired,
+            fgRgba: measured.fgRgba,
+            bgRgba: measured.bgRgba,
+          },
+        });
+      }
+    }
+  }
+
+  return {
+    passed: violations.every((v) => v.severity !== 'error'),
+    edgeBleed,
+    minContrast: Number.isFinite(minContrast) ? Number(minContrast.toFixed(3)) : 21,
+    violations,
   };
 }
 
@@ -1511,6 +1789,7 @@ function serializeSceneFn(fn, fallbackExpr) {
 function buildSceneObjectWrapperSource(sceneObj) {
   return `
 import * as CameraMod from '/src/core/camera.js';
+import * as ChoreographyMod from '/src/core/choreography.js';
 import * as CompositionMod from '/src/core/composition.js';
 import * as EasingMod from '/src/core/easing.js';
 import * as NodeMod from '/src/core/node.js';
@@ -1537,8 +1816,9 @@ import * as ContourMorphMod from '/src/primitives/contour-morph.js';
 import * as CinemaOpticsMod from '/src/primitives/cinema-optics.js';
 
 const { Camera } = CameraMod;
+const { CHOREO_EFFECT, all, chain, sequence, waitFor, waitUntil, runChoreography } = ChoreographyMod;
 const { Composition, RenderGate, Sequence, Series, TransitionSeries } = CompositionMod;
-const { resolveEasing, clamp, lerp } = EasingMod;
+const { resolveEasing, clamp, lerp, cubicBezier, spring, springEasing, describeEasing } = EasingMod;
 const { Node, Group, quantizeFrame, quantizeTime } = NodeMod;
 const { PALETTE, TYPOGRAPHY, LAYOUT } = PaletteMod;
 const { createPrng, deriveSeed } = PrngMod;
@@ -2746,6 +3026,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
 
 export default {
   auditSceneGeometry,
+  auditCanvasPixels,
   auditRenderedFrames,
   runVisualAudit,
   parsePngBuffer,
