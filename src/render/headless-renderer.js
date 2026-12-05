@@ -48,6 +48,7 @@ const MIME_TYPES = Object.freeze({
   '.svg': 'image/svg+xml',
   '.gif': 'image/gif',
   '.json': 'application/json; charset=utf-8',
+  '.geojson': 'application/geo+json; charset=utf-8',
 });
 
 function toPosix(p) {

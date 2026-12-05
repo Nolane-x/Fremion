@@ -1,6 +1,6 @@
 # Fremion Studio — AI Director & Human-in-the-Loop Authoring Guide
 
-**Document Status:** Authoritative Playbook & Contract Specification (Milestone M1)  
+**Document Status:** Authoritative Playbook & Contract Specification (Wave 1–3 Implemented)  
 **Primary Modules:** `src/director/director-pipeline.js`, `src/bridge/excalidraw-codec.js`, `src/qa/visual-auditor.js`, `src/studio/server.js`, `bin/fremion.js`
 
 ---
@@ -24,7 +24,7 @@ Fremion Scene Module (ESM .js exporting Composition contract)
    │
    ▼
 2-Pass VisualAuditor (Pass 1 Geometry + Pass 2 Keyframe Pixel RGBA)
-   │   ├── violations[severity='error'].length > 0 ──▶ Targeted Repair & Re-Audit
+   │   ├── violations[severity='error'].length > 0 ──▶ repairSceneBlueprint() Loop (maxIterations / stagnation guard)
    │   └── passed === true
    ▼
 1080p60 MP4 Export (Chrome CDP PNG queue depth 1 + 48kHz OfflineMixer + FFmpeg + ffprobe)

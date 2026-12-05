@@ -1,0 +1,125 @@
+{
+  "id": "wave3-multidomain-flagship-vi",
+  "title": "Hệ Sinh Thái Đa Miền — Kinh Tế, Địa Lý Lịch Sử, Kiến Trúc Hệ Thống & Nhân Vật 2D",
+  "language": "vi",
+  "domain": "multi-domain-economics-history-cs-storytelling",
+  "fps": 60,
+  "width": 1920,
+  "height": 1080,
+  "durationSec": 12.0,
+  "hookParadox": "Từ tăng trưởng kép tài chính, Con đường tơ lụa, luồng gói tin hệ thống đến nhân vật chuyển động Alan Becker — mọi miền tri thức đều vận hành trên một khung hình xác định.",
+  "accentBudget": [
+    "#EAB308",
+    "#60A5FA"
+  ],
+  "chapters": [
+    {
+      "id": "ch_01",
+      "title": "TÀI CHÍNH & LÃI KÉP",
+      "startSec": 0.0
+    },
+    {
+      "id": "ch_02",
+      "title": "CON ĐƯỜNG TƠ LỤA",
+      "startSec": 3.0
+    },
+    {
+      "id": "ch_03",
+      "title": "LUỒNG DỮ LIỆU & BĂNG",
+      "startSec": 6.0
+    },
+    {
+      "id": "ch_04",
+      "title": "DIỄN HOẠT NHÂN VẬT",
+      "startSec": 9.0
+    }
+  ],
+  "beats": [
+    {
+      "id": "beat_01",
+      "chapter": "ch_01",
+      "start": 0.0,
+      "end": 3.0,
+      "narration": "Đường cong tăng trưởng kép và dữ liệu nến làm rõ khoảng cách giữa tuyến tính và hàm mũ.",
+      "visualIntent": "DataSeries candlestick & compounding growth curve with Table readout and KaTeX formula",
+      "latex": "A(t) = P\\left(1 + \\frac{r}{n}\\right)^{nt}",
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1.0
+      },
+      "nodes": [
+        "w3_fin_candles",
+        "w3_fin_eq"
+      ],
+      "sfx": [
+        "whoosh",
+        "tick"
+      ]
+    },
+    {
+      "id": "beat_02",
+      "chapter": "ch_02",
+      "start": 3.0,
+      "end": 6.0,
+      "narration": "Bản đồ địa lý ngoại tuyến vẽ hành trình Con đường tơ lụa cùng tư liệu lưu trữ Ken Burns.",
+      "visualIntent": "Offline GeoMap2D Eurasia Silk Road route reveal alongside grayscale vignette ArchivalMedia portrait",
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1.0
+      },
+      "nodes": [
+        "w3_hist_map",
+        "w3_hist_portrait"
+      ],
+      "sfx": [
+        "whoosh",
+        "chime"
+      ]
+    },
+    {
+      "id": "beat_03",
+      "chapter": "ch_03",
+      "start": 6.0,
+      "end": 9.0,
+      "narration": "Kiến trúc hệ thống mô phỏng đường đi gói tin và đầu đọc băng bộ nhớ JetBrains Mono xác định.",
+      "visualIntent": "SystemArchitecture DAG packet flow and Turing memory tape advancing deterministically",
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1.0
+      },
+      "nodes": [
+        "w3_cs_graph",
+        "w3_cs_tape"
+      ],
+      "sfx": [
+        "tick",
+        "chime"
+      ]
+    },
+    {
+      "id": "beat_04",
+      "chapter": "ch_04",
+      "start": 9.0,
+      "end": 12.0,
+      "narration": "Nhân vật hai chiều giải động học ngược và bước nhảy parabol tương tác trực tiếp cùng công thức.",
+      "visualIntent": "StickCharacterRig pure 2D FK/IK jumpTo + squashStretch + followThrough closing thesis",
+      "latex": "p = m \\cdot v",
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1.0
+      },
+      "nodes": [
+        "w3_story_rig",
+        "w3_story_eq"
+      ],
+      "sfx": [
+        "whoosh",
+        "impact"
+      ]
+    }
+  ]
+}

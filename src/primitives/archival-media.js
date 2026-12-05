@@ -92,6 +92,102 @@ function parseJpegDimensions(bytes) {
   return null;
 }
 
+function parseSvgLengthAttr(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s || s.endsWith('%')) return null;
+  const m = s.match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*(px)?$/i);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+export function parseSvgDimensions(svgText) {
+  if (typeof svgText !== 'string' || !svgText) return null;
+  const tagMatch = svgText.match(/<svg\b([^>]*)>/i);
+  if (!tagMatch) return null;
+  const attrs = tagMatch[1];
+
+  const widthMatch = attrs.match(/\bwidth\s*=\s*(['"])(.*?)\1/i);
+  const heightMatch = attrs.match(/\bheight\s*=\s*(['"])(.*?)\1/i);
+  const viewBoxMatch = attrs.match(/\bviewBox\s*=\s*(['"])(.*?)\1/i);
+
+  const attrW = widthMatch ? parseSvgLengthAttr(widthMatch[2]) : null;
+  const attrH = heightMatch ? parseSvgLengthAttr(heightMatch[2]) : null;
+
+  let vbW = null;
+  let vbH = null;
+  if (viewBoxMatch) {
+    const parts = viewBoxMatch[2].trim().split(/[\s,]+/).map(Number);
+    if (parts.length === 4 && parts.every(Number.isFinite) && parts[2] > 0 && parts[3] > 0) {
+      vbW = parts[2];
+      vbH = parts[3];
+    }
+  }
+
+  if (attrW && attrH) return { width: attrW, height: attrH };
+  if (vbW && vbH) {
+    if (attrW) return { width: attrW, height: (attrW * vbH) / vbW };
+    if (attrH) return { width: (attrH * vbW) / vbH, height: attrH };
+    return { width: vbW, height: vbH };
+  }
+  return null;
+}
+
+function decodeUtf8Bytes(bytes) {
+  if (!bytes) return '';
+  if (typeof TextDecoder === 'function') {
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+  if (typeof globalThis.Buffer === 'function') {
+    return globalThis.Buffer.from(bytes).toString('utf8');
+  }
+  return '';
+}
+
+function resolveNodeLocalPaths(src) {
+  const candidates = [];
+  if (src.startsWith('file://')) {
+    try {
+      const urlMod = process.getBuiltinModule?.('node:url');
+      if (urlMod?.fileURLToPath) {
+        candidates.push(urlMod.fileURLToPath(src));
+      } else {
+        candidates.push(new URL(src));
+      }
+    } catch {
+      // ignore invalid file URL
+    }
+    return candidates;
+  }
+
+  const pathMod = process.getBuiltinModule?.('node:path');
+  const urlMod = process.getBuiltinModule?.('node:url');
+
+  if (src.startsWith('/assets/')) {
+    if (urlMod?.fileURLToPath) {
+      candidates.push(urlMod.fileURLToPath(new URL(`../..${src}`, import.meta.url)));
+    }
+    if (pathMod?.resolve) {
+      candidates.push(pathMod.resolve(process.cwd(), src.slice(1)));
+    }
+    candidates.push(src);
+    return candidates;
+  }
+
+  if (src.startsWith('assets/')) {
+    if (pathMod?.resolve) {
+      candidates.push(pathMod.resolve(process.cwd(), src));
+    }
+    if (urlMod?.fileURLToPath) {
+      candidates.push(urlMod.fileURLToPath(new URL(`../../${src}`, import.meta.url)));
+    }
+  }
+
+  candidates.push(src);
+  return candidates;
+}
+
 function readDimensionsSyncFromSrc(src) {
   if (typeof src !== 'string' || !src) return null;
 
@@ -114,6 +210,26 @@ function readDimensionsSyncFromSrc(src) {
     }
   }
 
+  if (src.startsWith('data:image/svg+xml')) {
+    const comma = src.indexOf(',');
+    if (comma !== -1) {
+      const header = src.slice(0, comma).toLowerCase();
+      const payload = src.slice(comma + 1);
+      let svgText = '';
+      if (header.includes(';base64')) {
+        svgText = decodeUtf8Bytes(decodeBase64Bytes(payload));
+      } else {
+        try {
+          svgText = decodeURIComponent(payload);
+        } catch {
+          svgText = payload;
+        }
+      }
+      const dims = parseSvgDimensions(svgText);
+      if (dims) return dims;
+    }
+  }
+
   // Node local file sync dimension probe without static node:* imports
   if (
     !src.startsWith('data:')
@@ -126,15 +242,30 @@ function readDimensionsSyncFromSrc(src) {
     try {
       const fs = process.getBuiltinModule('node:fs');
       if (fs && typeof fs.openSync === 'function') {
-        const filePath = src.startsWith('file://') ? new URL(src) : src;
-        const fd = fs.openSync(filePath, 'r');
-        try {
-          const buf = new Uint8Array(65536);
-          const n = fs.readSync(fd, buf, 0, buf.length, 0);
-          const slice = buf.subarray(0, n);
-          return parsePngDimensions(slice) || parseJpegDimensions(slice);
-        } finally {
-          fs.closeSync(fd);
+        const candidates = resolveNodeLocalPaths(src);
+        for (const filePath of candidates) {
+          let fd = null;
+          try {
+            fd = fs.openSync(filePath, 'r');
+          } catch {
+            continue;
+          }
+          try {
+            const buf = new Uint8Array(65536);
+            const n = fs.readSync(fd, buf, 0, buf.length, 0);
+            const slice = buf.subarray(0, n);
+            const rasterDims = parsePngDimensions(slice) || parseJpegDimensions(slice);
+            if (rasterDims) return rasterDims;
+
+            const isSvgExt = src.split('?')[0].toLowerCase().endsWith('.svg');
+            const headText = decodeUtf8Bytes(slice);
+            if (isSvgExt || /<svg\b/i.test(headText)) {
+              const svgDims = parseSvgDimensions(headText);
+              if (svgDims) return svgDims;
+            }
+          } finally {
+            fs.closeSync(fd);
+          }
         }
       }
     } catch {
@@ -149,6 +280,16 @@ export class ArchivalMedia extends Node {
     super({ idPrefix: 'media', ...opts });
 
     this.src = opts.src ? String(opts.src) : '';
+    this.strictOffline = Boolean(opts.strictOffline ?? false);
+    this.strictAsset = Boolean(opts.strictAsset ?? false);
+    if (
+      this.strictOffline
+      && this.src
+      && (/^(?:https?|wss?|ftp):\/\//i.test(this.src) || this.src.startsWith('//'))
+    ) {
+      throw new Error('ArchivalMedia strictOffline forbids remote URLs');
+    }
+
     const probed = readDimensionsSyncFromSrc(this.src);
     const natW = Number.isFinite(Number(opts.naturalWidth)) && Number(opts.naturalWidth) > 0
       ? Number(opts.naturalWidth)
@@ -228,7 +369,42 @@ export class ArchivalMedia extends Node {
   }
 
   _initBrowserImage() {
-    if (!this.src || typeof Image === 'undefined') {
+    if (!this.src) {
+      this._ready = true;
+      return;
+    }
+
+    if (typeof Image === 'undefined') {
+      if (
+        this.strictAsset
+        && !this.src.startsWith('data:')
+        && !this.src.startsWith('blob:')
+        && !/^(?:https?|wss?|ftp):\/\//i.test(this.src)
+        && !this.src.startsWith('//')
+        && typeof process !== 'undefined'
+        && typeof process.getBuiltinModule === 'function'
+      ) {
+        const fsPromises = process.getBuiltinModule('node:fs/promises');
+        if (fsPromises && typeof fsPromises.access === 'function') {
+          const candidates = resolveNodeLocalPaths(this.src);
+          this._readyPromise = (async () => {
+            for (const filePath of candidates) {
+              try {
+                await fsPromises.access(filePath);
+                this._ready = true;
+                return this;
+              } catch {
+                // try next candidate
+              }
+            }
+            const err = new Error(`ArchivalMedia missing local asset: ${this.src.slice(0, 120)}`);
+            this._loadError = err;
+            throw err;
+          })();
+          this._readyPromise.catch(() => {});
+          return;
+        }
+      }
       this._ready = true;
       return;
     }
@@ -274,7 +450,8 @@ export class ArchivalMedia extends Node {
   registerWithRenderGate(renderGate) {
     if (!renderGate || typeof renderGate.delayRender !== 'function') return this;
     this._renderGate = renderGate;
-    if (typeof Image === 'undefined' || !this.src) return this;
+    if (!this.src) return this;
+    if (typeof Image === 'undefined' && !this.strictAsset) return this;
 
     const handle = renderGate.delayRender(`media_${this.id}`);
     this._readyPromise.then(

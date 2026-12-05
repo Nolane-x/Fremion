@@ -312,8 +312,9 @@ export class Composition {
       },
     };
 
-    if (this._setup) {
-      await this._setup(ctx);
+    const setupFn = this._setup ?? (typeof services.setup === 'function' ? services.setup : null);
+    if (setupFn) {
+      await setupFn(ctx);
     }
 
     timeline.bake();

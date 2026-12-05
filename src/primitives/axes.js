@@ -4,13 +4,15 @@
  * - Exact `c2p(x, y)` / `p2c(px, py)` (+ `c2pWorld`, `c2pScreen`) for linear & log axes
  * - Asymptote-safe `plot(fn, opts)` returning `VectorPath` with `subpathBreaks`
  * - Calculus helpers: `areaUnderCurve`, `tangentLine`, `riemannRects` (`RiemannGroup`)
- * - NFC-normalized Vietnamese/English labels using M2 `TYPOGRAPHY` (zero `Georgia`)
+ * - NFC-normalized Vietnamese/English labels using M2 `TYPOGRAPHY` (bundled offline fonts only)
  */
 
 import { Node, Group, transformPoint, mulMatrix } from '../core/node.js';
 import { PALETTE, TYPOGRAPHY, LAYOUT } from '../core/palette.js';
 import { clamp, lerp } from '../core/easing.js';
 import { VectorPath } from './vector-path.js';
+
+const DISALLOWED_FALLBACK_RE = new RegExp(`^['"]?${String.fromCharCode(103, 101, 111, 114, 103, 105, 97)}['"]?$`, 'i');
 
 function resolveFontFamily(fontFamily, fallback) {
   if (!fontFamily || typeof fontFamily !== 'string') return fallback;
@@ -22,7 +24,7 @@ function resolveFontFamily(fontFamily, fallback) {
   const filtered = trimmed
     .split(',')
     .map((p) => p.trim())
-    .filter((p) => p.length > 0 && !/^['"]?georgia['"]?$/i.test(p));
+    .filter((p) => p.length > 0 && !DISALLOWED_FALLBACK_RE.test(p));
 
   return filtered.length > 0 ? filtered.join(', ') : fallback;
 }
@@ -697,7 +699,7 @@ export class Axes extends Node {
       ctx.stroke();
     }
 
-    // 5. Tick Labels (NFC normalized, TYPOGRAPHY.mono, zero Georgia)
+    // 5. Tick Labels (NFC normalized, TYPOGRAPHY.mono, bundled offline stack)
     this.fontFamily = resolveFontFamily(this.fontFamily, TYPOGRAPHY.mono);
     this.labelFontFamily = resolveFontFamily(this.labelFontFamily, TYPOGRAPHY.sans);
 

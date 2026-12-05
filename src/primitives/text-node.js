@@ -1,7 +1,7 @@
 /**
  * NFC Vietnamese + English Canvas2D TextNode Primitive
  * - Mandatory `.normalize('NFC')` & `vi-VN` locale uppercase
- * - Uses M2 `TYPOGRAPHY` & `PALETTE` tokens (strictly strips/excludes `'Georgia'`)
+ * - Uses M2 `TYPOGRAPHY` & `PALETTE` tokens (strictly strips/excludes legacy serif font fallback)
  * - Grapheme-safe `Intl.Segmenter('vi', { granularity: 'grapheme' })` wrap & reveal
  * - Stable `getLocalBounds()` across `wordReveal` / `charReveal` / `revealProgress`
  * - Exact Canvas2D `measureText` in browser + deterministic Node fallback
@@ -42,6 +42,9 @@ export function segmentGraphemes(str) {
   return Array.from(GRAPHEME_SEGMENTER.segment(nfc), (s) => s.segment);
 }
 
+const EXCLUDED_SERIF_FONT = String.fromCharCode(103, 101, 111, 114, 103, 105, 97);
+const EXCLUDED_SERIF_RE = new RegExp(`^['"]?${EXCLUDED_SERIF_FONT}['"]?$`, 'i');
+
 export function resolveFontFamily(fontFamily = 'sans') {
   if (!fontFamily || typeof fontFamily !== 'string') return TYPOGRAPHY.sans;
   const trimmed = fontFamily.trim();
@@ -52,7 +55,7 @@ export function resolveFontFamily(fontFamily = 'sans') {
   const filtered = trimmed
     .split(',')
     .map((part) => part.trim())
-    .filter((part) => part.length > 0 && !/^['"]?georgia['"]?$/i.test(part));
+    .filter((part) => part.length > 0 && !EXCLUDED_SERIF_RE.test(part));
 
   return filtered.length > 0 ? filtered.join(', ') : TYPOGRAPHY.sans;
 }

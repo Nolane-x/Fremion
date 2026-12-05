@@ -1,0 +1,769 @@
+{
+  "type": "excalidraw",
+  "version": 2,
+  "source": "fremion-studio",
+  "elements": [
+    {
+      "id": "w3_kicker",
+      "x": 689.868,
+      "y": 117.2,
+      "width": 540.264,
+      "height": 21.6,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 410427587,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#EAB308",
+      "backgroundColor": "transparent",
+      "text": "FREMION WAVE 3 — HỆ SINH THÁI ĐA MIỀN TRI THỨC",
+      "originalText": "FREMION WAVE 3 — HỆ SINH THÁI ĐA MIỀN TRI THỨC",
+      "fontSize": 16,
+      "fontFamily": 3,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "w3_kicker"
+        }
+      }
+    },
+    {
+      "id": "w3_title_1",
+      "x": 572.4544,
+      "y": 155.05,
+      "width": 775.0912,
+      "height": 45.9,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 440579565,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "1. Tăng trưởng kép hàm mũ & So sánh tuyến tính",
+      "originalText": "1. Tăng trưởng kép hàm mũ & So sánh tuyến tính",
+      "fontSize": 34,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "w3_title_1"
+        }
+      }
+    },
+    {
+      "id": "w3_fin_compounding",
+      "x": 460,
+      "y": 360,
+      "width": 660,
+      "height": 390,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 1786095305,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "rectangle",
+      "strokeColor": "#EAB308",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 1.5,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "roundness": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "DataSeries",
+          "nodeId": "w3_fin_compounding",
+          "enterAt": 0.15,
+          "duration": 2.2,
+          "ease": "power3.inOut",
+          "sfx": "whoosh",
+          "props": {
+            "mode": "compounding",
+            "width": 660,
+            "height": 390,
+            "data": [],
+            "bullColor": "#FFFFFF",
+            "bearColor": "#60A5FA",
+            "accentColor": "#EAB308",
+            "secondaryColor": "#60A5FA",
+            "negativeColor": "#A1A1AA"
+          }
+        }
+      }
+    },
+    {
+      "id": "w3_fin_eq",
+      "x": 1270.7267,
+      "y": 458.1065,
+      "width": 318.5467,
+      "height": 73.7871,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 540403979,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "$$A(t) = P\\left(1 + \\frac{r}{n}\\right)^{nt}$$",
+      "originalText": "$$A(t) = P\\left(1 + \\frac{r}{n}\\right)^{nt}$$",
+      "fontSize": 34,
+      "fontFamily": 3,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "MathExpr",
+          "nodeId": "w3_fin_eq",
+          "latex": "A(t) = P\\left(1 + \\frac{r}{n}\\right)^{nt}",
+          "props": {
+            "displayMode": true
+          }
+        }
+      }
+    },
+    {
+      "id": "w3_fin_note",
+      "x": 1213.91,
+      "y": 603.825,
+      "width": 432.18,
+      "height": 28.35,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 755230948,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#A1A1AA",
+      "backgroundColor": "transparent",
+      "text": "Tích lũy kép vượt tuyến tính khi t tăng dài hạn",
+      "originalText": "Tích lũy kép vượt tuyến tính khi t tăng dài hạn",
+      "fontSize": 21,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "w3_fin_note"
+        }
+      }
+    },
+    {
+      "id": "w3_title_2",
+      "x": 522.0664,
+      "y": 155.05,
+      "width": 875.8672,
+      "height": 45.9,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 1978654505,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "2. Con đường Tơ lụa Á–Âu & Tư liệu lưu trữ ngoại tuyến",
+      "originalText": "2. Con đường Tơ lụa Á–Âu & Tư liệu lưu trữ ngoại tuyến",
+      "fontSize": 34,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "w3_title_2"
+        }
+      }
+    },
+    {
+      "id": "w3_hist_map",
+      "x": 430,
+      "y": 375,
+      "width": 640,
+      "height": 360,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 1867787220,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "rectangle",
+      "strokeColor": "#F5F5F7",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 1.5,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "roundness": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "GeoMap2D",
+          "nodeId": "w3_hist_map",
+          "props": {
+            "src": "/assets/maps/eurasia-silk-road.geojson",
+            "projection": "equirectangular",
+            "width": 640,
+            "height": 360,
+            "landStroke": "#A1A1AA",
+            "borderColor": "#A1A1AA",
+            "routes": [
+              {
+                "id": "silk_road",
+                "points": [
+                  {
+                    "lon": 12.5,
+                    "lat": 41.9
+                  },
+                  {
+                    "lon": 66.9,
+                    "lat": 39.7
+                  },
+                  {
+                    "lon": 108.9,
+                    "lat": 34.3
+                  }
+                ],
+                "geodesic": true,
+                "segments": 24,
+                "color": "#EAB308",
+                "strokeWidth": 2.5,
+                "lineDash": [],
+                "drawProgress": 0,
+                "showHead": true,
+                "byArcLength": true,
+                "label": ""
+              }
+            ],
+            "markers": [
+              {
+                "id": "rome",
+                "lon": 12.5,
+                "lat": 41.9,
+                "label": "Rome",
+                "color": "#60A5FA",
+                "ringColor": "#EAB308",
+                "highlight": false,
+                "radius": 5,
+                "labelOffsetX": 8,
+                "labelOffsetY": -8
+              },
+              {
+                "id": "chang_an",
+                "lon": 108.94,
+                "lat": 34.34,
+                "label": "Trường An",
+                "color": "#EAB308",
+                "ringColor": "#EAB308",
+                "highlight": false,
+                "radius": 5,
+                "labelOffsetX": 8,
+                "labelOffsetY": -8
+              }
+            ],
+            "routeProgress": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "w3_hist_portrait",
+      "x": 1210,
+      "y": 400,
+      "width": 320,
+      "height": 250,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 526933911,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "image",
+      "fileId": "file_w3_hist_portrait",
+      "strokeColor": "transparent",
+      "backgroundColor": "transparent",
+      "customData": {
+        "fremion": {
+          "nodeType": "ArchivalMedia",
+          "nodeId": "w3_hist_portrait",
+          "src": "/assets/archival/portrait-scholar-01.png"
+        }
+      }
+    },
+    {
+      "id": "w3_hist_note",
+      "x": 1190.7,
+      "y": 686.5,
+      "width": 358.6,
+      "height": 27,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 1942866021,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#A1A1AA",
+      "backgroundColor": "transparent",
+      "text": "Tư liệu khắc gỗ ngoại tuyến (Ken Burns)",
+      "originalText": "Tư liệu khắc gỗ ngoại tuyến (Ken Burns)",
+      "fontSize": 20,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "w3_hist_note"
+        }
+      }
+    },
+    {
+      "id": "w3_title_3",
+      "x": 570.5096,
+      "y": 155.05,
+      "width": 778.9808,
+      "height": 45.9,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 1778010724,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "3. Kiến trúc hệ thống luồng gói tin & Băng bộ nhớ",
+      "originalText": "3. Kiến trúc hệ thống luồng gói tin & Băng bộ nhớ",
+      "fontSize": 34,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "w3_title_3"
+        }
+      }
+    },
+    {
+      "id": "w3_cs_graph",
+      "x": 558,
+      "y": 338,
+      "width": 804,
+      "height": 119,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 852171394,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "rectangle",
+      "strokeColor": "#A1A1AA",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 1.5,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "roundness": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "SystemArchitecture",
+          "nodeId": "w3_cs_graph",
+          "enterAt": 6.05,
+          "duration": 1,
+          "ease": "power2.out",
+          "sfx": "tick",
+          "props": {
+            "mode": "architecture",
+            "width": 920,
+            "height": 500,
+            "activeColor": "#EAB308",
+            "pulseColor": "#EAB308",
+            "secondaryColor": "#60A5FA",
+            "nodes": [
+              {
+                "id": "client",
+                "label": "Client",
+                "sublabel": "",
+                "x": -320,
+                "y": 0,
+                "width": 164,
+                "height": 64,
+                "radius": 44,
+                "shape": "rect",
+                "initial": false,
+                "accepting": false,
+                "active": false,
+                "color": null,
+                "fill": null,
+                "textColor": null
+              },
+              {
+                "id": "gateway",
+                "label": "Gateway",
+                "sublabel": "",
+                "x": 0,
+                "y": -55,
+                "width": 164,
+                "height": 64,
+                "radius": 44,
+                "shape": "rect",
+                "initial": false,
+                "accepting": false,
+                "active": false,
+                "color": null,
+                "fill": null,
+                "textColor": null
+              },
+              {
+                "id": "worker",
+                "label": "Renderer",
+                "sublabel": "",
+                "x": 320,
+                "y": 0,
+                "width": 164,
+                "height": 64,
+                "radius": 44,
+                "shape": "rect",
+                "initial": false,
+                "accepting": false,
+                "active": false,
+                "color": null,
+                "fill": null,
+                "textColor": null
+              }
+            ],
+            "edges": [
+              {
+                "id": "e1",
+                "from": "client",
+                "to": "gateway",
+                "label": "",
+                "curvature": -30,
+                "selfLoopAngle": -1.5707963267948966,
+                "loopRadius": 40,
+                "dashed": false,
+                "active": false,
+                "drawProgress": null,
+                "arrow": true,
+                "color": "#60A5FA"
+              },
+              {
+                "id": "e2",
+                "from": "gateway",
+                "to": "worker",
+                "label": "",
+                "curvature": 30,
+                "selfLoopAngle": -1.5707963267948966,
+                "loopRadius": 40,
+                "dashed": false,
+                "active": false,
+                "drawProgress": null,
+                "arrow": true,
+                "color": "#EAB308"
+              }
+            ],
+            "packets": [
+              {
+                "id": "p1",
+                "edgeId": "e1",
+                "progress": null,
+                "tStart": 6,
+                "duration": 1.4,
+                "repeat": false,
+                "period": 1.6,
+                "trailLength": 0.16,
+                "radius": 5,
+                "color": "#60A5FA"
+              },
+              {
+                "id": "p2",
+                "edgeId": "e2",
+                "progress": null,
+                "tStart": 7.1,
+                "duration": 1.4,
+                "repeat": false,
+                "period": 1.6,
+                "trailLength": 0.16,
+                "radius": 5,
+                "color": "#EAB308"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "w3_cs_tape",
+      "x": 722,
+      "y": 637,
+      "width": 476,
+      "height": 136,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 509699814,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "rectangle",
+      "strokeColor": "#A1A1AA",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 1.5,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "roundness": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "SystemArchitecture",
+          "nodeId": "w3_cs_tape",
+          "enterAt": 6.15,
+          "duration": 2.3,
+          "ease": "power2.inOut",
+          "sfx": "chime",
+          "props": {
+            "mode": "tape",
+            "width": 920,
+            "height": 500,
+            "activeColor": "#EAB308",
+            "pulseColor": "#EAB308",
+            "secondaryColor": "#60A5FA",
+            "cells": [
+              "F",
+              "R",
+              "E",
+              "M",
+              "I",
+              "O",
+              "N"
+            ],
+            "headIndex": 0,
+            "headState": "q1",
+            "headColor": "#EAB308"
+          }
+        }
+      }
+    },
+    {
+      "id": "w3_title_4",
+      "x": 574.9296,
+      "y": 155.05,
+      "width": 770.1408,
+      "height": 45.9,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 860926947,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "4. Diễn hoạt nhân vật 2D FK/IK & Đàn hồi vật lý",
+      "originalText": "4. Diễn hoạt nhân vật 2D FK/IK & Đàn hồi vật lý",
+      "fontSize": 34,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "w3_title_4"
+        }
+      }
+    },
+    {
+      "id": "w3_story_scarf",
+      "x": 526,
+      "y": 525,
+      "width": 74,
+      "height": 16,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 1150747913,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "freedraw",
+      "points": [
+        [
+          74,
+          0
+        ],
+        [
+          37,
+          13.25
+        ],
+        [
+          0,
+          16
+        ]
+      ],
+      "strokeColor": "#EAB308",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 4,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "customData": {
+        "fremion": {
+          "nodeType": "VectorPath",
+          "nodeId": "w3_story_scarf",
+          "props": {
+            "segments": [
+              [
+                {
+                  "x": 37,
+                  "y": -8
+                },
+                {
+                  "x": 11,
+                  "y": 0
+                },
+                {
+                  "x": -11,
+                  "y": 14
+                },
+                {
+                  "x": -37,
+                  "y": 8
+                }
+              ]
+            ],
+            "subpathBreaks": [
+              0
+            ],
+            "closedSubpaths": [
+              false
+            ],
+            "closed": false
+          }
+        }
+      }
+    },
+    {
+      "id": "w3_story_rig",
+      "x": 574.6122,
+      "y": 491.1079,
+      "width": 62.2397,
+      "height": 224.7799,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 1558897723,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "rectangle",
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 1.5,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "roundness": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "StickCharacterRig",
+          "nodeId": "w3_story_rig",
+          "props": {
+            "height": 220,
+            "stroke": "#FFFFFF",
+            "strokeWidth": 3.5,
+            "showAccentBand": true,
+            "accentColor": "#EAB308"
+          }
+        }
+      }
+    },
+    {
+      "id": "w3_story_eq",
+      "x": 1254.8362,
+      "y": 488.3625,
+      "width": 170.3275,
+      "height": 33.275,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 1666882812,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#60A5FA",
+      "backgroundColor": "transparent",
+      "text": "$$\\vec{p} = m\\vec{v}$$",
+      "originalText": "$$\\vec{p} = m\\vec{v}$$",
+      "fontSize": 44,
+      "fontFamily": 3,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "MathExpr",
+          "nodeId": "w3_story_eq",
+          "latex": "\\vec{p} = m\\vec{v}",
+          "props": {
+            "displayMode": true
+          }
+        }
+      }
+    },
+    {
+      "id": "w3_story_note",
+      "x": 1091.045,
+      "y": 603.825,
+      "width": 497.91,
+      "height": 28.35,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 1444519011,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#A1A1AA",
+      "backgroundColor": "transparent",
+      "text": "Động học ngược hai khớp, quỹ đạo parabol & hitStop",
+      "originalText": "Động học ngược hai khớp, quỹ đạo parabol & hitStop",
+      "fontSize": 21,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "w3_story_note"
+        }
+      }
+    }
+  ],
+  "appState": {
+    "gridSize": null,
+    "viewBackgroundColor": "#060608",
+    "theme": "dark"
+  },
+  "files": {}
+}

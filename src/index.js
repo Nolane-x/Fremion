@@ -32,6 +32,13 @@ export * from './primitives/table.js';
 export * from './primitives/timeline-ruler.js';
 export * from './primitives/archival-media.js';
 export * from './primitives/particles.js';
+export * from './primitives/molecule-2d.js';
+export * from './primitives/vector-field-2d.js';
+export * from './primitives/wave-optics.js';
+export * from './primitives/data-series.js';
+export * from './primitives/geo-map-2d.js';
+export * from './primitives/system-architecture.js';
+export * from './primitives/stick-character-rig.js';
 
 // Audio Engine & Voiceover Adapters (M4)
 export * from './audio/foley.js';

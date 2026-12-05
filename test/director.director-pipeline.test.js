@@ -13,13 +13,16 @@ import { excalidrawToSceneSpec, generateSceneModule } from '../src/bridge/excali
 import {
   DirectorValidationError,
   DirectorPipeline,
+  DEFAULT_REPAIR_OPTIONS,
   validateDirectorBrief,
   briefToExcalidraw,
   briefToSceneBlueprint,
   briefToSceneModule,
   generateDirectorScene,
+  repairSceneBlueprint,
   runDirectorPipeline,
 } from '../src/director/director-pipeline.js';
+import { auditSceneGeometry } from '../src/qa/visual-auditor.js';
 import { resolveToolchain } from './e2e/lib/toolchain.mjs';
 import { makeDirectorBrief } from './e2e/lib/fixtures.mjs';
 
@@ -465,4 +468,97 @@ test('DirectorValidationError and pipeline APIs safely handle null and primitive
     const resNull = await runDirectorPipeline(brief, { auditMode: 'geometry' });
     assert.equal(resNull.auditReport.passed, true);
   }
+});
+
+test('repairSceneBlueprint & runDirectorPipeline validate bounds and resolve overlap/clipping/margin/contrast/negative-space/accent-budget', async () => {
+  assert.equal(Object.isFrozen(DEFAULT_REPAIR_OPTIONS), true);
+  assert.ok(DEFAULT_REPAIR_OPTIONS.dimOpacity <= 0.15);
+
+  const brief = makeDirectorBrief({ language: 'vi', accentBudget: ['#EAB308', '#60A5FA'] });
+  const bp = briefToSceneBlueprint(brief);
+  assert.throws(() => repairSceneBlueprint(null, {}), TypeError);
+  await assert.rejects(() => runDirectorPipeline(brief, { maxIterations: 0, auditMode: 'geometry' }), RangeError);
+  await assert.rejects(() => runDirectorPipeline(brief, { minFontSize: 0, auditMode: 'geometry' }), RangeError);
+  await assert.rejects(() => runDirectorPipeline(brief, { dimOpacity: 0.18, auditMode: 'geometry' }), RangeError);
+  await assert.rejects(() => runDirectorPipeline(brief, { auditFn: 'bad', auditMode: 'geometry' }), TypeError);
+
+  const board = briefToExcalidraw(brief);
+  const focal = board.elements.find((e) => e.id === 'beat_01_focal');
+  board.elements.push({
+    id: 'unit_overlap',
+    type: 'text',
+    x: focal.x + 10,
+    y: focal.y + 10,
+    width: focal.width,
+    height: focal.height,
+    angle: 0,
+    strokeColor: '#F5F5F7',
+    backgroundColor: 'transparent',
+    opacity: 100,
+    text: 'Chồng lấn hình học'.normalize('NFC'),
+    originalText: 'Chồng lấn hình học'.normalize('NFC'),
+    fontSize: 28,
+    fontFamily: 1,
+    textAlign: 'center',
+    verticalAlign: 'middle',
+    containerId: null,
+    frameId: 'frame_shot_1',
+    boundElements: null,
+    seed: 42,
+    version: 1,
+    isDeleted: false,
+    customData: { fremion: { nodeType: 'TextNode', nodeId: 'unit_overlap', beatId: 'beat_01', enterAt: 0, duration: 0.2, initialOpacity: 1, targetOpacity: 1 } },
+  });
+
+  let curBp = excalidrawToSceneSpec(board);
+  const snapBefore = JSON.stringify(curBp);
+  let curSrc = generateSceneModule(curBp);
+  const evalGeo = async (src) => {
+    const mod = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(src)}`);
+    const def = mod.default ?? mod;
+    const comp = new Composition(def);
+    const ctx = await comp.setup();
+    return auditSceneGeometry(ctx.stage, ctx.timeline, [0], { evaluateFrame: (f) => comp.evaluate(f, ctx) });
+  };
+  let rep = await evalGeo(curSrc);
+  assert.equal(rep.passed, false);
+  const repaired = repairSceneBlueprint(curBp, rep);
+  assert.equal(JSON.stringify(curBp), snapBefore, 'repairSceneBlueprint must be immutable');
+  curSrc = generateSceneModule(repaired);
+  rep = await evalGeo(curSrc);
+  assert.equal(rep.passed, true, `Expected overlap repair to pass: ${JSON.stringify(rep.violations)}`);
+
+  // Escalation & anti-stall tests
+  const stalled = await runDirectorPipeline(brief, {
+    maxIterations: 4,
+    auditMode: 'geometry',
+    auditFn: async () => ({
+      passed: false,
+      sampledFrames: [0],
+      violations: [{ frame: 0, severity: 'error', rule: 'clipping', nodeIds: ['nonexistent_node'] }],
+      metrics: { minContrast: 16, minNegativeSpaceRatio: 0.7, maxOverlapAreaPx: 0 },
+      geometryPerFrame: [],
+    }),
+  });
+  assert.equal(stalled.passed, false);
+  assert.equal(stalled.escalated, true);
+  assert.equal(stalled.escalationReport?.reason, 'no-op-repair-stalled');
+
+  const noRepair = await runDirectorPipeline(brief, {
+    selfRepair: false,
+    auditMode: 'geometry',
+    auditFn: async () => ({
+      passed: false,
+      sampledFrames: [0],
+      violations: [{ frame: 0, severity: 'error', rule: 'contrast', nodeIds: ['beat_01_focal'] }],
+      metrics: { minContrast: 1.2, minNegativeSpaceRatio: 0.7, maxOverlapAreaPx: 0 },
+      geometryPerFrame: [],
+    }),
+  });
+  assert.equal(noRepair.passed, false);
+  assert.equal(noRepair.escalated, false);
+  assert.equal(noRepair.iterations, 1);
+  assert.deepEqual(noRepair.repairHistory, []);
+
+  assert.ok(bp.nodes.length >= 1);
 });

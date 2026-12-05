@@ -1,0 +1,129 @@
+{
+  "id": "wave2-stem-flagship-vi",
+  "title": "Cầu Nối Khoa Học — Phản Ứng SN2, Trường Véctơ, Giao Thoa & Thiết Diện Nón",
+  "language": "vi",
+  "domain": "stem-chemistry-physics-geometry",
+  "fps": 60,
+  "width": 1920,
+  "height": 1080,
+  "durationSec": 12.0,
+  "hookParadox": "Bốn hiện tượng tưởng tách rời — cơ chế SN2, đường sức xoáy, vân giao thoa Young và thiết diện nón 3D — đều tuân theo cùng một hình học xác định.",
+  "accentBudget": [
+    "#EAB308",
+    "#60A5FA"
+  ],
+  "chapters": [
+    {
+      "id": "ch_01",
+      "title": "CƠ CHẾ THẾ SN2",
+      "startSec": 0.0
+    },
+    {
+      "id": "ch_02",
+      "title": "TRƯỜNG VÉCTƠ & XOÁY",
+      "startSec": 3.0
+    },
+    {
+      "id": "ch_03",
+      "title": "GIAO THOA SÓNG YOUNG",
+      "startSec": 6.0
+    },
+    {
+      "id": "ch_04",
+      "title": "THIẾT DIỆN NÓN & MÔ-MEN",
+      "startSec": 9.0
+    }
+  ],
+  "beats": [
+    {
+      "id": "beat_01",
+      "chapter": "ch_01",
+      "start": 0.0,
+      "end": 3.0,
+      "narration": "Tác nhân nucleophin tấn công ngược phía làm đảo cấu hình cacbon qua trạng thái chuyển tiếp.",
+      "visualIntent": "Molecule2D SN2 electron-pushing curves synchronized with activation energy plot over #060608 obsidian canvas",
+      "latex": "\\mathrm{HO}^- + \\mathrm{R{-}Br} \\longrightarrow \\mathrm{R{-}OH} + \\mathrm{Br}^-",
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1.0
+      },
+      "nodes": [
+        "w2_sn2_mol",
+        "w2_rxn_plot",
+        "w2_eq_sn2"
+      ],
+      "sfx": [
+        "whoosh",
+        "tick",
+        "chime"
+      ]
+    },
+    {
+      "id": "beat_02",
+      "chapter": "ch_02",
+      "start": 3.0,
+      "end": 6.0,
+      "narration": "Trường véctơ biến thiên theo thời gian tích phân đường sức RK4 xác định từng khung hình.",
+      "visualIntent": "VectorField2D with curl backdrop and deterministic RK4 streamlines alongside KaTeX curl identity",
+      "latex": "\\nabla \\times \\vec{F} = \\left(\\frac{\\partial F_y}{\\partial x} - \\frac{\\partial F_x}{\\partial y}\\right)\\hat{k}",
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1.0
+      },
+      "nodes": [
+        "w2_vfield",
+        "w2_eq_curl"
+      ],
+      "sfx": [
+        "whoosh",
+        "tick"
+      ]
+    },
+    {
+      "id": "beat_03",
+      "chapter": "ch_03",
+      "start": 6.0,
+      "end": 9.0,
+      "narration": "Quét màn hứng giao thoa hai khe làm véc-tơ pha quay đồng bộ với cường độ sóng tại mọi điểm.",
+      "visualIntent": "WaveOptics triple panel with coherent wavefronts, Fraunhofer intensity envelope and rotating phasor clock",
+      "latex": "I(\\theta) = I_0 \\cos^2(\\alpha)\\,\\mathrm{sinc}^2(\\beta)",
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1.0
+      },
+      "nodes": [
+        "w2_optics",
+        "w2_eq_optics"
+      ],
+      "sfx": [
+        "whoosh",
+        "chime"
+      ]
+    },
+    {
+      "id": "beat_04",
+      "chapter": "ch_04",
+      "start": 9.0,
+      "end": 12.0,
+      "narration": "Mặt phẳng cắt nón đôi tạo đường elip chính xác và véc-tơ mô-men lực vuông góc quỹ đạo.",
+      "visualIntent": "Expanded Iso3D double-cone ellipse slice paired with 2.5D torque vector triad tau = r x F",
+      "latex": "\\vec{\\tau} = \\vec{r} \\times \\vec{F} = \\frac{d\\vec{L}}{dt}",
+      "camera": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1.0
+      },
+      "nodes": [
+        "w2_iso_conic",
+        "w2_eq_torque"
+      ],
+      "sfx": [
+        "whoosh",
+        "impact"
+      ]
+    }
+  ]
+}

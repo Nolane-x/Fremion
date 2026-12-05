@@ -497,6 +497,30 @@ function parseMathText(rawText, cwMeta) {
   return { isMath: true, latex, displayMode };
 }
 
+const ATOMIC_COMPOSITE_TYPES = new Set([
+  'Axes',
+  'NumberPlane',
+  'Molecule2D',
+  'VectorField2D',
+  'WaveOptics',
+  'Iso3D',
+  'DataSeries',
+  'GeoMap2D',
+  'SystemArchitecture',
+  'StickCharacterRig',
+]);
+
+const WAVE2_WAVE3_ATOMIC_TYPES = new Set([
+  'Molecule2D',
+  'VectorField2D',
+  'WaveOptics',
+  'Iso3D',
+  'DataSeries',
+  'GeoMap2D',
+  'SystemArchitecture',
+  'StickCharacterRig',
+]);
+
 /**
  * Convert a validated Excalidraw v2 JSON document/string into a Fremion SceneBlueprint.
  */
@@ -612,6 +636,31 @@ export function excalidrawToSceneSpec(excalidrawJson, options = {}) {
     const h = num(el.height, 0);
 
     if (el.type === 'rectangle' || el.type === 'ellipse' || el.type === 'diamond') {
+      if (WAVE2_WAVE3_ATOMIC_TYPES.has(cw.nodeType)) {
+        const atomicProps = {
+          ...(cw.props && typeof cw.props === 'object' ? deepNormalizeStrings(cw.props) : {}),
+        };
+        if (atomicProps.width === undefined && w > 0) atomicProps.width = w;
+        if (atomicProps.height === undefined && h > 0) atomicProps.height = h;
+        nodes.push({
+          id: nodeId,
+          nodeId,
+          excalidrawId: el.id,
+          nodeType: cw.nodeType,
+          x: cx,
+          y: cy,
+          width: w || num(atomicProps.width, 400),
+          height: h || num(atomicProps.height, 260),
+          rotation,
+          opacity,
+          frameId: el.frameId ?? null,
+          props: atomicProps,
+          fremion: { ...cw, nodeType: cw.nodeType, nodeId, props: atomicProps },
+          excalidraw: exBox,
+        });
+        continue;
+      }
+
       const strokeColor = typeof el.strokeColor === 'string' ? el.strokeColor : PALETTE.ink;
       const fillColor = el.backgroundColor && el.backgroundColor !== 'transparent' ? el.backgroundColor : null;
       const isHighlight = strokeColor.toLowerCase() === PALETTE.accentAmber.toLowerCase()
@@ -1547,6 +1596,170 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
         strokeColor: 'transparent',
         backgroundColor: 'transparent',
       };
+    } else if (WAVE2_WAVE3_ATOMIC_TYPES.has(className)) {
+      let atomicProps = cwMeta?.props && typeof cwMeta.props === 'object'
+        ? deepNormalizeStrings(cwMeta.props)
+        : {};
+      if (className === 'Iso3D') {
+        const ts = node.torqueSpec;
+        atomicProps = {
+          shape: node.shape ?? 'cube',
+          ...(node.conicPreset ? { conicPreset: node.conicPreset } : {}),
+          width: num(node.width, 180),
+          height: num(node.height, 240),
+          depth: num(node.depth, 180),
+          showSlice: Boolean(node.showSlice),
+          stroke: nfc(node.stroke ?? PALETTE.inkPure),
+          sliceColor: nfc(node.sliceColor ?? PALETTE.accentSlate),
+          sliceY: num(node.sliceY, 0),
+          sliceTilt: num(node.sliceTilt, 0),
+          ...(ts
+            ? {
+                torqueSpec: {
+                  r: [ts.r.x, ts.r.y, ts.r.z],
+                  F: [ts.F.x, ts.F.y, ts.F.z],
+                  ...(ts.L ? { L: [ts.L.x, ts.L.y, ts.L.z] } : {}),
+                  rColor: nfc(ts.rColor),
+                  fColor: nfc(ts.fColor),
+                  torqueColor: nfc(ts.torqueColor),
+                  lColor: nfc(ts.lColor),
+                  showSpinArc: Boolean(ts.showSpinArc),
+                },
+              }
+            : {}),
+          ...atomicProps,
+        };
+      } else if (className === 'Molecule2D') {
+        atomicProps = {
+          atoms: deepNormalizeStrings(node.atoms ?? []),
+          bonds: deepNormalizeStrings(node.bonds ?? []),
+          orbitals: deepNormalizeStrings(node.orbitals ?? []),
+          electronArrows: deepNormalizeStrings(node.electronArrows ?? []),
+          color: nfc(node.color ?? PALETTE.inkPure),
+          bondColor: nfc(node.bondColor ?? PALETTE.ink),
+          orbitalColor: nfc(node.orbitalColor ?? PALETTE.accentSlate),
+          arrowColor: nfc(node.arrowColor ?? PALETTE.accentAmber),
+          drawProgress: num(node.drawProgress, 1),
+          electronProgress: num(node.electronProgress, 1),
+          ...atomicProps,
+        };
+      } else if (className === 'VectorField2D') {
+        atomicProps = {
+          width: num(node.width, 840),
+          height: num(node.height, 520),
+          xRange: [...(node.xRange ?? [-4, 4])],
+          yRange: [...(node.yRange ?? [-2.5, 2.5])],
+          cols: num(node.cols, 17),
+          rows: num(node.rows, 11),
+          streamGridCols: num(node.streamGridCols, 9),
+          streamGridRows: num(node.streamGridRows, 7),
+          arrowColor: nfc(node.arrowColor ?? PALETTE.ink),
+          streamColor: nfc(node.streamColor ?? PALETTE.accentSlate),
+          backdropMode: node.backdropMode && node.backdropMode !== 'potential' ? node.backdropMode : 'none',
+          monochromeBackdrop: Boolean(node.monochromeBackdrop),
+          ...atomicProps,
+        };
+      } else if (className === 'WaveOptics') {
+        atomicProps = {
+          width: num(node.width, 960),
+          height: num(node.height, 480),
+          slitCount: num(node.slitCount, 2),
+          wavelength: num(node.wavelength, 1.0),
+          slitWidth: num(node.slitWidth, 0.45),
+          slitSeparation: num(node.slitSeparation, 2.2),
+          screenDistance: num(node.screenDistance, 10),
+          yRange: [...(node.yRange ?? [-12, 12])],
+          intensityColor: nfc(node.intensityColor ?? PALETTE.accentSlate),
+          envelopeColor: nfc(node.envelopeColor ?? PALETTE.accentSlate),
+          phasorResultColor: nfc(node.phasorResultColor ?? PALETTE.accentAmber),
+          showWavefronts: Boolean(node.showWavefronts),
+          showPhasorClock: Boolean(node.showPhasorClock),
+          ...atomicProps,
+        };
+      } else if (className === 'DataSeries') {
+        const serData = Array.isArray(node.data)
+          ? deepNormalizeStrings(node.data)
+          : [];
+        atomicProps = {
+          mode: node.mode ?? 'candlestick',
+          width: num(node.axes?.width, 640),
+          height: num(node.axes?.height, 360),
+          data: serData,
+          bullColor: nfc(node.bullColor ?? PALETTE.inkPure),
+          bearColor: nfc(node.bearColor ?? PALETTE.accentCoral),
+          accentColor: nfc(node.accentColor ?? PALETTE.accentAmber),
+          secondaryColor: nfc(node.secondaryColor ?? PALETTE.accentAmber),
+          negativeColor: nfc(node.negativeColor ?? PALETTE.accentCoral),
+          ...atomicProps,
+        };
+      } else if (className === 'GeoMap2D') {
+        atomicProps = {
+          ...(node.src ? { src: nfc(node.src) } : { data: { type: 'FeatureCollection', features: [] } }),
+          projection: node.projection ?? 'equirectangular',
+          width: num(node.width, 800),
+          height: num(node.height, 440),
+          landStroke: nfc(node.landStroke ?? PALETTE.inkMuted),
+          borderColor: nfc(node.borderColor ?? PALETTE.inkFaint),
+          routes: deepNormalizeStrings(node.routes ?? []),
+          markers: deepNormalizeStrings(node.markers ?? []),
+          routeProgress: num(node.routeProgress, 1),
+          ...atomicProps,
+        };
+      } else if (className === 'SystemArchitecture') {
+        const mode = node.mode ?? 'architecture';
+        atomicProps = {
+          mode,
+          width: num(node.width, 640),
+          height: num(node.height, 260),
+          activeColor: nfc(node.activeColor ?? PALETTE.accentAmber),
+          pulseColor: nfc(node.pulseColor ?? PALETTE.accentAmber),
+          secondaryColor: nfc(node.secondaryColor ?? PALETTE.inkMuted),
+          ...(mode === 'tape'
+            ? {
+                cells: deepNormalizeStrings(node.cells ?? []),
+                headIndex: num(node.headIndex, 0),
+                headState: nfc(node.headState ?? 'q0'),
+                headColor: nfc(node.headColor ?? PALETTE.accentAmber),
+              }
+            : {}),
+          ...(mode === 'architecture' || mode === 'fsm'
+            ? {
+                nodes: deepNormalizeStrings(node.nodes ?? []),
+                edges: deepNormalizeStrings(node.edges ?? []),
+                packets: deepNormalizeStrings(node.packets ?? []),
+              }
+            : {}),
+          ...(mode === 'big-o'
+            ? {
+                xRange: [...(node.xRange ?? [1, 16, 3])],
+                yRange: [...(node.yRange ?? [0, 100, 20])],
+                highlightCurve: node.highlightCurve ?? null,
+              }
+            : {}),
+          ...atomicProps,
+        };
+      } else if (className === 'StickCharacterRig') {
+        atomicProps = {
+          height: num(node.height, 180),
+          stroke: nfc(node.stroke ?? PALETTE.inkPure),
+          strokeWidth: num(node.strokeWidth, 3.5),
+          showAccentBand: Boolean(node.showAccentBand),
+          accentColor: nfc(node.accentColor ?? PALETTE.accentAmber),
+          ...atomicProps,
+        };
+      }
+      cwOut.props = atomicProps;
+      builtEl = {
+        ...baseEl,
+        type: 'rectangle',
+        strokeColor: nfc(node.color ?? node.stroke ?? node.accentColor ?? PALETTE.ink),
+        backgroundColor: 'transparent',
+        fillStyle: 'solid',
+        strokeWidth: 1.5,
+        strokeStyle: 'solid',
+        roughness: 0,
+        roundness: null,
+      };
     } else {
       builtEl = {
         ...baseEl,
@@ -1569,7 +1782,7 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
 
     elements.push(builtEl);
 
-    if (Array.isArray(node.children) && node.children.length > 0 && className !== 'Axes' && className !== 'NumberPlane') {
+    if (Array.isArray(node.children) && node.children.length > 0 && !ATOMIC_COMPOSITE_TYPES.has(className)) {
       for (const child of node.children) {
         convertNode(child, frameOffset);
       }
@@ -1674,7 +1887,7 @@ export function generateSceneModule(blueprint, options = {}) {
   const lines = [];
   if (explicitImport) {
     lines.push(
-      `import { PALETTE, LAYOUT, Group, TextNode, MathExpr, VectorPath, HighlightBox, Underbrace, VectorArrow, CrossOut, Callout, ArchivalMedia, TimelineRuler } from ${JSON.stringify(explicitImport)};`
+      `import { PALETTE, LAYOUT, Group, TextNode, MathExpr, VectorPath, HighlightBox, Underbrace, VectorArrow, CrossOut, Callout, ArchivalMedia, TimelineRuler, Molecule2D, VectorField2D, WaveOptics, Iso3D, DataSeries, GeoMap2D, SystemArchitecture, StickCharacterRig } from ${JSON.stringify(explicitImport)};`
     );
   } else {
     const paletteUrl = new URL('../core/palette.js', import.meta.url).href;
@@ -1685,6 +1898,14 @@ export function generateSceneModule(blueprint, options = {}) {
     const annUrl = new URL('../primitives/annotations.js', import.meta.url).href;
     const mediaUrl = new URL('../primitives/archival-media.js', import.meta.url).href;
     const rulerUrl = new URL('../primitives/timeline-ruler.js', import.meta.url).href;
+    const molUrl = new URL('../primitives/molecule-2d.js', import.meta.url).href;
+    const vfUrl = new URL('../primitives/vector-field-2d.js', import.meta.url).href;
+    const woUrl = new URL('../primitives/wave-optics.js', import.meta.url).href;
+    const isoUrl = new URL('../primitives/iso3d.js', import.meta.url).href;
+    const dsUrl = new URL('../primitives/data-series.js', import.meta.url).href;
+    const geoUrl = new URL('../primitives/geo-map-2d.js', import.meta.url).href;
+    const sysUrl = new URL('../primitives/system-architecture.js', import.meta.url).href;
+    const rigUrl = new URL('../primitives/stick-character-rig.js', import.meta.url).href;
 
     lines.push(`import { PALETTE, LAYOUT } from ${JSON.stringify(paletteUrl)};`);
     lines.push(`import { Group } from ${JSON.stringify(nodeUrl)};`);
@@ -1694,6 +1915,14 @@ export function generateSceneModule(blueprint, options = {}) {
     lines.push(`import { HighlightBox, Underbrace, VectorArrow, CrossOut, Callout } from ${JSON.stringify(annUrl)};`);
     lines.push(`import { ArchivalMedia } from ${JSON.stringify(mediaUrl)};`);
     lines.push(`import { TimelineRuler } from ${JSON.stringify(rulerUrl)};`);
+    lines.push(`import { Molecule2D } from ${JSON.stringify(molUrl)};`);
+    lines.push(`import { VectorField2D } from ${JSON.stringify(vfUrl)};`);
+    lines.push(`import { WaveOptics } from ${JSON.stringify(woUrl)};`);
+    lines.push(`import { Iso3D } from ${JSON.stringify(isoUrl)};`);
+    lines.push(`import { DataSeries } from ${JSON.stringify(dsUrl)};`);
+    lines.push(`import { GeoMap2D } from ${JSON.stringify(geoUrl)};`);
+    lines.push(`import { SystemArchitecture } from ${JSON.stringify(sysUrl)};`);
+    lines.push(`import { StickCharacterRig } from ${JSON.stringify(rigUrl)};`);
   }
 
   lines.push('');
@@ -1705,7 +1934,7 @@ export function generateSceneModule(blueprint, options = {}) {
   lines.push('export const defaultProps = {};');
   lines.push('');
   lines.push('export async function setup(ctx) {');
-  lines.push('  const { stage, timeline, renderGate } = ctx;');
+  lines.push('  const { stage, camera, timeline, renderGate } = ctx;');
   if (blueprint.backgroundColor && blueprint.backgroundColor !== PALETTE.bg) {
     lines.push(`  stage.bg = ${JSON.stringify(nfc(blueprint.backgroundColor))};`);
   }
@@ -1882,6 +2111,30 @@ export function generateSceneModule(blueprint, options = {}) {
           : (segs.length > 0 ? [Boolean(node.props?.closed)] : []);
         lines.push(`  const ${varName} = new VectorPath({ ...${JSON.stringify(styleOpts)}, segments: ${JSON.stringify(segs)}, subpathBreaks: ${JSON.stringify(breaks)}, closedSubpaths: ${JSON.stringify(closedSubs)} });`);
       }
+    } else if (node.nodeType === 'Molecule2D') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new Molecule2D(${JSON.stringify(atomicOpts)});`);
+    } else if (node.nodeType === 'VectorField2D') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new VectorField2D({ fn: (x, y) => ({ vx: -y, vy: x }), ...${JSON.stringify(atomicOpts)} });`);
+    } else if (node.nodeType === 'WaveOptics') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new WaveOptics(${JSON.stringify(atomicOpts)});`);
+    } else if (node.nodeType === 'Iso3D') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new Iso3D(${JSON.stringify(atomicOpts)});`);
+    } else if (node.nodeType === 'DataSeries') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new DataSeries(${JSON.stringify(atomicOpts)});`);
+    } else if (node.nodeType === 'GeoMap2D') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new GeoMap2D({ ...${JSON.stringify(atomicOpts)}, renderGate });`);
+    } else if (node.nodeType === 'SystemArchitecture') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new SystemArchitecture(${JSON.stringify(atomicOpts)});`);
+    } else if (node.nodeType === 'StickCharacterRig') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new StickCharacterRig(${JSON.stringify(atomicOpts)});`);
     } else {
       lines.push(`  const ${varName} = new Group(${JSON.stringify(common)});`);
     }
@@ -1940,6 +2193,32 @@ export function generateSceneModule(blueprint, options = {}) {
     }
     lines.push(`  const ruler = new TimelineRuler({ id: 'director_ruler', timeline, durationSec: ${fmtNum(durationSec)}, chapters: timeline.chapters });`);
     lines.push('  stage.addHud(ruler);');
+  }
+
+  if (blueprint.camera && typeof blueprint.camera === 'object') {
+    const cam = blueprint.camera;
+    const fb = cam.focusBounds;
+    if (
+      fb
+      && typeof fb === 'object'
+      && Number.isFinite(fb.x)
+      && Number.isFinite(fb.y)
+      && Number.isFinite(fb.width)
+      && Number.isFinite(fb.height)
+    ) {
+      const focusOpts = {
+        padding: Math.max(1, num(cam.padding, Math.max(LAYOUT.safeX, LAYOUT.rulerHeight))),
+        minZoom: Math.max(0.05, num(cam.minZoom, 0.35)),
+        maxZoom: Math.max(0.1, num(cam.maxZoom, 1.0)),
+        width,
+        height,
+      };
+      lines.push(`  camera.focusOn(${JSON.stringify({ x: roundPx(fb.x), y: roundPx(fb.y), width: roundPx(fb.width), height: roundPx(fb.height) })}, ${JSON.stringify(focusOpts)});`);
+    } else {
+      if (Number.isFinite(cam.x)) lines.push(`  camera.x = ${fmtNum(cam.x)};`);
+      if (Number.isFinite(cam.y)) lines.push(`  camera.y = ${fmtNum(cam.y)};`);
+      if (Number.isFinite(cam.zoom)) lines.push(`  camera.zoom = ${fmtNum(Math.max(0.05, cam.zoom))};`);
+    }
   }
 
   lines.push('}');

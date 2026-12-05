@@ -4,7 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { ArchivalMedia, applyBt709Grayscale } from '../src/primitives/archival-media.js';
+import { ArchivalMedia, applyBt709Grayscale, parseSvgDimensions } from '../src/primitives/archival-media.js';
 import { RenderGate } from '../src/core/composition.js';
 import { Stage } from '../src/core/stage.js';
 import { Group } from '../src/core/node.js';
@@ -267,4 +267,50 @@ test('ArchivalMedia falls back to bgElevated plate when Image is unready or brok
   readyRec.ctx.drawImage = () => { readyDrawImageCalls++; };
   readyMedia.draw(readyRec.ctx, 0);
   assert.equal(readyDrawImageCalls, 1, 'ready image with naturalWidth > 0 should call ctx.drawImage');
+});
+
+test('ArchivalMedia probes SVG dimensions, resolves /assets/archival/* in Node, and enforces opt-in strictOffline/strictAsset', async () => {
+  // parseSvgDimensions unit coverage
+  assert.deepEqual(parseSvgDimensions('<svg width="800px" height="450px"></svg>'), { width: 800, height: 450 });
+  assert.deepEqual(parseSvgDimensions('<svg width="100%" height="100%" viewBox="0 0 1200 600"></svg>'), { width: 1200, height: 600 });
+  assert.deepEqual(parseSvgDimensions('<svg width="300" viewBox="0 0 600 400"></svg>'), { width: 300, height: 200 });
+  assert.equal(parseSvgDimensions('<div>not svg</div>'), null);
+
+  // data:image/svg+xml UTF-8 & base64
+  const svgUtf8 = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 250"></svg>');
+  const mediaSvgUtf8 = new ArchivalMedia({ src: svgUtf8 });
+  assert.deepEqual(mediaSvgUtf8.getLocalBounds(), { x: -250, y: -125, width: 500, height: 250 });
+
+  const svgB64 = 'data:image/svg+xml;base64,' + Buffer.from('<svg width="360" height="240"></svg>', 'utf8').toString('base64');
+  const mediaSvgB64 = new ArchivalMedia({ src: svgB64 });
+  assert.deepEqual(mediaSvgB64.getLocalBounds(), { x: -180, y: -120, width: 360, height: 240 });
+
+  // Bundled offline archival fixtures via /assets/archival/...
+  const scholar = new ArchivalMedia({ src: '/assets/archival/portrait-scholar-01.png', strictOffline: true, strictAsset: true });
+  assert.deepEqual(scholar.getLocalBounds(), { x: -256, y: -320, width: 512, height: 640 });
+  const gateOk = new RenderGate();
+  scholar.registerWithRenderGate(gateOk);
+  await gateOk.waitForReady({ checkFonts: false, checkMedia: false });
+
+  const gridPlate = new ArchivalMedia({ src: '/assets/archival/archival-grid-plate.png', strictOffline: true, strictAsset: true });
+  assert.deepEqual(gridPlate.getLocalBounds(), { x: -320, y: -240, width: 640, height: 480 });
+
+  const svgPlate = new ArchivalMedia({ src: '/assets/archival/archival-plate.svg', strictOffline: true, strictAsset: true });
+  assert.deepEqual(svgPlate.getLocalBounds(), { x: -320, y: -240, width: 640, height: 480 });
+
+  // Opt-in strictOffline rejects remote URLs loudly
+  assert.throws(
+    () => new ArchivalMedia({ src: 'https://example.invalid/portrait.png', strictOffline: true }),
+    /strictOffline forbids remote URLs/,
+  );
+
+  // Opt-in strictAsset cancels RenderGate & rejects whenReady on missing local asset
+  const missingGate = new RenderGate();
+  const missingMedia = new ArchivalMedia({
+    src: '/assets/archival/missing-plate-404.png',
+    strictAsset: true,
+    renderGate: missingGate,
+  });
+  await assert.rejects(() => missingMedia.whenReady(), /missing local asset/);
+  await assert.rejects(() => missingGate.waitForReady({ checkFonts: false, checkMedia: false }), /missing local asset/);
 });

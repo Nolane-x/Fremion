@@ -805,6 +805,660 @@ export function briefToExcalidraw(briefOrJson, options = {}) {
   };
 }
 
+export const DEFAULT_REPAIR_OPTIONS = Object.freeze({
+  selfRepair: true,
+  maxIterations: 4,
+  minFontSize: 18,
+  dimOpacity: 0.12,
+  minNodeGap: 16,
+  safeX: LAYOUT.safeX,
+  safeY: LAYOUT.safeY,
+  rulerHeight: LAYOUT.rulerHeight,
+  minCameraZoom: 0.35,
+  maxCameraZoom: 1.0,
+});
+
+const MONO_INK_COLORS = new Set([
+  PALETTE.inkPure.toLowerCase(),
+  PALETTE.ink.toLowerCase(),
+  PALETTE.inkMuted.toLowerCase(),
+  PALETTE.inkDim.toLowerCase(),
+  PALETTE.inkFaint.toLowerCase(),
+  PALETTE.bg.toLowerCase(),
+  PALETTE.bgDeep.toLowerCase(),
+  PALETTE.bgElevated.toLowerCase(),
+  PALETTE.bgSubtle.toLowerCase(),
+  'transparent',
+  'none',
+]);
+
+function deepCloneJson(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+function canonicalJson(val) {
+  if (val === null || typeof val !== 'object') {
+    return JSON.stringify(val);
+  }
+  if (Array.isArray(val)) {
+    return `[${val.map(canonicalJson).join(',')}]`;
+  }
+  const keys = Object.keys(val).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(val[k])}`).join(',')}}`;
+}
+
+function computeBlueprintFingerprint(blueprint) {
+  return deriveSeed(1337, canonicalJson(blueprint));
+}
+
+function validateRepairOptions(opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const maxIterations = safeOpts.maxIterations ?? DEFAULT_REPAIR_OPTIONS.maxIterations;
+  if (!Number.isInteger(maxIterations) || maxIterations < 1) {
+    throw new RangeError(`maxIterations must be a finite integer >= 1, got ${maxIterations}`);
+  }
+  const minFontSize = safeOpts.minFontSize ?? DEFAULT_REPAIR_OPTIONS.minFontSize;
+  if (typeof minFontSize !== 'number' || !Number.isFinite(minFontSize) || minFontSize <= 0) {
+    throw new RangeError(`minFontSize must be a positive finite number, got ${minFontSize}`);
+  }
+  const dimOpacity = safeOpts.dimOpacity ?? DEFAULT_REPAIR_OPTIONS.dimOpacity;
+  if (typeof dimOpacity !== 'number' || !Number.isFinite(dimOpacity) || dimOpacity < 0 || dimOpacity > 0.15) {
+    throw new RangeError(
+      `dimOpacity must be between 0 and 0.15 (VisualAuditor foreground cutoff), got ${dimOpacity}`,
+    );
+  }
+  const minNodeGap = safeOpts.minNodeGap ?? DEFAULT_REPAIR_OPTIONS.minNodeGap;
+  if (typeof minNodeGap !== 'number' || !Number.isFinite(minNodeGap) || minNodeGap < 0) {
+    throw new RangeError(`minNodeGap must be a non-negative finite number, got ${minNodeGap}`);
+  }
+  const safeX = safeOpts.safeX ?? DEFAULT_REPAIR_OPTIONS.safeX;
+  const safeY = safeOpts.safeY ?? DEFAULT_REPAIR_OPTIONS.safeY;
+  const rulerHeight = safeOpts.rulerHeight ?? DEFAULT_REPAIR_OPTIONS.rulerHeight;
+  const minCameraZoom = safeOpts.minCameraZoom ?? DEFAULT_REPAIR_OPTIONS.minCameraZoom;
+  const maxCameraZoom = safeOpts.maxCameraZoom ?? DEFAULT_REPAIR_OPTIONS.maxCameraZoom;
+  if (safeOpts.auditFn !== undefined && safeOpts.auditFn !== null && typeof safeOpts.auditFn !== 'function') {
+    throw new TypeError(`auditFn must be a function when provided, got ${typeof safeOpts.auditFn}`);
+  }
+  if (
+    safeOpts.onRepairIteration !== undefined
+    && safeOpts.onRepairIteration !== null
+    && typeof safeOpts.onRepairIteration !== 'function'
+  ) {
+    throw new TypeError(`onRepairIteration must be a function when provided`);
+  }
+
+  return {
+    selfRepair: safeOpts.selfRepair !== false,
+    maxIterations,
+    minFontSize,
+    dimOpacity,
+    minNodeGap,
+    safeX: Number.isFinite(safeX) && safeX >= 0 ? safeX : DEFAULT_REPAIR_OPTIONS.safeX,
+    safeY: Number.isFinite(safeY) && safeY >= 0 ? safeY : DEFAULT_REPAIR_OPTIONS.safeY,
+    rulerHeight: Number.isFinite(rulerHeight) && rulerHeight >= 0 ? rulerHeight : DEFAULT_REPAIR_OPTIONS.rulerHeight,
+    minCameraZoom: Number.isFinite(minCameraZoom) && minCameraZoom > 0 ? minCameraZoom : DEFAULT_REPAIR_OPTIONS.minCameraZoom,
+    maxCameraZoom: Number.isFinite(maxCameraZoom) && maxCameraZoom >= 0.1 ? maxCameraZoom : DEFAULT_REPAIR_OPTIONS.maxCameraZoom,
+  };
+}
+
+function isChromaticHex(val) {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim().toLowerCase();
+  if (!trimmed || MONO_INK_COLORS.has(trimmed)) return false;
+  if (!trimmed.startsWith('#')) return false;
+  const hex = trimmed.slice(1);
+  if (hex.length === 3 || hex.length === 4) {
+    const r = parseInt(hex[0] + hex[0], 16);
+    const g = parseInt(hex[1] + hex[1], 16);
+    const b = parseInt(hex[2] + hex[2], 16);
+    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+      return Math.max(r, g, b) - Math.min(r, g, b) >= 20;
+    }
+  } else if (hex.length === 6 || hex.length === 8) {
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+      return Math.max(r, g, b) - Math.min(r, g, b) >= 20;
+    }
+  }
+  return true;
+}
+
+function buildNodeLookup(nodes) {
+  const byId = new Map();
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue;
+    if (node.id) byId.set(node.id, node);
+    if (node.nodeId && !byId.has(node.nodeId)) byId.set(node.nodeId, node);
+    if (node.excalidrawId && !byId.has(node.excalidrawId)) byId.set(node.excalidrawId, node);
+  }
+  return byId;
+}
+
+function screenBoxToCenterOrigin(box, W, H) {
+  const width = Math.max(0, Number(box.width) || 0);
+  const height = Math.max(0, Number(box.height) || 0);
+  const cx = (Number(box.x) || 0) - W * 0.5 + width * 0.5;
+  const cy = (Number(box.y) || 0) - H * 0.5 + height * 0.5;
+  return { cx, cy, width, height };
+}
+
+function resolveNodeBoxCenterOrigin(node, reportedBox, geometryNodesById, W, H) {
+  if (reportedBox && Number.isFinite(reportedBox.x) && Number.isFinite(reportedBox.y)) {
+    return screenBoxToCenterOrigin(reportedBox, W, H);
+  }
+  const geoEntry = geometryNodesById.get(node.id) ?? geometryNodesById.get(node.nodeId);
+  if (geoEntry?.screenBounds && Number.isFinite(geoEntry.screenBounds.x)) {
+    return screenBoxToCenterOrigin(geoEntry.screenBounds, W, H);
+  }
+  const width = Math.max(20, Number(node.props?.width ?? node.width) || 240);
+  const height = Math.max(20, Number(node.props?.height ?? node.height) || 64);
+  return {
+    cx: Number.isFinite(node.x) ? node.x : 0,
+    cy: Number.isFinite(node.y) ? node.y : 0,
+    width,
+    height,
+  };
+}
+
+function setNodeColorMonochrome(node) {
+  if (!node.props || typeof node.props !== 'object') node.props = {};
+  if (node.nodeType === 'VectorPath') {
+    if (isChromaticHex(node.props.stroke)) node.props.stroke = PALETTE.ink;
+    if (isChromaticHex(node.props.strokeColor)) node.props.strokeColor = PALETTE.ink;
+    if (isChromaticHex(node.props.color)) node.props.color = PALETTE.ink;
+  } else {
+    if (isChromaticHex(node.props.color)) node.props.color = PALETTE.inkPure;
+    if (isChromaticHex(node.props.strokeColor)) node.props.strokeColor = PALETTE.ink;
+    if (isChromaticHex(node.props.stroke)) node.props.stroke = PALETTE.ink;
+  }
+  if (isChromaticHex(node.props.fill)) {
+    node.props.fill = null;
+  }
+}
+
+function scaleNodeSize(node, ratio, minFontSize) {
+  let changed = false;
+  if (!node.props || typeof node.props !== 'object') node.props = {};
+  if (typeof node.props.fontSize === 'number' && Number.isFinite(node.props.fontSize)) {
+    const nextFs = Math.max(minFontSize, Math.floor(node.props.fontSize * ratio));
+    if (nextFs < node.props.fontSize) {
+      node.props.fontSize = nextFs;
+      changed = true;
+    }
+  }
+  if (typeof node.width === 'number' && Number.isFinite(node.width) && node.width > 0) {
+    const nextW = roundNum(Math.max(40, node.width * ratio), 2);
+    if (nextW < node.width) {
+      node.width = nextW;
+      changed = true;
+    }
+  }
+  if (typeof node.height === 'number' && Number.isFinite(node.height) && node.height > 0) {
+    const nextH = roundNum(Math.max(20, node.height * ratio), 2);
+    if (nextH < node.height) {
+      node.height = nextH;
+      changed = true;
+    }
+  }
+  if (typeof node.props.width === 'number' && Number.isFinite(node.props.width) && node.props.width > 0) {
+    const nextPW = roundNum(Math.max(40, node.props.width * ratio), 2);
+    if (nextPW < node.props.width) {
+      node.props.width = nextPW;
+      changed = true;
+    }
+  }
+  if (typeof node.props.height === 'number' && Number.isFinite(node.props.height) && node.props.height > 0) {
+    const nextPH = roundNum(Math.max(20, node.props.height * ratio), 2);
+    if (nextPH < node.props.height) {
+      node.props.height = nextPH;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function dimBlueprintNode(node, dimOpacity) {
+  let changed = false;
+  if ((node.opacity ?? 1) > dimOpacity) {
+    node.opacity = dimOpacity;
+    changed = true;
+  }
+  if (node.fremion && typeof node.fremion === 'object') {
+    if (node.fremion.initialOpacity === undefined || node.fremion.initialOpacity > dimOpacity) {
+      node.fremion.initialOpacity = dimOpacity;
+      changed = true;
+    }
+    if (node.fremion.targetOpacity === undefined || node.fremion.targetOpacity > dimOpacity) {
+      node.fremion.targetOpacity = dimOpacity;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function resolveFocalBeatAtFrame(blueprint, frame, fps) {
+  const beats = Array.isArray(blueprint.brief?.beats) ? blueprint.brief.beats : [];
+  if (beats.length === 0) return null;
+  const t = Number.isFinite(frame) ? frame / Math.max(1, fps || 60) : 0;
+  return beats.find((b) => t >= b.start && t < b.end) ?? beats[0];
+}
+
+function _repairSceneBlueprintWithTrace(blueprint, auditReport, opts = {}) {
+  if (!blueprint || typeof blueprint !== 'object' || !Array.isArray(blueprint.nodes)) {
+    throw new TypeError('repairSceneBlueprint requires a SceneBlueprint object with a nodes array');
+  }
+  const cfg = validateRepairOptions(opts);
+  const repaired = deepCloneJson(blueprint);
+  const adjustments = [];
+
+  const W = Number.isFinite(repaired.width) && repaired.width > 0 ? repaired.width : LAYOUT.width;
+  const H = Number.isFinite(repaired.height) && repaired.height > 0 ? repaired.height : LAYOUT.height;
+  const fps = Number.isFinite(repaired.fps) && repaired.fps > 0 ? repaired.fps : LAYOUT.fps;
+
+  const rawViolations = Array.isArray(auditReport?.violations) ? auditReport.violations : [];
+  const activeViolations = rawViolations.filter(
+    (v) => v && (
+      v.severity === 'error'
+      || (v.rule === 'negative-space' && Number(v.details?.negativeSpaceRatio) < 0.60)
+    ),
+  );
+  if (activeViolations.length === 0) {
+    return { blueprint: repaired, adjustments };
+  }
+
+  const hasTimelineRuler = Boolean(
+    repaired.brief?.beats?.length
+    || rawViolations.some((v) => v?.details?.hasTimelineRuler)
+    || auditReport?.geometryPerFrame?.some((g) => g?.hasTimelineRuler),
+  );
+  const safeMinX = -W * 0.5 + cfg.safeX;
+  const safeMaxX = W * 0.5 - cfg.safeX;
+  const safeMinY = -H * 0.5 + cfg.safeY;
+  const safeMaxY = H * 0.5 - (hasTimelineRuler ? cfg.rulerHeight : cfg.safeY);
+  const safeW = Math.max(100, safeMaxX - safeMinX);
+  const safeH = Math.max(100, safeMaxY - safeMinY);
+
+  const byId = buildNodeLookup(repaired.nodes);
+  const geometryNodesById = new Map();
+  for (const frameGeo of auditReport?.geometryPerFrame || []) {
+    for (const n of frameGeo?.nodes || []) {
+      if (n?.id && !geometryNodesById.has(n.id)) geometryNodesById.set(n.id, n);
+    }
+  }
+
+  const byRule = {
+    'accent-budget': activeViolations.filter((v) => v.rule === 'accent-budget'),
+    contrast: activeViolations.filter((v) => v.rule === 'contrast'),
+    clipping: activeViolations.filter((v) => v.rule === 'clipping'),
+    'safe-margin': activeViolations.filter((v) => v.rule === 'safe-margin'),
+    overlap: activeViolations.filter((v) => v.rule === 'overlap'),
+    'negative-space': activeViolations.filter((v) => v.rule === 'negative-space'),
+  };
+
+  // Precedence 1: accent-budget (keep <= 2 chromatic hues including TimelineRuler #EAB308)
+  if (byRule['accent-budget'].length > 0) {
+    const allowedSet = new Set();
+    if (hasTimelineRuler) {
+      allowedSet.add(PALETTE.accentAmber.toLowerCase());
+    }
+    for (const c of repaired.brief?.accentBudget || []) {
+      if (allowedSet.size >= 2) break;
+      if (typeof c === 'string') allowedSet.add(c.trim().toLowerCase());
+    }
+    for (const v of byRule['accent-budget']) {
+      for (const id of v.nodeIds || []) {
+        if (allowedSet.size >= 2) break;
+        const n = byId.get(id);
+        if (!n) continue;
+        const c = n.props?.color ?? n.props?.stroke ?? n.props?.strokeColor;
+        if (isChromaticHex(c)) allowedSet.add(c.trim().toLowerCase());
+      }
+    }
+
+    let strippedCount = 0;
+    for (const node of repaired.nodes) {
+      if (!node || node.nodeType === 'Group') continue;
+      const colors = [node.props?.color, node.props?.stroke, node.props?.strokeColor, node.props?.fill]
+        .filter((c) => isChromaticHex(c))
+        .map((c) => c.trim().toLowerCase());
+      if (colors.some((c) => !allowedSet.has(c))) {
+        setNodeColorMonochrome(node);
+        strippedCount += 1;
+      }
+    }
+    if (strippedCount === 0) {
+      // Fallback: demote non-focal chromatic rules/connectors referenced by the violation to monochrome inkMuted
+      for (const v of byRule['accent-budget']) {
+        for (const id of v.nodeIds || []) {
+          const node = byId.get(id);
+          if (!node || node.nodeType === 'Group') continue;
+          const isSecondary = id.endsWith('_rule') || (node.nodeType === 'VectorPath' && !id.endsWith('_highlight'));
+          if (isSecondary && (isChromaticHex(node.props?.stroke) || isChromaticHex(node.props?.strokeColor) || isChromaticHex(node.props?.color))) {
+            setNodeColorMonochrome(node);
+            strippedCount += 1;
+          }
+        }
+      }
+    }
+    if (strippedCount > 0) {
+      adjustments.push(`accent-budget: reassigned ${strippedCount} excess chromatic node(s) to monochrome`);
+    }
+  }
+
+  // Precedence 2: contrast (restore foreground ink & darken bright container fill)
+  if (byRule.contrast.length > 0) {
+    const seen = new Set();
+    for (const v of byRule.contrast) {
+      for (const id of v.nodeIds || []) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const node = byId.get(id);
+        if (!node || node.nodeType === 'Group') continue;
+        if (!node.props || typeof node.props !== 'object') node.props = {};
+        let changed = false;
+        if (node.nodeType === 'VectorPath') {
+          if (node.props.stroke !== PALETTE.ink) {
+            node.props.stroke = PALETTE.ink;
+            changed = true;
+          }
+        } else if (node.props.color !== PALETTE.inkPure) {
+          node.props.color = PALETTE.inkPure;
+          changed = true;
+        }
+        if (node.props.fill && node.props.fill !== 'transparent') {
+          if (node.props.fill !== PALETTE.bgElevated) {
+            node.props.fill = PALETTE.bgElevated;
+            changed = true;
+          }
+        }
+        if (node.containerId) {
+          const container = byId.get(node.containerId);
+          if (container?.props && (container.props.fill || (container.props.fillOpacity ?? 0) > 0)) {
+            container.props.fill = null;
+            container.props.fillOpacity = 0;
+            changed = true;
+          }
+        }
+        if ((node.opacity ?? 1) < 1) {
+          node.opacity = 1;
+          changed = true;
+        }
+        if (node.fremion && typeof node.fremion === 'object') {
+          if (node.fremion.targetOpacity !== 1) {
+            node.fremion.targetOpacity = 1;
+            changed = true;
+          }
+          if ((node.fremion.enterAt ?? 0) <= 0 && (node.fremion.initialOpacity ?? 1) < 1) {
+            node.fremion.initialOpacity = 1;
+            changed = true;
+          }
+        }
+        if (!changed) {
+          // Thicken stroke / bump glyph size slightly when ink is already pure white to clear thin-glyph anti-aliasing loss
+          if (typeof node.props.fontSize === 'number' && Number.isFinite(node.props.fontSize) && node.props.fontSize < 56) {
+            node.props.fontSize = Math.min(56, Math.round(node.props.fontSize + 4));
+          } else if (typeof node.props.strokeWidth === 'number' && Number.isFinite(node.props.strokeWidth) && node.props.strokeWidth < 4) {
+            node.props.strokeWidth = roundNum(node.props.strokeWidth + 0.5, 2);
+          }
+        }
+        adjustments.push(`contrast: restored WCAG contrast on "${node.id}"`);
+      }
+    }
+  }
+
+  // Precedence 3: clipping & safe-margin (scale/clamp inside safe box, fallback to camera.focusOn)
+  const boundsViolations = [...byRule.clipping, ...byRule['safe-margin']];
+  let needsCameraFocus = false;
+  if (boundsViolations.length > 0) {
+    const processedBounds = new Set();
+    for (const v of boundsViolations) {
+      const targetIds = Array.isArray(v.nodeIds) ? v.nodeIds : [];
+      for (const id of targetIds) {
+        if (processedBounds.has(id)) continue;
+        processedBounds.add(id);
+        const node = byId.get(id);
+        if (!node || node.nodeType === 'Group') continue;
+
+        const reportedBox = v.details?.bounds ?? v.details?.screenBounds ?? null;
+        const box = resolveNodeBoxCenterOrigin(node, reportedBox, geometryNodesById, W, H);
+        let effW = box.width;
+        let effH = box.height;
+
+        if (effW > safeW || effH > safeH) {
+          const ratio = Math.min(safeW / Math.max(1, effW), safeH / Math.max(1, effH)) * 0.92;
+          const prevFs = node.props?.fontSize;
+          const atMinFs = node.nodeType === 'TextNode' && typeof prevFs === 'number' && prevFs <= cfg.minFontSize;
+          const shrunk = atMinFs ? false : scaleNodeSize(node, Math.max(0.5, ratio), cfg.minFontSize);
+          effW = Math.round(effW * (shrunk ? Math.max(0.5, ratio) : 1));
+          effH = Math.round(effH * (shrunk ? Math.max(0.5, ratio) : 1));
+          if (!shrunk || atMinFs || effW > safeW || effH > safeH) {
+            needsCameraFocus = true;
+          }
+        }
+
+        const halfW = effW * 0.5;
+        const halfH = effH * 0.5;
+        let cx = Number.isFinite(node.x) ? node.x : box.cx;
+        let cy = Number.isFinite(node.y) ? node.y : box.cy;
+
+        // Apply delta if measured screen bounds differ from stored node center
+        const left = box.cx - halfW;
+        const right = box.cx + halfW;
+        const top = box.cy - halfH;
+        const bottom = box.cy + halfH;
+
+        if (effW <= safeW) {
+          if (left < safeMinX) cx += (safeMinX - left) + 4;
+          else if (right > safeMaxX) cx -= (right - safeMaxX) + 4;
+          const minCx = safeMinX + halfW;
+          const maxCx = safeMaxX - halfW;
+          if (minCx <= maxCx) {
+            cx = Math.max(minCx, Math.min(maxCx, cx));
+          }
+        } else {
+          cx = (safeMinX + safeMaxX) * 0.5;
+          needsCameraFocus = true;
+        }
+
+        if (effH <= safeH) {
+          if (top < safeMinY) cy += (safeMinY - top) + 4;
+          else if (bottom > safeMaxY) cy -= (bottom - safeMaxY) + 4;
+          const minCy = safeMinY + halfH;
+          const maxCy = safeMaxY - halfH;
+          if (minCy <= maxCy) {
+            cy = Math.max(minCy, Math.min(maxCy, cy));
+          }
+        } else {
+          cy = (safeMinY + safeMaxY) * 0.5;
+          needsCameraFocus = true;
+        }
+
+        node.x = roundNum(cx, 2);
+        node.y = roundNum(cy, 2);
+        adjustments.push(`bounds: clamped "${node.id}" into safe area (${node.x}, ${node.y})`);
+      }
+    }
+
+    if (needsCameraFocus || processedBounds.size >= 2) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const node of repaired.nodes) {
+        if (!node || node.nodeType === 'Group' || node.nodeType === 'TimelineRuler') continue;
+        if ((node.opacity ?? 1) <= 0.15) continue;
+        const box = resolveNodeBoxCenterOrigin(node, null, geometryNodesById, W, H);
+        const cx = Number.isFinite(node.x) ? node.x : box.cx;
+        const cy = Number.isFinite(node.y) ? node.y : box.cy;
+        minX = Math.min(minX, cx - box.width * 0.5);
+        minY = Math.min(minY, cy - box.height * 0.5);
+        maxX = Math.max(maxX, cx + box.width * 0.5);
+        maxY = Math.max(maxY, cy + box.height * 0.5);
+      }
+      for (const v of boundsViolations) {
+        const rb = v.details?.bounds ?? v.details?.screenBounds;
+        if (rb && Number.isFinite(rb.x) && Number.isFinite(rb.y)) {
+          const cb = screenBoxToCenterOrigin(rb, W, H);
+          const matchingNode = (v.nodeIds || []).map((nid) => byId.get(nid)).find(Boolean);
+          const ncx = matchingNode && Number.isFinite(matchingNode.x) ? matchingNode.x : cb.cx;
+          const ncy = matchingNode && Number.isFinite(matchingNode.y) ? matchingNode.y : cb.cy;
+          minX = Math.min(minX, ncx - cb.width * 0.5);
+          minY = Math.min(minY, ncy - cb.height * 0.5);
+          maxX = Math.max(maxX, ncx + cb.width * 0.5);
+          maxY = Math.max(maxY, ncy + cb.height * 0.5);
+        }
+      }
+      if (needsCameraFocus && Number.isFinite(minX) && Number.isFinite(maxX)) {
+        repaired.camera = {
+          ...(repaired.camera || {}),
+          focusBounds: {
+            x: roundNum(minX, 2),
+            y: roundNum(minY, 2),
+            width: roundNum(Math.max(100, maxX - minX), 2),
+            height: roundNum(Math.max(60, maxY - minY), 2),
+          },
+          padding: Math.max(cfg.safeX, cfg.safeY, cfg.rulerHeight),
+          minZoom: cfg.minCameraZoom,
+          maxZoom: cfg.maxCameraZoom,
+        };
+        adjustments.push('camera: populated focusBounds for Camera.focusOn(...) framing');
+      }
+    }
+  }
+
+  // Precedence 4: overlap (allowOverlap on decorative overlays, else deterministic separation)
+  if (byRule.overlap.length > 0) {
+    const handledPairs = new Set();
+    for (const v of byRule.overlap) {
+      const ids = Array.isArray(v.nodeIds) ? v.nodeIds : [];
+      if (ids.length < 2) continue;
+      const nodeA = byId.get(ids[0]);
+      const nodeB = byId.get(ids[1]);
+      if (!nodeA || !nodeB) continue;
+
+      if (nodeA.nodeType === 'HighlightBox' || nodeA.nodeType === 'CrossOut' || nodeA.meta?.isBackdrop) {
+        nodeA.meta = { ...(nodeA.meta || {}), allowOverlap: true };
+        adjustments.push(`overlap: marked overlay "${nodeA.id}" allowOverlap=true`);
+        continue;
+      }
+      if (nodeB.nodeType === 'HighlightBox' || nodeB.nodeType === 'CrossOut' || nodeB.meta?.isBackdrop) {
+        nodeB.meta = { ...(nodeB.meta || {}), allowOverlap: true };
+        adjustments.push(`overlap: marked overlay "${nodeB.id}" allowOverlap=true`);
+        continue;
+      }
+
+      const pairKey = [nodeA.id, nodeB.id].sort().join('::');
+      if (handledPairs.has(pairKey)) continue;
+      handledPairs.add(pairKey);
+
+      const boxARaw = resolveNodeBoxCenterOrigin(nodeA, v.details?.boxA, geometryNodesById, W, H);
+      const boxBRaw = resolveNodeBoxCenterOrigin(nodeB, v.details?.boxB, geometryNodesById, W, H);
+
+      const ordered = [
+        { node: nodeA, box: boxARaw },
+        { node: nodeB, box: boxBRaw },
+      ].sort((p, q) => {
+        if (p.node.y !== q.node.y) return p.node.y - q.node.y;
+        if (p.node.x !== q.node.x) return p.node.x - q.node.x;
+        return String(p.node.id).localeCompare(String(q.node.id));
+      });
+
+      const top = ordered[0];
+      const bot = ordered[1];
+      const topBottom = top.node.y + top.box.height * 0.5;
+      const botTop = bot.node.y - bot.box.height * 0.5;
+      const overlapH = Math.max(0, topBottom - botTop);
+      const reqShift = Math.max(cfg.minNodeGap, overlapH + cfg.minNodeGap) * 0.5;
+
+      const minTopY = safeMinY + top.box.height * 0.5;
+      const maxBotY = safeMaxY - bot.box.height * 0.5;
+
+      let nextTopY = top.node.y - reqShift;
+      let nextBotY = bot.node.y + reqShift;
+      if (nextTopY < minTopY) {
+        nextBotY += (minTopY - nextTopY);
+        nextTopY = minTopY;
+      }
+      if (nextBotY > maxBotY) {
+        nextTopY = Math.max(minTopY, nextTopY - (nextBotY - maxBotY));
+        nextBotY = maxBotY;
+      }
+
+      top.node.y = roundNum(nextTopY, 2);
+      bot.node.y = roundNum(nextBotY, 2);
+
+      // Check if vertical clamping still left vertical overlap -> fall back to horizontal shift + scale
+      const remainingOverlapH = (top.node.y + top.box.height * 0.5) - (bot.node.y - bot.box.height * 0.5);
+      if (remainingOverlapH > -2) {
+        const leftRight = top.node.x <= bot.node.x ? [top, bot] : [bot, top];
+        const reqX = Math.max(cfg.minNodeGap, (leftRight[0].box.width + leftRight[1].box.width) * 0.5 + cfg.minNodeGap - Math.abs(leftRight[1].node.x - leftRight[0].node.x)) * 0.5;
+        if (reqX > 0) {
+          leftRight[0].node.x = roundNum(Math.max(safeMinX + leftRight[0].box.width * 0.5, leftRight[0].node.x - reqX), 2);
+          leftRight[1].node.x = roundNum(Math.min(safeMaxX - leftRight[1].box.width * 0.5, leftRight[1].node.x + reqX), 2);
+        }
+        scaleNodeSize(top.node, 0.86, cfg.minFontSize);
+        scaleNodeSize(bot.node, 0.86, cfg.minFontSize);
+      }
+
+      adjustments.push(`overlap: separated "${top.node.id}" and "${bot.node.id}" cleanly`);
+    }
+  }
+
+  // Precedence 5: negative-space (dim non-focal / off-beat nodes <= 0.15, else scale/zoom out)
+  if (byRule['negative-space'].length > 0) {
+    let dimmedCount = 0;
+    let scaledCount = 0;
+
+    for (const v of byRule['negative-space']) {
+      const activeBeat = resolveFocalBeatAtFrame(repaired, v.frame ?? 0, fps);
+      const activeBeatId = activeBeat?.id ?? 'beat_01';
+
+      // Candidate off-beat nodes visible at this violation frame
+      for (const node of repaired.nodes) {
+        if (!node || node.nodeType === 'Group' || node.nodeType === 'TimelineRuler') continue;
+        const nodeBeatId = node.fremion?.beatId ?? null;
+        const isPrimaryTitle = node.id === 'director_title' || node.excalidrawId === 'txt_director_title';
+        const isOffBeat = Boolean(nodeBeatId && nodeBeatId !== activeBeatId && !isPrimaryTitle);
+        if (isOffBeat) {
+          if (dimBlueprintNode(node, cfg.dimOpacity)) {
+            dimmedCount += 1;
+          }
+        }
+      }
+    }
+
+    if (dimmedCount > 0) {
+      adjustments.push(`negative-space: dimmed ${dimmedCount} off-beat node(s) to opacity ${cfg.dimOpacity}`);
+    } else {
+      // No off-beat nodes to dim: shrink active non-focal/oversized nodes and zoom camera out cleanly
+      for (const node of repaired.nodes) {
+        if (!node || node.nodeType === 'Group' || node.nodeType === 'TimelineRuler') continue;
+        if ((node.opacity ?? 1) <= 0.15) continue;
+        if (scaleNodeSize(node, 0.88, cfg.minFontSize)) {
+          scaledCount += 1;
+        }
+      }
+      const nextZoom = roundNum(Math.max(cfg.minCameraZoom, (repaired.camera?.zoom ?? 1) * 0.88), 4);
+      repaired.camera = {
+        ...(repaired.camera || {}),
+        zoom: nextZoom,
+      };
+      adjustments.push(`negative-space: scaled ${scaledCount} node(s) and zoomed camera to ${nextZoom}`);
+    }
+  }
+
+  return { blueprint: repaired, adjustments };
+}
+
+/**
+ * Deterministically repair a SceneBlueprint from a VisualAuditor report without mutating input.
+ */
+export function repairSceneBlueprint(blueprint, auditReport, opts = {}) {
+  return _repairSceneBlueprintWithTrace(blueprint, auditReport, opts).blueprint;
+}
+
 /**
  * Convert a DirectorBrief into a SceneBlueprint by delegating through
  * `briefToExcalidraw` -> `excalidrawToSceneSpec` (preserving round-trip parity).
@@ -844,55 +1498,206 @@ function selectAuditFrames(durationInFrames, explicitFrames, sampleCount = 5) {
   return [...new Set(out)].sort((a, b) => a - b);
 }
 
+async function evaluateDirectorAudit(currentBlueprint, sceneSource, storyboard, brief, iteration, opts) {
+  if (typeof opts.auditFn === 'function') {
+    return opts.auditFn({ blueprint: currentBlueprint, sceneSource, storyboard, brief, iteration, opts });
+  }
+  const useGeometryOnly = opts.auditMode === 'geometry' || !isNodeRuntime();
+  if (useGeometryOnly) {
+    const moduleUrl = `data:text/javascript;charset=utf-8,${encodeURIComponent(sceneSource)}`;
+    const mod = await import(moduleUrl);
+    const sceneDef = mod.default && typeof mod.default === 'object' ? { ...mod.default, ...mod } : mod;
+    const comp = new Composition(sceneDef);
+    const ctx = await comp.setup(opts.inputProps ?? {});
+    const frames = selectAuditFrames(comp.durationInFrames, opts.frames, opts.sampleCount ?? 5);
+    return auditSceneGeometry(ctx.stage, ctx.timeline, frames, {
+      evaluateFrame: (f) => comp.evaluate(f, ctx),
+      safeX: opts.safeX,
+      safeY: opts.safeY,
+      rulerHeight: opts.rulerHeight,
+    });
+  }
+  const sceneObj = {
+    id: currentBlueprint.id,
+    width: currentBlueprint.width,
+    height: currentBlueprint.height,
+    fps: currentBlueprint.fps,
+    durationInFrames: currentBlueprint.durationInFrames,
+    moduleSource: sceneSource,
+  };
+  return runVisualAudit(sceneObj, {
+    ...opts,
+    sceneSource,
+  });
+}
+
+function buildRecommendedActions(violations = []) {
+  const actions = [];
+  const rules = new Set((violations || []).map((v) => v?.rule).filter(Boolean));
+  if (rules.has('overlap')) actions.push('Increase spacing between overlapping beat elements or split across sequential beats.');
+  if (rules.has('clipping') || rules.has('safe-margin')) actions.push('Shorten copy length or expand frame padding around oversized elements.');
+  if (rules.has('contrast')) actions.push('Use PALETTE.inkPure (#FFFFFF) or PALETTE.ink (#F5F5F7) foreground on #060608 obsidian void.');
+  if (rules.has('negative-space')) actions.push('Reduce simultaneous on-screen element footprint below 40% to preserve >= 60% negative space.');
+  if (rules.has('accent-budget')) actions.push('Consolidate chromatic hues to at most 2 accents across the entire shot.');
+  if (actions.length === 0) actions.push('Inspect scene blueprint geometry and audit report manually.');
+  return actions;
+}
+
 /**
- * Execute the full Mode 1 Autonomous AI Director Pipeline:
- *   validateDirectorBrief -> briefToExcalidraw -> excalidrawToSceneSpec -> generateSceneModule -> VisualAuditor
+ * Execute the full Mode 1 Autonomous AI Director Pipeline with closed-loop self-repair:
+ *   validateDirectorBrief -> briefToExcalidraw -> excalidrawToSceneSpec -> generateSceneModule
+ *   -> VisualAuditor <-> repairSceneBlueprint (up to maxIterations)
  */
 export async function runDirectorPipeline(briefOrJson, options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
+  const repairCfg = validateRepairOptions(opts);
   const brief = validateDirectorBrief(briefOrJson);
   const storyboard = briefToExcalidraw(brief, opts);
-  const blueprint = excalidrawToSceneSpec(storyboard, opts);
-  const sceneSource = generateSceneModule(blueprint, opts);
+  let currentBlueprint = excalidrawToSceneSpec(storyboard, opts);
+  let sceneSource = generateSceneModule(currentBlueprint, opts);
 
-  let auditReport = null;
-  if (opts.audit !== false) {
-    const useGeometryOnly = opts.auditMode === 'geometry' || !isNodeRuntime();
-    if (useGeometryOnly) {
-      const moduleUrl = `data:text/javascript;charset=utf-8,${encodeURIComponent(sceneSource)}`;
-      const mod = await import(moduleUrl);
-      const sceneDef = mod.default && typeof mod.default === 'object' ? { ...mod.default, ...mod } : mod;
-      const comp = new Composition(sceneDef);
-      const ctx = await comp.setup(opts.inputProps ?? {});
-      const frames = selectAuditFrames(comp.durationInFrames, opts.frames, opts.sampleCount ?? 5);
-      auditReport = auditSceneGeometry(ctx.stage, ctx.timeline, frames, {
-        evaluateFrame: (f) => comp.evaluate(f, ctx),
-        safeX: opts.safeX,
-        safeY: opts.safeY,
-        rulerHeight: opts.rulerHeight,
-      });
-    } else {
-      const sceneObj = {
-        id: blueprint.id,
-        width: blueprint.width,
-        height: blueprint.height,
-        fps: blueprint.fps,
-        durationInFrames: blueprint.durationInFrames,
-        moduleSource: sceneSource,
-      };
-      auditReport = await runVisualAudit(sceneObj, {
-        ...opts,
-        sceneSource,
-      });
-    }
+  if (opts.audit === false) {
+    return {
+      brief,
+      storyboard,
+      blueprint: currentBlueprint,
+      sceneSource,
+      auditReport: null,
+      passed: true,
+      escalated: false,
+      iterations: 0,
+      repairHistory: [],
+      escalationReport: null,
+    };
   }
 
+  if (!repairCfg.selfRepair) {
+    const auditReport = await evaluateDirectorAudit(currentBlueprint, sceneSource, storyboard, brief, 0, opts);
+    return {
+      brief,
+      storyboard,
+      blueprint: currentBlueprint,
+      sceneSource,
+      auditReport,
+      passed: Boolean(auditReport?.passed),
+      escalated: false,
+      iterations: 1,
+      repairHistory: [],
+      escalationReport: null,
+    };
+  }
+
+  const repairHistory = [];
+  let auditReport = null;
+
+  for (let iteration = 0; iteration < repairCfg.maxIterations; iteration++) {
+    sceneSource = generateSceneModule(currentBlueprint, opts);
+    const prevFingerprint = computeBlueprintFingerprint(currentBlueprint);
+    auditReport = await evaluateDirectorAudit(currentBlueprint, sceneSource, storyboard, brief, iteration, opts);
+
+    if (repairHistory.length > 0) {
+      repairHistory[repairHistory.length - 1].passedAfter = Boolean(auditReport?.passed);
+    }
+
+    if (auditReport?.passed) {
+      return {
+        brief,
+        storyboard,
+        blueprint: currentBlueprint,
+        sceneSource,
+        auditReport,
+        passed: true,
+        escalated: false,
+        iterations: iteration + 1,
+        repairHistory,
+        escalationReport: null,
+      };
+    }
+
+    if (iteration === repairCfg.maxIterations - 1) {
+      const remainingViolations = auditReport?.violations ?? [];
+      return {
+        brief,
+        storyboard,
+        blueprint: currentBlueprint,
+        sceneSource,
+        auditReport,
+        passed: false,
+        escalated: true,
+        iterations: iteration + 1,
+        repairHistory,
+        escalationReport: {
+          reason: 'max-iterations-exceeded',
+          iterationsRun: iteration + 1,
+          maxIterations: repairCfg.maxIterations,
+          remainingViolations,
+          recommendedActions: buildRecommendedActions(remainingViolations),
+        },
+      };
+    }
+
+    const { blueprint: nextBlueprint, adjustments } = _repairSceneBlueprintWithTrace(
+      currentBlueprint,
+      auditReport,
+      repairCfg,
+    );
+    const nextFingerprint = computeBlueprintFingerprint(nextBlueprint);
+
+    const historyEntry = {
+      iteration,
+      violationsBefore: auditReport?.violations ?? [],
+      adjustments,
+      passedAfter: false,
+      fingerprint: nextFingerprint,
+    };
+    repairHistory.push(historyEntry);
+    if (opts.onRepairIteration) {
+      opts.onRepairIteration(historyEntry);
+    }
+
+    if (nextFingerprint === prevFingerprint) {
+      const remainingViolations = auditReport?.violations ?? [];
+      return {
+        brief,
+        storyboard,
+        blueprint: currentBlueprint,
+        sceneSource,
+        auditReport,
+        passed: false,
+        escalated: true,
+        iterations: iteration + 1,
+        repairHistory,
+        escalationReport: {
+          reason: 'no-op-repair-stalled',
+          iterationsRun: iteration + 1,
+          maxIterations: repairCfg.maxIterations,
+          remainingViolations,
+          recommendedActions: buildRecommendedActions(remainingViolations),
+        },
+      };
+    }
+
+    currentBlueprint = nextBlueprint;
+  }
+
+  const remainingViolations = auditReport?.violations ?? [];
   return {
     brief,
     storyboard,
-    blueprint,
+    blueprint: currentBlueprint,
     sceneSource,
     auditReport,
+    passed: false,
+    escalated: true,
+    iterations: repairCfg.maxIterations,
+    repairHistory,
+    escalationReport: {
+      reason: 'max-iterations-exceeded',
+      iterationsRun: repairCfg.maxIterations,
+      maxIterations: repairCfg.maxIterations,
+      remainingViolations,
+      recommendedActions: buildRecommendedActions(remainingViolations),
+    },
   };
 }
 
@@ -938,10 +1743,12 @@ export class DirectorPipeline {
 export default {
   DirectorValidationError,
   DirectorPipeline,
+  DEFAULT_REPAIR_OPTIONS,
   validateDirectorBrief,
   briefToExcalidraw,
   briefToSceneBlueprint,
   briefToSceneModule,
   generateDirectorScene,
+  repairSceneBlueprint,
   runDirectorPipeline,
 };

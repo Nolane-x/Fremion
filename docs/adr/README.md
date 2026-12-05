@@ -1,0 +1,46 @@
+# Fremion Architecture Decision Records (ADRs) — Wave 2 & Wave 3
+
+**Status:** Authoritative Design Specifications (Milestone M1)  
+**Parent Research:** [`../RESEARCH_COMPARISON.md`](../RESEARCH_COMPARISON.md)  
+**Roadmap & Entry Gates:** [`../ROADMAP.md`](../ROADMAP.md)  
+**Core Technical Specification:** [`../ARCHITECTURE.md`](../ARCHITECTURE.md)  
+**Operating Laws:** [`../../AGENTS.md`](../../AGENTS.md)
+
+---
+
+## 1. ADR Index
+
+| ADR | Title | Wave | Target File(s) | Status |
+|---|---|---|---|---|
+| [ADR-001](./001-molecule-2d.md) | `Molecule2D` — 2D Chemistry, Orbitals, Electron Arrows & Stoichiometry | Wave 2 | `src/primitives/molecule-2d.js` | Accepted |
+| [ADR-002](./002-vector-field-2d.md) | `VectorField2D` — Deterministic RK4 Streamlines, Arrows & Scalar Backdrops | Wave 2 | `src/primitives/vector-field-2d.js` | Accepted |
+| [ADR-003](./003-wave-optics.md) | `WaveOptics` — Analytical Fraunhofer Interference/Diffraction & Phasor Clocks | Wave 2 | `src/primitives/wave-optics.js` | Accepted |
+| [ADR-004](./004-iso3d-conics-torque.md) | Expanded `Iso3D` — 2.5D Parametric Double-Cone Conics & Torque/Angular Momentum | Wave 2 | `src/primitives/iso3d.js` | Accepted |
+| [ADR-005](./005-director-self-repair-loop.md) | Autonomous AI Director Self-Repair Loop | Wave 2 | `src/director/director-pipeline.js` | Accepted |
+| [ADR-006](./006-data-series.md) | `DataSeries` — Monochrome Financial OHLC/Candlesticks, Yield, Equilibrium & Compounding | Wave 3 | `src/primitives/data-series.js` | Accepted |
+| [ADR-007](./007-geo-map-2d-archival-assets.md) | `GeoMap2D` + `ArchivalMedia` + Offline `assets/` Cartography & Documentary Plates | Wave 3 | `src/primitives/geo-map-2d.js`, `src/primitives/archival-media.js`, `assets/maps/`, `assets/archival/` | Accepted |
+| [ADR-008](./008-system-architecture.md) | `SystemArchitecture` — Packet Pulses, FSM Diagrams, Memory/Turing Tapes & Big-O | Wave 3 | `src/primitives/system-architecture.js` | Accepted |
+| [ADR-009](./009-stick-character-rig.md) | `StickCharacterRig` — Minimal 2D FK/IK Joint Rig & Prop Interaction | Wave 3 | `src/primitives/stick-character-rig.js` | Accepted |
+
+---
+
+## 2. Shared Constitutional & Cross-Cutting Conventions
+
+Every ADR in this directory conforms to the Wave 1 baseline verified across `src/core/`, `src/primitives/`, `src/audio/`, `src/qa/`, `src/bridge/`, `src/studio/`, and `src/render/`:
+
+1. **Integer-Frame & State Snapshot Invariant (Law 1 / G3):**
+   - Visual evaluation derives purely from integer `frame` (`t = frame / fps`, canonical `fps = 60`, `1920x1080`) or reactive `Signal`/`Computed` nodes evaluated on `frame`.
+   - `Timeline.bake()` invokes `Node.captureInitialState()` (`src/core/node.js:200-229`), which deep-clones non-`_`-prefixed plain objects, arrays, and typed arrays while skipping `_`-prefixed internal properties, `parent`, `children`, `meta`, DOM handles, and functions. Every new primitive stores animatable parameters on public fields and stores derived caches (path segments, RK4 streamlines, offscreen heatmaps, projection buffers) strictly on `_`-prefixed fields invalidated cleanly on parameter changes.
+   - Zero `Math.random()`, `Date.now()`, wall-clock timers, `dt` accumulators, or module-global `_nextId` counters; all stochastic behavior uses `createPrng(seed)` / `deriveSeed()` (`Mulberry32`).
+2. **Loud Failures & Zero Hollow Shells (Law 2):**
+   - Every invalid constructor option, unknown mode/preset, degenerate geometry specification, or unknown easing string (`resolveEasing` in `src/core/easing.js:382-386`) throws `TypeError`, `RangeError`, or `Error` explicitly. Missing offline assets fail loudly via `RenderGate.cancelRender(err)`.
+3. **Obsidian Editorial Visual Grammar & `VisualAuditor` Parity (Law 3 / G4):**
+   - Canvas base `#060608` (`PALETTE.bg`), monochrome foreground hierarchy (`#FFFFFF`, `#F5F5F7`, `#A1A1AA`, `#52525B`, `#27272A`), `<= 2` chromatic accents per shot (`#EAB308`, `#60A5FA`, `#F87171`, `#14B8A6`), and `>= 60%` unobstructed negative space.
+   - `VisualAuditor.auditSceneGeometry` (`src/qa/visual-auditor.js:599`) filters active foreground nodes by `effectiveVisible && effectiveOpacity > 0.15`. Dimmed context in layouts and AI Director self-repairs MUST use `opacity <= 0.15` (canonically `0.12`) or `0` to be excluded from foreground overlap/negative-space area calculations.
+   - Custom accent color properties on Wave 2/3 primitives MUST be registered in `collectNodeChromaticColors()` (`src/qa/visual-auditor.js:368-444`), new primary diagram/plot/text nodes added to `SAFE_MARGIN_ERROR_TYPES` / `CANVAS_TEXT_TYPES`, and `buildSceneObjectWrapperSource` updated with imports.
+4. **Vietnamese NFC, Zero `Georgia`, KaTeX `#fm-math-layer` & Motion-Coupled Audio (Laws 4–5 / G5):**
+   - All user-facing strings pass `.normalize('NFC')`, fonts resolve via `TYPOGRAPHY` / `resolveFontFamily()` (zero `Georgia`), KaTeX equations render exclusively in `#fm-math-layer` via `MathExpr`, and significant motion binds deterministic `FOLEY_PRESETS` cues (`'whoosh'`, `'impact'`, `'subDrop'`, `'tick'`, `'click'`, `'pen'`, `'chime'`) on `Timeline` / `AudioEventGraph`. Spoken narration stays strictly on `VoiceoverAdapter` (R4).
+5. **Browser-Safe Barrel & Asset Serving Parity (Law 6 / G1, G2, G6):**
+   - All primitives under `src/primitives/` remain 100% browser-safe ESM (zero static `node:*`, `src/render/*`, or `src/studio/*` imports), re-exported collision-free from `src/index.js`.
+   - `test/index.barrel.test.js` updates its module completeness count from `29` (Wave 1) to `32` (Wave 2: `+3` new primitive files) and `36` (Wave 3: `+4` new primitive files), preserving 100% browser-safe static graph checks.
+   - `src/studio/server.js`, `src/render/headless-renderer.js`, and `src/qa/visual-auditor.js` add `.geojson` MIME type and `DATA_EXTS` (`'.json'`, `'.geojson'`) rewriting/serving for zero-network offline `assets/maps/` and `assets/archival/` delivery.

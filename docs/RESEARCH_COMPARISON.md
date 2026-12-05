@@ -179,3 +179,80 @@ Verified directly against the **only 7 files** currently present in `e:\video-en
 | `src/core/node.js` | Module-global `let _nextId = 1` (`line 7`); primitive-only `captureInitialState()` (`lines 76-86`); `getWorldPosition()`/`getWorldBounds()` (`lines 105-128`) ignore rotation & ancestor scale; `shadowBlur`/`blendMode` (`lines 139,152-164`) leak to children; missing `getScreenBounds()`. | Scene-scoped deterministic IDs; deep state snapshot; full 2D affine `getWorldMatrix()`/`getWorldPosition()`/`getWorldBounds()`/`getScreenBounds()`; inner `ctx.save()/restore()` isolating own `draw()` from children. |
 | `src/core/stage.js` | `grainOpacity` & `_grainCanvas` (`lines 18,23`) are dead unrendered stubs; HUD inline `translate(W*0.5, H*0.5)` (`line 76`); no `#fm-math-layer` sync or `Composition` binding. | Implement deterministic `Mulberry32`-seeded `_grainCanvas` render pass; synchronize `#fm-math-layer` DOM transforms/opacity/clipRect; unify HUD bounds via `getScreenBounds()`. |
 | `src/core/timeline.js` | Continuous float `t` (`line 312`); snapshots only `_rootNodes`/`_cameras` (`lines 298-300`); overlapping tween `from` drift & `0` fallback for strings (`lines 329-337`); `actions` always run after `tweens` (`lines 342-347`); hardcoded `0.016` in `impact()` (`line 247`); `getDuration()` omits audio (`lines 286-293`); legacy audio fields. | Integer `frame` evaluation (`t = frame / fps`); auto-snapshot all targets; pre-captured `from` baselines; hold `startVal` for discrete props; chronological interleaving of actions & tweens (with `persist: true` invoking `ac.fn(1, t)` on every evaluation past `ac.end`); `1 / fps` `impact()`; finite-audio-inclusive `getDuration()`; `toAudioEventGraph()` emitting canonical `AudioEventGraph`. |
+
+---
+
+## 4. Wave 2 Comparative Architectural Matrix (STEM & Autonomous Self-Repair)
+
+Wave 2 expands Fremion's STEM expressive range and closes the automated QA feedback loop strictly atop Wave 1 contracts (`Node`, `VectorPath.subcurve`, `MathExpr.getPart()`, `Axes`, `Signal`/`Computed`, `AudioEventGraph`, `VisualAuditor`) without introducing Python, RDKit, TeXLive, WebGL/Three.js, or stateful `dt` updaters:
+
+| Module | Remotion | Manim (CE / 3b1b) | Alan Becker Animation | **Fremion Wave 2 Verdict & Rationale** | ADR |
+|---|---|---|---|---|---|
+| **`Molecule2D`** (`src/primitives/molecule-2d.js`) | Static `<svg>` or RDKit WASM / SmilesDrawer React components; CSS `stroke-dashoffset` arrows. | `manim-chemistry` reading `.mol`/`.svg` + `CurvedArrow` + `TransformMatchingTex` (external `latex`) + `Axes.plot()` with `dt` updaters. | Bold molecular silhouettes, dynamic arc energy traces, and physical equation interaction. | **ADOPT** Manim cubic Bézier bond geometry + `VectorPath.subcurve` 1e⁻/2e⁻ electron arrows + `Axes` bounded piecewise-Gaussian barrier + `MathExpr.getPart()` stoichiometry sync + `squashStretch` (`'pen'`/`'whoosh'`/`'tick'`/`'chime'` SFX); **REJECT** RDKit WASM & external LaTeX. | [ADR-001](./adr/001-molecule-2d.md) |
+| **`VectorField2D`** (`src/primitives/vector-field-2d.js`) | GLSL/WebGL fragment shaders or `useEffect` mutable particle arrays; rainbow colormaps. | Python `ArrowVectorField` + RK4 `StreamLines` animated via stateful `dt` `start_animation()`. | Luminous directional current lines over dark empty void. | **ADOPT** Manim RK4 spatial streamline integration with singularity/pole guards + `Mulberry32` jittered seeds + `#060608` monochrome/capped (`<= 0.45`) `#60A5FA`/`#EAB308` scalar curl/divergence/potential backdrops; **REJECT** WebGL & stateful `dt` arrays. | [ADR-002](./adr/002-vector-field-2d.md) |
+| **`WaveOptics`** (`src/primitives/wave-optics.js`) | External SVG chart libs + manual React frame state. | `Axes.plot()` (`cos^2 * sinc^2`) + `ValueTracker` + `add_updater(dt)` phasor arrows. | Clean nodal silhouettes, pulsing wavefronts, peak resultant flashes. | **ADOPT** `Axes` analytical Fraunhofer `cos^2 * sinc^2` (`sinc(0)=1` Taylor guard) + pure integer-frame Huygens wavefronts + reactive `Signal`/`Computed` rotating phasor clocks (`\|\vec{R}\|^2 \equiv I(y)`); **REJECT** `dt` updaters. | [ADR-003](./adr/003-wave-optics.md) |
+| **Expanded `Iso3D`** (`src/primitives/iso3d.js`) | `@remotion/three` (Three.js + WebGL). | OpenGL `Surface` + `Cone` + `Arrow3D`. | Crisp 2.5D cones, cross-sections, and dramatic curved spin arrows. | **ADOPT** Unified analytical double-cone vs. plane conic equations (`circle`, `ellipse`, `parabola`, 2-branch `hyperbola`) + 2.5D projected $\vec{r}, \vec{F}, \vec{\tau} = \vec{r}\times\vec{F}, \vec{L}$ vectors + spin arcs over `R_z*R_x*R_y` Canvas2D; **REJECT** Three.js/WebGL. | [ADR-004](./adr/004-iso3d-conics-torque.md) |
+| **AI Director Self-Repair** (`src/director/director-pipeline.js`) | No automated geometry/RGBA audit or layout repair loop. | Manual `.shift()`/`.scale()` tuning; no automated QA loop. | Manual thumbnail & silhouette passes. | **ADOPT** Closed-loop `VisualAuditor` -> deterministic `SceneBlueprint` & `camera.focusOn` repairs (`accent-budget > contrast > clipping/safe-margin > overlap > negative-space` with `dimOpacity <= 0.15`) + `deriveSeed` anti-stall guard + bounded `maxIterations` escalation. | [ADR-005](./adr/005-director-self-repair-loop.md) |
+
+---
+
+## 5. Wave 3 Comparative Architectural Matrix (Multi-Domain Thin Compositions & Offline Assets)
+
+Wave 3 extends Fremion into Finance/Economics, History/Documentary, Technology/CS, and Storytelling strictly as **thin `Node` compositions** over Wave 1–2 primitives, bundled with zero-network offline `assets/`:
+
+| Module | Remotion | Manim (CE / 3b1b) | Alan Becker Animation | **Fremion Wave 3 Verdict & Rationale** | ADR |
+|---|---|---|---|---|---|
+| **`DataSeries`** (`src/primitives/data-series.js`) | React DOM/SVG (`recharts`, `d3-scale`) driven by `useCurrentFrame()`. | `Axes` + `VMobject` bars/curves + stateful `dt` updaters. | Kinetic emphasis on breakpoints and cause-effect shifts. | **ADOPT** Thin composition owning child `Axes`, optional non-overlapping child `Table`, and optional child `MathExpr` for monochrome OHLC/candlesticks, yield curves, supply/demand equilibrium shifts, and compounding growth (`#EAB308`/`#F87171` accents). | [ADR-006](./adr/006-data-series.md) |
+| **`GeoMap2D` + `ArchivalMedia` + Offline `assets/`** (`src/primitives/geo-map-2d.js`, `archival-media.js`) | Mapbox GL / CDN GeoJSON fetches + CSS `grayscale()` DOM `<img>`. | `ImageMobject` + static `SVGMobject` lacking projection math. | Clean silhouette borders, glowing route traces, timeline anchors. | **ADOPT** Bundled offline simplified `.geojson` borders (`assets/maps/`) & procedural grayscale portrait/plate PNGs (`assets/archival/`), pure-JS Equirectangular/Mercator + spherical SLERP + `VectorPath.subcurve` routes, `ArchivalMedia` BT.709 vignette, and `TimelineRuler`; **REJECT** remote URLs. | [ADR-007](./adr/007-geo-map-2d-archival-assets.md) |
+| **`SystemArchitecture`** (`src/primitives/system-architecture.js`) | HTML/CSS boxes + SVG DOM `getPointAtLength()` (unavailable in Node). | `VMobject` graphs + `MoveAlongPath` + `Axes` Big-O curves. | Tactile pulse flashes on arrival and crisp state transitions. | **ADOPT** Pure-JS `VectorPath` cubic math (`cubicPointAt`, `splitCubicAt`, `cubicBounds`) for node-anchored connectors & teardrop FSM self-loops, `JetBrains Mono` memory/Turing tapes (`headIndex`), and overflow-safe `Axes` Big-O curves (`O(1)..O(n!)`). | [ADR-008](./adr/008-system-architecture.md) |
+| **`StickCharacterRig`** (`src/primitives/stick-character-rig.js`) | React SVG `<g>` hierarchy without analytical IK or `motion-fx`. | Static `PiCreature` SVGs or manual `VGroup` segments. | Minimalist 2D stick-figure joints, anticipation, parabolic arcs, squash/stretch, follow-through, prop pushing/climbing. | **ADOPT** Minimal 2D hierarchical `Node` joint tree (`pelvis -> torso -> head/arms`, `pelvis -> legs`) + FK angles + clamped analytical 2-bone law-of-cosines IK (`[|L1-L2|+eps, L1+L2-eps]`) + `motion-fx` (`arcMove`, `squashStretch`, `hitStop`) for pushing `MathExpr` / climbing `Axes`; **REJECT** 3D/mesh rigging. | [ADR-009](./adr/009-stick-character-rig.md) |
+
+---
+
+## 6. Cross-Cutting Integration Architecture & R5 Anti-Bloat Entry Gate Matrix
+
+### 6.1 Verified Cross-Cutting Integration Touchpoints
+Line-by-line inspection of Wave 1 modules identified five mandatory cross-cutting updates required during Wave 2–3 implementation:
+1. **Browser-Safe Barrel (`src/index.js`, `test/index.barrel.test.js`):**
+   - Re-export all 7 new `src/primitives/*.js` modules (`molecule-2d`, `vector-field-2d`, `wave-optics`, `data-series`, `geo-map-2d`, `system-architecture`, `stick-character-rig`) with zero export name collisions against existing symbols (`Axes`, `NumberPlane`, `RiemannGroup`, `normalizeNfc`, `segmentGraphemes`, `resolveFontFamily`).
+   - Update `test/index.barrel.test.js:56` (`moduleCount`: `29` Wave 1 -> `32` Wave 2 -> `36` Wave 3) while keeping 100% zero static `node:*`, `render`, `studio`, `Math.random()`, or `Georgia` across the reachable import graph.
+2. **Offline `.geojson` / `.json` Asset Serving & Rewriting (`src/studio/server.js`, `src/render/headless-renderer.js`, `src/qa/visual-auditor.js`):**
+   - Add `'.geojson': 'application/geo+json; charset=utf-8'` to `MIME_TYPES` / `MIME` across all three HTTP servers (`server.js:35-57`, `headless-renderer.js:33-51`, `visual-auditor.js:1964-1977`).
+   - Add `DATA_EXTS = new Set(['.json', '.geojson'])` alongside `IMAGE_EXTS` so `server.js:291,301,748` (`rewriteStringValue` and `/__scene_dir/`) and `headless-renderer.js:354` (`rewriteSceneModuleSource`) rewrite and serve local `.geojson`/`.json` assets cleanly, and extend `visual-auditor.js:1294-1323` (`rewriteSceneImportsForHttp`) for `/assets/` and relative `./` / `../` asset paths.
+3. **`VisualAuditor` Registration (`src/qa/visual-auditor.js`):**
+   - Register Wave 2/3 primary types in `SAFE_MARGIN_ERROR_TYPES` (`lines 40-48`), `CANVAS_TEXT_TYPES` (`lines 2247-2254`), `collectNodeChromaticColors` (`lines 368-444`), and `buildSceneObjectWrapperSource` (`lines 1333-1387`).
+   - Enforce `dimOpacity <= 0.15` (canonically `0.12`) in `DirectorPipeline` `negative-space` repairs to match `visual-auditor.js:599` (`effectiveOpacity > 0.15`).
+4. **`ExcalidrawCodec` Composite Parity (`src/bridge/excalidraw-codec.js`):**
+   - Exempt composite child-owning classes (`WaveOptics`, `DataSeries`, `SystemArchitecture`, `StickCharacterRig`) from redundant child recursion in `sceneToExcalidraw` (`line 1572`), preserve `customData.fremion`, and support Wave 2/3 constructors plus `blueprint.camera` (`ctx.camera.focusOn(...)`) in `generateSceneModule`.
+5. **Voiceover Boundary (R4):**
+   - Keep spoken narration strictly on `VoiceoverAdapter` (`MockSilentVoiceAdapter`, `FileAudioVoiceAdapter`, `HttpTtsAdapter`).
+
+### 6.2 R5 Anti-Bloat Entry Gate Verification Matrix (`G1`–`G6`)
+
+| Module | G1: Core Contract Purity | G2: Zero Heavy Deps | G3: Seek-Invariance (`0->500->120->500`) | G4: Visual QA & Obsidian Bounds | G5: NFC, `#fm-math-layer` & Audio | G6: Domain-Native Non-Goal Discipline |
+|---|---|---|---|---|---|---|
+| `Molecule2D` | `Node`, `VectorPath`, `Axes`, `MathExpr`, `squashStretch` | Zero RDKit/Python/TeX | Pure `t` progress; `_`-caches | `#060608` + `<=2` accents + exact bounds | NFC labels + `MathExpr.getPart()` + `'pen'`/`'whoosh'`/`'tick'`/`'chime'` | Pure 2D chemistry & kinetics only |
+| `VectorField2D` | `Node`, `createPrng`, `Timeline` | Zero WebGL/GLSL | Pure RK4 `(fn, t, seed)` | Capped backdrop `<=0.45` + `#60A5FA`/`#EAB308` | NFC-safe + `'whoosh'`/`'pen'` SFX | Pure 2D EM/fluid field math only |
+| `WaveOptics` | `Node`, `Signal`/`Computed`, `Axes` | Zero external plot libs | Pure `Signal`/`Computed` + `t` | Exact sub-panel bounds + `>=24px` gutters | NFC labels + `'whoosh'`/`'chime'` SFX | Pure Fraunhofer optics/phasors only |
+| Expanded `Iso3D` | Backward-compatible `Iso3D` (`Node`) | Zero WebGL/Three.js | Pure `R_z*R_x*R_y` & analytical conics | `#60A5FA` slice + `#EAB308` torque | NFC vector labels + `Timeline.to` SFX | Pure 2.5D conics & rigid-body vectors |
+| Self-Repair Loop | `DirectorPipeline`, `VisualAuditor`, `ExcalidrawCodec` | Zero external LLM/repair deps | Deterministic precedence + `deriveSeed` | Repairs all 6 QA rules (`dimOpacity<=0.15`) | Preserves NFC, `#fm-math-layer`, SFX | Bounded layout/camera QA repair only |
+| `DataSeries` | Thin `Node` over `Axes`+`Table`+`MathExpr` | Zero Recharts/D3 | Pure `drawProgress`/`shiftProgress` | `#FFFFFF`/`#A1A1AA` + `#EAB308`/`#F87171` | NFC labels + `#fm-math-layer` + `'tick'`/`'whoosh'`/`'chime'` | Pure econ/finance charts only |
+| `GeoMap2D` + `ArchivalMedia` | `Node`, `VectorPath`, `ArchivalMedia`, `TimelineRuler` | Zero Mapbox/network calls | Pure projection + SLERP + `subcurve` | `#101014`/`#17171D` + BT.709 vignette | NFC labels + `TimelineRuler` + `'whoosh'`/`'chime'` | Offline documentary cartography only |
+| `SystemArchitecture` | Thin `Node` over `VectorPath`+`Axes`+`TextNode` | Zero DOM `getPointAtLength`/Graphviz | Closed-form cubic pulse + `headIndex` | `1–2px` monochrome + `#EAB308`/`#60A5FA` | `JetBrains Mono` tapes + NFC + `'tick'`/`'click'` | CS diagrams/FSM/tapes/Big-O only |
+| `StickCharacterRig` | `Node` joint tree + `motion-fx` + `VectorPath` | Zero 3D/mesh/physics libs | Pure FK + clamped law-of-cosines IK | `3.5px` `#FFFFFF` rig + exact joint bounds | Pushes `MathExpr`, climbs `Axes` + `'whoosh'`/`'impact'`/`'tick'` | Minimal 2D Alan Becker actor only |
+
+---
+
+## 7. Architecture Decision Records (`docs/adr/`)
+
+Full module specifications, exact equations, error contracts, and cross-cutting integration checklists live in [`docs/adr/README.md`](./adr/README.md):
+
+- [ADR-001: `Molecule2D` (`src/primitives/molecule-2d.js`)](./adr/001-molecule-2d.md)
+- [ADR-002: `VectorField2D` (`src/primitives/vector-field-2d.js`)](./adr/002-vector-field-2d.md)
+- [ADR-003: `WaveOptics` (`src/primitives/wave-optics.js`)](./adr/003-wave-optics.md)
+- [ADR-004: Expanded `Iso3D` (`src/primitives/iso3d.js`)](./adr/004-iso3d-conics-torque.md)
+- [ADR-005: Autonomous AI Director Self-Repair Loop (`src/director/director-pipeline.js`)](./adr/005-director-self-repair-loop.md)
+- [ADR-006: `DataSeries` (`src/primitives/data-series.js`)](./adr/006-data-series.md)
+- [ADR-007: `GeoMap2D` + `ArchivalMedia` + Offline `assets/` (`src/primitives/geo-map-2d.js`)](./adr/007-geo-map-2d-archival-assets.md)
+- [ADR-008: `SystemArchitecture` (`src/primitives/system-architecture.js`)](./adr/008-system-architecture.md)
+- [ADR-009: `StickCharacterRig` (`src/primitives/stick-character-rig.js`)](./adr/009-stick-character-rig.md)

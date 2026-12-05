@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 29 M2-M5 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 36 M2-M5 + Wave 2-3 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,8 +53,8 @@ test('src/index.js re-exports every public named symbol from all 29 M2-M5 module
     }
   }
 
-  assert.equal(moduleCount, 29, `Expected 29 modules across M2-M5, found ${moduleCount}`);
-  assert.ok(expectedExports.size >= 120, `Expected >= 120 named exports, found ${expectedExports.size}`);
+  assert.equal(moduleCount, 36, `Expected 36 modules across M2-M5 and Wave 2-3, found ${moduleCount}`);
+  assert.ok(expectedExports.size >= 150, `Expected >= 150 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
   for (const requiredSymbol of [
@@ -67,11 +67,14 @@ test('src/index.js re-exports every public named symbol from all 29 M2-M5 module
     'HighlightBox', 'Underbrace', 'VectorArrow', 'CrossOut', 'Callout',
     'squashStretch', 'arcMove', 'smearTrail', 'followThrough', 'hitStop',
     'Iso3D', 'Table', 'TimelineRuler', 'ArchivalMedia', 'Particles',
+    'Molecule2D', 'VectorField2D', 'WaveOptics',
+    'DataSeries', 'GeoMap2D', 'SystemArchitecture', 'StickCharacterRig',
     'generateFoleySamples', 'SampleBank', 'encodeWav', 'decodeWav',
     'OfflineMixer', 'createTimelineAudioBridge', 'WebAudioPlayer',
     'VoiceoverAdapter', 'MockSilentVoiceAdapter', 'FileAudioVoiceAdapter', 'HttpTtsAdapter',
     'sceneToExcalidraw', 'excalidrawToSceneSpec', 'generateSceneModule',
     'validateDirectorBrief', 'runDirectorPipeline', 'DirectorPipeline',
+    'DEFAULT_REPAIR_OPTIONS', 'repairSceneBlueprint',
     'auditSceneGeometry', 'auditRenderedFrames', 'runVisualAudit',
   ]) {
     assert.ok(requiredSymbol in Fremion, `Expected "${requiredSymbol}" in src/index.js`);
@@ -122,7 +125,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 30, `Expected >= 30 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 37, `Expected >= 37 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {

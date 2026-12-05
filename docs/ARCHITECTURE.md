@@ -1,6 +1,6 @@
 # Fremion Studio — Technical Architecture Specification
 
-**Document Status:** Authoritative Technical Specification (Milestone M1)  
+**Document Status:** Authoritative Technical Specification (Wave 1–3 Implemented)  
 **Target Environment:** Node.js `>=22.0.0` (verified `v24.16.0`), Pure JS ESM (`"type": "module"`), Local Chrome (`--headless=new`, CDP 1.3), Local `ffmpeg`/`ffprobe` (`8.1.2`), `1920x1080` @ `60fps`, `48kHz` stereo audio
 
 ---
@@ -32,23 +32,28 @@ e:\video-engine\
 │   ├── RESEARCH_COMPARISON.md
 │   ├── ARCHITECTURE.md
 │   ├── ROADMAP.md
-│   └── AI_DIRECTOR_GUIDE.md
+│   ├── AI_DIRECTOR_GUIDE.md
+│   └── adr\                         # Wave 2–3 Architecture Decision Records (001–009)
 ├── assets\
+│   ├── archival\                    # Offline archival plates (portrait-scholar-01.png, archival-grid-plate.png, archival-plate.svg)
 │   ├── fonts\                       # Bundled offline WOFF2 (@fontsource/be-vietnam-pro, @fontsource/inter, @fontsource/jetbrains-mono)
 │   ├── katex\                       # Bundled offline KaTeX CSS, JS & fonts (zero CDN)
+│   ├── maps\                        # Offline GeoJSON borders (eurasia-silk-road.geojson, world-simplified.geojson)
 │   └── sfx\                         # Real .wav/.mp3 audio fixtures/samples
 ├── src\
-│   ├── index.js
+│   ├── index.js                     # 100% browser-safe public barrel (36 modules)
 │   ├── core\                        # prng, palette, easing, signal, camera, node, composition, timeline, stage
-│   ├── primitives\                  # vector-path, math-expr, text-node, axes, iso3d, annotations, motion-fx, table, timeline-ruler, archival-media, particles
+│   ├── primitives\                  # Wave 1–3 primitives (vector-path..particles + molecule-2d, vector-field-2d, wave-optics, data-series, geo-map-2d, system-architecture, stick-character-rig)
 │   ├── audio\                       # foley, sample-bank, wav-encoder, offline-mixer, webaudio-player, voiceover-adapter
 │   ├── bridge\                      # excalidraw-codec
-│   ├── director\                    # director-pipeline
+│   ├── director\                    # director-pipeline (incl. repairSceneBlueprint self-repair loop)
 │   ├── qa\                          # visual-auditor
 │   ├── render\                      # cdp-client, headless-renderer, ffmpeg-muxer
 │   └── studio\                      # server.js, ui\ (index.html, studio.js, studio.css)
 ├── scenes\
-│   └── wave1-physics-math\          # Wave-1 sample video + storyboard.excalidraw + director-brief.json
+│   ├── wave1-physics-math\          # Wave-1 sample video + storyboard.excalidraw + director-brief.json
+│   ├── wave2-stem\                  # Wave-2 STEM flagship + storyboard.excalidraw + director-brief.json
+│   └── wave3-multidomain\           # Wave-3 multi-domain flagship + storyboard.excalidraw + director-brief.json
 └── test\
     ├── core.*.test.js
     ├── primitives.*.test.js

@@ -1,7 +1,8 @@
 # Fremion Studio — Multi-Phase Development Roadmap (Wave 1 → Wave 3)
 
-**Document Status:** Authoritative Long-Term Roadmap (Milestone M1)  
-**Governance:** Controlled Scope Progression (R5) — Zero Hollow Shells, Contract-Locked Core, Anti-Bloat Entry Gates
+**Document Status:** Wave 1 (`M1`–`M7`), Wave 2, and Wave 3 Shipped & Verified  
+**Governance:** Controlled Scope Progression (R5) — Zero Hollow Shells, Contract-Locked Core, Anti-Bloat Entry Gates  
+**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`009`) for locked contracts covering Wave 2 & Wave 3.
 
 ---
 
@@ -9,9 +10,9 @@
 
 Fremion Studio scales across three sequential **Waves**:
 
-- **Wave 1 (`M1`–`M7`, Current Target):** Establishes the immutable core contracts (`Composition`, `AudioEventGraph` & `VoiceoverAdapter`, `ExcalidrawCodec`, `VisualAuditReport`, `CLI & Studio`), bundles offline Vietnamese/KaTeX fonts, implements domain-native Math/Physics primitives, ships Studio + Headless 1080p60 MP4 export + 2-pass `VisualAuditor`, and proves the entire pipeline end-to-end with a flagship 1080p60 Math/Physics sample video.
-- **Wave 2 (Chemistry, Wave Optics, 3D Conics & Autonomous Self-Repair):** Adds specialized STEM visualization modules (`Molecule2D`, `VectorField2D`, `WaveOptics`, expanded `Iso3D`) and closes the automated AI Director self-repair loop atop Wave 1 contracts.
-- **Wave 3 (Controlled Multi-Domain Extension):** Extends into Finance/Economics, History/Documentary, Technology/CS, and Storytelling strictly as thin domain modules composing Wave 1–2 primitives—gated by 6 mandatory R5 anti-bloat checks.
+- **Wave 1 (`M1`–`M7`, Completed):** Establishes the immutable core contracts (`Composition`, `AudioEventGraph` & `VoiceoverAdapter`, `ExcalidrawCodec`, `VisualAuditReport`, `CLI & Studio`), bundles offline Vietnamese/KaTeX fonts, implements domain-native Math/Physics primitives, ships Studio + Headless 1080p60 MP4 export + 2-pass `VisualAuditor`, and proves the entire pipeline end-to-end with `scenes/wave1-physics-math/`.
+- **Wave 2 (Completed — Chemistry, Wave Optics, 3D Conics & Autonomous Self-Repair):** Adds specialized STEM visualization modules (`Molecule2D`, `VectorField2D`, `WaveOptics`, expanded `Iso3D`), closes the automated AI Director self-repair loop (`repairSceneBlueprint()` in `src/director/director-pipeline.js`) atop Wave 1 contracts, and ships `scenes/wave2-stem/`.
+- **Wave 3 (Completed — Controlled Multi-Domain Extension):** Extends into Finance/Economics (`DataSeries`), History/Documentary (`GeoMap2D` + offline GeoJSON/archival plates under `assets/maps/` & `assets/archival/`), Technology/CS (`SystemArchitecture`), and Storytelling (`StickCharacterRig`) strictly as thin domain modules composing Wave 1–2 primitives—satisfying all 6 mandatory R5 anti-bloat checks and shipping `scenes/wave3-multidomain/`.
 
 **Dependency DAG:** `M1 -> M2 -> { M3, M4 } -> M5 -> M6 -> M7 -> Wave 2 -> Wave 3`.
 

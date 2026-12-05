@@ -8,6 +8,7 @@
 
 ## Visual Showcase (Real 1080p60 Rendered Output)
 
+### Wave 1 — Math & Physics (`scenes/wave1-physics-math/`)
 Generated directly from [scenes/wave1-physics-math/scene.js](scenes/wave1-physics-math/scene.js) (`1920×1080 @ 60fps`, `14.0s` / `840` frames, `fremion render`, `minContrast = 6.599`, `minNegativeSpace = 84.24%`, `maxOverlapPx = 0`):
 
 | Chapter 1 — Paradox Hook (`0:01`) | Chapter 2 — 3D Volume Proof (`0:05`) |
@@ -16,6 +17,15 @@ Generated directly from [scenes/wave1-physics-math/scene.js](scenes/wave1-physic
 | **Chapter 2 — Per-Token KaTeX Proof (`0:09`)** | **Chapter 3 — Tangent Slope QED (`0:13`)** |
 | ![Proof Frame](docs/assets/03-proof.png) | ![Outro Frame](docs/assets/04-outro.png) |
 
+### Wave 2 STEM & Wave 3 Multi-Domain (`scenes/wave2-stem/`, `scenes/wave3-multidomain/`)
+Generated directly from [scenes/wave2-stem/scene.js](scenes/wave2-stem/scene.js) (`minContrast = 6.515`, `minNegativeSpace = 78.89%`, `maxOverlapPx = 0`) and [scenes/wave3-multidomain/scene.js](scenes/wave3-multidomain/scene.js) (`minContrast = 4.594`, `minNegativeSpace = 81.94%`, `maxOverlapPx = 0`):
+
+| Wave 2 — SN2 Reaction & Energy Barrier | Wave 2 — 3D Conic & Torque Vectors |
+| :---: | :---: |
+| ![SN2 Molecule & Energy](docs/assets/wave2-stem-molecule.png) | ![Double-Cone Conic & Torque](docs/assets/wave2-stem-conics.png) |
+| **Wave 3 — Offline Silk Road Map & Archival Portrait** | **Wave 3 — Pure 2D Stick Character Rig** |
+| ![GeoMap2D & ArchivalMedia](docs/assets/wave3-hist-geomap.png) | ![StickCharacterRig & Math](docs/assets/wave3-story-rig.png) |
+
 ---
 
 ## Why Fremion?
@@ -23,9 +33,9 @@ Generated directly from [scenes/wave1-physics-math/scene.js](scenes/wave1-physic
 General-purpose programmatic video tools often turn into lifeless PowerPoint slide decks when driven by AI, while mathematical renderers can feel stiff and lack motion-coupled sound. Fremion locks four non-negotiable pillars into a single focused engine for STEM & conceptual explainers:
 
 1. **Integer-Frame Determinism:** Every frame (`t = frame / fps`, `60fps`) and every `48kHz` audio sample is a pure function of integer `frame`, `Mulberry32` PRNG seeds, `Signal`/`Computed` DAGs, and `RenderGate` async barriers. Seeking `0 → 500 → 120 → 500` produces byte-identical frames.
-2. **Taint-Free Dual-Layer Composited Stage:** `<canvas id="fm-stage">` renders obsidian geometry (`VectorPath` De Casteljau `subcurve`/`alignPaths`/`morph`, asymptote-safe `Axes`/`Plot2D`, 2.5D Canvas2D `Iso3D`, `Table`, `TimelineRuler`, `ArchivalMedia`, `Particles`, and Alan Becker `motion-fx`) while camera-synced `<div id="fm-math-layer">` renders locally bundled KaTeX + NFC Vietnamese typography (`Be Vietnam Pro`, `Inter`, `JetBrains Mono`) with exact per-token `expr.getPart()` bounding boxes.
+2. **Taint-Free Dual-Layer Composited Stage:** `<canvas id="fm-stage">` renders obsidian geometry (`VectorPath` De Casteljau `subcurve`/`alignPaths`/`morph`, asymptote-safe `Axes`/`Plot2D`, 2.5D Canvas2D `Iso3D` with parametric conic sections & torque vectors, `Molecule2D`, `VectorField2D`, `WaveOptics`, `DataSeries`, `GeoMap2D`, `SystemArchitecture`, `StickCharacterRig`, `Table`, `TimelineRuler`, `ArchivalMedia`, `Particles`, and Alan Becker `motion-fx`) while camera-synced `<div id="fm-math-layer">` renders locally bundled KaTeX + NFC Vietnamese typography (`Be Vietnam Pro`, `Inter`, `JetBrains Mono`) with exact per-token `expr.getPart()` bounding boxes.
 3. **Motion-Coupled 48kHz Audio Parity:** A single `AudioEventGraph` drives both Node's Pure-JS `OfflineMixer` + `WavEncoder` (with FFmpeg-decoded `.mp3`/`.wav` `SampleBank`, BGM sidechain ducking, and soft-knee limiting) and Browser Studio's live `WebAudioPlayer`, alongside a clean pluggable `VoiceoverAdapter` (`MockSilentVoiceAdapter`, `FileAudioVoiceAdapter`, `HttpTtsAdapter`).
-4. **Obsidian Editorial Discipline & Automated Visual QA:** Enforces `#060608` negative space (`>= 60%`), `<= 2` surgical accent hues (`#EAB308`, `#60A5FA`, `#F87171`, `#14B8A6`), zero `Math.random()`, zero `Georgia` font fallback, and an automated 2-pass `VisualAuditor` (Chrome DOM geometry + Pure-JS PNG RGBA WCAG 2.1 contrast & 4px edge-bleed checks).
+4. **Obsidian Editorial Discipline & Automated Visual QA:** Enforces `#060608` negative space (`>= 60%`), `<= 2` surgical accent hues (`#EAB308`, `#60A5FA`, `#F87171`, `#14B8A6`), zero `Math.random()`, zero `Georgia` font fallback, an automated 2-pass `VisualAuditor` (Chrome DOM geometry + Pure-JS PNG RGBA WCAG 2.1 contrast & 4px edge-bleed checks), and an autonomous AI Director self-repair loop (`repairSceneBlueprint()`).
 
 ---
 
@@ -115,13 +125,13 @@ Spoken narration enters strictly through `VoiceoverAdapter` (`src/audio/voiceove
 ## Verification & Test Suite
 
 ```bash
-# Unit & integration tests (200 tests across Core, Primitives, Audio, Bridge, Director, QA, Studio, Render, CLI)
+# Unit & integration tests (261 tests across Core, Primitives, Audio, Bridge, Director, QA, Studio, Render, CLI)
 npm test
 
 # Opaque-box E2E harness self-tests (19 tests)
 node test/e2e/harness.self.mjs
 
-# Full 4-tier opaque-box E2E verification (27 suites / 135 tests)
+# Full 4-tier opaque-box E2E verification (257 tests across Wave 1, Wave 2 & Wave 3)
 npm run test:e2e
 ```
 

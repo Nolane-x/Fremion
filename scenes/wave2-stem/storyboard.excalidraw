@@ -1,0 +1,720 @@
+{
+  "type": "excalidraw",
+  "version": 2,
+  "source": "fremion-studio",
+  "elements": [
+    {
+      "id": "w2_kicker",
+      "x": 689.868,
+      "y": 117.2,
+      "width": 540.264,
+      "height": 21.6,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 679873761,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#EAB308",
+      "backgroundColor": "transparent",
+      "text": "FREMION WAVE 2 — KHOA HỌC & TOÁN HỌC TRỰC QUAN",
+      "originalText": "FREMION WAVE 2 — KHOA HỌC & TOÁN HỌC TRỰC QUAN",
+      "fontSize": 16,
+      "fontFamily": 3,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "w2_kicker"
+        }
+      }
+    },
+    {
+      "id": "w2_title_1",
+      "x": 520.8288,
+      "y": 155.05,
+      "width": 878.3424,
+      "height": 45.9,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 1804576614,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "1. Cơ chế thế lưỡng phân tử SN2 & Hàng rào năng lượng",
+      "originalText": "1. Cơ chế thế lưỡng phân tử SN2 & Hàng rào năng lượng",
+      "fontSize": 34,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "w2_title_1"
+        }
+      }
+    },
+    {
+      "id": "w2_sn2_mol",
+      "x": 457,
+      "y": 416,
+      "width": 283.24,
+      "height": 186,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 1362312203,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "rectangle",
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 1.5,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "roundness": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "Molecule2D",
+          "nodeId": "w2_sn2_mol",
+          "enterAt": 0.15,
+          "duration": 0.75,
+          "ease": "power3.inOut",
+          "sfx": "tick",
+          "props": {
+            "atoms": [
+              {
+                "id": "Nu",
+                "element": "O",
+                "x": -125,
+                "y": 18,
+                "charge": "-",
+                "lonePairs": 2,
+                "hybridization": null,
+                "orbitalAngle": 0,
+                "orbitalPhase": 1,
+                "showSymbol": false,
+                "alwaysShow": false,
+                "color": null
+              },
+              {
+                "id": "C1",
+                "element": "C",
+                "x": 0,
+                "y": 0,
+                "charge": "",
+                "lonePairs": 0,
+                "hybridization": null,
+                "orbitalAngle": 0,
+                "orbitalPhase": 1,
+                "showSymbol": false,
+                "alwaysShow": false,
+                "color": null
+              },
+              {
+                "id": "H1",
+                "element": "H",
+                "x": -16,
+                "y": -76,
+                "charge": "",
+                "lonePairs": 0,
+                "hybridization": null,
+                "orbitalAngle": 0,
+                "orbitalPhase": 1,
+                "showSymbol": false,
+                "alwaysShow": false,
+                "color": null
+              },
+              {
+                "id": "H2",
+                "element": "H",
+                "x": 30,
+                "y": 74,
+                "charge": "",
+                "lonePairs": 0,
+                "hybridization": null,
+                "orbitalAngle": 0,
+                "orbitalPhase": 1,
+                "showSymbol": false,
+                "alwaysShow": false,
+                "color": null
+              },
+              {
+                "id": "Br",
+                "element": "Br",
+                "x": 122,
+                "y": 0,
+                "charge": "",
+                "lonePairs": 3,
+                "hybridization": null,
+                "orbitalAngle": 0,
+                "orbitalPhase": 1,
+                "showSymbol": false,
+                "alwaysShow": false,
+                "color": null
+              }
+            ],
+            "bonds": [
+              {
+                "id": "bond_0",
+                "from": "C1",
+                "to": "H1",
+                "type": "wedge",
+                "color": null,
+                "strokeWidth": null,
+                "aromatic": false
+              },
+              {
+                "id": "bond_1",
+                "from": "C1",
+                "to": "H2",
+                "type": "dash",
+                "color": null,
+                "strokeWidth": null,
+                "aromatic": false
+              },
+              {
+                "id": "bond_2",
+                "from": "C1",
+                "to": "Br",
+                "type": "single",
+                "color": null,
+                "strokeWidth": null,
+                "aromatic": false
+              }
+            ],
+            "orbitals": [
+              {
+                "atomId": "C1",
+                "type": "sp3",
+                "angle": 0,
+                "phase": 1,
+                "length": null,
+                "width": null,
+                "positiveColor": null,
+                "negativeColor": null,
+                "fillOpacity": 0.24,
+                "opacity": 0.45
+              }
+            ],
+            "electronArrows": [
+              {
+                "id": "arrow_0",
+                "from": {
+                  "atomId": "Nu"
+                },
+                "to": {
+                  "atomId": "C1"
+                },
+                "electrons": 2,
+                "curvature": 30,
+                "color": "#EAB308",
+                "strokeWidth": 2.2,
+                "headSize": 11
+              },
+              {
+                "id": "arrow_1",
+                "from": {
+                  "atomId": "C1"
+                },
+                "to": {
+                  "atomId": "Br"
+                },
+                "electrons": 2,
+                "curvature": -24,
+                "color": "#60A5FA",
+                "strokeWidth": 2.2,
+                "headSize": 11
+              }
+            ],
+            "color": "#FFFFFF",
+            "bondColor": "#F5F5F7",
+            "orbitalColor": "#60A5FA",
+            "arrowColor": "#EAB308",
+            "drawProgress": 0,
+            "electronProgress": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "axes_1",
+      "x": 1060,
+      "y": 375,
+      "width": 480,
+      "height": 270,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 55411311,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "rectangle",
+      "strokeColor": "#F5F5F7",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 1.5,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "roundness": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "Axes",
+          "nodeId": "axes_1"
+        }
+      }
+    },
+    {
+      "id": "w2_eq_sn2",
+      "x": 549.4709,
+      "y": 765.152,
+      "width": 821.0583,
+      "height": 39.6961,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 793312955,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "$$\\mathrm{HO}^- + \\mathrm{R{-}Br} \\longrightarrow [\\mathrm{HO{\\cdots}R{\\cdots}Br}]^{\\ddagger} \\longrightarrow \\mathrm{R{-}OH} + \\mathrm{Br}^-$$",
+      "originalText": "$$\\mathrm{HO}^- + \\mathrm{R{-}Br} \\longrightarrow [\\mathrm{HO{\\cdots}R{\\cdots}Br}]^{\\ddagger} \\longrightarrow \\mathrm{R{-}OH} + \\mathrm{Br}^-$$",
+      "fontSize": 32,
+      "fontFamily": 3,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "MathExpr",
+          "nodeId": "w2_eq_sn2",
+          "latex": "\\mathrm{HO}^- + \\mathrm{R{-}Br} \\longrightarrow [\\mathrm{HO{\\cdots}R{\\cdots}Br}]^{\\ddagger} \\longrightarrow \\mathrm{R{-}OH} + \\mathrm{Br}^-",
+          "props": {
+            "displayMode": true
+          }
+        }
+      }
+    },
+    {
+      "id": "w2_title_2",
+      "x": 531.6136,
+      "y": 155.05,
+      "width": 856.7728,
+      "height": 45.9,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 335978929,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "2. Trường véctơ biến thiên & Đường sức RK4 xác định",
+      "originalText": "2. Trường véctơ biến thiên & Đường sức RK4 xác định",
+      "fontSize": 34,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "w2_title_2"
+        }
+      }
+    },
+    {
+      "id": "w2_vfield",
+      "x": 460,
+      "y": 345,
+      "width": 640,
+      "height": 410,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 2143582480,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "rectangle",
+      "strokeColor": "#F5F5F7",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 1.5,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "roundness": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "VectorField2D",
+          "nodeId": "w2_vfield",
+          "enterAt": 3.05,
+          "duration": 0.9,
+          "ease": "power2.out",
+          "sfx": "whoosh",
+          "props": {
+            "width": 640,
+            "height": 410,
+            "xRange": [
+              -3.2,
+              3.2
+            ],
+            "yRange": [
+              -2.1,
+              2.1
+            ],
+            "cols": 17,
+            "rows": 11,
+            "streamGridCols": 9,
+            "streamGridRows": 7,
+            "arrowColor": "#FFFFFF",
+            "streamColor": "#60A5FA",
+            "backdropMode": "curl",
+            "monochromeBackdrop": false
+          }
+        }
+      }
+    },
+    {
+      "id": "w2_eq_curl",
+      "x": 1237.5864,
+      "y": 451.4036,
+      "width": 384.8273,
+      "height": 87.1928,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 1525255089,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "$$\\nabla \\times \\vec{F} = \\left(\\frac{\\partial F_y}{\\partial x} - \\frac{\\partial F_x}{\\partial y}\\right)\\hat{k}$$",
+      "originalText": "$$\\nabla \\times \\vec{F} = \\left(\\frac{\\partial F_y}{\\partial x} - \\frac{\\partial F_x}{\\partial y}\\right)\\hat{k}$$",
+      "fontSize": 32,
+      "fontFamily": 3,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "MathExpr",
+          "nodeId": "w2_eq_curl",
+          "latex": "\\nabla \\times \\vec{F} = \\left(\\frac{\\partial F_y}{\\partial x} - \\frac{\\partial F_x}{\\partial y}\\right)\\hat{k}",
+          "props": {
+            "displayMode": true
+          }
+        }
+      }
+    },
+    {
+      "id": "w2_vf_note",
+      "x": 1191.965,
+      "y": 603.825,
+      "width": 476.07,
+      "height": 28.35,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 915941777,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#A1A1AA",
+      "backgroundColor": "transparent",
+      "text": "Độ xoáy (curl) & tích phân RK4 bất biến mọi frame",
+      "originalText": "Độ xoáy (curl) & tích phân RK4 bất biến mọi frame",
+      "fontSize": 21,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "w2_vf_note"
+        }
+      }
+    },
+    {
+      "id": "w2_title_3",
+      "x": 564.6752,
+      "y": 155.05,
+      "width": 790.6496,
+      "height": 45.9,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 1210137688,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "3. Giao thoa hai khe Young & Giản đồ véc-tơ pha",
+      "originalText": "3. Giao thoa hai khe Young & Giản đồ véc-tơ pha",
+      "fontSize": 34,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "w2_title_3"
+        }
+      }
+    },
+    {
+      "id": "w2_optics",
+      "x": 480,
+      "y": 315,
+      "width": 960,
+      "height": 380,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 946340021,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "rectangle",
+      "strokeColor": "#F5F5F7",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 1.5,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "roundness": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "WaveOptics",
+          "nodeId": "w2_optics",
+          "props": {
+            "width": 960,
+            "height": 380,
+            "slitCount": 2,
+            "wavelength": 1,
+            "slitWidth": 0.45,
+            "slitSeparation": 2.2,
+            "screenDistance": 10,
+            "yRange": [
+              -10,
+              10
+            ],
+            "intensityColor": "#60A5FA",
+            "envelopeColor": "#60A5FA",
+            "phasorResultColor": "#EAB308",
+            "showWavefronts": true,
+            "showPhasorClock": true
+          }
+        }
+      }
+    },
+    {
+      "id": "w2_eq_optics",
+      "x": 732.2284,
+      "y": 769.43,
+      "width": 455.5432,
+      "height": 41.14,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 1419619028,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "$$I(\\theta) = I_0 \\cos^2(\\alpha)\\,\\mathrm{sinc}^2(\\beta)$$",
+      "originalText": "$$I(\\theta) = I_0 \\cos^2(\\alpha)\\,\\mathrm{sinc}^2(\\beta)$$",
+      "fontSize": 34,
+      "fontFamily": 3,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "MathExpr",
+          "nodeId": "w2_eq_optics",
+          "latex": "I(\\theta) = I_0 \\cos^2(\\alpha)\\,\\mathrm{sinc}^2(\\beta)",
+          "props": {
+            "displayMode": true
+          }
+        }
+      }
+    },
+    {
+      "id": "w2_title_4",
+      "x": 548.2328,
+      "y": 155.05,
+      "width": 823.5344,
+      "height": 45.9,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 224604675,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "4. Thiết diện nón 3D & Véc-tơ mô-men lực τ = r × F",
+      "originalText": "4. Thiết diện nón 3D & Véc-tơ mô-men lực τ = r × F",
+      "fontSize": 34,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "w2_title_4"
+        }
+      }
+    },
+    {
+      "id": "w2_iso_conic",
+      "x": 346.5598,
+      "y": 254.9598,
+      "width": 647.4372,
+      "height": 549.1715,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 363951943,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "rectangle",
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 1.5,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "roundness": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "Iso3D",
+          "nodeId": "w2_iso_conic",
+          "enterAt": 9.1,
+          "duration": 2.4,
+          "ease": "power2.inOut",
+          "sfx": "whoosh",
+          "props": {
+            "shape": "doublecone",
+            "conicPreset": "ellipse",
+            "width": 210,
+            "height": 300,
+            "depth": 210,
+            "showSlice": true,
+            "stroke": "#FFFFFF",
+            "sliceColor": "#60A5FA",
+            "sliceY": 72,
+            "sliceTilt": 0.46083377395473024,
+            "torqueSpec": {
+              "r": [
+                75,
+                0,
+                0
+              ],
+              "F": [
+                0,
+                0,
+                85
+              ],
+              "L": [
+                0,
+                105,
+                0
+              ],
+              "rColor": "#FFFFFF",
+              "fColor": "#60A5FA",
+              "torqueColor": "#EAB308",
+              "lColor": "#60A5FA",
+              "showSpinArc": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "w2_eq_torque",
+      "x": 1147.7749,
+      "y": 447.6995,
+      "width": 304.4501,
+      "height": 94.6011,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 476492863,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#EAB308",
+      "backgroundColor": "transparent",
+      "text": "$$\\vec{\\tau} = \\vec{r} \\times \\vec{F} = \\frac{d\\vec{L}}{dt}$$",
+      "originalText": "$$\\vec{\\tau} = \\vec{r} \\times \\vec{F} = \\frac{d\\vec{L}}{dt}$$",
+      "fontSize": 38,
+      "fontFamily": 3,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "MathExpr",
+          "nodeId": "w2_eq_torque",
+          "latex": "\\vec{\\tau} = \\vec{r} \\times \\vec{F} = \\frac{d\\vec{L}}{dt}",
+          "props": {
+            "displayMode": true
+          }
+        }
+      }
+    },
+    {
+      "id": "w2_iso_note",
+      "x": 1010.725,
+      "y": 603.825,
+      "width": 578.55,
+      "height": 28.35,
+      "angle": 0,
+      "opacity": 100,
+      "seed": 1259571570,
+      "version": 1,
+      "isDeleted": false,
+      "boundElements": null,
+      "type": "text",
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "text": "Hình học nón & mô-men 2.5D thuần Canvas2D không WebGL",
+      "originalText": "Hình học nón & mô-men 2.5D thuần Canvas2D không WebGL",
+      "fontSize": 21,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "customData": {
+        "fremion": {
+          "nodeType": "TextNode",
+          "nodeId": "w2_iso_note"
+        }
+      }
+    }
+  ],
+  "appState": {
+    "gridSize": null,
+    "viewBackgroundColor": "#060608",
+    "theme": "dark"
+  },
+  "files": {}
+}

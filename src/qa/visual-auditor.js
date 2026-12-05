@@ -414,6 +414,107 @@ function collectNodeChromaticColors(node) {
       add(node.sliceColor);
       if (node.sliceFill) add(node.sliceFill);
     }
+    if (typeof node.getResolvedVectors === 'function') {
+      for (const vec of node.getResolvedVectors()) {
+        add(vec?.color);
+        add(vec?.labelColor);
+      }
+    }
+  } else if (type === 'Molecule2D') {
+    add(node.color);
+    add(node.bondColor);
+    if (Array.isArray(node.orbitals) && node.orbitals.length > 0) {
+      add(node.orbitalColor);
+      add(node.orbitalNegColor);
+      for (const orb of node.orbitals) {
+        if (!orb) continue;
+        add(orb.color);
+        add(orb.positiveColor);
+        add(orb.negativeColor);
+      }
+    }
+    if (Array.isArray(node.electronArrows) && node.electronArrows.length > 0) {
+      add(node.arrowColor);
+      for (const arr of node.electronArrows) {
+        if (arr) add(arr.color);
+      }
+    }
+    if (Array.isArray(node.atoms)) {
+      for (const atom of node.atoms) {
+        if (!atom) continue;
+        add(atom.color);
+        if (atom.charge) add(node.chargeColor);
+      }
+    }
+    if (Array.isArray(node.bonds)) {
+      for (const bond of node.bonds) {
+        if (bond) add(bond.color);
+      }
+    }
+  } else if (type === 'VectorField2D') {
+    add(node.color);
+    add(node.arrowColor);
+    if (node.showStreamlines !== false) add(node.streamColor);
+    if (node.backdropMode && node.backdropMode !== 'none' && !node.monochromeBackdrop) {
+      add(node.positiveColor);
+      add(node.negativeColor);
+    }
+    if (node.showBorder) add(node.borderColor);
+  } else if (type === 'WaveOptics') {
+    add(node.waveColor);
+    if (node.showWavefronts) add(node.envelopeColor);
+    if (node.showIntensityPlot !== false) add(node.intensityColor);
+    if (node.showPhasorClock !== false) {
+      add(node.phasorResultColor);
+      add(node.phasorPrimaryColor);
+      add(node.phasorSecondaryColor);
+    }
+  } else if (type === 'DataSeries') {
+    add(node.accentColor);
+    add(node.secondaryColor);
+    if (node.mode === 'candlestick' || node.mode === 'ohlc') {
+      add(node.bullColor);
+      add(node.bearColor);
+    }
+    if (node.mode === 'supply-demand') {
+      add(node.negativeColor);
+    }
+    add(node.curveColor);
+  } else if (type === 'GeoMap2D') {
+    add(node.landStroke);
+    add(node.borderColor);
+    add(node.labelColor);
+    if (Array.isArray(node.highlightRegions) && node.highlightRegions.length > 0) {
+      add(node.highlightStroke);
+    }
+    if (Array.isArray(node.routes)) {
+      for (const r of node.routes) {
+        add(r?.color ?? (r?.variant === 'secondary' ? node.secondaryRouteColor : node.routeColor));
+      }
+    }
+    if (Array.isArray(node.markers)) {
+      for (const m of node.markers) {
+        if (m) add(m.color);
+      }
+    }
+  } else if (type === 'SystemArchitecture') {
+    add(node.activeColor);
+    add(node.pulseColor);
+    add(node.secondaryColor);
+    if (node.mode === 'tape') add(node.headColor);
+    if (Array.isArray(node.edges)) {
+      for (const e of node.edges) {
+        if (e) add(e.color);
+      }
+    }
+    if (Array.isArray(node.packets)) {
+      for (const p of node.packets) {
+        if (p) add(p.color);
+      }
+    }
+  } else if (type === 'StickCharacterRig') {
+    add(node.stroke);
+    if (node.showAccentBand) add(node.accentColor);
   } else if (type === 'Table') {
     add(node.color);
     add(node.headerColor);
@@ -1301,11 +1402,27 @@ function rewriteSceneImportsForHttp(source, repoRoot, sceneDir, pathMod) {
   );
   let out = source.replace(repoFilePattern, '/src/$1');
 
+  // Also rewrite file:///e:/video-engine/assets/... -> /assets/...
+  const repoAssetPattern = new RegExp(
+    `file:\\/\\/\\/${escapedRepo.replace(':', '(?::|%3[aA])')}\\/assets\\/([^'"\`\\s)]+)`,
+    'gi',
+  );
+  out = out.replace(repoAssetPattern, '/assets/$1');
+
   // Fallback for any file://.../src/<subpath> pointing to this repo's src tree
   out = out.replace(/file:\/\/\/[^'"`\s)]*\/src\/([^'"`\s)]+)/gi, (match, sub) => {
     const lower = decodeURIComponent(match).toLowerCase();
     if (lower.includes(normRepo.toLowerCase())) {
       return `/src/${sub}`;
+    }
+    return match;
+  });
+
+  // Fallback for any file://.../assets/<subpath> pointing to this repo's assets tree
+  out = out.replace(/file:\/\/\/[^'"`\s)]*\/assets\/([^'"`\s)]+)/gi, (match, sub) => {
+    const lower = decodeURIComponent(match).toLowerCase();
+    if (lower.includes(normRepo.toLowerCase())) {
+      return `/assets/${sub}`;
     }
     return match;
   });
@@ -1972,8 +2089,11 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
     '.png': 'image/png',
     '.jpg': 'image/jpeg',
     '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
     '.svg': 'image/svg+xml',
     '.json': 'application/json; charset=utf-8',
+    '.geojson': 'application/geo+json; charset=utf-8',
   };
 
   if (!auditExitHookRegistered) {
