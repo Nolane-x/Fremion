@@ -4,10 +4,14 @@
  */
 
 import { LAYOUT } from './palette.js';
-import { clamp } from './easing.js';
+import { clamp, lerp, resolveEasing } from './easing.js';
+import { invertMatrix, mulMatrix, transformPoint } from './node.js';
 import { Stage } from './stage.js';
 import { Camera } from './camera.js';
 import { Timeline } from './timeline.js';
+
+export const TRANSITION_PRESETS = Object.freeze(['fade', 'crossfade', 'wipe', 'slide', 'zoomThrough']);
+const TRANSITION_DIRECTIONS = new Set(['left', 'right', 'up', 'down']);
 
 export class RenderGate {
   constructor() {
@@ -226,6 +230,286 @@ export class Series {
   }
 }
 
+function resolveNodeLocalWipeBounds(node, stageWidth, stageHeight) {
+  if (!node) {
+    return { x: -stageWidth * 0.5, y: -stageHeight * 0.5, width: stageWidth, height: stageHeight };
+  }
+  const lb = typeof node.getLocalBounds === 'function' ? node.getLocalBounds() : null;
+  if (lb && lb.width > 0 && lb.height > 0) {
+    return { x: lb.x, y: lb.y, width: lb.width, height: lb.height };
+  }
+
+  const invNodeMat = typeof node.getWorldMatrix === 'function' ? invertMatrix(node.getWorldMatrix()) : null;
+  if (invNodeMat && Array.isArray(node.children) && node.children.length > 0) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+
+    const visit = (child) => {
+      if (!child || child.visible === false) return;
+      const clb = typeof child.getLocalBounds === 'function' ? child.getLocalBounds() : null;
+      if (clb && clb.width > 0 && clb.height > 0 && typeof child.getWorldMatrix === 'function') {
+        const rel = mulMatrix(invNodeMat, child.getWorldMatrix());
+        const cx = clb.x ?? 0;
+        const cy = clb.y ?? 0;
+        const cw = clb.width ?? 0;
+        const ch = clb.height ?? 0;
+        const corners = [
+          transformPoint(rel, cx, cy),
+          transformPoint(rel, cx + cw, cy),
+          transformPoint(rel, cx + cw, cy + ch),
+          transformPoint(rel, cx, cy + ch),
+        ];
+        for (const p of corners) {
+          if (p.x < minX) minX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y > maxY) maxY = p.y;
+        }
+      }
+      if (Array.isArray(child.children)) {
+        for (const grand of child.children) visit(grand);
+      }
+    };
+
+    for (const child of node.children) visit(child);
+    if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+      return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+    }
+  }
+
+  return { x: -stageWidth * 0.5, y: -stageHeight * 0.5, width: stageWidth, height: stageHeight };
+}
+
+function captureTransitionNodeState(node) {
+  return {
+    x: node.x,
+    y: node.y,
+    opacity: node.opacity,
+    scaleX: node.scaleX,
+    scaleY: node.scaleY,
+    clipRect: node.clipRect,
+  };
+}
+
+export class TransitionSeries extends Series {
+  constructor({
+    startFrame = 0,
+    name = 'transition_series',
+    timeline = null,
+    width = LAYOUT.width,
+    height = LAYOUT.height,
+  } = {}) {
+    super({ startFrame, name });
+    this.timeline = timeline;
+    this.width = Number.isFinite(width) && width > 0 ? width : LAYOUT.width;
+    this.height = Number.isFinite(height) && height > 0 ? height : LAYOUT.height;
+    this.transitions = [];
+    this._lastApplied = new Map();
+    this._lastTimelineEvalCount = -1;
+  }
+
+  add({ durationInFrames, offset = 0, playbackRate = 1, name, node = null, transition = null } = {}) {
+    if (!Number.isFinite(durationInFrames) || durationInFrames < 1) {
+      throw new RangeError(`Series item "durationInFrames" must be >= 1, got ${durationInFrames}`);
+    }
+    if (!Number.isFinite(playbackRate) || playbackRate <= 0) {
+      throw new RangeError(`Series item "playbackRate" must be > 0, got ${playbackRate}`);
+    }
+    if (!Number.isFinite(offset)) {
+      throw new RangeError(`Series item "offset" must be finite, got ${offset}`);
+    }
+
+    if (transition == null) {
+      return super.add({ durationInFrames, offset, playbackRate, name, node });
+    }
+    if (typeof transition !== 'object') {
+      throw new TypeError('TransitionSeries transition must be an object');
+    }
+
+    const type = transition.type ?? 'crossfade';
+    if (!TRANSITION_PRESETS.includes(type)) {
+      throw new RangeError(`Unknown TransitionSeries transition type "${type}"`);
+    }
+
+    const durRaw = transition.durationInFrames;
+    if (!Number.isFinite(durRaw) || durRaw < 1) {
+      throw new RangeError(`Transition "durationInFrames" must be >= 1, got ${durRaw}`);
+    }
+    const transDur = Math.round(durRaw);
+
+    const direction = transition.direction ?? 'left';
+    if (!TRANSITION_DIRECTIONS.has(direction)) {
+      throw new RangeError(`Unknown TransitionSeries direction "${direction}"`);
+    }
+
+    const easeFn = resolveEasing(transition.ease ?? 'power3.inOut');
+    const zoomScale = transition.zoomScale ?? 1.35;
+    if (!Number.isFinite(zoomScale) || zoomScale <= 0) {
+      throw new RangeError(`Transition "zoomScale" must be > 0, got ${zoomScale}`);
+    }
+
+    const nextParentDur = Math.max(1, Math.round(Math.round(durationInFrames) / playbackRate));
+    const prev = this.sequences.length > 0 ? this.sequences[this.sequences.length - 1] : null;
+    if (prev) {
+      const prevParentDur = prev.getDurationInParentFrames();
+      const maxTransDur = Math.min(prevParentDur, nextParentDur);
+      if (transDur > maxTransDur) {
+        throw new RangeError(
+          `Transition durationInFrames (${transDur}) exceeds adjacent sequence duration (${maxTransDur})`
+        );
+      }
+    } else if (transDur > nextParentDur) {
+      throw new RangeError(
+        `Transition durationInFrames (${transDur}) exceeds sequence duration (${nextParentDur})`
+      );
+    }
+
+    const resolvedOffset = prev ? -transDur : offset;
+    super.add({ durationInFrames, offset: resolvedOffset, playbackRate, name, node });
+
+    if (prev) {
+      const next = this.sequences[this.sequences.length - 1];
+      this.transitions.push({
+        prev,
+        next,
+        type,
+        durationInFrames: transDur,
+        startFrame: next.from,
+        endFrame: next.from + transDur,
+        easeFn,
+        direction,
+        zoomScale,
+        sfx: transition.sfx,
+      });
+
+      if (this.timeline && typeof this.timeline.sfx === 'function') {
+        const sfxCue = transition.sfx !== undefined ? transition.sfx : 'whoosh';
+        if (sfxCue) {
+          this.timeline.sfx(sfxCue, next.from / this.timeline.fps);
+        }
+      }
+    }
+
+    return this;
+  }
+
+  applyFrame(frame) {
+    const tlEvalCount = this.timeline?._evalCount ?? -1;
+    const timelineRan = this.timeline != null && tlEvalCount !== this._lastTimelineEvalCount;
+    if (this.timeline != null) {
+      this._lastTimelineEvalCount = tlEvalCount;
+    }
+
+    if (!timelineRan) {
+      for (const [node, rec] of this._lastApplied.entries()) {
+        for (const key of ['x', 'y', 'opacity', 'scaleX', 'scaleY', 'clipRect']) {
+          if (node[key] === rec.after[key]) {
+            node[key] = rec.base[key];
+          }
+        }
+      }
+    }
+    this._lastApplied.clear();
+
+    super.applyFrame(frame);
+
+    const touchedBases = new Map();
+    const recordBase = (node) => {
+      if (node && !touchedBases.has(node)) {
+        touchedBases.set(node, captureTransitionNodeState(node));
+      }
+    };
+
+    for (const tr of this.transitions) {
+      if (frame < tr.startFrame || frame >= tr.endFrame) continue;
+
+      const rawP = clamp((frame - tr.startFrame) / tr.durationInFrames, 0, 1);
+      const easedP = tr.easeFn(rawP);
+      const prevNode = tr.prev?.node ?? null;
+      const nextNode = tr.next?.node ?? null;
+
+      recordBase(prevNode);
+      recordBase(nextNode);
+
+      if (tr.type === 'fade' || tr.type === 'crossfade') {
+        if (prevNode) prevNode.opacity *= (1 - easedP);
+        if (nextNode) nextNode.opacity *= easedP;
+      } else if (tr.type === 'slide') {
+        const W = this.width;
+        const H = this.height;
+        if (tr.direction === 'left') {
+          if (prevNode) prevNode.x -= W * easedP;
+          if (nextNode) nextNode.x += W * (1 - easedP);
+        } else if (tr.direction === 'right') {
+          if (prevNode) prevNode.x += W * easedP;
+          if (nextNode) nextNode.x -= W * (1 - easedP);
+        } else if (tr.direction === 'up') {
+          if (prevNode) prevNode.y -= H * easedP;
+          if (nextNode) nextNode.y += H * (1 - easedP);
+        } else {
+          if (prevNode) prevNode.y += H * easedP;
+          if (nextNode) nextNode.y -= H * (1 - easedP);
+        }
+      } else if (tr.type === 'wipe') {
+        if (nextNode) {
+          const b = resolveNodeLocalWipeBounds(nextNode, this.width, this.height);
+          if (tr.direction === 'left') {
+            nextNode.clipRect = {
+              x: b.x + b.width * (1 - easedP),
+              y: b.y,
+              width: b.width * easedP,
+              height: b.height,
+            };
+          } else if (tr.direction === 'right') {
+            nextNode.clipRect = {
+              x: b.x,
+              y: b.y,
+              width: b.width * easedP,
+              height: b.height,
+            };
+          } else if (tr.direction === 'up') {
+            nextNode.clipRect = {
+              x: b.x,
+              y: b.y + b.height * (1 - easedP),
+              width: b.width,
+              height: b.height * easedP,
+            };
+          } else {
+            nextNode.clipRect = {
+              x: b.x,
+              y: b.y,
+              width: b.width,
+              height: b.height * easedP,
+            };
+          }
+        }
+      } else if (tr.type === 'zoomThrough') {
+        if (prevNode) {
+          const sOut = lerp(1, tr.zoomScale, easedP);
+          prevNode.scaleX *= sOut;
+          prevNode.scaleY *= sOut;
+          prevNode.opacity *= (1 - easedP);
+        }
+        if (nextNode) {
+          const sIn = lerp(1 / tr.zoomScale, 1, easedP);
+          nextNode.scaleX *= sIn;
+          nextNode.scaleY *= sIn;
+          nextNode.opacity *= easedP;
+        }
+      }
+    }
+
+    for (const [node, base] of touchedBases.entries()) {
+      this._lastApplied.set(node, {
+        base,
+        after: captureTransitionNodeState(node),
+      });
+    }
+  }
+}
+
 export class Composition {
   constructor(sceneDef = {}) {
     if (!sceneDef || typeof sceneDef.id !== 'string' || sceneDef.id.trim().length === 0) {
@@ -307,6 +591,16 @@ export class Composition {
       },
       createSeries: (seriesOpts) => {
         const ser = new Series(seriesOpts);
+        seriesList.push(ser);
+        return ser;
+      },
+      createTransitionSeries: (seriesOpts = {}) => {
+        const ser = new TransitionSeries({
+          timeline,
+          width: this.width,
+          height: this.height,
+          ...seriesOpts,
+        });
         seriesList.push(ser);
         return ser;
       },

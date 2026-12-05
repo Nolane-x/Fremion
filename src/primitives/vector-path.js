@@ -10,6 +10,7 @@
 import { Node } from '../core/node.js';
 import { PALETTE } from '../core/palette.js';
 import { clamp, lerp } from '../core/easing.js';
+import { alignContours } from './contour-morph.js';
 
 const KAPPA = 4 * (Math.SQRT2 - 1) / 3; // ~0.5522847498307936
 const EPS = 1e-12;
@@ -914,7 +915,8 @@ export class VectorPath extends Node {
     this._morphAlignedA = null;
     this._morphAlignedB = null;
     if (opts.morphTarget) {
-      this.setMorphTarget(opts.morphTarget);
+      const morphOpts = opts.morphOpts ?? (opts.morphMode !== undefined ? { mode: opts.morphMode } : undefined);
+      this.setMorphTarget(opts.morphTarget, morphOpts);
     }
   }
 
@@ -932,13 +934,19 @@ export class VectorPath extends Node {
     }
   }
 
-  setMorphTarget(targetPath) {
+  setMorphTarget(targetPath, opts = {}) {
+    const mode = opts?.mode ?? 'segments';
+    if (mode !== 'segments' && mode !== 'segment' && mode !== 'flubber') {
+      throw new RangeError(`Unknown VectorPath morph mode "${mode}". Expected "segments" or "flubber"`);
+    }
     if (!targetPath) {
       this._morphAlignedA = null;
       this._morphAlignedB = null;
       return this;
     }
-    const [a, b] = alignPaths(this, targetPath);
+    const [a, b] = mode === 'flubber'
+      ? alignContours(this, targetPath, opts)
+      : alignPaths(this, targetPath);
     this._morphAlignedA = {
       segments: a.segments,
       subpathBreaks: a.subpathBreaks,

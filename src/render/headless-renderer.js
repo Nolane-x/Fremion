@@ -804,7 +804,9 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
         if (
           ctorName === 'TimelineRuler' ||
           ctorName === 'Particles' ||
-          ctorName === 'WaveOptics'
+          ctorName === 'WaveOptics' ||
+          ctorName === 'ImpactFrameFX' ||
+          ctorName === 'ShutterMotionBlur'
         ) {
           return true;
         }

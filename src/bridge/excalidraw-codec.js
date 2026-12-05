@@ -508,6 +508,13 @@ const ATOMIC_COMPOSITE_TYPES = new Set([
   'GeoMap2D',
   'SystemArchitecture',
   'StickCharacterRig',
+  'CodeBlock',
+  'TransformMatchingMath',
+  'MorphShape',
+  'ZoomedLens',
+  'ShowPassingFlash',
+  'ImpactFrameFX',
+  'ShutterMotionBlur',
 ]);
 
 const WAVE2_WAVE3_ATOMIC_TYPES = new Set([
@@ -519,6 +526,13 @@ const WAVE2_WAVE3_ATOMIC_TYPES = new Set([
   'GeoMap2D',
   'SystemArchitecture',
   'StickCharacterRig',
+  'CodeBlock',
+  'TransformMatchingMath',
+  'MorphShape',
+  'ZoomedLens',
+  'ShowPassingFlash',
+  'ImpactFrameFX',
+  'ShutterMotionBlur',
 ]);
 
 /**
@@ -636,7 +650,7 @@ export function excalidrawToSceneSpec(excalidrawJson, options = {}) {
     const h = num(el.height, 0);
 
     if (el.type === 'rectangle' || el.type === 'ellipse' || el.type === 'diamond') {
-      if (WAVE2_WAVE3_ATOMIC_TYPES.has(cw.nodeType)) {
+      if (WAVE2_WAVE3_ATOMIC_TYPES.has(cw.nodeType) || cw.nodeType === 'InkStroke') {
         const atomicProps = {
           ...(cw.props && typeof cw.props === 'object' ? deepNormalizeStrings(cw.props) : {}),
         };
@@ -889,6 +903,45 @@ export function excalidrawToSceneSpec(excalidrawJson, options = {}) {
         x: roundPx(px - midPx),
         y: roundPx(py - midPy),
       }));
+      const strokeColor = typeof el.strokeColor === 'string' ? el.strokeColor : PALETTE.ink;
+
+      if (cw.nodeType === 'InkStroke') {
+        const rawPressures = Array.isArray(cw.props?.pressures) ? cw.props.pressures : null;
+        const inkPoints = localPoints.map((pt, idx) => {
+          const pr = rawPressures && rawPressures.length === localPoints.length ? rawPressures[idx] : null;
+          return pr !== null && pr !== undefined && Number.isFinite(Number(pr))
+            ? { x: pt.x, y: pt.y, pressure: clamp(Number(pr), 0, 1) }
+            : { x: pt.x, y: pt.y };
+        });
+        const extraProps = cw.props ? deepNormalizeStrings(cw.props) : {};
+        delete extraProps.pressures;
+        const inkProps = {
+          mode: extraProps.mode ?? 'ink',
+          color: extraProps.color ?? strokeColor,
+          size: extraProps.size ?? num(el.strokeWidth, 10),
+          ...extraProps,
+          points: inkPoints,
+        };
+        nodes.push({
+          id: nodeId,
+          nodeId,
+          excalidrawId: el.id,
+          nodeType: 'InkStroke',
+          shape: 'freedraw',
+          x: cx,
+          y: cy,
+          width: span.width,
+          height: span.height,
+          rotation,
+          opacity,
+          frameId: el.frameId ?? null,
+          props: inkProps,
+          fremion: { ...cw, nodeType: 'InkStroke', nodeId, props: inkProps },
+          excalidraw: exBox,
+        });
+        continue;
+      }
+
       const preservedSegs = normalizeFremionSegments(cw.props?.segments, span);
       const isPoly = !preservedSegs && isStraightCornerPolygon(localPoints);
       const segments = preservedSegs
@@ -903,7 +956,6 @@ export function excalidrawToSceneSpec(excalidrawJson, options = {}) {
         delete extraProps.closedSubpaths;
         delete extraProps.closed;
       }
-      const strokeColor = typeof el.strokeColor === 'string' ? el.strokeColor : PALETTE.ink;
 
       nodes.push({
         id: nodeId,
@@ -1577,6 +1629,71 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
           roundness: exMeta?.roundness !== undefined ? exMeta.roundness : null,
         };
       }
+    } else if (className === 'InkStroke') {
+      const rawLocalPts = Array.isArray(node.points) ? node.points : [];
+      const inkMetaProps = {
+        ...(cwMeta?.props && typeof cwMeta.props === 'object' ? deepNormalizeStrings(cwMeta.props) : {}),
+        mode: node.mode ?? 'ink',
+        color: nfc(node.color ?? PALETTE.inkPure),
+        ...(node.strokeColor ? { strokeColor: nfc(node.strokeColor) } : {}),
+        strokeWidth: num(node.strokeWidth, 0),
+        fillOpacity: roundPx(num(node.fillOpacity, 1), 4),
+        size: num(node.size, 10),
+        thinning: num(node.thinning, 0.55),
+        smoothing: num(node.smoothing, 0.5),
+        streamline: num(node.streamline, 0.5),
+        taperStart: node.taperStart,
+        taperEnd: node.taperEnd,
+        capStart: Boolean(node.capStart),
+        capEnd: Boolean(node.capEnd),
+        wobble: num(node.wobble, 0),
+        wobbleFreq: num(node.wobbleFreq, 0.08),
+        seed: num(node.seed, 1337),
+        drawProgress: num(node.drawProgress, 1),
+      };
+      if (rawLocalPts.some((p) => p && p.pressure !== undefined)) {
+        inkMetaProps.pressures = rawLocalPts.map((p) => (p?.pressure !== undefined ? roundPx(num(p.pressure, 0.5), 4) : null));
+      }
+      cwOut.props = inkMetaProps;
+
+      if (rawLocalPts.length >= 2) {
+        const worldMat = getNodeWorldMatrix(node);
+        const { rotation, tx, ty } = decomposeWorldMatrix(worldMat, node);
+        const transformed = transformLocalPointsToExcalidraw(
+          rawLocalPts,
+          worldMat,
+          rotation,
+          tx,
+          ty,
+          stageWidth,
+          stageHeight,
+          frameOffset,
+        );
+        builtEl = {
+          ...baseEl,
+          ...transformed.box,
+          type: 'freedraw',
+          points: transformed.points,
+          strokeColor: nfc(node.color ?? PALETTE.inkPure),
+          backgroundColor: 'transparent',
+          fillStyle: 'solid',
+          strokeWidth: num(node.size, 10),
+          strokeStyle: 'solid',
+          roughness: 0,
+        };
+      } else {
+        builtEl = {
+          ...baseEl,
+          type: 'freedraw',
+          points: [[0, 0], [box.width, box.height]],
+          strokeColor: nfc(node.color ?? PALETTE.inkPure),
+          backgroundColor: 'transparent',
+          fillStyle: 'solid',
+          strokeWidth: num(node.size, 10),
+          strokeStyle: 'solid',
+          roughness: 0,
+        };
+      }
     } else if (className === 'ArchivalMedia') {
       const fileId = nfc(exMeta?.fileId ?? `file_${exId}`);
       const src = nfc(node.src ?? '');
@@ -1747,6 +1864,151 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
           accentColor: nfc(node.accentColor ?? PALETTE.accentAmber),
           ...atomicProps,
         };
+      } else if (className === 'CodeBlock') {
+        const themeVal = node.theme && typeof node.theme === 'object'
+          ? (node.theme.name === 'obsidianEditorial' || node.theme.name === 'obsidianAmber'
+            ? node.theme.name
+            : deepNormalizeStrings(node.theme))
+          : 'obsidianEditorial';
+        atomicProps = {
+          ...atomicProps,
+          code: nfc(node.code ?? ''),
+          ...(node.nextCode != null ? { nextCode: nfc(node.nextCode) } : {}),
+          diffProgress: num(node.diffProgress, 0),
+          language: nfc(node.language ?? 'js'),
+          theme: themeVal,
+          fontSize: num(node.fontSize, 24),
+          lineHeight: num(node.lineHeight, 1.5),
+          padding: num(node.padding, 28),
+          ...(node.width != null ? { width: num(node.width, 600) } : {}),
+          showLineNumbers: node.showLineNumbers !== false,
+          startLine: num(node.startLine, 1),
+          ...(Array.isArray(node.focusLines) ? { focusLines: [...node.focusLines] } : {}),
+          dimOpacity: num(node.dimOpacity, 0.28),
+          focusBarColor: nfc(node.focusBarColor ?? PALETTE.accentAmber),
+          borderRadius: num(node.borderRadius, 10),
+          revealProgress: num(node.revealProgress, 1),
+        };
+      } else if (className === 'TransformMatchingMath') {
+        atomicProps = {
+          ...atomicProps,
+          source: nfc(node._sourceExpr?.latex ?? atomicProps.source ?? ''),
+          target: nfc(node._targetExpr?.latex ?? atomicProps.target ?? ''),
+          progress: num(node.progress, 0),
+          pathArc: num(node.pathArc, 0),
+          transformMismatches: Boolean(node.transformMismatches),
+          fadeScale: num(node.fadeScale, 0.82),
+          matchByText: node.matchByText !== false,
+          matchAutoGroupsById: Boolean(node.matchAutoGroupsById),
+          keyMap: deepNormalizeStrings(node.keyMap ?? {}),
+          fontSize: num(node.fontSize, 42),
+          color: nfc(node.color ?? PALETTE.inkPure),
+          displayMode: node.displayMode !== undefined ? Boolean(node.displayMode) : true,
+          throwOnError: node.throwOnError !== undefined ? Boolean(node.throwOnError) : false,
+          ...(node._sourceExpr && (node._sourceExpr.x !== 0 || node._sourceExpr.y !== 0)
+            ? { sourceOffset: { x: num(node._sourceExpr.x, 0), y: num(node._sourceExpr.y, 0) } }
+            : {}),
+          ...(node._targetExpr && (node._targetExpr.x !== 0 || node._targetExpr.y !== 0)
+            ? { targetOffset: { x: num(node._targetExpr.x, 0), y: num(node._targetExpr.y, 0) } }
+            : {}),
+        };
+      } else if (className === 'MorphShape') {
+        const serializeMorphInput = (inp) => {
+          if (inp == null) return null;
+          if (typeof inp === 'string') return nfc(inp);
+          if (Array.isArray(inp)) return deepNormalizeStrings(inp);
+          if (Array.isArray(inp.segments)) {
+            return {
+              segments: inp.segments.map((seg) => seg.map((p) => ({ x: roundPx(p.x), y: roundPx(p.y) }))),
+              subpathBreaks: Array.isArray(inp.subpathBreaks) ? [...inp.subpathBreaks] : [0],
+              closedSubpaths: Array.isArray(inp.closedSubpaths) ? [...inp.closedSubpaths] : [Boolean(inp.closed)],
+            };
+          }
+          return null;
+        };
+        const fromSerialized = serializeMorphInput(node._initialFromInput);
+        const toSerialized = serializeMorphInput(node._currentToInput);
+        atomicProps = {
+          ...atomicProps,
+          ...(fromSerialized != null ? { from: fromSerialized } : {}),
+          ...(toSerialized != null ? { to: toSerialized } : {}),
+          samples: num(node.samples, 128),
+          samplesPerSegment: num(node.samplesPerSegment, 12),
+          smooth: Boolean(node.smooth),
+          normalizeWinding: node.normalizeWinding !== false,
+          stroke: node.stroke != null ? nfc(node.stroke) : null,
+          fill: node.fill != null ? nfc(node.fill) : null,
+          fillRule: nfc(node.fillRule ?? 'nonzero'),
+          fillOpacity: roundPx(num(node.fillOpacity, 1), 4),
+          strokeWidth: num(node.strokeWidth, 2),
+          lineCap: nfc(node.lineCap ?? 'round'),
+          lineJoin: nfc(node.lineJoin ?? 'round'),
+          morphProgress: num(node.morphProgress, 0),
+          drawProgress: num(node.drawProgress, 1),
+        };
+      } else if (className === 'ZoomedLens') {
+        atomicProps = {
+          ...atomicProps,
+          sourceX: num(node.sourceX, 0),
+          sourceY: num(node.sourceY, 0),
+          width: num(node.width, 360),
+          height: num(node.height, 240),
+          shape: nfc(node.shape ?? 'rounded'),
+          borderRadius: num(node.borderRadius, 16),
+          magnification: num(node.magnification, 2.5),
+          borderColor: nfc(node.borderColor ?? PALETTE.accentAmber),
+          borderWidth: num(node.borderWidth, 2),
+          fillBg: nfc(node.fillBg ?? PALETTE.bg),
+          showReticle: node.showReticle !== false,
+          reticleColor: nfc(node.reticleColor ?? PALETTE.accentAmber),
+          showTether: node.showTether !== false,
+          parallax: num(node.parallax, 0),
+        };
+      } else if (className === 'ShowPassingFlash') {
+        const tp = node._targetPath;
+        atomicProps = {
+          ...atomicProps,
+          ...(tp && Array.isArray(tp.segments)
+            ? {
+                segments: tp.segments.map((seg) => seg.map((p) => ({ x: roundPx(p.x), y: roundPx(p.y) }))),
+              }
+            : {}),
+          progress: num(node.progress, 0),
+          flashWidth: num(node.flashWidth, 0.22),
+          color: nfc(node.color ?? PALETTE.accentAmber),
+          strokeWidth: num(node.strokeWidth, 4.5),
+          glowBlur: num(node.glowBlur, 12),
+          byArcLength: node.byArcLength !== false,
+          lineCap: nfc(node.lineCap ?? 'round'),
+          lineJoin: nfc(node.lineJoin ?? 'round'),
+        };
+      } else if (className === 'ImpactFrameFX') {
+        atomicProps = {
+          ...atomicProps,
+          startFrame: num(node.startFrame, 0),
+          durationFrames: num(node.durationFrames, 2),
+          origin: { x: num(node.origin?.x, 0), y: num(node.origin?.y, 0) },
+          rayCount: num(node.rayCount, 36),
+          innerRadius: num(node.innerRadius, 90),
+          outerRadius: num(node.outerRadius, 1200),
+          width: num(node.width, LAYOUT.width),
+          height: num(node.height, LAYOUT.height),
+          insetMargin: num(node.insetMargin, 6),
+          invertFlashColor: nfc(node.invertFlashColor ?? PALETTE.inkPure),
+          darkFlashColor: nfc(node.darkFlashColor ?? PALETTE.bg),
+          seed: num(node.seed, 1337),
+          parallax: num(node.parallax, 0),
+        };
+      } else if (className === 'ShutterMotionBlur') {
+        atomicProps = {
+          ...atomicProps,
+          shutterAngle: num(node.shutterAngle, 180),
+          samples: num(node.samples, 7),
+          shutterPhase: nfc(node.shutterPhase ?? 'center'),
+          mode: nfc(node.mode ?? 'accumulation'),
+          enabled: node.enabled !== false,
+          ...(node.velocity ? { velocity: { x: num(node.velocity.x, 0), y: num(node.velocity.y, 0) } } : {}),
+        };
       }
       cwOut.props = atomicProps;
       builtEl = {
@@ -1887,7 +2149,7 @@ export function generateSceneModule(blueprint, options = {}) {
   const lines = [];
   if (explicitImport) {
     lines.push(
-      `import { PALETTE, LAYOUT, Group, TextNode, MathExpr, VectorPath, HighlightBox, Underbrace, VectorArrow, CrossOut, Callout, ArchivalMedia, TimelineRuler, Molecule2D, VectorField2D, WaveOptics, Iso3D, DataSeries, GeoMap2D, SystemArchitecture, StickCharacterRig } from ${JSON.stringify(explicitImport)};`
+      `import { PALETTE, LAYOUT, Group, TextNode, MathExpr, VectorPath, HighlightBox, Underbrace, VectorArrow, CrossOut, Callout, ArchivalMedia, TimelineRuler, Molecule2D, VectorField2D, WaveOptics, Iso3D, DataSeries, GeoMap2D, SystemArchitecture, StickCharacterRig, InkStroke, TransformMatchingMath, CodeBlock, MorphShape, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash } from ${JSON.stringify(explicitImport)};`
     );
   } else {
     const paletteUrl = new URL('../core/palette.js', import.meta.url).href;
@@ -1906,6 +2168,11 @@ export function generateSceneModule(blueprint, options = {}) {
     const geoUrl = new URL('../primitives/geo-map-2d.js', import.meta.url).href;
     const sysUrl = new URL('../primitives/system-architecture.js', import.meta.url).href;
     const rigUrl = new URL('../primitives/stick-character-rig.js', import.meta.url).href;
+    const inkUrl = new URL('../primitives/ink-stroke.js', import.meta.url).href;
+    const tmathUrl = new URL('../primitives/transform-matching-math.js', import.meta.url).href;
+    const codeUrl = new URL('../primitives/code-block.js', import.meta.url).href;
+    const morphUrl = new URL('../primitives/contour-morph.js', import.meta.url).href;
+    const opticsUrl = new URL('../primitives/cinema-optics.js', import.meta.url).href;
 
     lines.push(`import { PALETTE, LAYOUT } from ${JSON.stringify(paletteUrl)};`);
     lines.push(`import { Group } from ${JSON.stringify(nodeUrl)};`);
@@ -1923,6 +2190,11 @@ export function generateSceneModule(blueprint, options = {}) {
     lines.push(`import { GeoMap2D } from ${JSON.stringify(geoUrl)};`);
     lines.push(`import { SystemArchitecture } from ${JSON.stringify(sysUrl)};`);
     lines.push(`import { StickCharacterRig } from ${JSON.stringify(rigUrl)};`);
+    lines.push(`import { InkStroke } from ${JSON.stringify(inkUrl)};`);
+    lines.push(`import { TransformMatchingMath } from ${JSON.stringify(tmathUrl)};`);
+    lines.push(`import { CodeBlock } from ${JSON.stringify(codeUrl)};`);
+    lines.push(`import { MorphShape } from ${JSON.stringify(morphUrl)};`);
+    lines.push(`import { ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash } from ${JSON.stringify(opticsUrl)};`);
   }
 
   lines.push('');
@@ -2135,6 +2407,35 @@ export function generateSceneModule(blueprint, options = {}) {
     } else if (node.nodeType === 'StickCharacterRig') {
       const atomicOpts = { ...(node.props ?? {}), ...common };
       lines.push(`  const ${varName} = new StickCharacterRig(${JSON.stringify(atomicOpts)});`);
+    } else if (node.nodeType === 'InkStroke') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new InkStroke(${JSON.stringify(atomicOpts)});`);
+    } else if (node.nodeType === 'CodeBlock') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new CodeBlock(${JSON.stringify(atomicOpts)});`);
+    } else if (node.nodeType === 'TransformMatchingMath') {
+      const atomicOpts = {
+        source: node.props?.source ?? '',
+        target: node.props?.target ?? '',
+        ...(node.props ?? {}),
+        ...common,
+      };
+      lines.push(`  const ${varName} = new TransformMatchingMath({ ...${JSON.stringify(atomicOpts)}, renderGate });`);
+    } else if (node.nodeType === 'MorphShape') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new MorphShape(${JSON.stringify(atomicOpts)});`);
+    } else if (node.nodeType === 'ZoomedLens') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new ZoomedLens(${JSON.stringify(atomicOpts)});`);
+    } else if (node.nodeType === 'ShowPassingFlash') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new ShowPassingFlash(${JSON.stringify(atomicOpts)});`);
+    } else if (node.nodeType === 'ImpactFrameFX') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new ImpactFrameFX(${JSON.stringify(atomicOpts)});`);
+    } else if (node.nodeType === 'ShutterMotionBlur') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new ShutterMotionBlur({ ...${JSON.stringify(atomicOpts)}, timeline });`);
     } else {
       lines.push(`  const ${varName} = new Group(${JSON.stringify(common)});`);
     }

@@ -32,6 +32,8 @@ const MONOCHROME_HEX = new Set([
 const TEXT_CONTRAST_TYPES = new Set([
   'TextNode',
   'MathExpr',
+  'TransformMatchingMath',
+  'CodeBlock',
   'Table',
   'Callout',
   'Underbrace',
@@ -40,6 +42,8 @@ const TEXT_CONTRAST_TYPES = new Set([
 const SAFE_MARGIN_ERROR_TYPES = new Set([
   'TextNode',
   'MathExpr',
+  'TransformMatchingMath',
+  'CodeBlock',
   'Axes',
   'NumberPlane',
   'Table',
@@ -50,6 +54,7 @@ const SAFE_MARGIN_ERROR_TYPES = new Set([
 const CONTAINER_ONLY_TYPES = new Set([
   'Group',
   'RiemannGroup',
+  'ShutterMotionBlur',
 ]);
 
 function clamp(v, lo, hi) {
@@ -535,6 +540,62 @@ function collectNodeChromaticColors(node) {
     add(node.tickColor);
     add(node.labelColor);
     add(node.mutedColor);
+  } else if (type === 'InkStroke') {
+    if (node.color && (node.fillOpacity ?? 1) > 0.001) add(node.color);
+    if (node.strokeColor && (node.strokeWidth ?? 0) > 0) add(node.strokeColor);
+  } else if (type === 'TransformMatchingMath') {
+    add(node.color);
+  } else if (type === 'CodeBlock') {
+    const theme = node.theme || {};
+    add(theme.bgColor);
+    add(theme.borderColor);
+    add(theme.lineNumberColor);
+    const p = node.nextCode != null ? clamp(Number(node.diffProgress ?? 0), 0, 1) : 0;
+    if (Array.isArray(node.focusLines) && node.focusLines.length > 0) {
+      add(node.focusBarColor ?? theme.focusBarColor);
+    }
+    const analysis = typeof node._ensureAnalyzed === 'function' ? node._ensureAnalyzed() : null;
+    if (analysis) {
+      const addTokensColors = (lineToksList) => {
+        if (!Array.isArray(lineToksList)) return;
+        for (const lineToks of lineToksList) {
+          if (!Array.isArray(lineToks)) continue;
+          for (const tok of lineToks) {
+            add(theme[tok.type] ?? theme.plain);
+          }
+        }
+      };
+      if (node.nextCode == null || p <= 1e-6) {
+        addTokensColors(analysis.tokensA);
+      } else if (p >= 1 - 1e-6 && analysis.tokensB) {
+        addTokensColors(analysis.tokensB);
+      } else {
+        addTokensColors(analysis.tokensA);
+        addTokensColors(analysis.tokensB);
+        const diffPulse = Math.sin(p * Math.PI);
+        if (diffPulse > 0.01 && Array.isArray(analysis.diffOps)) {
+          for (const op of analysis.diffOps) {
+            if (op.op === 'insert') add(theme.diffAddColor);
+            else if (op.op === 'delete') add(theme.diffDelColor);
+          }
+        }
+      }
+    } else {
+      add(theme.keyword);
+    }
+  } else if (type === 'MorphShape') {
+    const vp = typeof node.toVectorPath === 'function' ? node.toVectorPath(node.morphProgress) : node;
+    if ((vp.strokeWidth ?? 1) > 0) add(vp.stroke);
+    if (vp.fill && (vp.fillOpacity ?? 1) > 0) add(vp.fill);
+  } else if (type === 'ImpactFrameFX') {
+    add(node.invertFlashColor);
+    add(node.darkFlashColor);
+  } else if (type === 'ZoomedLens') {
+    if ((node.borderWidth ?? 2) > 0) add(node.borderColor);
+    add(node.fillBg);
+    if (node.showReticle || node.showTether) add(node.reticleColor);
+  } else if (type === 'ShowPassingFlash') {
+    add(node.color);
   } else {
     for (const key of ['color', 'strokeColor', 'stroke', 'fill', 'accentColor', 'dotColor', 'lineColor']) {
       if (typeof node[key] === 'string') add(node[key]);
@@ -1469,11 +1530,16 @@ import * as TableMod from '/src/primitives/table.js';
 import * as TextNodeMod from '/src/primitives/text-node.js';
 import * as TimelineRulerMod from '/src/primitives/timeline-ruler.js';
 import * as VectorPathMod from '/src/primitives/vector-path.js';
+import * as InkStrokeMod from '/src/primitives/ink-stroke.js';
+import * as TransformMatchingMathMod from '/src/primitives/transform-matching-math.js';
+import * as CodeBlockMod from '/src/primitives/code-block.js';
+import * as ContourMorphMod from '/src/primitives/contour-morph.js';
+import * as CinemaOpticsMod from '/src/primitives/cinema-optics.js';
 
 const { Camera } = CameraMod;
-const { Composition, RenderGate, Sequence, Series } = CompositionMod;
+const { Composition, RenderGate, Sequence, Series, TransitionSeries } = CompositionMod;
 const { resolveEasing, clamp, lerp } = EasingMod;
-const { Node, Group } = NodeMod;
+const { Node, Group, quantizeFrame, quantizeTime } = NodeMod;
 const { PALETTE, TYPOGRAPHY, LAYOUT } = PaletteMod;
 const { createPrng, deriveSeed } = PrngMod;
 const { Signal, Computed } = SignalMod;
@@ -1490,6 +1556,11 @@ const { Table } = TableMod;
 const { TextNode } = TextNodeMod;
 const { TimelineRuler } = TimelineRulerMod;
 const { VectorPath } = VectorPathMod;
+const { INK_MODES, computeVariableWidthStroke, InkStroke } = InkStrokeMod;
+const { matchMathTokens, TransformMatchingMath, transformMatchingMath } = TransformMatchingMathMod;
+const { CODE_LANGUAGES, CODE_THEMES, tokenizeCode, patienceDiff, CodeBlock } = CodeBlockMod;
+const { flattenPathToPolylines, resampleRing, alignRingRotation, alignContours, morphPaths, MorphShape } = ContourMorphMod;
+const { TRANSITION_PRESETS, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash, scheduleImpactFrames, showPassingFlash } = CinemaOpticsMod;
 
 export const id = ${JSON.stringify(sceneObj.id)};
 export const width = ${Number(sceneObj.width ?? LAYOUT.width)};
@@ -2366,6 +2437,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
 
       const CANVAS_TEXT_TYPES = new Set([
         'TextNode',
+        'CodeBlock',
         'Table',
         'TimelineRuler',
         'Callout',
@@ -2377,7 +2449,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       const walkSetupNodes = (node) => {
         if (!node) return;
         const type = node.type || node.constructor?.name || '';
-        if (type === 'MathExpr') hasMathExpr = true;
+        if (type === 'MathExpr' || type === 'TransformMatchingMath') hasMathExpr = true;
         if (CANVAS_TEXT_TYPES.has(type)) hasCanvasText = true;
         if (Array.isArray(node.children)) {
           for (const ch of node.children) walkSetupNodes(ch);

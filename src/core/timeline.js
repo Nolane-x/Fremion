@@ -6,7 +6,7 @@
 
 import { clamp, lerp, resolveEasing } from './easing.js';
 import { deriveSeed } from './prng.js';
-import { deepClone, Node } from './node.js';
+import { deepClone, Node, quantizeTime } from './node.js';
 
 const TIME_EPS = 1e-9;
 
@@ -157,6 +157,8 @@ export class Timeline {
     this._opSeq = 0;
     this._sfxSeq = 0;
     this._baked = false;
+    this._hasFpsStepOps = false;
+    this._evalCount = 0;
   }
 
   registerRoot(node) {
@@ -485,10 +487,15 @@ export class Timeline {
     }
 
     const easeFn = resolveEasing(opts.ease ?? 'linear');
+    const actionTarget = opts.target && typeof opts.target === 'object' ? opts.target : null;
+    if (actionTarget) {
+      this._targets.add(actionTarget);
+    }
     this.actions.push({
       _kind: 'action',
       _order: this._opSeq++,
       fn,
+      target: actionTarget,
       start,
       end: start + duration,
       duration,
@@ -600,6 +607,10 @@ export class Timeline {
     this._ops = [...this.tweens, ...this.actions].sort(
       (a, b) => (a.start - b.start) || (a._order - b._order)
     );
+    this._hasFpsStepOps = this._ops.some((op) => {
+      const s = op.target?.fpsStep;
+      return typeof s === 'number' && Number.isFinite(s) && s > 0 && s < this.fps;
+    });
 
     // Pre-compute frozen `from` baselines per tween using sequential virtual target state
     const virtualState = new Map();
@@ -657,18 +668,29 @@ export class Timeline {
     }
     if (!this._baked) this.bake();
 
+    this._evalCount++;
+    this._lastEvaluatedTime = t;
     this._resetAllTargets();
 
     for (const op of this._ops) {
-      if (t + TIME_EPS < op.start) break;
+      const step = op.target?.fpsStep;
+      const hasFpsStep = typeof step === 'number' && Number.isFinite(step) && step > 0 && step < this.fps;
+      const tEff = hasFpsStep
+        ? quantizeTime(t, this.fps, step, op.target.fpsPhase ?? 0)
+        : t;
+
+      if (tEff + TIME_EPS < op.start) {
+        if (hasFpsStep || this._hasFpsStepOps) continue;
+        break;
+      }
 
       if (op._kind === 'tween') {
-        if (op.duration === 0 || t >= op.end - TIME_EPS) {
+        if (op.duration === 0 || tEff >= op.end - TIME_EPS) {
           for (const [k, endVal] of Object.entries(op.props)) {
             op.target[k] = typeof endVal === 'object' && endVal !== null ? deepClone(endVal) : endVal;
           }
         } else {
-          const rawP = clamp((t - op.start) / op.duration, 0, 1);
+          const rawP = clamp((tEff - op.start) / op.duration, 0, 1);
           const eased = op.easeFn(rawP);
           for (const [k, endVal] of Object.entries(op.props)) {
             const startVal = op._resolvedFrom[k];
@@ -677,15 +699,15 @@ export class Timeline {
         }
       } else {
         // Unified chronological action callback
-        if (t >= op.end - TIME_EPS) {
+        if (tEff >= op.end - TIME_EPS) {
           if (op.persist) {
-            op.fn(1, t);
-          } else if (t <= op.end + TIME_EPS) {
-            op.fn(op.easeFn(1), t);
+            op.fn(1, tEff);
+          } else if (tEff <= op.end + TIME_EPS) {
+            op.fn(op.easeFn(1), tEff);
           }
         } else {
-          const rawP = clamp((t - op.start) / op.duration, 0, 1);
-          op.fn(op.easeFn(rawP), t);
+          const rawP = clamp((tEff - op.start) / op.duration, 0, 1);
+          op.fn(op.easeFn(rawP), tEff);
         }
       }
     }

@@ -6,6 +6,31 @@
 
 import { LAYOUT } from './palette.js';
 
+export function quantizeFrame(frame, compositionFps = 60, fpsStep = null, phaseFrames = 0) {
+  if (!Number.isFinite(frame)) {
+    throw new TypeError(`quantizeFrame expects finite frame, got ${frame}`);
+  }
+  const baseFrame = Math.round(frame);
+  if (!fpsStep || !Number.isFinite(fpsStep) || fpsStep <= 0 || fpsStep >= compositionFps) {
+    return baseFrame;
+  }
+  const phase = Math.round(phaseFrames || 0);
+  const shifted = Math.max(0, baseFrame - phase);
+  const bucket = Math.floor((shifted * fpsStep) / compositionFps);
+  return Math.floor((bucket * compositionFps) / fpsStep) + phase;
+}
+
+export function quantizeTime(t, compositionFps = 60, fpsStep = null, phaseFrames = 0) {
+  if (!Number.isFinite(t)) {
+    throw new TypeError(`quantizeTime expects finite t, got ${t}`);
+  }
+  if (!fpsStep || !Number.isFinite(fpsStep) || fpsStep <= 0 || fpsStep >= compositionFps) {
+    return t;
+  }
+  const frame = Math.round(t * compositionFps);
+  return quantizeFrame(frame, compositionFps, fpsStep, phaseFrames) / compositionFps;
+}
+
 export function mulMatrix(m1, m2) {
   return [
     m1[0] * m2[0] + m1[2] * m2[1],
@@ -127,6 +152,18 @@ export class Node {
     // Parallax factor: 1.0 = world plane, < 1 = distant background, 0 = screen-locked HUD
     this.parallax = opts.parallax ?? 1;
     this.zIndex = opts.zIndex ?? 0;
+
+    // Optional stepped-framerate cadence (e.g. 12fps inside a 60fps composition)
+    const rawFpsStep = opts.fpsStep ?? null;
+    if (rawFpsStep !== null && (typeof rawFpsStep !== 'number' || !Number.isFinite(rawFpsStep) || rawFpsStep <= 0)) {
+      throw new RangeError(`Node fpsStep must be null or a finite number > 0, got ${rawFpsStep}`);
+    }
+    this.fpsStep = rawFpsStep;
+    const rawFpsPhase = opts.fpsPhase ?? 0;
+    if (typeof rawFpsPhase !== 'number' || !Number.isFinite(rawFpsPhase)) {
+      throw new RangeError(`Node fpsPhase must be a finite number, got ${rawFpsPhase}`);
+    }
+    this.fpsPhase = rawFpsPhase;
 
     // Visual styling hooks
     this.glowColor = opts.glowColor ?? null;
@@ -362,6 +399,11 @@ export class Node {
     }
 
     // Isolate node-own blendMode & shadow glow from children
+    const compFps = stage?.fps ?? LAYOUT.fps;
+    const tEff = (typeof t === 'number' && Number.isFinite(t))
+      ? quantizeTime(t, compFps, this.fpsStep, this.fpsPhase)
+      : t;
+
     ctx.save();
     if (this.blendMode && this.blendMode !== 'source-over') {
       ctx.globalCompositeOperation = this.blendMode;
@@ -370,7 +412,7 @@ export class Node {
       ctx.shadowColor = this.glowColor;
       ctx.shadowBlur = this.glowBlur;
     }
-    this.draw(ctx, t, stage);
+    this.draw(ctx, tEff, stage);
     ctx.restore();
 
     if (this.children.length > 0) {

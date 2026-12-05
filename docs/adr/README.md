@@ -22,6 +22,7 @@
 | [ADR-008](./008-system-architecture.md) | `SystemArchitecture` — Packet Pulses, FSM Diagrams, Memory/Turing Tapes & Big-O | Wave 3 | `src/primitives/system-architecture.js` | Accepted |
 | [ADR-009](./009-stick-character-rig.md) | `StickCharacterRig` — Minimal 2D FK/IK Joint Rig & Prop Interaction | Wave 3 | `src/primitives/stick-character-rig.js` | Accepted |
 | [ADR-010](./010-hyper-render-engine.md) | Hyper-Render Engine — Dual-Format Capture, Pipelined Muxing, Dedup & Chunked Render | Wave 4 (M1) | `src/render/cdp-client.js`, `src/render/ffmpeg-muxer.js`, `src/render/headless-renderer.js`, `bin/fremion.js` | Accepted |
+| [ADR-011](./011-cinema-optics-ink-morph.md) | Cinema Optics, Variable-Width Ink, Code Diff & Morph Core | Wave 4 (M2) | `src/primitives/{ink-stroke,transform-matching-math,code-block,contour-morph,cinema-optics}.js`, `src/core/{node,timeline,composition}.js` | Accepted |
 
 ---
 

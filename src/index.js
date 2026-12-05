@@ -39,6 +39,11 @@ export * from './primitives/data-series.js';
 export * from './primitives/geo-map-2d.js';
 export * from './primitives/system-architecture.js';
 export * from './primitives/stick-character-rig.js';
+export * from './primitives/ink-stroke.js';
+export * from './primitives/transform-matching-math.js';
+export * from './primitives/code-block.js';
+export * from './primitives/contour-morph.js';
+export * from './primitives/cinema-optics.js';
 
 // Audio Engine & Voiceover Adapters (M4)
 export * from './audio/foley.js';
