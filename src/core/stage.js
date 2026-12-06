@@ -526,6 +526,18 @@ export class Stage {
       ctx.fillRect(0, 0, W, H);
     }
 
+    const notifyBeforeRender = (node) => {
+      if (!node || typeof node !== 'object') return;
+      if (typeof node.onBeforeRender === 'function') {
+        node.onBeforeRender(t, this);
+      }
+      if (Array.isArray(node.children)) {
+        for (const ch of node.children) notifyBeforeRender(ch);
+      }
+    };
+    notifyBeforeRender(this.root);
+    if (this.hud) notifyBeforeRender(this.hud);
+
     // 3. World-space nodes (non-overlay) sorted by (parallax, zIndex)
     const worldNodes = this.root.children
       .filter((n) => !n.overlay)

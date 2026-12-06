@@ -72,6 +72,8 @@ const SAFE_MARGIN_ERROR_TYPES = new Set([
   'LiveHistogram',
   'KdePlot',
   'StackedAreaSeries',
+  'SpringRibbon',
+  'MultiPlaneMedia',
 ]);
 
 const CONTAINER_ONLY_TYPES = new Set([
@@ -444,12 +446,51 @@ function collectNodeChromaticColors(node) {
       add(node.minorGridColor);
     }
   } else if (type === 'Iso3D') {
-    add(node.stroke);
-    add(node.rimColor);
-    if (node.fill) add(node.fill);
+    if ((node.strokeWidth ?? 1.75) > 0 || node.shadingMode === 'wireframe') {
+      add(node.stroke);
+      add(node.rimColor);
+    }
+    if (node.fill && node.shadingMode !== 'wireframe') add(node.fill);
     if (node.showSlice) {
-      add(node.sliceColor);
+      if (node.showSlicePlane !== false && (node.sliceWidth ?? 2.2) > 0) {
+        add(node.sliceColor);
+      }
       if (node.sliceFill) add(node.sliceFill);
+      if ((node.sliceCurveWidth ?? 2.6) > 0) {
+        add(node.sliceCurveColor);
+      }
+    }
+    if (Array.isArray(node.slicePlanes)) {
+      for (const sp of node.slicePlanes) {
+        if (!sp || sp.visible === false) continue;
+        const showPlane = sp.showSlicePlane ?? sp.showPlane ?? true;
+        const planeW = sp.sliceWidth ?? sp.lineWidth ?? node.sliceWidth ?? 2.2;
+        const curveW = sp.sliceCurveWidth ?? node.sliceCurveWidth ?? 2.6;
+        if (showPlane && planeW > 0) {
+          add(sp.sliceColor);
+          add(sp.color);
+        }
+        if (showPlane || curveW > 0) {
+          add(sp.sliceFill);
+          add(sp.fill);
+        }
+        if (curveW > 0) {
+          add(sp.sliceCurveColor);
+          add(sp.curveColor);
+        }
+      }
+    }
+    if (Array.isArray(node.intersections)) {
+      for (const ix of node.intersections) {
+        if (!ix || ix.visible === false) continue;
+        const sw = ix.strokeWidth ?? node.sliceCurveWidth ?? 2.6;
+        if (sw > 0) {
+          add(ix.color);
+          if (ix.depthOcclude !== false && (ix.hiddenOpacity ?? 0.28) > 0.05) {
+            add(ix.hiddenColor);
+          }
+        }
+      }
     }
     if (typeof node.getResolvedVectors === 'function') {
       for (const vec of node.getResolvedVectors()) {
@@ -460,6 +501,10 @@ function collectNodeChromaticColors(node) {
   } else if (type === 'Molecule2D') {
     add(node.color);
     add(node.bondColor);
+    if (node.depthShading) {
+      add(node.depthHighlightColor);
+      add(node.depthBaseColor);
+    }
     if (Array.isArray(node.orbitals) && node.orbitals.length > 0) {
       add(node.orbitalColor);
       add(node.orbitalNegColor);
@@ -470,10 +515,22 @@ function collectNodeChromaticColors(node) {
         add(orb.negativeColor);
       }
     }
-    if (Array.isArray(node.electronArrows) && node.electronArrows.length > 0) {
+    const arrows = Array.isArray(node.electronArrows) && node.electronArrows.length > 0
+      ? node.electronArrows
+      : (Array.isArray(node.curvedArrows) ? node.curvedArrows : null);
+    if (arrows && arrows.length > 0) {
       add(node.arrowColor);
-      for (const arr of node.electronArrows) {
+      for (const arr of arrows) {
         if (arr) add(arr.color);
+      }
+    }
+    if (Array.isArray(node.resonanceBrackets) && node.resonanceBrackets.length > 0) {
+      add(node.resonanceBracketColor);
+      if (node.showResonanceArrows !== false) add(node.resonanceArrowColor);
+      for (const br of node.resonanceBrackets) {
+        if (!br) continue;
+        add(br.color);
+        add(br.arrowColor);
       }
     }
     if (Array.isArray(node.atoms)) {
@@ -490,11 +547,39 @@ function collectNodeChromaticColors(node) {
     }
   } else if (type === 'VectorField2D') {
     add(node.color);
-    add(node.arrowColor);
-    if (node.showStreamlines !== false) add(node.streamColor);
+    if (node.showArrows !== false && (node.arrowStrokeWidth ?? 1.6) > 0) {
+      add(node.arrowColor);
+    }
+    if (node.showStreamlines !== false && (node.streamStrokeWidth ?? 1.8) > 0) {
+      add(node.streamColor);
+    }
     if (node.backdropMode && node.backdropMode !== 'none' && !node.monochromeBackdrop) {
       add(node.positiveColor);
       add(node.negativeColor);
+    }
+    if (node.showParticleRibbons && (node.particleStrokeWidth ?? 1.6) > 0) {
+      add(node.particleColor);
+    }
+    if (node.showEigenmodes && (node.eigenStrokeWidth ?? 2.2) > 0) {
+      if (typeof node.computeEigenmodes === 'function') {
+        const eig = node.computeEigenmodes();
+        if (eig) {
+          const vecs = Array.isArray(eig.eigenvectors) ? eig.eigenvectors : [];
+          if (vecs.length === 0) {
+            add(node.eigenNeutralColor);
+          } else {
+            for (const ev of vecs) {
+              if (ev?.stability === 'unstable') add(node.eigenPosColor);
+              else if (ev?.stability === 'stable') add(node.eigenNegColor);
+              else add(node.eigenNeutralColor);
+            }
+          }
+        }
+      } else {
+        add(node.eigenPosColor);
+        add(node.eigenNegColor);
+        add(node.eigenNeutralColor);
+      }
     }
     if (node.showBorder) add(node.borderColor);
   } else if (type === 'WaveOptics') {
@@ -552,6 +637,51 @@ function collectNodeChromaticColors(node) {
   } else if (type === 'StickCharacterRig') {
     add(node.stroke);
     if (node.showAccentBand) add(node.accentColor);
+    if (node.swingSmearConfig || node.smearColor) add(node.smearColor);
+  } else if (type === 'SpringRibbon') {
+    add(node.color);
+    if ((node.strokeWidth ?? 0) > 0) add(node.strokeColor);
+  } else if (type === 'SwingSmear' || type === 'SmearWedge') {
+    add(node.color);
+    if ((node.strokeWidth ?? 0) > 0) add(node.strokeColor);
+  } else if (type === 'FeatheredHalo') {
+    add(node.color);
+  } else if (type === 'MultiPlaneMedia') {
+    const collectPlaneSubtree = (subNode, inheritedOpacity, seen = new WeakSet()) => {
+      if (!subNode || subNode.visible === false || seen.has(subNode)) return;
+      seen.add(subNode);
+      const effOpacity = inheritedOpacity * clamp(subNode.opacity ?? 1, 0, 1);
+      if (effOpacity <= 0.15) return;
+      for (const hex of collectNodeChromaticColors(subNode)) {
+        colors.add(hex);
+      }
+      if (Array.isArray(subNode.children)) {
+        for (const ch of subNode.children) {
+          collectPlaneSubtree(ch, effOpacity, seen);
+        }
+      }
+    };
+    if ((node.borderWidth ?? 0) > 0 && node.showBorder !== false) {
+      add(node.borderColor);
+    }
+    if (Array.isArray(node.planes)) {
+      for (const p of node.planes) {
+        if (!p || p.visible === false) continue;
+        const pOpacity = clamp(p.opacity ?? 1, 0, 1);
+        if (pOpacity <= 0.15) continue;
+        if ((p.borderWidth ?? 0) > 0) add(p.borderColor);
+        const pNode = node._planeNodes && typeof node._planeNodes.get === 'function'
+          ? node._planeNodes.get(p.id)
+          : null;
+        if (pNode) {
+          collectPlaneSubtree(pNode, pOpacity);
+        }
+      }
+    } else if (node._planeNodes && typeof node._planeNodes.values === 'function') {
+      for (const pNode of node._planeNodes.values()) {
+        collectPlaneSubtree(pNode, 1);
+      }
+    }
   } else if (type === 'Table') {
     add(node.color);
     add(node.headerColor);
@@ -866,6 +996,7 @@ const CONTINUOUS_MOMENTUM_TYPES = new Set([
   'LiveHistogram',
   'KdePlot',
   'StackedAreaSeries',
+  'SpringRibbon',
 ]);
 
 const TRACKED_NUMERIC_PROPS = [
@@ -921,12 +1052,36 @@ function captureCameraMomentumState(camera) {
   };
 }
 
+function syncPreRenderTree(rootNode, t, stage) {
+  if (!rootNode) return;
+  const seen = new WeakSet();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (typeof n.onBeforeRender === 'function') {
+      n.onBeforeRender(t, stage);
+    }
+    if (n._planeNodes instanceof Map) {
+      for (const pNode of n._planeNodes.values()) walk(pNode);
+    }
+    if (Array.isArray(n.children)) {
+      for (const ch of n.children) walk(ch);
+    }
+  };
+  walk(rootNode);
+}
+
 function captureForegroundSignatures(stage, brief, tSample) {
+  syncPreRenderTree(stage?.root, tSample, stage);
+  syncPreRenderTree(stage?.hud, tSample, stage);
+
   const nodes = new Map();
   let hasContinuousMomentum = false;
+  const visitedNodes = new WeakSet();
 
   const visit = (node, parentVisible, parentOpacity, parentAllowStatic) => {
-    if (!node) return;
+    if (!node || visitedNodes.has(node)) return;
+    visitedNodes.add(node);
     const effectiveVisible = parentVisible && node.visible !== false;
     const effectiveOpacity = parentOpacity * clamp(node.opacity ?? 1, 0, 1);
     if (!effectiveVisible || effectiveOpacity <= 0.01) return;
@@ -983,6 +1138,16 @@ function captureForegroundSignatures(stage, brief, tSample) {
         }
       }
       nodes.set(node.id, { id: node.id, props, joints, allowStatic });
+    }
+
+    if (node._planeNodes instanceof Map) {
+      const planeMap = Array.isArray(node.planes) ? new Map(node.planes.map((p) => [p?.id, p])) : null;
+      for (const [pId, pNode] of node._planeNodes.entries()) {
+        if (!pNode || visitedNodes.has(pNode)) continue;
+        const planeSpec = planeMap?.get(pId);
+        if (planeSpec && (planeSpec.visible === false || (planeSpec.opacity ?? 1) <= 0.01)) continue;
+        visit(pNode, effectiveVisible, effectiveOpacity * clamp(planeSpec?.opacity ?? 1, 0, 1), allowStatic);
+      }
     }
 
     if (Array.isArray(node.children)) {
@@ -1346,6 +1511,8 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
     if (typeof stage._syncMathLayer === 'function') {
       stage._syncMathLayer(t);
     }
+    syncPreRenderTree(stage.root, t, stage);
+    syncPreRenderTree(stage.hud, t, stage);
 
     const activeNodes = [];
     let hasVisibleRuler = Boolean(opts.hasTimelineRuler);
@@ -2538,6 +2705,7 @@ import * as StageMod from '/src/core/stage.js';
 import * as TimelineMod from '/src/core/timeline.js';
 import * as AnnotationsMod from '/src/primitives/annotations.js';
 import * as ArchivalMediaMod from '/src/primitives/archival-media.js';
+import * as MultiPlaneMediaMod from '/src/primitives/multi-plane-media.js';
 import * as AxesMod from '/src/primitives/axes.js';
 import * as Iso3DMod from '/src/primitives/iso3d.js';
 import * as MathExprMod from '/src/primitives/math-expr.js';
@@ -2547,6 +2715,10 @@ import * as TableMod from '/src/primitives/table.js';
 import * as TextNodeMod from '/src/primitives/text-node.js';
 import * as TimelineRulerMod from '/src/primitives/timeline-ruler.js';
 import * as VectorPathMod from '/src/primitives/vector-path.js';
+import * as VectorField2DMod from '/src/primitives/vector-field-2d.js';
+import * as Molecule2DMod from '/src/primitives/molecule-2d.js';
+import * as StickCharacterRigMod from '/src/primitives/stick-character-rig.js';
+import * as SpringRibbonMod from '/src/primitives/spring-ribbon.js';
 import * as InkStrokeMod from '/src/primitives/ink-stroke.js';
 import * as TransformMatchingMathMod from '/src/primitives/transform-matching-math.js';
 import * as CodeBlockMod from '/src/primitives/code-block.js';
@@ -2575,15 +2747,20 @@ const { Stage } = StageMod;
 const { Timeline } = TimelineMod;
 const { HighlightBox, Underbrace, VectorArrow, CrossOut, Callout } = AnnotationsMod;
 const { ArchivalMedia } = ArchivalMediaMod;
+const { MultiPlaneMedia } = MultiPlaneMediaMod;
 const { Axes, NumberPlane, PolarPlane, LinearTransformGrid } = AxesMod;
-const { Iso3D } = Iso3DMod;
+const { Iso3D, CONIC_PRESETS, computeTorque } = Iso3DMod;
 const { MathExpr } = MathExprMod;
-const { squashStretch, arcMove, smearTrail, followThrough, hitStop } = MotionFxMod;
+const { squashStretch, arcMove, smearTrail, followThrough, hitStop, SmearWedge, SwingSmear, FeatheredHalo } = MotionFxMod;
 const { Particles } = ParticlesMod;
 const { Table } = TableMod;
 const { TextNode } = TextNodeMod;
 const { TimelineRuler } = TimelineRulerMod;
 const { VectorPath } = VectorPathMod;
+const { VectorField2D, integrateStreamlineRK4, sampleScalarOperator, computeLinearEigenmodes } = VectorField2DMod;
+const { Molecule2D, BOND_TYPES, ORBITAL_TYPES, createReactionCoordinatePlot, syncStoichiometry } = Molecule2DMod;
+const { StickCharacterRig, STICK_POSE_BONE_KEYS, STICK_BONE_GROUPS, STICK_PROP_SOCKETS, STICK_POSES, normalizeBoneMask, normalizePartialPoseInput, solveTwoBoneIK } = StickCharacterRigMod;
+const { SpringRibbon, createVerletRibbon } = SpringRibbonMod;
 const { INK_MODES, computeVariableWidthStroke, InkStroke } = InkStrokeMod;
 const { autoInstrumentLatex, matchMathTokens, TransformMatchingMath, MathDerivation, transformMatchingMath } = TransformMatchingMathMod;
 const { CODE_LANGUAGES, CODE_THEMES, tokenizeCode, patienceDiff, CodeBlock } = CodeBlockMod;
@@ -3550,14 +3727,28 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         'LiveHistogram',
         'KdePlot',
         'StackedAreaSeries',
+        'Axes',
+        'NumberPlane',
+        'DataSeries',
+        'GeoMap2D',
+        'Iso3D',
+        'Molecule2D',
+        'SystemArchitecture',
+        'VectorField2D',
+        'WaveOptics',
       ]);
       let hasMathExpr = false;
       let hasCanvasText = false;
+      const seenSetupNodes = new WeakSet();
       const walkSetupNodes = (node) => {
-        if (!node) return;
+        if (!node || typeof node !== 'object' || seenSetupNodes.has(node)) return;
+        seenSetupNodes.add(node);
         const type = node.type || node.constructor?.name || '';
         if (type === 'MathExpr' || type === 'TransformMatchingMath' || type === 'MathDerivation') hasMathExpr = true;
         if (CANVAS_TEXT_TYPES.has(type)) hasCanvasText = true;
+        if (node._planeNodes instanceof Map) {
+          for (const pNode of node._planeNodes.values()) walkSetupNodes(pNode);
+        }
         if (Array.isArray(node.children)) {
           for (const ch of node.children) walkSetupNodes(ch);
         }

@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 55 M2-M5 + Wave 2-5 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 57 M2-M5 + Wave 2-5 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,8 +53,8 @@ test('src/index.js re-exports every public named symbol from all 55 M2-M5 + Wave
     }
   }
 
-  assert.equal(moduleCount, 55, `Expected 55 modules across M2-M5 and Wave 2-5, found ${moduleCount}`);
-  assert.ok(expectedExports.size >= 190, `Expected >= 190 named exports, found ${expectedExports.size}`);
+  assert.equal(moduleCount, 57, `Expected 57 modules across M2-M5 and Wave 2-5, found ${moduleCount}`);
+  assert.ok(expectedExports.size >= 200, `Expected >= 200 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
   for (const requiredSymbol of [
@@ -69,9 +69,13 @@ test('src/index.js re-exports every public named symbol from all 55 M2-M5 + Wave
     'VectorPath', 'MathExpr', 'TextNode', 'Axes', 'NumberPlane', 'RiemannGroup', 'PolarPlane', 'LinearTransformGrid',
     'HighlightBox', 'Underbrace', 'VectorArrow', 'CrossOut', 'Callout',
     'squashStretch', 'arcMove', 'smearTrail', 'followThrough', 'hitStop',
-    'Iso3D', 'Table', 'TimelineRuler', 'ArchivalMedia', 'Particles',
-    'Molecule2D', 'VectorField2D', 'WaveOptics',
-    'DataSeries', 'GeoMap2D', 'SystemArchitecture', 'StickCharacterRig',
+    'SmearWedge', 'SwingSmear', 'FeatheredHalo',
+    'Iso3D', 'Table', 'TimelineRuler', 'ArchivalMedia', 'MultiPlaneMedia', 'Particles',
+    'Molecule2D', 'VectorField2D', 'computeLinearEigenmodes', 'WaveOptics',
+    'DataSeries', 'GeoMap2D', 'SystemArchitecture',
+    'StickCharacterRig', 'STICK_POSE_BONE_KEYS', 'STICK_BONE_GROUPS', 'STICK_PROP_SOCKETS',
+    'normalizeBoneMask', 'normalizePartialPoseInput',
+    'SpringRibbon', 'createVerletRibbon',
     'INK_MODES', 'computeVariableWidthStroke', 'InkStroke',
     'autoInstrumentLatex', 'matchMathTokens', 'TransformMatchingMath', 'MathDerivation', 'transformMatchingMath',
     'CODE_LANGUAGES', 'CODE_THEMES', 'tokenizeCode', 'patienceDiff', 'CodeBlock',
@@ -148,7 +152,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 56, `Expected >= 56 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 58, `Expected >= 58 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {

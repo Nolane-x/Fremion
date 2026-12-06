@@ -1687,6 +1687,20 @@ export class Timeline {
         }
       }
     }
+
+    const evalVisited = new Set();
+    const notifyEval = (obj) => {
+      if (!obj || typeof obj !== 'object' || evalVisited.has(obj)) return;
+      evalVisited.add(obj);
+      if (typeof obj.onTimelineEvaluate === 'function') {
+        obj.onTimelineEvaluate(t);
+      }
+      if (Array.isArray(obj.children)) {
+        for (const ch of obj.children) notifyEval(ch);
+      }
+    };
+    for (const root of this._rootNodes) notifyEval(root);
+    for (const target of this._targets) notifyEval(target);
   }
 
   captureTimingSnapshot() {

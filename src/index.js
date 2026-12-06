@@ -56,6 +56,8 @@ export * from './primitives/cinema-optics.js';
 export * from './primitives/numeric-readout.js';
 export * from './primitives/space-warp.js';
 export * from './primitives/live-histogram.js';
+export * from './primitives/spring-ribbon.js';
+export * from './primitives/multi-plane-media.js';
 
 // Audio Engine & Voiceover Adapters (M4 + W4-M3)
 export * from './audio/foley.js';

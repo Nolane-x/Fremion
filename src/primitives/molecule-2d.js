@@ -6,13 +6,14 @@
  * Strictly browser-safe Pure JS ESM atop Wave 1 core contracts.
  */
 
-import { Node, Group } from '../core/node.js';
+import { Node, Group, transformPoint } from '../core/node.js';
 import { PALETTE } from '../core/palette.js';
 import { clamp, lerp, resolveEasing } from '../core/easing.js';
 import {
   VectorPath,
   cubicTangentAt,
   cubicBounds,
+  cubicLength,
 } from './vector-path.js';
 import { Axes } from './axes.js';
 import { HighlightBox, VectorArrow } from './annotations.js';
@@ -57,6 +58,59 @@ function assertNonNegativeNumber(val, name) {
 
 function wrapAngle(a) {
   return Math.atan2(Math.sin(a), Math.cos(a));
+}
+
+function parseColorRgb(str) {
+  if (typeof str !== 'string') return null;
+  const s = str.trim();
+  if (s.startsWith('#')) {
+    const hex = s.slice(1);
+    if (hex.length === 3 || hex.length === 4) {
+      const r = parseInt(hex[0] + hex[0], 16);
+      const g = parseInt(hex[1] + hex[1], 16);
+      const b = parseInt(hex[2] + hex[2], 16);
+      if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+        return { r, g, b };
+      }
+    } else if (hex.length === 6 || hex.length === 8) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+        return { r, g, b };
+      }
+    }
+    return null;
+  }
+  const m = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+  if (m) {
+    return {
+      r: clamp(Number(m[1]), 0, 255),
+      g: clamp(Number(m[2]), 0, 255),
+      b: clamp(Number(m[3]), 0, 255),
+    };
+  }
+  return null;
+}
+
+function blendColorRgb(cBase, cTop, t) {
+  const alpha = clamp(t, 0, 1);
+  const pA = parseColorRgb(cBase) ?? { r: 16, g: 16, b: 20 };
+  const pB = parseColorRgb(cTop) ?? { r: 255, g: 255, b: 255 };
+  const r = Math.round(lerp(pA.r, pB.r, alpha));
+  const g = Math.round(lerp(pA.g, pB.g, alpha));
+  const b = Math.round(lerp(pA.b, pB.b, alpha));
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+function normalizePoint2D(pt, name) {
+  if (!pt || typeof pt !== 'object' || Array.isArray(pt)) {
+    throw new TypeError(`${name} must be an { x, y } object`);
+  }
+  return {
+    x: assertFiniteNumber(pt.x, `${name}.x`),
+    y: assertFiniteNumber(pt.y, `${name}.y`),
+  };
 }
 
 function formatCharge(charge) {
@@ -266,10 +320,41 @@ function normalizeArrowSpec(raw, index, atomMap, bondMap, seenIds) {
   if (!raw || typeof raw !== 'object') {
     throw new TypeError(`Electron arrow at index ${index} must be an object`);
   }
-  const electrons = raw.electrons ?? 2;
+  if (raw.barbs !== undefined && raw.barbs !== null && raw.barbs !== 1 && raw.barbs !== 2) {
+    throw new RangeError(`Electron arrow barbs must be 1 or 2, got ${raw.barbs}`);
+  }
+  const electrons = raw.electrons ?? raw.barbs ?? 2;
   if (electrons !== 1 && electrons !== 2) {
     throw new RangeError(`Electron arrow electrons must be 1 or 2, got ${electrons}`);
   }
+  if (raw.barbs !== undefined && raw.barbs !== null && raw.electrons !== undefined && raw.barbs !== raw.electrons) {
+    throw new RangeError(`Electron arrow barbs (${raw.barbs}) conflicts with electrons (${raw.electrons})`);
+  }
+  const headType = raw.headType ?? (electrons === 1 ? 'fishhook' : 'full');
+  if (headType !== 'fishhook' && headType !== 'full') {
+    throw new RangeError(`Electron arrow headType must be 'fishhook' or 'full', got ${headType}`);
+  }
+
+  let drawProgress = null;
+  if (raw.drawProgress !== undefined && raw.drawProgress !== null) {
+    drawProgress = clamp(assertFiniteNumber(raw.drawProgress, `Electron arrow.drawProgress`), 0, 1);
+  }
+
+  let controlPoint = null;
+  if (raw.controlPoint !== undefined && raw.controlPoint !== null) {
+    controlPoint = normalizePoint2D(raw.controlPoint, `Electron arrow[${index}].controlPoint`);
+  }
+
+  let controlPoints = null;
+  if (raw.controlPoints !== undefined && raw.controlPoints !== null) {
+    if (!Array.isArray(raw.controlPoints) || raw.controlPoints.length < 1 || raw.controlPoints.length > 2) {
+      throw new RangeError(`Electron arrow[${index}].controlPoints must be an array of 1 or 2 { x, y } points`);
+    }
+    controlPoints = raw.controlPoints.map((cp, cpIdx) =>
+      normalizePoint2D(cp, `Electron arrow[${index}].controlPoints[${cpIdx}]`),
+    );
+  }
+
   const from = validateEndpointSpec(raw.from, 'from', index, atomMap, bondMap);
   const to = validateEndpointSpec(raw.to, 'to', index, atomMap, bondMap);
   const curvature = raw.curvature !== undefined
@@ -303,10 +388,110 @@ function normalizeArrowSpec(raw, index, atomMap, bondMap, seenIds) {
     from,
     to,
     electrons,
+    barbs: electrons,
+    headType,
+    drawProgress,
+    controlPoint,
+    controlPoints,
     curvature,
     color: raw.color ?? null,
     strokeWidth,
     headSize,
+  };
+}
+
+function normalizeResonanceBracketSpec(raw, index, atomMap, seenIds) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new TypeError(`Resonance bracket at index ${index} must be an object`);
+  }
+
+  const hasAtomIds = raw.atomIds !== undefined && raw.atomIds !== null;
+  const hasBounds = raw.bounds !== undefined && raw.bounds !== null;
+  if (!hasAtomIds && !hasBounds) {
+    throw new RangeError(`Resonance bracket at index ${index} requires either atomIds or bounds`);
+  }
+
+  let atomIds = null;
+  if (hasAtomIds) {
+    if (!Array.isArray(raw.atomIds)) {
+      throw new TypeError(`Resonance bracket[${index}].atomIds must be an array`);
+    }
+    if (raw.atomIds.length === 0) {
+      throw new RangeError(`Resonance bracket[${index}].atomIds must not be empty`);
+    }
+    atomIds = raw.atomIds.map((aid) => {
+      const idNorm = normalizeNfc(String(aid));
+      if (!atomMap.has(idNorm)) {
+        throw new RangeError(`Resonance bracket[${index}] references unknown atomId "${idNorm}"`);
+      }
+      return idNorm;
+    });
+  }
+
+  let bounds = null;
+  if (hasBounds) {
+    if (!raw.bounds || typeof raw.bounds !== 'object' || Array.isArray(raw.bounds)) {
+      throw new TypeError(`Resonance bracket[${index}].bounds must be an object`);
+    }
+    bounds = {
+      x: assertFiniteNumber(raw.bounds.x, `Resonance bracket[${index}].bounds.x`),
+      y: assertFiniteNumber(raw.bounds.y, `Resonance bracket[${index}].bounds.y`),
+      width: assertNonNegativeNumber(raw.bounds.width, `Resonance bracket[${index}].bounds.width`),
+      height: assertNonNegativeNumber(raw.bounds.height, `Resonance bracket[${index}].bounds.height`),
+    };
+  }
+
+  let id;
+  if (raw.id !== undefined && raw.id !== null && String(raw.id) !== '') {
+    id = normalizeNfc(String(raw.id));
+    if (seenIds.has(id)) {
+      throw new Error(`Duplicate resonance bracket id "${id}"`);
+    }
+  } else {
+    let seq = index;
+    id = `bracket_${seq}`;
+    while (seenIds.has(id)) {
+      seq++;
+      id = `bracket_${seq}`;
+    }
+  }
+  seenIds.add(id);
+
+  const padding = assertNonNegativeNumber(
+    raw.padding !== undefined ? raw.padding : (hasBounds && !hasAtomIds ? 0 : 22),
+    `Resonance bracket[${index}].padding`,
+  );
+  const lipLength = assertNonNegativeNumber(
+    raw.lipLength ?? 12,
+    `Resonance bracket[${index}].lipLength`,
+  );
+
+  let arrowTo = null;
+  if (raw.arrowTo !== undefined && raw.arrowTo !== null) {
+    if (typeof raw.arrowTo === 'string') {
+      arrowTo = normalizeNfc(raw.arrowTo);
+    } else if (typeof raw.arrowTo === 'number') {
+      if (!Number.isInteger(raw.arrowTo) || raw.arrowTo < 0) {
+        throw new RangeError(`Resonance bracket[${index}].arrowTo index must be >= 0 integer`);
+      }
+      arrowTo = raw.arrowTo;
+    } else if (typeof raw.arrowTo === 'object' && !Array.isArray(raw.arrowTo)) {
+      arrowTo = normalizePoint2D(raw.arrowTo, `Resonance bracket[${index}].arrowTo`);
+    } else {
+      throw new TypeError(`Resonance bracket[${index}].arrowTo must be string, integer index, or { x, y }`);
+    }
+  }
+
+  return {
+    id,
+    atomIds,
+    bounds,
+    padding,
+    lipLength,
+    color: raw.color ?? null,
+    arrowTo,
+    arrowColor: raw.arrowColor ?? null,
+    label: raw.label !== undefined && raw.label !== null ? normalizeNfc(String(raw.label)) : '',
   };
 }
 
@@ -379,6 +564,12 @@ export class Molecule2D extends Node {
     if (safeOpts.electronArrows !== undefined && !Array.isArray(safeOpts.electronArrows)) {
       throw new TypeError('Molecule2D electronArrows must be an array');
     }
+    if (safeOpts.curvedArrows !== undefined && !Array.isArray(safeOpts.curvedArrows)) {
+      throw new TypeError('Molecule2D curvedArrows must be an array');
+    }
+    if (safeOpts.resonanceBrackets !== undefined && !Array.isArray(safeOpts.resonanceBrackets)) {
+      throw new TypeError('Molecule2D resonanceBrackets must be an array');
+    }
 
     this.bondLength = assertPositiveNumber(safeOpts.bondLength ?? 84, 'bondLength');
     this.bondSpacing = assertNonNegativeNumber(safeOpts.bondSpacing ?? 7, 'bondSpacing');
@@ -431,6 +622,28 @@ export class Molecule2D extends Node {
       1,
     );
 
+    // W5-M3 Track 3B: 2.5D radial depth shading & resonance brackets
+    this.depthShading = Boolean(safeOpts.depthShading ?? false);
+    this.depthHighlightOpacity = clamp(
+      assertFiniteNumber(safeOpts.depthHighlightOpacity ?? 0.24, 'depthHighlightOpacity'),
+      0,
+      0.5,
+    );
+    this.depthHighlightColor = safeOpts.depthHighlightColor ?? PALETTE.inkPure;
+    this.depthBaseColor = safeOpts.depthBaseColor ?? PALETTE.bgElevated;
+    this.depthSphereRadius = (safeOpts.depthSphereRadius !== undefined && safeOpts.depthSphereRadius !== null)
+      ? assertPositiveNumber(safeOpts.depthSphereRadius, 'depthSphereRadius')
+      : null;
+    this.depthShadeSkeletal = Boolean(safeOpts.depthShadeSkeletal ?? false);
+
+    this.resonanceBracketColor = safeOpts.resonanceBracketColor ?? PALETTE.inkMuted;
+    this.resonanceArrowColor = safeOpts.resonanceArrowColor ?? PALETTE.inkPure;
+    this.resonanceBracketWidth = assertNonNegativeNumber(
+      safeOpts.resonanceBracketWidth ?? 2.0,
+      'resonanceBracketWidth',
+    );
+    this.showResonanceArrows = Boolean(safeOpts.showResonanceArrows ?? true);
+
     const seenAtomIds = new Set();
     const rawAtoms = safeOpts.atoms ?? [];
     this.atoms = rawAtoms.map((a, idx) => normalizeAtomSpec(a, idx, seenAtomIds));
@@ -463,9 +676,29 @@ export class Molecule2D extends Node {
     this.orbitals = normalizedOrbitals;
 
     const seenArrowIds = new Set();
-    const rawArrows = safeOpts.electronArrows ?? [];
+    let rawArrows = [];
+    if (safeOpts.curvedArrows !== undefined && safeOpts.electronArrows !== undefined) {
+      if (!Array.isArray(safeOpts.curvedArrows) || !Array.isArray(safeOpts.electronArrows)) {
+        throw new TypeError('Molecule2D curvedArrows and electronArrows must be arrays');
+      }
+      rawArrows =
+        safeOpts.curvedArrows === safeOpts.electronArrows
+          ? safeOpts.curvedArrows
+          : [...safeOpts.electronArrows, ...safeOpts.curvedArrows];
+    } else {
+      rawArrows = safeOpts.curvedArrows ?? safeOpts.electronArrows ?? [];
+      if (!Array.isArray(rawArrows)) {
+        throw new TypeError('Molecule2D electronArrows/curvedArrows must be an array');
+      }
+    }
     this.electronArrows = rawArrows.map((ar, idx) =>
       normalizeArrowSpec(ar, idx, initAtomMap, initBondMap, seenArrowIds),
+    );
+
+    const seenBracketIds = new Set();
+    const rawBrackets = safeOpts.resonanceBrackets ?? [];
+    this.resonanceBrackets = rawBrackets.map((br, idx) =>
+      normalizeResonanceBracketSpec(br, idx, initAtomMap, seenBracketIds),
     );
 
     // Derived internal caches ONLY (_-prefixed, never snapshotted)
@@ -474,6 +707,7 @@ export class Molecule2D extends Node {
     this._bondsRef = null;
     this._orbitalsRef = null;
     this._arrowsRef = null;
+    this._bracketsRef = null;
     this._atomMap = new Map();
     this._bondMap = new Map();
     this._bondCountByAtom = new Map();
@@ -485,6 +719,10 @@ export class Molecule2D extends Node {
     this._ensureCache();
   }
 
+  get curvedArrows() {
+    return this.electronArrows;
+  }
+
   resetToInitialState() {
     super.resetToInitialState();
     this._lastDigest = '';
@@ -492,6 +730,7 @@ export class Molecule2D extends Node {
     this._bondsRef = null;
     this._orbitalsRef = null;
     this._arrowsRef = null;
+    this._bracketsRef = null;
   }
 
   _computeDigest() {
@@ -500,6 +739,7 @@ export class Molecule2D extends Node {
       bonds: this.bonds,
       orbitals: this.orbitals,
       electronArrows: this.electronArrows,
+      resonanceBrackets: this.resonanceBrackets,
       bondLength: this.bondLength,
       bondSpacing: this.bondSpacing,
       wedgeWidth: this.wedgeWidth,
@@ -513,6 +753,16 @@ export class Molecule2D extends Node {
       orbitalColor: this.orbitalColor,
       orbitalNegColor: this.orbitalNegColor,
       arrowColor: this.arrowColor,
+      depthShading: this.depthShading,
+      depthHighlightOpacity: this.depthHighlightOpacity,
+      depthHighlightColor: this.depthHighlightColor,
+      depthBaseColor: this.depthBaseColor,
+      depthSphereRadius: this.depthSphereRadius,
+      depthShadeSkeletal: this.depthShadeSkeletal,
+      resonanceBracketColor: this.resonanceBracketColor,
+      resonanceArrowColor: this.resonanceArrowColor,
+      resonanceBracketWidth: this.resonanceBracketWidth,
+      showResonanceArrows: this.showResonanceArrows,
     });
   }
 
@@ -524,6 +774,7 @@ export class Molecule2D extends Node {
       && this._bondsRef === this.bonds
       && this._orbitalsRef === this.orbitals
       && this._arrowsRef === this.electronArrows
+      && this._bracketsRef === this.resonanceBrackets
     ) {
       return;
     }
@@ -532,6 +783,7 @@ export class Molecule2D extends Node {
     this._bondsRef = this.bonds;
     this._orbitalsRef = this.orbitals;
     this._arrowsRef = this.electronArrows;
+    this._bracketsRef = this.resonanceBrackets;
 
     const atomMap = new Map();
     const bondCountByAtom = new Map();
@@ -785,6 +1037,31 @@ export class Molecule2D extends Node {
 
     const stroke = arrowSpec.color ?? this.arrowColor;
     const strokeWidth = arrowSpec.strokeWidth ?? 2.2;
+    if (Array.isArray(arrowSpec.controlPoints) && arrowSpec.controlPoints.length === 2) {
+      return new VectorPath({
+        segments: [[p0, arrowSpec.controlPoints[0], arrowSpec.controlPoints[1], p1]],
+        stroke,
+        strokeWidth,
+        lineCap: 'round',
+        lineJoin: 'round',
+      });
+    }
+    const explicitQ = arrowSpec.controlPoint
+      ?? (Array.isArray(arrowSpec.controlPoints) && arrowSpec.controlPoints.length === 1
+        ? arrowSpec.controlPoints[0]
+        : null);
+    if (explicitQ) {
+      const c1 = { x: lerp(p0.x, explicitQ.x, 2 / 3), y: lerp(p0.y, explicitQ.y, 2 / 3) };
+      const c2 = { x: lerp(p1.x, explicitQ.x, 2 / 3), y: lerp(p1.y, explicitQ.y, 2 / 3) };
+      return new VectorPath({
+        segments: [[p0, c1, c2, p1]],
+        stroke,
+        strokeWidth,
+        lineCap: 'round',
+        lineJoin: 'round',
+      });
+    }
+
     const dx = p1.x - p0.x;
     const dy = p1.y - p0.y;
     const len = Math.hypot(dx, dy);
@@ -817,7 +1094,7 @@ export class Molecule2D extends Node {
     });
   }
 
-  getElectronArrowSubcurve(indexOrId, progress = this.electronProgress) {
+  getElectronArrowSubcurve(indexOrId, progress = undefined) {
     this._ensureCache();
     let entry = null;
     if (typeof indexOrId === 'number') {
@@ -835,7 +1112,8 @@ export class Molecule2D extends Node {
       throw new TypeError('getElectronArrowSubcurve expects an arrow index or string id');
     }
 
-    const p = clamp(Number.isFinite(progress) ? progress : 0, 0, 1);
+    const rawProg = progress !== undefined ? progress : (entry.spec.drawProgress ?? this.electronProgress);
+    const p = clamp(Number.isFinite(rawProg) ? rawProg : 0, 0, 1);
     return entry.path.subcurve(0, p);
   }
 
@@ -866,8 +1144,11 @@ export class Molecule2D extends Node {
     return { bond, pA, pB, pEnd, ux, uy, nx, ny, trimLen, p };
   }
 
-  _computeArrowHeadGeometry(entry, progress) {
-    const p = clamp(progress, 0, 1);
+  _computeArrowHeadGeometry(entry, defaultProgress) {
+    const rawProg = entry.spec.drawProgress !== null && entry.spec.drawProgress !== undefined
+      ? entry.spec.drawProgress
+      : defaultProgress;
+    const p = clamp(Number.isFinite(rawProg) ? rawProg : 0, 0, 1);
     if (p <= EPS || entry.path.segments.length === 0) return null;
 
     const sub = entry.path.subcurve(0, p);
@@ -875,6 +1156,8 @@ export class Molecule2D extends Node {
 
     const fullSeg = entry.path.segments[0];
     const chordLen = Math.hypot(fullSeg[3].x - fullSeg[0].x, fullSeg[3].y - fullSeg[0].y);
+    const curveLen = cubicLength(fullSeg, 16);
+    const effectiveLen = Math.max(chordLen, curveLen);
     const lastSeg = sub.segments[sub.segments.length - 1];
     const tip = lastSeg[3];
     const tan = cubicTangentAt(lastSeg, 1);
@@ -884,26 +1167,161 @@ export class Molecule2D extends Node {
       ? Math.atan2(tan.y, tan.x)
       : Math.atan2(fallbackDy, fallbackDx);
 
-    const headLen = Math.min(entry.spec.headSize, chordLen * p * 0.45);
+    const headLen = Math.min(entry.spec.headSize, effectiveLen * p * 0.45);
     if (headLen <= 0.5) {
       return { sub, tip, ang, headLen: 0, wings: [] };
     }
 
-    if (entry.spec.electrons === 1) {
+    const isFishhook = entry.spec.headType === 'fishhook'
+      || (entry.spec.headType == null && entry.spec.electrons === 1);
+    if (isFishhook) {
       const side = Math.sign(entry.spec.curvature) || 1;
       const a1 = ang + side * ARROW_WING_ANGLE;
       const w = {
         x: tip.x - headLen * Math.cos(a1),
         y: tip.y - headLen * Math.sin(a1),
       };
-      return { sub, tip, ang, headLen, wings: [w], electrons: 1 };
+      return { sub, tip, ang, headLen, wings: [w], electrons: 1, headType: 'fishhook' };
     }
 
     const a1 = ang - ARROW_WING_ANGLE;
     const a2 = ang + ARROW_WING_ANGLE;
     const w1 = { x: tip.x - headLen * Math.cos(a1), y: tip.y - headLen * Math.sin(a1) };
     const w2 = { x: tip.x - headLen * Math.cos(a2), y: tip.y - headLen * Math.sin(a2) };
-    return { sub, tip, ang, headLen, wings: [w1, w2], electrons: 2 };
+    return { sub, tip, ang, headLen, wings: [w1, w2], electrons: 2, headType: 'full' };
+  }
+
+  _resolveResonanceGeometry() {
+    if (!Array.isArray(this.resonanceBrackets) || this.resonanceBrackets.length === 0) {
+      return { brackets: [], arrows: [] };
+    }
+    const brackets = [];
+    const byId = new Map();
+
+    for (let i = 0; i < this.resonanceBrackets.length; i++) {
+      const spec = this.resonanceBrackets[i];
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+
+      if (spec.bounds) {
+        minX = spec.bounds.x;
+        minY = spec.bounds.y;
+        maxX = spec.bounds.x + spec.bounds.width;
+        maxY = spec.bounds.y + spec.bounds.height;
+      } else if (Array.isArray(spec.atomIds)) {
+        for (const aid of spec.atomIds) {
+          const atom = this._atomMap.get(normalizeNfc(String(aid)));
+          if (!atom) continue;
+          const labelVis = this._isLabelVisible(atom);
+          const padR = labelVis
+            ? Math.max(this.atomRadius, this.fontSize * 0.55)
+            : Math.max(8, this.atomRadius * 0.45);
+          const elem = labelVis ? normalizeNfc(atom.element ?? '') : '';
+          const charCount = elem ? segmentGraphemes(elem).length : 0;
+          const padX = labelVis ? Math.max(padR, charCount * this.fontSize * 0.38) : padR;
+          minX = Math.min(minX, atom.x - padX);
+          minY = Math.min(minY, atom.y - padR);
+          maxX = Math.max(maxX, atom.x + padX);
+          maxY = Math.max(maxY, atom.y + padR);
+          if (atom.charge) {
+            const cx = atom.x + (labelVis ? this.fontSize * 0.56 : this.fontSize * 0.32);
+            const cy = atom.y - (labelVis ? this.fontSize * 0.42 : this.fontSize * 0.32);
+            minX = Math.min(minX, cx - 8);
+            minY = Math.min(minY, cy - 8);
+            maxX = Math.max(maxX, cx + 8);
+            maxY = Math.max(maxY, cy + 8);
+          }
+        }
+      }
+
+      if (!Number.isFinite(minX)) continue;
+      const pad = spec.padding ?? 22;
+      const x0 = minX - pad;
+      const y0 = minY - pad;
+      const x1 = maxX + pad;
+      const y1 = maxY + pad;
+      const lip = Math.min(spec.lipLength ?? 12, Math.max(0, (x1 - x0) * 0.35));
+
+      const rec = {
+        index: i,
+        id: spec.id ?? `bracket_${i}`,
+        x0,
+        y0,
+        x1,
+        y1,
+        cx: (x0 + x1) * 0.5,
+        cy: (y0 + y1) * 0.5,
+        lip,
+        color: spec.color ?? this.resonanceBracketColor,
+        arrowTo: spec.arrowTo ?? null,
+        arrowColor: spec.arrowColor ?? this.resonanceArrowColor,
+        label: spec.label ? normalizeNfc(spec.label) : '',
+      };
+      brackets.push(rec);
+      byId.set(rec.id, rec);
+    }
+
+    const arrows = [];
+    const buildDoubleArrow = (pA, pB, color, idx) => {
+      const dx = pB.x - pA.x;
+      const dy = pB.y - pA.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 6) return;
+      const ang = Math.atan2(dy, dx);
+      const headLen = Math.min(9, len * 0.28);
+      const wingAng = ARROW_WING_ANGLE;
+      arrows.push({
+        id: `res_arrow_${idx}`,
+        from: pA,
+        to: pB,
+        color,
+        headLen,
+        aWings: [
+          { x: pA.x + headLen * Math.cos(ang - wingAng), y: pA.y + headLen * Math.sin(ang - wingAng) },
+          { x: pA.x + headLen * Math.cos(ang + wingAng), y: pA.y + headLen * Math.sin(ang + wingAng) },
+        ],
+        bWings: [
+          { x: pB.x - headLen * Math.cos(ang - wingAng), y: pB.y - headLen * Math.sin(ang - wingAng) },
+          { x: pB.x - headLen * Math.cos(ang + wingAng), y: pB.y - headLen * Math.sin(ang + wingAng) },
+        ],
+      });
+    };
+
+    const hasExplicitArrows = brackets.some((b) => b.arrowTo !== null && b.arrowTo !== undefined);
+    const arrowEndpointsBetween = (bSrc, bDst) => {
+      const leftToRight = bDst.cx >= bSrc.cx;
+      const gap = leftToRight ? (bDst.x0 - bSrc.x1) : (bSrc.x0 - bDst.x1);
+      if (gap < 6) return null;
+      const margin = gap > 26 ? 10 : Math.max(2, gap * 0.2);
+      const pA = leftToRight ? { x: bSrc.x1 + margin, y: bSrc.cy } : { x: bSrc.x0 - margin, y: bSrc.cy };
+      const pB = leftToRight ? { x: bDst.x0 - margin, y: bDst.cy } : { x: bDst.x1 + margin, y: bDst.cy };
+      return { pA, pB };
+    };
+    for (let i = 0; i < brackets.length; i++) {
+      const b1 = brackets[i];
+      if (b1.arrowTo !== null && b1.arrowTo !== undefined) {
+        if (typeof b1.arrowTo === 'object' && Number.isFinite(b1.arrowTo.x) && Number.isFinite(b1.arrowTo.y)) {
+          const sx = b1.arrowTo.x >= b1.cx ? b1.x1 + 10 : b1.x0 - 10;
+          buildDoubleArrow({ x: sx, y: b1.cy }, b1.arrowTo, b1.arrowColor, arrows.length);
+        } else {
+          const target = typeof b1.arrowTo === 'number'
+            ? brackets[b1.arrowTo]
+            : byId.get(normalizeNfc(String(b1.arrowTo)));
+          if (target && target !== b1) {
+            const pair = arrowEndpointsBetween(b1, target);
+            if (pair) buildDoubleArrow(pair.pA, pair.pB, b1.arrowColor, arrows.length);
+          }
+        }
+      } else if (!hasExplicitArrows && this.showResonanceArrows && i < brackets.length - 1) {
+        const b2 = brackets[i + 1];
+        const pair = arrowEndpointsBetween(b1, b2);
+        if (pair) buildDoubleArrow(pair.pA, pair.pB, b1.arrowColor, arrows.length);
+      }
+    }
+
+    return { brackets, arrows };
   }
 
   getLocalBounds() {
@@ -972,9 +1390,17 @@ export class Molecule2D extends Node {
       }
     }
 
-    // 3. Visible atom labels & formal charges
+    // 3. Visible atom labels, depth spheres & formal charges
     for (const atom of this.atoms) {
       const labelVisible = this._isLabelVisible(atom);
+      if (this.depthShading && drawP > EPS && (labelVisible || this.depthShadeSkeletal)) {
+        const baseR = this.depthSphereRadius ?? Math.max(12, this.atomRadius * 0.85);
+        const r = (labelVisible ? baseR : baseR * 0.38) * drawP;
+        if (r > 0.5) {
+          expandBoundsWithPoint(bounds, atom.x - r, atom.y - r);
+          expandBoundsWithPoint(bounds, atom.x + r, atom.y + r);
+        }
+      }
       if (labelVisible) {
         const elem = normalizeNfc(atom.element ?? '');
         const charCount = elem ? segmentGraphemes(elem).length : 0;
@@ -1007,19 +1433,37 @@ export class Molecule2D extends Node {
       }
     }
 
-    // 5. Curved electron-pushing arrows
-    if (elecP > EPS) {
-      for (const entry of this._cachedArrows) {
-        const head = this._computeArrowHeadGeometry(entry, elecP);
-        if (!head) continue;
-        for (const seg of head.sub.segments) {
-          expandBoundsWithCubic(bounds, seg);
-        }
-        expandBoundsWithPoint(bounds, head.tip.x, head.tip.y);
-        for (const w of head.wings) {
-          expandBoundsWithPoint(bounds, w.x, w.y);
-        }
+    // 5. Curved electron-pushing arrows (honoring per-arrow drawProgress)
+    for (const entry of this._cachedArrows) {
+      const head = this._computeArrowHeadGeometry(entry, elecP);
+      if (!head) continue;
+      for (const seg of head.sub.segments) {
+        expandBoundsWithCubic(bounds, seg);
       }
+      expandBoundsWithPoint(bounds, head.tip.x, head.tip.y);
+      for (const w of head.wings) {
+        expandBoundsWithPoint(bounds, w.x, w.y);
+      }
+    }
+
+    // 6. Resonance brackets & <-> arrows
+    const resGeom = this._resolveResonanceGeometry();
+    for (const br of resGeom.brackets) {
+      const padW = this.resonanceBracketWidth * 0.5;
+      expandBoundsWithPoint(bounds, br.x0 - padW, br.y0 - padW);
+      expandBoundsWithPoint(bounds, br.x1 + padW, br.y1 + padW);
+      if (br.label) {
+        const lblFs = Math.max(12, Math.round(this.fontSize * 0.58));
+        const lblW = Math.max(16, segmentGraphemes(br.label).length * lblFs * 0.56);
+        expandBoundsWithPoint(bounds, br.cx - lblW * 0.5, br.y1 + 6);
+        expandBoundsWithPoint(bounds, br.cx + lblW * 0.5, br.y1 + 8 + lblFs);
+      }
+    }
+    for (const ra of resGeom.arrows) {
+      expandBoundsWithPoint(bounds, ra.from.x, ra.from.y);
+      expandBoundsWithPoint(bounds, ra.to.x, ra.to.y);
+      for (const w of ra.aWings) expandBoundsWithPoint(bounds, w.x, w.y);
+      for (const w of ra.bWings) expandBoundsWithPoint(bounds, w.x, w.y);
     }
 
     if (!Number.isFinite(bounds.minX)) {
@@ -1034,6 +1478,109 @@ export class Molecule2D extends Node {
       width: normZero(w),
       height: normZero(h),
     };
+  }
+
+  getAuditSubBounds(_frame = 0) {
+    this._ensureCache();
+    const m = this.getWorldMatrix();
+    const toWorldBox = (minX, minY, maxX, maxY) => {
+      const p1 = transformPoint(m, minX, minY);
+      const p2 = transformPoint(m, maxX, minY);
+      const p3 = transformPoint(m, maxX, maxY);
+      const p4 = transformPoint(m, minX, maxY);
+      const wx0 = Math.min(p1.x, p2.x, p3.x, p4.x);
+      const wy0 = Math.min(p1.y, p2.y, p3.y, p4.y);
+      const wx1 = Math.max(p1.x, p2.x, p3.x, p4.x);
+      const wy1 = Math.max(p1.y, p2.y, p3.y, p4.y);
+      return {
+        x: normZero(wx0),
+        y: normZero(wy0),
+        width: normZero(Math.max(0, wx1 - wx0)),
+        height: normZero(Math.max(0, wy1 - wy0)),
+      };
+    };
+
+    const subs = [];
+    const elecP = clamp(Number.isFinite(this.electronProgress) ? this.electronProgress : 1, 0, 1);
+
+    for (const atom of this.atoms) {
+      const labelVisible = this._isLabelVisible(atom);
+      if (labelVisible) {
+        const elem = normalizeNfc(atom.element ?? '');
+        const charCount = elem ? segmentGraphemes(elem).length : 0;
+        const rY = Math.max(this.atomRadius, this.fontSize * 0.55);
+        const rX = Math.max(rY, charCount * this.fontSize * 0.38);
+        subs.push({
+          id: `${this.id}_atom_${atom.id}`,
+          kind: 'atom-label',
+          label: elem,
+          ...toWorldBox(atom.x - rX, atom.y - rY, atom.x + rX, atom.y + rY),
+        });
+      }
+      if (atom.charge) {
+        const chargeText = normalizeNfc(String(atom.charge));
+        const chargeFontSize = Math.max(11, Math.round(this.fontSize * 0.62));
+        const chargeChars = Math.max(1, segmentGraphemes(chargeText).length);
+        const cx = atom.x + (labelVisible ? this.fontSize * 0.56 : this.fontSize * 0.32);
+        const cy = atom.y - (labelVisible ? this.fontSize * 0.42 : this.fontSize * 0.32);
+        const crY = Math.max(6, this.fontSize * 0.35, chargeFontSize * 0.55);
+        const crX = Math.max(crY, chargeChars * chargeFontSize * 0.38);
+        subs.push({
+          id: `${this.id}_charge_${atom.id}`,
+          kind: 'atom-charge',
+          label: chargeText,
+          ...toWorldBox(cx - crX, cy - crY, cx + crX, cy + crY),
+        });
+      }
+    }
+
+    for (const entry of this._cachedArrows) {
+      const head = this._computeArrowHeadGeometry(entry, elecP);
+      if (!head) continue;
+      const ab = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+      for (const seg of head.sub.segments) expandBoundsWithCubic(ab, seg);
+      expandBoundsWithPoint(ab, head.tip.x, head.tip.y);
+      for (const w of head.wings) expandBoundsWithPoint(ab, w.x, w.y);
+      if (Number.isFinite(ab.minX)) {
+        subs.push({
+          id: `${this.id}_arrow_${entry.spec.id}`,
+          kind: 'curved-arrow',
+          ...toWorldBox(ab.minX, ab.minY, ab.maxX, ab.maxY),
+        });
+      }
+    }
+
+    const resGeom = this._resolveResonanceGeometry();
+    for (const br of resGeom.brackets) {
+      const padW = this.resonanceBracketWidth * 0.5;
+      let maxY = br.y1 + padW;
+      if (br.label) {
+        const lblFs = Math.max(12, Math.round(this.fontSize * 0.58));
+        maxY = Math.max(maxY, br.y1 + 8 + lblFs);
+      }
+      subs.push({
+        id: `${this.id}_bracket_${br.id}`,
+        kind: 'resonance-bracket',
+        ...(br.label ? { label: br.label } : {}),
+        ...toWorldBox(br.x0 - padW, br.y0 - padW, br.x1 + padW, maxY),
+      });
+    }
+    for (const ra of resGeom.arrows) {
+      const ab = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+      expandBoundsWithPoint(ab, ra.from.x, ra.from.y);
+      expandBoundsWithPoint(ab, ra.to.x, ra.to.y);
+      for (const w of ra.aWings) expandBoundsWithPoint(ab, w.x, w.y);
+      for (const w of ra.bWings) expandBoundsWithPoint(ab, w.x, w.y);
+      if (Number.isFinite(ab.minX)) {
+        subs.push({
+          id: `${this.id}_${ra.id}`,
+          kind: 'resonance-arrow',
+          ...toWorldBox(ab.minX, ab.minY, ab.maxX, ab.maxY),
+        });
+      }
+    }
+
+    return subs;
   }
 
   animateMechanism(timeline, opts = {}) {
@@ -1215,6 +1762,47 @@ export class Molecule2D extends Node {
       ctx.restore();
     }
 
+    // 2.5. Subtle 2.5D radial depth shading discs behind atom labels
+    if (this.depthShading && drawP > EPS) {
+      const baseR = this.depthSphereRadius ?? Math.max(12, this.atomRadius * 0.85);
+      const hiColor = blendColorRgb(this.depthBaseColor, this.depthHighlightColor, this.depthHighlightOpacity);
+      ctx.save();
+      for (const atom of this.atoms) {
+        const labelVis = this._isLabelVisible(atom);
+        if (!labelVis && !this.depthShadeSkeletal) continue;
+        const r = (labelVis ? baseR : baseR * 0.38) * drawP;
+        if (r <= 0.5) continue;
+        if (typeof ctx.createRadialGradient === 'function') {
+          const grad = ctx.createRadialGradient(
+            atom.x - 0.3 * r,
+            atom.y - 0.3 * r,
+            0.08 * r,
+            atom.x,
+            atom.y,
+            r,
+          );
+          grad.addColorStop(0, hiColor);
+          grad.addColorStop(0.65, this.depthBaseColor);
+          grad.addColorStop(1, PALETTE.bg);
+          ctx.fillStyle = grad;
+        } else {
+          ctx.fillStyle = this.depthBaseColor;
+        }
+        ctx.beginPath();
+        if (typeof ctx.arc === 'function') {
+          ctx.arc(atom.x, atom.y, r, 0, Math.PI * 2);
+        } else {
+          ctx.moveTo(atom.x - r, atom.y);
+          ctx.lineTo(atom.x, atom.y - r);
+          ctx.lineTo(atom.x + r, atom.y);
+          ctx.lineTo(atom.x, atom.y + r);
+          ctx.closePath();
+        }
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
     // 3. Atom labels & formal charges
     const fontFamily = resolveFontFamily(this.fontFamily);
     this.fontFamily = fontFamily;
@@ -1259,8 +1847,8 @@ export class Molecule2D extends Node {
       ctx.restore();
     }
 
-    // 5. Curved electron-pushing arrows
-    if (elecP > EPS && this._cachedArrows.length > 0) {
+    // 5. Curved electron-pushing arrows (honoring per-arrow drawProgress)
+    if (this._cachedArrows.length > 0) {
       for (const entry of this._cachedArrows) {
         const head = this._computeArrowHeadGeometry(entry, elecP);
         if (!head) continue;
@@ -1276,7 +1864,7 @@ export class Molecule2D extends Node {
           ctx.lineJoin = 'round';
           if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
 
-          if (head.electrons === 1) {
+          if (head.headType === 'fishhook' || head.electrons === 1) {
             ctx.beginPath();
             ctx.moveTo(head.tip.x, head.tip.y);
             ctx.lineTo(head.wings[0].x, head.wings[0].y);
@@ -1292,6 +1880,63 @@ export class Molecule2D extends Node {
           ctx.restore();
         }
       }
+    }
+
+    // 6. Resonance contributor brackets [ ... ] & <-> arrows
+    const resGeom = this._resolveResonanceGeometry();
+    if (resGeom.brackets.length > 0) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+
+      for (const br of resGeom.brackets) {
+        if (this.resonanceBracketWidth > 0) {
+          ctx.strokeStyle = br.color;
+          ctx.lineWidth = this.resonanceBracketWidth;
+          // Left bracket
+          ctx.beginPath();
+          ctx.moveTo(br.x0 + br.lip, br.y0);
+          ctx.lineTo(br.x0, br.y0);
+          ctx.lineTo(br.x0, br.y1);
+          ctx.lineTo(br.x0 + br.lip, br.y1);
+          // Right bracket
+          ctx.moveTo(br.x1 - br.lip, br.y0);
+          ctx.lineTo(br.x1, br.y0);
+          ctx.lineTo(br.x1, br.y1);
+          ctx.lineTo(br.x1 - br.lip, br.y1);
+          ctx.stroke();
+        }
+
+        if (br.label && typeof ctx.fillText === 'function') {
+          const lblFs = Math.max(12, Math.round(this.fontSize * 0.58));
+          ctx.font = `normal 500 ${lblFs}px ${fontFamily}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = br.color;
+          ctx.fillText(br.label, br.cx, br.y1 + 6);
+        }
+      }
+
+      for (const ra of resGeom.arrows) {
+        ctx.strokeStyle = ra.color;
+        ctx.fillStyle = ra.color;
+        ctx.lineWidth = Math.max(1.5, this.resonanceBracketWidth);
+        ctx.beginPath();
+        ctx.moveTo(ra.from.x, ra.from.y);
+        ctx.lineTo(ra.to.x, ra.to.y);
+        ctx.stroke();
+
+        for (const [tip, wings] of [[ra.from, ra.aWings], [ra.to, ra.bWings]]) {
+          ctx.beginPath();
+          ctx.moveTo(tip.x, tip.y);
+          ctx.lineTo(wings[0].x, wings[0].y);
+          ctx.lineTo(wings[1].x, wings[1].y);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+      ctx.restore();
     }
   }
 }

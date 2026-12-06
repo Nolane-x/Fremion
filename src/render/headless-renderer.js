@@ -870,7 +870,8 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
           ctorName === 'NeuralNetViz' ||
           ctorName === 'LiveHistogram' ||
           ctorName === 'KdePlot' ||
-          ctorName === 'StackedAreaSeries'
+          ctorName === 'StackedAreaSeries' ||
+          ctorName === 'SpringRibbon'
         ) {
           return true;
         }
@@ -883,9 +884,31 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
         if (ctorName === 'ArchivalMedia' && node.kenBurns) {
           return true;
         }
-        if (ctorName === 'VectorField2D' && typeof node.fn === 'function') {
-          if (node.fn.length >= 3 || node.fn.length === 0 || String(node.fn).slice(0, 96).includes('=')) {
+        if (ctorName === 'MultiPlaneMedia') {
+          if (Array.isArray(node.planes) && node.planes.some((p) => p && (p.kenBurns || (p.driftAmp > 0 && p.driftFreq > 0)))) {
             return true;
+          }
+          if (node._animateDepthFns && node._animateDepthFns.size > 0) {
+            return true;
+          }
+          if (node._planeNodes && typeof node._planeNodes.values === 'function') {
+            for (const pn of node._planeNodes.values()) {
+              if (isDynamicNode(pn)) return true;
+            }
+          }
+        }
+        if (ctorName === 'SwingSmear' && (node._sampleFn != null || node._angleFn != null || node._rig != null)) {
+          return true;
+        }
+        if (ctorName === 'FeatheredHalo' && node.pulseAmp > 0 && node.pulseFreq > 0) {
+          return true;
+        }
+        if (ctorName === 'VectorField2D') {
+          if (node.showParticleRibbons === true) return true;
+          if (typeof node.fn === 'function') {
+            if (node.fn.length >= 3 || node.fn.length === 0 || String(node.fn).slice(0, 96).includes('=')) {
+              return true;
+            }
           }
         }
         if (ctorName === 'SystemArchitecture' && Array.isArray(node.packets) && node.packets.length > 0) {
@@ -951,6 +974,14 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
             const sc = serializeNodeTree(ch, effVisible, effOpacity);
             if (sc === null) return null;
             serializedChildren.push(sc);
+          }
+          if (node._planeNodes && typeof node._planeNodes.values === 'function') {
+            for (const pn of node._planeNodes.values()) {
+              if (!pn || pn.parent) continue;
+              const sc = serializeNodeTree(pn, effVisible, effOpacity);
+              if (sc === null) return null;
+              serializedChildren.push(sc);
+            }
           }
 
           return {

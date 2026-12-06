@@ -23,6 +23,7 @@ import { PhysicsWorld2D } from '../src/sim/physics-world-2d.js';
 
 import {
   auditSceneGeometry,
+  auditVisualMomentum,
   auditCanvasPixels,
   auditRenderedFrames,
   runVisualAudit,
@@ -30,6 +31,11 @@ import {
   computeContrastRatio,
   checkEdgeBleed,
 } from '../src/qa/visual-auditor.js';
+import { MultiPlaneMedia } from '../src/primitives/multi-plane-media.js';
+import { SpringRibbon } from '../src/primitives/spring-ribbon.js';
+import { SmearWedge } from '../src/primitives/motion-fx.js';
+import { VectorField2D } from '../src/primitives/vector-field-2d.js';
+import { Iso3D } from '../src/primitives/iso3d.js';
 
 import { resolveToolchain } from './e2e/lib/toolchain.mjs';
 import { makePngBuffer } from './e2e/lib/fixtures.mjs';
@@ -1238,4 +1244,95 @@ test('VisualAuditor counts visible PhysicsWorld2D collider chromatic colors towa
       `Expected contrast violation for ${textSimType}`,
     );
   }
+});
+
+test('W5-M3 DeepInvestigator QA regressions (M4 MultiPlaneMedia momentum & L7 accent-budget guards)', () => {
+  // M4: captureForegroundSignatures traverses MultiPlaneMedia._planeNodes so animated plane children prevent static-hold false positives
+  const mpmStage = new Stage({ grainOpacity: 0 });
+  const mpmTl = new Timeline({ fps: 60, duration: 5 });
+  const animatedLabel = new TextNode({
+    id: 'mpm_fg_label',
+    text: 'Momentum inside MultiPlaneMedia',
+    x: -200,
+    y: 0,
+    fontSize: 32,
+  });
+  const mpm = new MultiPlaneMedia({
+    id: 'mpm_momentum_host',
+    x: 0,
+    y: 0,
+    width: 800,
+    height: 400,
+    planes: [{ id: 'fg_plane', node: animatedLabel, depth: 0 }],
+  });
+  mpmStage.add(mpm);
+  mpmTl.registerRoot(mpmStage.root);
+  mpmTl.to(animatedLabel, { x: 200 }, { at: 0, duration: 5, ease: 'linear' });
+  mpmTl.bake();
+
+  const momentumRes = auditVisualMomentum(mpmStage, mpmTl, {
+    duration: 5,
+    maxStaticHoldSec: 1.5,
+  });
+  assert.equal(momentumRes.passed, true, `Unexpected static-hold violations: ${JSON.stringify(momentumRes.violations)}`);
+
+  // L7: unused chromatic fields are NOT counted in accent-budget
+  const l7Stage = new Stage({ grainOpacity: 0 });
+  const l7Tl = new Timeline({ fps: 60, duration: 1 });
+  const rib = new SpringRibbon({
+    id: 'l7_rib',
+    x: -550,
+    y: -150,
+    anchor: { x: 0, y: 0 },
+    color: PALETTE.accentAmber,
+    strokeColor: PALETTE.accentCoral, // unused because strokeWidth: 0
+    strokeWidth: 0,
+  });
+  const wedge = new SmearWedge({
+    id: 'l7_wedge',
+    center: { x: -250, y: -150 },
+    radiusInner: 12,
+    radiusOuter: 42,
+    startAngle: -0.3,
+    endAngle: 0.3,
+    color: PALETTE.accentAmber,
+    strokeColor: PALETTE.accentTeal, // unused because strokeWidth: 0
+    strokeWidth: 0,
+  });
+  const vfComplex = new VectorField2D({
+    id: 'l7_vf_complex',
+    x: 150,
+    y: 0,
+    width: 300,
+    height: 200,
+    fn: (x, y) => [-y, x],
+    jacobianMatrix: [[0, -1], [1, 0]], // complex eigenvalues -> eigenvectors.length === 0
+    showEigenmodes: true,
+    eigenPosColor: PALETTE.accentCoral, // unused in complex mode
+    eigenNegColor: PALETTE.accentTeal,  // unused in complex mode
+    eigenNeutralColor: PALETTE.inkMuted,
+    showArrows: true,
+    arrowColor: PALETTE.accentAmber,
+    showStreamlines: false,
+  });
+  const isoHiddenIx = new Iso3D({
+    id: 'l7_iso_hidden',
+    x: 520,
+    y: 0,
+    shape: 'sphere',
+    size: 80,
+    slicePlanes: [
+      { id: 'hidden_sp', sliceY: 0, visible: false, sliceColor: PALETTE.accentCoral, sliceCurveColor: PALETTE.accentTeal },
+    ],
+    intersections: [
+      { id: 'zero_w_ix', kind: 'custom', sampleFn: (u) => ({ x: 40 * u, y: 0, z: 0 }), strokeWidth: 0, color: PALETTE.accentCoral },
+    ],
+  });
+  l7Stage.add(rib, wedge, vfComplex, isoHiddenIx);
+  l7Tl.registerRoot(l7Stage.root);
+  l7Tl.bake();
+
+  const l7Geo = auditSceneGeometry(l7Stage, l7Tl, [0]);
+  assert.equal(l7Geo.violations.some((v) => v.rule === 'accent-budget'), false, `Unexpected accent-budget violation: ${JSON.stringify(l7Geo.violations)}`);
+  assert.deepEqual(l7Geo.geometryPerFrame[0].accents, [PALETTE.accentAmber.toLowerCase()]);
 });

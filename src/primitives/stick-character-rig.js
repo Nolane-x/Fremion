@@ -8,7 +8,7 @@
  */
 
 import { Node, invertMatrix, transformPoint } from '../core/node.js';
-import { PALETTE } from '../core/palette.js';
+import { PALETTE, LAYOUT } from '../core/palette.js';
 import { clamp, lerp, resolveEasing } from '../core/easing.js';
 import { resolveFoleyPreset } from '../audio/foley.js';
 import { squashStretch, arcMove, followThrough, hitStop } from './motion-fx.js';
@@ -32,6 +32,49 @@ const JOINT_NAMES = Object.freeze([
 ]);
 
 const IK_LIMBS = new Set(['handL', 'handR', 'footL', 'footR']);
+
+export const STICK_POSE_BONE_KEYS = Object.freeze([
+  'torsoTilt', 'headTilt',
+  'shoulderL', 'elbowL',
+  'shoulderR', 'elbowR',
+  'hipL', 'kneeL',
+  'hipR', 'kneeR',
+]);
+
+const STICK_POSE_BONE_KEY_SET = new Set(STICK_POSE_BONE_KEYS);
+
+export const STICK_BONE_GROUPS = Object.freeze({
+  all: STICK_POSE_BONE_KEYS,
+  spine: Object.freeze(['torsoTilt', 'headTilt']),
+  head: Object.freeze(['headTilt']),
+  upperBody: Object.freeze(['torsoTilt', 'headTilt', 'shoulderL', 'elbowL', 'shoulderR', 'elbowR']),
+  lowerBody: Object.freeze(['hipL', 'kneeL', 'hipR', 'kneeR']),
+  armL: Object.freeze(['shoulderL', 'elbowL']),
+  armR: Object.freeze(['shoulderR', 'elbowR']),
+  arms: Object.freeze(['shoulderL', 'elbowL', 'shoulderR', 'elbowR']),
+  legL: Object.freeze(['hipL', 'kneeL']),
+  legR: Object.freeze(['hipR', 'kneeR']),
+  legs: Object.freeze(['hipL', 'kneeL', 'hipR', 'kneeR']),
+});
+
+export const STICK_PROP_SOCKETS = Object.freeze([
+  'pelvis', 'torso', 'neck', 'head',
+  'shoulderL', 'elbowL', 'handL',
+  'shoulderR', 'elbowR', 'handR',
+  'hipL', 'kneeL', 'footL',
+  'hipR', 'kneeR', 'footR',
+]);
+
+const STICK_PROP_SOCKETS_SET = new Set(STICK_PROP_SOCKETS);
+const POSE_LAYER_MODES = new Set(['override', 'additive']);
+const SHOULDER_SIDES = new Set(['L', 'R', 'back', 'front']);
+const SWING_LIMB_MAP = Object.freeze({
+  handL: { pivot: 'shoulderL', mid: 'elbowL', tip: 'handL' },
+  handR: { pivot: 'shoulderR', mid: 'elbowR', tip: 'handR' },
+  footL: { pivot: 'hipL', mid: 'kneeL', tip: 'footL' },
+  footR: { pivot: 'hipR', mid: 'kneeR', tip: 'footR' },
+  head: { pivot: 'torso', mid: 'neck', tip: 'head' },
+});
 
 export const STICK_POSES = Object.freeze({
   idle: Object.freeze({
@@ -149,6 +192,14 @@ function normalizeIkTargets(raw) {
   };
 }
 
+function cloneJointPts(pts) {
+  const copy = {};
+  for (const name of JOINT_NAMES) {
+    copy[name] = { x: pts[name].x, y: pts[name].y };
+  }
+  return copy;
+}
+
 function normalizePoseInput(poseInput, base = STICK_POSES.idle) {
   if (poseInput === undefined || poseInput === null) {
     return { ...base };
@@ -164,16 +215,313 @@ function normalizePoseInput(poseInput, base = STICK_POSES.idle) {
     const out = { ...base };
     for (const k of Object.keys(STICK_POSES.idle)) {
       if (Object.hasOwn(poseInput, k) && poseInput[k] !== undefined) {
-        const v = Number(poseInput[k]);
-        if (!Number.isFinite(v)) {
-          throw new RangeError(`Pose angle "${k}" must be finite, got ${poseInput[k]}`);
+        const raw = poseInput[k];
+        if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+          throw new RangeError(`Pose angle "${k}" must be a finite number, got ${raw}`);
         }
-        out[k] = v;
+        out[k] = raw;
       }
     }
     return out;
   }
   throw new TypeError('StickCharacterRig pose must be a preset name or plain pose object');
+}
+
+export function normalizePartialPoseInput(poseInput) {
+  if (poseInput === undefined || poseInput === null) {
+    return {};
+  }
+  if (typeof poseInput === 'string') {
+    const key = poseInput.trim();
+    if (!Object.hasOwn(STICK_POSES, key)) {
+      throw new RangeError(`Unknown StickCharacterRig pose: "${poseInput}"`);
+    }
+    return { ...STICK_POSES[key] };
+  }
+  if (typeof poseInput === 'object' && !Array.isArray(poseInput)) {
+    const out = {};
+    for (const k of STICK_POSE_BONE_KEYS) {
+      if (Object.hasOwn(poseInput, k) && poseInput[k] !== undefined) {
+        const raw = poseInput[k];
+        if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+          throw new RangeError(`Pose angle "${k}" must be a finite number, got ${raw}`);
+        }
+        out[k] = raw;
+      }
+    }
+    return out;
+  }
+  throw new TypeError('StickCharacterRig partial pose must be a preset name or plain pose object');
+}
+
+export function normalizeBoneMask(mask) {
+  const out = {};
+  if (mask === undefined || mask === null || mask === 'all') {
+    for (const k of STICK_POSE_BONE_KEYS) out[k] = 1;
+    return out;
+  }
+  for (const k of STICK_POSE_BONE_KEYS) out[k] = 0;
+
+  if (typeof mask === 'string') {
+    const key = mask.normalize('NFC').trim();
+    if (Object.hasOwn(STICK_BONE_GROUPS, key)) {
+      for (const b of STICK_BONE_GROUPS[key]) out[b] = 1;
+      return out;
+    }
+    if (STICK_POSE_BONE_KEY_SET.has(key)) {
+      out[key] = 1;
+      return out;
+    }
+    throw new RangeError(`Unknown StickCharacterRig bone or bone group "${mask}" in mask`);
+  }
+
+  if (Array.isArray(mask)) {
+    for (let i = 0; i < mask.length; i++) {
+      const item = mask[i];
+      if (typeof item !== 'string') {
+        throw new TypeError(`StickCharacterRig bone mask[${i}] must be a string`);
+      }
+      const key = item.normalize('NFC').trim();
+      if (Object.hasOwn(STICK_BONE_GROUPS, key)) {
+        for (const b of STICK_BONE_GROUPS[key]) out[b] = 1;
+      } else if (STICK_POSE_BONE_KEY_SET.has(key)) {
+        out[key] = 1;
+      } else {
+        throw new RangeError(`Unknown StickCharacterRig bone or bone group "${item}" in mask`);
+      }
+    }
+    return out;
+  }
+
+  if (typeof mask === 'object') {
+    const groupKeys = [];
+    const boneKeys = [];
+    for (const [rawKey, rawVal] of Object.entries(mask)) {
+      const key = rawKey.normalize('NFC').trim();
+      const w = Number(rawVal);
+      if (typeof rawVal !== 'number' || !Number.isFinite(w) || w < 0 || w > 1) {
+        throw new RangeError(`Bone mask weight for "${rawKey}" must be finite in [0, 1], got ${rawVal}`);
+      }
+      if (Object.hasOwn(STICK_BONE_GROUPS, key)) {
+        groupKeys.push([key, w]);
+      } else if (STICK_POSE_BONE_KEY_SET.has(key)) {
+        boneKeys.push([key, w]);
+      } else {
+        throw new RangeError(`Unknown StickCharacterRig bone or bone group "${rawKey}" in mask`);
+      }
+    }
+    for (const [gk, w] of groupKeys) {
+      for (const b of STICK_BONE_GROUPS[gk]) out[b] = w;
+    }
+    for (const [bk, w] of boneKeys) {
+      out[bk] = w;
+    }
+    return out;
+  }
+
+  throw new TypeError('StickCharacterRig bone mask must be a string, string[], or plain { bone: weight } object');
+}
+
+function normalizePoseLayer(layerSpec, fallbackOrder = 0) {
+  if (!layerSpec || typeof layerSpec !== 'object' || Array.isArray(layerSpec)) {
+    throw new TypeError('StickCharacterRig pose layer must be a plain object');
+  }
+  if (typeof layerSpec.id !== 'string') {
+    throw new TypeError('StickCharacterRig pose layer requires a non-empty string "id"');
+  }
+  const id = layerSpec.id.normalize('NFC').trim();
+  if (!id) {
+    throw new RangeError('StickCharacterRig pose layer "id" must be non-empty');
+  }
+
+  const rawWeight = layerSpec.weight ?? 1;
+  if (typeof rawWeight !== 'number' || !Number.isFinite(rawWeight) || rawWeight < 0 || rawWeight > 1) {
+    throw new RangeError(`Pose layer "${id}" weight must be finite in [0, 1], got ${rawWeight}`);
+  }
+
+  const rawMode = layerSpec.mode ?? 'override';
+  if (typeof rawMode !== 'string') {
+    throw new TypeError(`Pose layer "${id}" mode must be a string`);
+  }
+  if (!POSE_LAYER_MODES.has(rawMode)) {
+    throw new RangeError(`Pose layer "${id}" mode must be 'override' or 'additive', got "${rawMode}"`);
+  }
+
+  const rawOrder = layerSpec.order ?? fallbackOrder;
+  if (typeof rawOrder !== 'number' || !Number.isFinite(rawOrder)) {
+    throw new RangeError(`Pose layer "${id}" order must be finite, got ${rawOrder}`);
+  }
+
+  return {
+    id,
+    pose: normalizePartialPoseInput(layerSpec.pose),
+    weight: normZero(rawWeight),
+    mode: rawMode,
+    mask: normalizeBoneMask(layerSpec.mask),
+    order: normZero(rawOrder),
+    enabled: layerSpec.enabled !== false,
+  };
+}
+
+function normalizePoseLayers(rawLayers) {
+  if (rawLayers === undefined || rawLayers === null) return [];
+  if (!Array.isArray(rawLayers)) {
+    throw new TypeError('StickCharacterRig poseLayers must be an Array');
+  }
+  const seen = new Set();
+  const out = [];
+  for (let i = 0; i < rawLayers.length; i++) {
+    const layer = normalizePoseLayer(rawLayers[i], i);
+    if (seen.has(layer.id)) {
+      throw new Error(`Duplicate StickCharacterRig pose layer id "${layer.id}"`);
+    }
+    seen.add(layer.id);
+    out.push(layer);
+  }
+  return out;
+}
+
+function buildCurveSampler(pathOrPoints) {
+  if (Array.isArray(pathOrPoints)) {
+    if (pathOrPoints.length < 2) {
+      throw new RangeError('walkAlongCurve point array requires at least 2 points');
+    }
+    const pts = pathOrPoints.map((p, idx) => {
+      if (!p || typeof p !== 'object' || !Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+        throw new RangeError(`walkAlongCurve point[${idx}] must have finite numeric { x, y }`);
+      }
+      return { x: Number(p.x), y: Number(p.y) };
+    });
+    const cumS = new Array(pts.length);
+    cumS[0] = 0;
+    for (let i = 1; i < pts.length; i++) {
+      cumS[i] = cumS[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    }
+    const totalLength = cumS[cumS.length - 1];
+    return {
+      totalLength,
+      sampleAtLength(s) {
+        if (totalLength < 1e-6) {
+          return { x: pts[0].x, y: pts[0].y, tx: 1, ty: 0 };
+        }
+        const clampedS = clamp(s, 0, totalLength);
+        let lo = 0;
+        let hi = cumS.length - 1;
+        while (lo + 1 < hi) {
+          const mid = (lo + hi) >> 1;
+          if (cumS[mid] <= clampedS) lo = mid;
+          else hi = mid;
+        }
+        const s0 = cumS[lo];
+        const s1 = cumS[lo + 1];
+        const segLen = s1 - s0;
+        const u = segLen > 1e-9 ? (clampedS - s0) / segLen : 0;
+        const p0 = pts[lo];
+        const p1 = pts[lo + 1];
+        const dx = p1.x - p0.x;
+        const dy = p1.y - p0.y;
+        const len = Math.hypot(dx, dy);
+        let tx = 1;
+        let ty = 0;
+        if (len > 1e-9) {
+          tx = dx / len;
+          ty = dy / len;
+        } else {
+          // Search nearest non-zero segment for smooth tangent
+          for (let k = lo + 1; k < pts.length; k++) {
+            const d2 = Math.hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y);
+            if (d2 > 1e-9) {
+              tx = (pts[k].x - pts[k - 1].x) / d2;
+              ty = (pts[k].y - pts[k - 1].y) / d2;
+              break;
+            }
+          }
+        }
+        return {
+          x: lerp(p0.x, p1.x, u),
+          y: lerp(p0.y, p1.y, u),
+          tx,
+          ty,
+        };
+      },
+    };
+  }
+
+  if (pathOrPoints && typeof pathOrPoints === 'object') {
+    if (typeof pathOrPoints.getLength === 'function' && typeof pathOrPoints.getPointAtLength === 'function') {
+      const totalLength = Number(pathOrPoints.getLength());
+      if (!Number.isFinite(totalLength) || totalLength < 0) {
+        throw new RangeError(`walkAlongCurve curve.getLength() returned invalid length ${totalLength}`);
+      }
+      return {
+        totalLength,
+        sampleAtLength(s) {
+          if (totalLength < 1e-6) {
+            const p0 = pathOrPoints.getPointAtLength(0);
+            return { x: num(p0?.x, 0), y: num(p0?.y, 0), tx: 1, ty: 0 };
+          }
+          const cs = clamp(s, 0, totalLength);
+          const pt = pathOrPoints.getPointAtLength(cs);
+          if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+            throw new RangeError('walkAlongCurve curve.getPointAtLength() returned non-finite coordinates');
+          }
+          let tx = 1;
+          let ty = 0;
+          if (Number.isFinite(pt.tangentAngle)) {
+            tx = Math.cos(pt.tangentAngle);
+            ty = Math.sin(pt.tangentAngle);
+          } else {
+            const eps = Math.min(1, totalLength * 1e-3);
+            const sA = Math.max(0, cs - eps);
+            const sB = Math.min(totalLength, cs + eps);
+            const pA = pathOrPoints.getPointAtLength(sA);
+            const pB = pathOrPoints.getPointAtLength(sB);
+            const dx = num(pB?.x, pt.x) - num(pA?.x, pt.x);
+            const dy = num(pB?.y, pt.y) - num(pA?.y, pt.y);
+            const len = Math.hypot(dx, dy);
+            if (len > 1e-9) {
+              tx = dx / len;
+              ty = dy / len;
+            }
+          }
+          return { x: pt.x, y: pt.y, tx, ty };
+        },
+      };
+    }
+
+    if (Array.isArray(pathOrPoints.segments)) {
+      if (pathOrPoints.segments.length === 0) {
+        throw new RangeError('walkAlongCurve VectorPath has no segments');
+      }
+      const worldMat = typeof pathOrPoints.getWorldMatrix === 'function'
+        ? pathOrPoints.getWorldMatrix()
+        : null;
+      const sampled = [];
+      const stepsPerSeg = 24;
+      for (let sIdx = 0; sIdx < pathOrPoints.segments.length; sIdx++) {
+        const [p0, c1, c2, p1] = pathOrPoints.segments[sIdx];
+        const startStep = sIdx === 0 ? 0 : 1;
+        for (let i = startStep; i <= stepsPerSeg; i++) {
+          const u = i / stepsPerSeg;
+          const mt = 1 - u;
+          const mt2 = mt * mt;
+          const u2 = u * u;
+          const a = mt2 * mt;
+          const b = 3 * mt2 * u;
+          const c = 3 * mt * u2;
+          const d = u2 * u;
+          const lx = a * p0.x + b * c1.x + c * c2.x + d * p1.x;
+          const ly = a * p0.y + b * c1.y + c * c2.y + d * p1.y;
+          sampled.push(worldMat ? transformPoint(worldMat, lx, ly) : { x: lx, y: ly });
+        }
+      }
+      return buildCurveSampler(sampled);
+    }
+  }
+
+  throw new TypeError(
+    'walkAlongCurve requires a VectorPath, an array of >= 2 { x, y } points, or { getLength, getPointAtLength }',
+  );
 }
 
 function worldToRigLocal(rig, worldPt) {
@@ -298,7 +646,22 @@ export class StickCharacterRig extends Node {
     };
 
     this.pose = normalizePoseInput(opts.pose, STICK_POSES.idle);
+    this.poseLayers = normalizePoseLayers(opts.poseLayers ?? []);
     this.ikTargets = normalizeIkTargets(opts.ikTargets);
+    this.headLookConfig = null;
+    this.swingSmearConfig = null;
+    this.smearColor = null;
+
+    this._headLookNode = null;
+    this._initialHeadLookNode = null;
+    this._propAttachments = new Map();
+    this._syncingProps = false;
+    this._limbTrajectoryHistory = new Map();
+    this._prevJointPts = null;
+    this._lastJointPts = null;
+    this._activeTimeline = null;
+    this._swingSmearTimeline = null;
+    this._inSwingSmearSample = false;
 
     // Build genuine 15-joint hierarchical Node tree inside _joints (underscore-prefixed
     // so Node.captureInitialState() / resetToInitialState() never wipes joints to {}).
@@ -323,7 +686,11 @@ export class StickCharacterRig extends Node {
     j.kneeR.add(j.footR);
 
     this._joints = j;
-    this._syncJointNodes(this._solveJoints());
+    if (opts.headLookAt !== undefined && opts.headLookAt !== null && opts.headLookAt !== false) {
+      this.headLookAt(opts.headLookAt, opts.headLookOpts);
+    } else {
+      this._syncJointNodes(this._solveJoints());
+    }
   }
 
   /**
@@ -334,14 +701,223 @@ export class StickCharacterRig extends Node {
     return this._joints;
   }
 
+  captureInitialState() {
+    this._initialHeadLookNode = this._headLookNode;
+    return super.captureInitialState();
+  }
+
   resetToInitialState() {
+    if (this._initialState) {
+      this._headLookNode = this._initialHeadLookNode ?? null;
+    }
+    this._prevJointPts = null;
+    this._lastJointPts = null;
+    this._limbTrajectoryHistory?.clear();
     super.resetToInitialState();
     if (this._joints) {
       this._syncJointNodes(this._solveJoints());
     }
   }
 
+  evaluatePose(basePose = this.pose) {
+    const out = normalizePoseInput(basePose, STICK_POSES.idle);
+    if (!Array.isArray(this.poseLayers) || this.poseLayers.length === 0) {
+      return out;
+    }
+
+    const active = [];
+    for (let i = 0; i < this.poseLayers.length; i++) {
+      const layer = this.poseLayers[i];
+      if (!layer || layer.enabled === false) continue;
+      const w = Number(layer.weight);
+      if (!Number.isFinite(w) || w <= 0) continue;
+      active.push({ layer, idx: i });
+    }
+    if (active.length === 0) {
+      return out;
+    }
+
+    active.sort((a, b) => (num(a.layer.order, a.idx) - num(b.layer.order, b.idx)) || (a.idx - b.idx));
+
+    for (const { layer } of active) {
+      const poseObj = layer.pose || {};
+      const mask = layer.mask || {};
+      const layerW = clamp(num(layer.weight, 1), 0, 1);
+      const isAdditive = layer.mode === 'additive';
+      for (const bone of STICK_POSE_BONE_KEYS) {
+        if (!Object.hasOwn(poseObj, bone)) continue;
+        const val = poseObj[bone];
+        if (!Number.isFinite(val)) continue;
+        const maskW = Object.hasOwn(mask, bone) ? clamp(num(mask[bone], 0), 0, 1) : 1;
+        const wb = clamp(layerW * maskW, 0, 1);
+        if (wb <= 0) continue;
+        if (isAdditive) {
+          out[bone] = out[bone] + wb * val;
+        } else {
+          out[bone] = lerp(out[bone], val, wb);
+        }
+      }
+    }
+    return out;
+  }
+
+  addPoseLayer(layerSpec) {
+    const layer = normalizePoseLayer(layerSpec, this.poseLayers.length);
+    if (this.poseLayers.some((l) => l.id === layer.id)) {
+      throw new Error(`Duplicate StickCharacterRig pose layer id "${layer.id}"`);
+    }
+    this.poseLayers.push(layer);
+    this._syncJointNodes(this._solveJoints());
+    return this;
+  }
+
+  setPoseLayer(id, patch = {}) {
+    if (typeof id !== 'string') {
+      throw new TypeError('setPoseLayer requires a string layer id');
+    }
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw new TypeError('setPoseLayer patch must be a plain object');
+    }
+    const normId = id.normalize('NFC').trim();
+    const layer = this.poseLayers.find((l) => l.id === normId);
+    if (!layer) {
+      throw new RangeError(`Unknown StickCharacterRig pose layer "${id}"`);
+    }
+
+    if (Object.hasOwn(patch, 'pose')) {
+      layer.pose = normalizePartialPoseInput(patch.pose);
+    }
+    if (Object.hasOwn(patch, 'weight')) {
+      const w = patch.weight;
+      if (typeof w !== 'number' || !Number.isFinite(w) || w < 0 || w > 1) {
+        throw new RangeError(`Pose layer "${normId}" weight must be finite in [0, 1], got ${w}`);
+      }
+      layer.weight = normZero(w);
+    }
+    if (Object.hasOwn(patch, 'mode')) {
+      if (typeof patch.mode !== 'string') {
+        throw new TypeError(`Pose layer "${normId}" mode must be a string`);
+      }
+      if (!POSE_LAYER_MODES.has(patch.mode)) {
+        throw new RangeError(`Pose layer "${normId}" mode must be 'override' or 'additive', got "${patch.mode}"`);
+      }
+      layer.mode = patch.mode;
+    }
+    if (Object.hasOwn(patch, 'mask')) {
+      layer.mask = normalizeBoneMask(patch.mask);
+    }
+    if (Object.hasOwn(patch, 'order')) {
+      if (typeof patch.order !== 'number' || !Number.isFinite(patch.order)) {
+        throw new RangeError(`Pose layer "${normId}" order must be finite, got ${patch.order}`);
+      }
+      layer.order = normZero(patch.order);
+    }
+    if (Object.hasOwn(patch, 'enabled')) {
+      layer.enabled = Boolean(patch.enabled);
+    }
+
+    this._syncJointNodes(this._solveJoints());
+    return this;
+  }
+
+  removePoseLayer(id) {
+    if (typeof id !== 'string') return false;
+    const normId = id.normalize('NFC').trim();
+    const idx = this.poseLayers.findIndex((l) => l.id === normId);
+    if (idx === -1) return false;
+    this.poseLayers.splice(idx, 1);
+    this._syncJointNodes(this._solveJoints());
+    return true;
+  }
+
+  clearPoseLayers() {
+    this.poseLayers = [];
+    this._syncJointNodes(this._solveJoints());
+    return this;
+  }
+
+  headLookAt(targetOrPoint, opts = {}) {
+    if (targetOrPoint === null || targetOrPoint === false) {
+      this.headLookConfig = null;
+      this._headLookNode = null;
+      this._syncJointNodes(this._solveJoints());
+      return this;
+    }
+    if (opts !== undefined && (!opts || typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('headLookAt opts must be a plain object');
+    }
+    const safeOpts = opts ?? {};
+
+    const weight = safeOpts.weight ?? 1;
+    if (typeof weight !== 'number' || !Number.isFinite(weight) || weight < 0 || weight > 1) {
+      throw new RangeError(`headLookAt weight must be finite in [0, 1], got ${weight}`);
+    }
+
+    const maxTilt = safeOpts.maxTilt ?? 0.55;
+    if (typeof maxTilt !== 'number' || !Number.isFinite(maxTilt) || maxTilt <= 0) {
+      throw new RangeError(`headLookAt maxTilt must be a positive finite number, got ${maxTilt}`);
+    }
+
+    const minTilt = safeOpts.minTilt ?? -maxTilt;
+    if (typeof minTilt !== 'number' || !Number.isFinite(minTilt) || minTilt > maxTilt) {
+      throw new RangeError(`headLookAt minTilt (${minTilt}) must be finite and <= maxTilt (${maxTilt})`);
+    }
+
+    const space = safeOpts.space ?? 'world';
+    if (space !== 'world' && space !== 'local') {
+      throw new RangeError(`headLookAt space must be 'world' or 'local', got "${space}"`);
+    }
+
+    const offsetX = safeOpts.offsetX ?? 0;
+    const offsetY = safeOpts.offsetY ?? 0;
+    if (!Number.isFinite(offsetX) || !Number.isFinite(offsetY)) {
+      throw new RangeError('headLookAt offsetX/offsetY must be finite');
+    }
+
+    if (
+      typeof targetOrPoint === 'object'
+      && (typeof targetOrPoint.getWorldBounds === 'function' || typeof targetOrPoint.getWorldPosition === 'function')
+    ) {
+      const wp = typeof targetOrPoint.getWorldPosition === 'function'
+        ? targetOrPoint.getWorldPosition()
+        : { x: num(targetOrPoint.x, 0), y: num(targetOrPoint.y, 0) };
+      this._headLookNode = targetOrPoint;
+      this.headLookConfig = {
+        hasNodeTarget: true,
+        fallbackPoint: { x: num(wp?.x, 0), y: num(wp?.y, 0) },
+        weight: normZero(weight),
+        minTilt: normZero(minTilt),
+        maxTilt: normZero(maxTilt),
+        space,
+        offsetX: normZero(offsetX),
+        offsetY: normZero(offsetY),
+      };
+    } else if (targetOrPoint && typeof targetOrPoint === 'object' && !Array.isArray(targetOrPoint)) {
+      if (typeof targetOrPoint.x !== 'number' || !Number.isFinite(targetOrPoint.x)
+        || typeof targetOrPoint.y !== 'number' || !Number.isFinite(targetOrPoint.y)) {
+        throw new RangeError('headLookAt target point must have finite numeric { x, y }');
+      }
+      this._headLookNode = null;
+      this.headLookConfig = {
+        hasNodeTarget: false,
+        point: { x: normZero(targetOrPoint.x), y: normZero(targetOrPoint.y) },
+        weight: normZero(weight),
+        minTilt: normZero(minTilt),
+        maxTilt: normZero(maxTilt),
+        space,
+        offsetX: normZero(offsetX),
+        offsetY: normZero(offsetY),
+      };
+    } else {
+      throw new TypeError('headLookAt requires a Node, { x, y } point, or null/false');
+    }
+
+    this._syncJointNodes(this._solveJoints());
+    return this;
+  }
+
   _solveJoints() {
+    const effPose = this.evaluatePose(this.pose);
     const scaleRatio = this.height / 180;
     const f = this.facing >= 0 ? 1 : -1;
     const phase = Number.isFinite(this.walkPhase) ? this.walkPhase : 0;
@@ -350,13 +926,66 @@ export class StickCharacterRig extends Node {
       : 0;
 
     const pelvis = { x: 0, y: pelvisBobY };
-    const spineAngle = -Math.PI * 0.5 + f * num(this.pose.torsoTilt, 0);
+    const spineAngle = -Math.PI * 0.5 + f * num(effPose.torsoTilt, 0);
     const torso = {
       x: pelvis.x + this.torsoLength * Math.cos(spineAngle),
       y: pelvis.y + this.torsoLength * Math.sin(spineAngle),
     };
 
-    const headAngle = spineAngle + f * num(this.pose.headTilt, 0);
+    let headAngle = spineAngle + f * num(effPose.headTilt, 0);
+    if (this.headLookConfig) {
+      const cfg = this.headLookConfig;
+      let rawPt = null;
+      if (cfg.hasNodeTarget) {
+        const node = this._headLookNode;
+        if (node) {
+          const wb = typeof node.getWorldBounds === 'function' ? node.getWorldBounds() : null;
+          if (wb && (wb.width > 0 || wb.height > 0)) {
+            rawPt = {
+              x: wb.x + wb.width * 0.5 + num(cfg.offsetX, 0),
+              y: wb.y + wb.height * 0.5 + num(cfg.offsetY, 0),
+            };
+          } else {
+            const wp = typeof node.getWorldPosition === 'function'
+              ? node.getWorldPosition()
+              : { x: num(node.x, 0), y: num(node.y, 0) };
+            rawPt = {
+              x: num(wp?.x, 0) + num(cfg.offsetX, 0),
+              y: num(wp?.y, 0) + num(cfg.offsetY, 0),
+            };
+          }
+        } else if (cfg.fallbackPoint) {
+          rawPt = {
+            x: num(cfg.fallbackPoint.x, 0) + num(cfg.offsetX, 0),
+            y: num(cfg.fallbackPoint.y, 0) + num(cfg.offsetY, 0),
+          };
+        }
+      } else if (cfg.point) {
+        rawPt = {
+          x: num(cfg.point.x, 0) + num(cfg.offsetX, 0),
+          y: num(cfg.point.y, 0) + num(cfg.offsetY, 0),
+        };
+      }
+      if (rawPt && Number.isFinite(rawPt.x) && Number.isFinite(rawPt.y)) {
+        const localPt = cfg.space === 'local' ? rawPt : worldToRigLocal(this, rawPt);
+        const dx = localPt.x - torso.x;
+        const dy = localPt.y - torso.y;
+        if (Math.hypot(dx, dy) > 1e-6) {
+          const thetaAim = Math.atan2(dy, dx);
+          const deltaRaw = Math.atan2(
+            Math.sin(thetaAim - spineAngle),
+            Math.cos(thetaAim - spineAngle),
+          );
+          const deltaClamped = clamp(deltaRaw, cfg.minTilt, cfg.maxTilt);
+          headAngle = spineAngle + lerp(
+            f * num(effPose.headTilt, 0),
+            deltaClamped,
+            clamp(num(cfg.weight, 1), 0, 1),
+          );
+        }
+      }
+    }
+
     const headDist = this.neckLength + this.headRadius;
     const head = {
       x: torso.x + headDist * Math.cos(headAngle),
@@ -369,8 +998,8 @@ export class StickCharacterRig extends Node {
     const hipR = { x: pelvis.x, y: pelvis.y };
 
     // Left arm FK
-    const upperArmLAngle = Math.PI * 0.5 - f * num(this.pose.shoulderL, 0);
-    const forearmLAngle = upperArmLAngle - f * num(this.pose.elbowL, 0);
+    const upperArmLAngle = Math.PI * 0.5 - f * num(effPose.shoulderL, 0);
+    const forearmLAngle = upperArmLAngle - f * num(effPose.elbowL, 0);
     let elbowL = {
       x: shoulderL.x + this.upperArmLength * Math.cos(upperArmLAngle),
       y: shoulderL.y + this.upperArmLength * Math.sin(upperArmLAngle),
@@ -381,8 +1010,8 @@ export class StickCharacterRig extends Node {
     };
 
     // Right arm FK
-    const upperArmRAngle = Math.PI * 0.5 - f * num(this.pose.shoulderR, 0);
-    const forearmRAngle = upperArmRAngle - f * num(this.pose.elbowR, 0);
+    const upperArmRAngle = Math.PI * 0.5 - f * num(effPose.shoulderR, 0);
+    const forearmRAngle = upperArmRAngle - f * num(effPose.elbowR, 0);
     let elbowR = {
       x: shoulderR.x + this.upperArmLength * Math.cos(upperArmRAngle),
       y: shoulderR.y + this.upperArmLength * Math.sin(upperArmRAngle),
@@ -393,8 +1022,8 @@ export class StickCharacterRig extends Node {
     };
 
     // Left leg FK (anatomical backward knee bend)
-    const thighLAngle = Math.PI * 0.5 - f * num(this.pose.hipL, 0);
-    const shinLAngle = thighLAngle + f * num(this.pose.kneeL, 0);
+    const thighLAngle = Math.PI * 0.5 - f * num(effPose.hipL, 0);
+    const shinLAngle = thighLAngle + f * num(effPose.kneeL, 0);
     let kneeL = {
       x: hipL.x + this.thighLength * Math.cos(thighLAngle),
       y: hipL.y + this.thighLength * Math.sin(thighLAngle),
@@ -405,8 +1034,8 @@ export class StickCharacterRig extends Node {
     };
 
     // Right leg FK
-    const thighRAngle = Math.PI * 0.5 - f * num(this.pose.hipR, 0);
-    const shinRAngle = thighRAngle + f * num(this.pose.kneeR, 0);
+    const thighRAngle = Math.PI * 0.5 - f * num(effPose.hipR, 0);
+    const shinRAngle = thighRAngle + f * num(effPose.kneeR, 0);
     let kneeR = {
       x: hipR.x + this.thighLength * Math.cos(thighRAngle),
       y: hipR.y + this.thighLength * Math.sin(thighRAngle),
@@ -522,6 +1151,339 @@ export class StickCharacterRig extends Node {
     j.kneeR.y = pts.kneeR.y - pts.hipR.y;
     j.footR.x = pts.footR.x - pts.kneeR.x;
     j.footR.y = pts.footR.y - pts.kneeR.y;
+
+    if (this._lastJointPts) {
+      let maxDiffSq = 0;
+      for (const name of JOINT_NAMES) {
+        const dx = pts[name].x - this._lastJointPts[name].x;
+        const dy = pts[name].y - this._lastJointPts[name].y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > maxDiffSq) maxDiffSq = d2;
+      }
+      if (maxDiffSq > 1e-6) {
+        this._prevJointPts = this._lastJointPts;
+        this._lastJointPts = cloneJointPts(pts);
+      }
+    } else {
+      this._lastJointPts = cloneJointPts(pts);
+    }
+
+    this._syncPropAttachments(pts);
+  }
+
+  _getSocketLocalTransform(socketOrBone, pts) {
+    if (typeof socketOrBone !== 'string' || !STICK_PROP_SOCKETS_SET.has(socketOrBone)) {
+      throw new RangeError(
+        `Unknown StickCharacterRig socket "${socketOrBone}"; expected one of: ${STICK_PROP_SOCKETS.join(', ')}`,
+      );
+    }
+
+    const dxH = pts.head.x - pts.torso.x;
+    const dyH = pts.head.y - pts.torso.y;
+    const hLen = Math.hypot(dxH, dyH);
+    const neckEnd = hLen > this.headRadius + 1e-6
+      ? {
+          x: pts.head.x - (dxH / hLen) * this.headRadius,
+          y: pts.head.y - (dyH / hLen) * this.headRadius,
+        }
+      : pts.torso;
+
+    let origin;
+    let parent;
+    let defaultAngle = 0;
+
+    switch (socketOrBone) {
+      case 'pelvis':
+        origin = pts.pelvis;
+        parent = null;
+        defaultAngle = -Math.PI * 0.5;
+        break;
+      case 'torso':
+        origin = pts.torso;
+        parent = pts.pelvis;
+        defaultAngle = -Math.PI * 0.5;
+        break;
+      case 'neck':
+        origin = {
+          x: 0.5 * (pts.torso.x + neckEnd.x),
+          y: 0.5 * (pts.torso.y + neckEnd.y),
+        };
+        parent = null;
+        defaultAngle = -Math.PI * 0.5;
+        break;
+      case 'head':
+        origin = pts.head;
+        parent = pts.torso;
+        defaultAngle = -Math.PI * 0.5;
+        break;
+      case 'shoulderL':
+        origin = pts.shoulderL;
+        parent = pts.pelvis;
+        defaultAngle = -Math.PI * 0.5;
+        break;
+      case 'shoulderR':
+        origin = pts.shoulderR;
+        parent = pts.pelvis;
+        defaultAngle = -Math.PI * 0.5;
+        break;
+      case 'elbowL':
+        origin = pts.elbowL;
+        parent = pts.shoulderL;
+        defaultAngle = Math.PI * 0.5;
+        break;
+      case 'elbowR':
+        origin = pts.elbowR;
+        parent = pts.shoulderR;
+        defaultAngle = Math.PI * 0.5;
+        break;
+      case 'handL':
+        origin = pts.handL;
+        parent = pts.elbowL;
+        defaultAngle = Math.PI * 0.5;
+        break;
+      case 'handR':
+        origin = pts.handR;
+        parent = pts.elbowR;
+        defaultAngle = Math.PI * 0.5;
+        break;
+      case 'hipL':
+        origin = pts.hipL;
+        parent = pts.pelvis;
+        defaultAngle = Math.PI * 0.5;
+        break;
+      case 'hipR':
+        origin = pts.hipR;
+        parent = pts.pelvis;
+        defaultAngle = Math.PI * 0.5;
+        break;
+      case 'kneeL':
+        origin = pts.kneeL;
+        parent = pts.hipL;
+        defaultAngle = Math.PI * 0.5;
+        break;
+      case 'kneeR':
+        origin = pts.kneeR;
+        parent = pts.hipR;
+        defaultAngle = Math.PI * 0.5;
+        break;
+      case 'footL':
+        origin = pts.footL;
+        parent = pts.kneeL;
+        defaultAngle = Math.PI * 0.5;
+        break;
+      case 'footR':
+        origin = pts.footR;
+        parent = pts.kneeR;
+        defaultAngle = Math.PI * 0.5;
+        break;
+      default:
+        origin = pts.pelvis;
+        parent = null;
+        defaultAngle = 0;
+    }
+
+    let dx;
+    let dy;
+    if (socketOrBone === 'pelvis') {
+      dx = pts.torso.x - pts.pelvis.x;
+      dy = pts.torso.y - pts.pelvis.y;
+    } else if (socketOrBone === 'neck') {
+      dx = pts.head.x - pts.torso.x;
+      dy = pts.head.y - pts.torso.y;
+    } else {
+      dx = origin.x - parent.x;
+      dy = origin.y - parent.y;
+    }
+
+    const len = Math.hypot(dx, dy);
+    const angle = len < 1e-9 ? defaultAngle : Math.atan2(dy, dx);
+    return {
+      x: normZero(origin.x),
+      y: normZero(origin.y),
+      angle: normZero(angle),
+    };
+  }
+
+  _computeSocketWorldFromPts(socketOrBone, pts) {
+    const local = this._getSocketLocalTransform(socketOrBone, pts);
+    const m = this.getWorldMatrix();
+    const wp = transformPoint(m, local.x, local.y);
+
+    const cosL = Math.cos(local.angle);
+    const sinL = Math.sin(local.angle);
+    const txRaw = m[0] * cosL + m[2] * sinL;
+    const tyRaw = m[1] * cosL + m[3] * sinL;
+    const tLen = Math.hypot(txRaw, tyRaw);
+
+    let tx;
+    let ty;
+    if (!Number.isFinite(tLen) || tLen < 1e-9) {
+      tx = this.facing >= 0 ? 1 : -1;
+      ty = 0;
+    } else {
+      tx = txRaw / tLen;
+      ty = tyRaw / tLen;
+    }
+
+    const rotation = normZero(Math.atan2(ty, tx));
+    return {
+      socket: socketOrBone,
+      x: normZero(wp.x),
+      y: normZero(wp.y),
+      angle: rotation,
+      rotation,
+      tangentX: normZero(tx),
+      tangentY: normZero(ty),
+      normalX: normZero(-ty),
+      normalY: normZero(tx),
+      scaleX: normZero(Math.hypot(m[0], m[1])),
+      scaleY: normZero(Math.hypot(m[2], m[3])),
+      facing: this.facing,
+    };
+  }
+
+  getSocketWorldTransform(socketOrBone, frame = null) {
+    if (typeof socketOrBone !== 'string' || !STICK_PROP_SOCKETS_SET.has(socketOrBone)) {
+      throw new RangeError(
+        `Unknown StickCharacterRig socket "${socketOrBone}"; expected one of: ${STICK_PROP_SOCKETS.join(', ')}`,
+      );
+    }
+    if (frame !== null && frame !== undefined && (typeof frame !== 'number' || !Number.isFinite(frame))) {
+      throw new RangeError(`getSocketWorldTransform frame must be finite, got ${frame}`);
+    }
+    const pts = this._solveJoints();
+    this._syncJointNodes(pts);
+    return this._computeSocketWorldFromPts(socketOrBone, pts);
+  }
+
+  attachProp(socketOrBone, propNode, opts = {}) {
+    if (typeof socketOrBone !== 'string' || !STICK_PROP_SOCKETS_SET.has(socketOrBone)) {
+      throw new RangeError(
+        `Unknown StickCharacterRig socket "${socketOrBone}"; expected one of: ${STICK_PROP_SOCKETS.join(', ')}`,
+      );
+    }
+    if (!propNode || typeof propNode !== 'object' || !('x' in propNode) || !('y' in propNode)) {
+      throw new TypeError('StickCharacterRig.attachProp requires a propNode with numeric x and y properties');
+    }
+    if (opts !== undefined && (!opts || typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('StickCharacterRig.attachProp opts must be a plain object');
+    }
+    const safeOpts = opts ?? {};
+    const offsetX = safeOpts.offsetX ?? 0;
+    const offsetY = safeOpts.offsetY ?? 0;
+    const rotationOffset = safeOpts.rotationOffset ?? 0;
+    if (!Number.isFinite(offsetX) || !Number.isFinite(offsetY) || !Number.isFinite(rotationOffset)) {
+      throw new RangeError('StickCharacterRig.attachProp offsetX, offsetY, rotationOffset must be finite');
+    }
+    const space = safeOpts.space ?? (propNode.parent === this ? 'child' : 'world');
+    if (space !== 'child' && space !== 'world') {
+      throw new RangeError(`StickCharacterRig.attachProp space must be 'child' or 'world', got "${space}"`);
+    }
+
+    if (!this._propAttachments) {
+      this._propAttachments = new Map();
+    }
+    this._propAttachments.set(propNode, {
+      socket: socketOrBone,
+      offsetX: normZero(offsetX),
+      offsetY: normZero(offsetY),
+      rotationOffset: normZero(rotationOffset),
+      inheritRotation: safeOpts.inheritRotation !== false,
+      inheritFacing: Boolean(safeOpts.inheritFacing ?? false),
+      space,
+    });
+
+    const pts = this._solveJoints();
+    this._syncPropAttachments(pts);
+    return this;
+  }
+
+  detachProp(propNode) {
+    if (!this._propAttachments) return false;
+    return this._propAttachments.delete(propNode);
+  }
+
+  syncAttachedProps() {
+    if (this._propAttachments && this._propAttachments.size > 0) {
+      this._syncPropAttachments();
+    }
+    return this;
+  }
+
+  onTimelineEvaluate() {
+    this.syncAttachedProps();
+  }
+
+  onBeforeRender() {
+    this.syncAttachedProps();
+  }
+
+  _syncPropAttachments(pts = null) {
+    if (this._syncingProps || !this._propAttachments || this._propAttachments.size === 0) {
+      return;
+    }
+    this._syncingProps = true;
+    try {
+      const resolvedPts = pts ?? this._solveJoints();
+      for (const [propNode, cfg] of this._propAttachments.entries()) {
+        if (!propNode || typeof propNode !== 'object') continue;
+        if (cfg.space === 'child' || propNode.parent === this) {
+          const local = this._getSocketLocalTransform(cfg.socket, resolvedPts);
+          const cosL = Math.cos(local.angle);
+          const sinL = Math.sin(local.angle);
+          const nx = -sinL;
+          const ny = cosL;
+          propNode.x = normZero(local.x + cosL * cfg.offsetX + nx * cfg.offsetY);
+          propNode.y = normZero(local.y + sinL * cfg.offsetX + ny * cfg.offsetY);
+          if (cfg.inheritRotation && 'rotation' in propNode) {
+            propNode.rotation = normZero(local.angle + cfg.rotationOffset);
+          }
+          if (cfg.inheritFacing && 'scaleX' in propNode && Number.isFinite(propNode.scaleX)) {
+            const mag = Math.abs(propNode.scaleX) || 1;
+            propNode.scaleX = mag * (this.facing >= 0 ? 1 : -1);
+          }
+        } else {
+          const st = this._computeSocketWorldFromPts(cfg.socket, resolvedPts);
+          const wx = st.x + st.tangentX * cfg.offsetX + st.normalX * cfg.offsetY;
+          const wy = st.y + st.tangentY * cfg.offsetX + st.normalY * cfg.offsetY;
+
+          if (propNode.parent && typeof propNode.parent.getWorldMatrix === 'function') {
+            const inv = invertMatrix(propNode.parent.getWorldMatrix());
+            if (inv) {
+              const lp = transformPoint(inv, wx, wy);
+              propNode.x = normZero(lp.x);
+              propNode.y = normZero(lp.y);
+              if (cfg.inheritRotation && 'rotation' in propNode) {
+                const ltx = inv[0] * st.tangentX + inv[2] * st.tangentY;
+                const lty = inv[1] * st.tangentX + inv[3] * st.tangentY;
+                const lLen = Math.hypot(ltx, lty);
+                const localRot = lLen > 1e-9 ? Math.atan2(lty, ltx) : st.rotation;
+                propNode.rotation = normZero(localRot + cfg.rotationOffset);
+              }
+            } else {
+              propNode.x = normZero(wx);
+              propNode.y = normZero(wy);
+              if (cfg.inheritRotation && 'rotation' in propNode) {
+                propNode.rotation = normZero(st.rotation + cfg.rotationOffset);
+              }
+            }
+          } else {
+            propNode.x = normZero(wx);
+            propNode.y = normZero(wy);
+            if (cfg.inheritRotation && 'rotation' in propNode) {
+              propNode.rotation = normZero(st.rotation + cfg.rotationOffset);
+            }
+          }
+
+          if (cfg.inheritFacing && 'scaleX' in propNode && Number.isFinite(propNode.scaleX)) {
+            const mag = Math.abs(propNode.scaleX) || 1;
+            propNode.scaleX = mag * (this.facing >= 0 ? 1 : -1);
+          }
+        }
+      }
+    } finally {
+      this._syncingProps = false;
+    }
   }
 
   getJointPositions() {
@@ -666,6 +1628,7 @@ export class StickCharacterRig extends Node {
     resolveEasing(easeName);
 
     timeline.registerTarget(this);
+    this._activeTimeline = timeline;
 
     const startAt = opts.at !== undefined ? Math.max(0, num(opts.at, timeline.cursor)) : timeline.cursor;
     const duration = Math.max(0.05, num(opts.duration, 0.65));
@@ -834,6 +1797,7 @@ export class StickCharacterRig extends Node {
 
     timeline.registerTarget(this);
     timeline.registerTarget(targetNode);
+    this._activeTimeline = timeline;
 
     const startAt = opts.at !== undefined ? Math.max(0, num(opts.at, timeline.cursor)) : timeline.cursor;
     const duration = Math.max(0.05, num(opts.duration, 1.2));
@@ -932,6 +1896,7 @@ export class StickCharacterRig extends Node {
     resolveEasing(easeName);
 
     timeline.registerTarget(this);
+    this._activeTimeline = timeline;
 
     const startAt = opts.at !== undefined ? Math.max(0, num(opts.at, timeline.cursor)) : timeline.cursor;
     const duration = Math.max(0.05, num(opts.duration, 1.5));
@@ -1013,10 +1978,637 @@ export class StickCharacterRig extends Node {
     return timeline;
   }
 
-  draw(ctx, _t, _stage) {
+  /**
+   * Arc-length parameterized curve walk with slope lean, foot-contact grounding,
+   * and phase-coupled stride (zero foot skating).
+   */
+  walkAlongCurve(pathOrPoints, progress, opts = {}) {
+    if (typeof progress !== 'number' || !Number.isFinite(progress)) {
+      throw new RangeError(`walkAlongCurve progress must be a finite number, got ${progress}`);
+    }
+    if (opts !== undefined && (!opts || typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('walkAlongCurve opts must be a plain object');
+    }
+    const safeOpts = opts ?? {};
+    const readOptNum = (val, fallback, name) => {
+      if (val === undefined) return fallback;
+      if (typeof val !== 'number' || !Number.isFinite(val)) {
+        throw new RangeError(`walkAlongCurve ${name} must be a finite number, got ${val}`);
+      }
+      return val;
+    };
+    const strideLength = safeOpts.strideLength !== undefined
+      ? safeOpts.strideLength
+      : 2 * (this.thighLength + this.shinLength) * 0.52;
+    assertPositiveFinite(strideLength, 'walkAlongCurve strideLength');
+    const phaseOffset = readOptNum(safeOpts.phaseOffset, 0, 'phaseOffset');
+    const slopeLean = readOptNum(safeOpts.slopeLean, 0.22, 'slopeLean');
+    const offsetX = readOptNum(safeOpts.offsetX, 0, 'offsetX');
+    const offsetY = readOptNum(safeOpts.offsetY, 0, 'offsetY');
+    const hasFootContactOffsetY = safeOpts.footContactOffsetY !== undefined;
+    const footContactOffsetY = hasFootContactOffsetY
+      ? readOptNum(safeOpts.footContactOffsetY, 0, 'footContactOffsetY')
+      : 0;
+
+    const sampler = buildCurveSampler(pathOrPoints);
+    const u = safeOpts.clampProgress === false ? progress : clamp(progress, 0, 1);
+    const totalLength = sampler.totalLength;
+    const s = u * totalLength;
+    const sample = sampler.sampleAtLength(s);
+
+    const tx = sample.tx;
+    const ty = sample.ty;
+    const tangentAngle = Math.atan2(ty, tx);
+
+    if (safeOpts.autoFacing !== false && Math.abs(tx) > 1e-4) {
+      this.facing = tx >= 0 ? 1 : -1;
+    }
+
+    const walkPhase = totalLength < 1e-6 ? phaseOffset : phaseOffset + s / strideLength;
+    this.walkCycle(walkPhase);
+
+    this.pose.torsoTilt += clamp(-ty * slopeLean, -0.35, 0.35);
+
+    this.x = normZero(sample.x + offsetX);
+    const pts = this._solveJoints();
+
+    if (hasFootContactOffsetY) {
+      this.y = normZero(sample.y + footContactOffsetY + offsetY);
+    } else if (safeOpts.alignFeetToCurve !== false) {
+      const lowestFootLocalY = Math.max(pts.footL.y, pts.footR.y);
+      const sy = Number.isFinite(this.scaleY) ? this.scaleY : 1;
+      this.y = normZero(sample.y - lowestFootLocalY * sy + offsetY);
+    } else {
+      this.y = normZero(sample.y + offsetY);
+    }
+
+    this._syncJointNodes(this._solveJoints());
+
+    return {
+      x: this.x,
+      y: this.y,
+      tangentAngle: normZero(tangentAngle),
+      walkPhase: normZero(walkPhase),
+      arcLength: normZero(s),
+      totalLength: normZero(totalLength),
+    };
+  }
+
+  /**
+   * Schedule walkAlongCurve onto a Timeline with deterministic half-stride footstep ticks.
+   */
+  walkAlong(timeline, pathOrPoints, opts = {}) {
+    if (!timeline || typeof timeline.action !== 'function') {
+      throw new TypeError('StickCharacterRig.walkAlong requires a Timeline instance');
+    }
+    if (opts !== undefined && (!opts || typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('StickCharacterRig.walkAlong opts must be a plain object');
+    }
+    const safeOpts = opts ?? {};
+    const easeName = safeOpts.ease ?? 'linear';
+    resolveEasing(easeName);
+
+    const sampler = buildCurveSampler(pathOrPoints);
+    const strideLength = safeOpts.strideLength !== undefined
+      ? safeOpts.strideLength
+      : 2 * (this.thighLength + this.shinLength) * 0.52;
+    assertPositiveFinite(strideLength, 'walkAlong strideLength');
+    for (const key of ['phaseOffset', 'slopeLean', 'offsetX', 'offsetY', 'footContactOffsetY']) {
+      if (safeOpts[key] !== undefined && (typeof safeOpts[key] !== 'number' || !Number.isFinite(safeOpts[key]))) {
+        throw new RangeError(`walkAlong ${key} must be a finite number, got ${safeOpts[key]}`);
+      }
+    }
+
+    timeline.registerTarget(this);
+    this._activeTimeline = timeline;
+
+    const startAt = safeOpts.at !== undefined ? Math.max(0, num(safeOpts.at, timeline.cursor)) : timeline.cursor;
+    const duration = Math.max(0.05, num(safeOpts.duration, 1.5));
+
+    timeline.action(
+      (p) => {
+        this.walkAlongCurve(pathOrPoints, p, safeOpts);
+      },
+      {
+        target: this,
+        at: startAt,
+        duration,
+        ease: easeName,
+        persist: safeOpts.persist ?? true,
+        advance: false,
+        label: safeOpts.label || 'stick_walk_along',
+      },
+    );
+
+    if (safeOpts.sfx !== false && sampler.totalLength > 1e-6) {
+      const totalCycles = sampler.totalLength / strideLength;
+      const cues = [];
+      let stepPhase = 0.25;
+      let idx = 0;
+      while (stepPhase <= totalCycles + 1e-6) {
+        const u = clamp(stepPhase / totalCycles, 0, 1);
+        cues.push({
+          preset: typeof safeOpts.sfx === 'string' ? safeOpts.sfx : 'tick',
+          time: startAt + u * duration,
+          volume: 0.42,
+          pitch: 0.94 + (idx % 2) * 0.1,
+          label: `walk_step_${idx}`,
+        });
+        stepPhase += 0.5;
+        idx++;
+      }
+      if (cues.length > 0) {
+        this.attachSfxCues(timeline, cues);
+      }
+    }
+
+    if (safeOpts.advance !== false && safeOpts.at === undefined) {
+      timeline.cursor = Math.max(timeline.cursor, startAt + duration);
+    }
+
+    return timeline;
+  }
+
+  /**
+   * Alan Becker 3-phase acting macro: Anticipation -> Strike (with optional SwingSmear & hitStop) -> Overshoot & Follow-Through.
+   */
+  anticipateAndStrike(timeline, opts = {}) {
+    if (!timeline || typeof timeline.action !== 'function' || typeof timeline.to !== 'function') {
+      throw new TypeError('StickCharacterRig.anticipateAndStrike requires a Timeline instance');
+    }
+    if (opts !== undefined && (!opts || typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('StickCharacterRig.anticipateAndStrike opts must be a plain object');
+    }
+    const safeOpts = opts ?? {};
+    const easeName = safeOpts.ease ?? 'power2.out';
+    resolveEasing(easeName);
+
+    const anticipationDuration = safeOpts.anticipationDuration !== undefined
+      ? assertNonNegativeFinite(safeOpts.anticipationDuration, 'anticipateAndStrike anticipationDuration')
+      : 0.14;
+    const strikeDuration = safeOpts.strikeDuration !== undefined
+      ? assertPositiveFinite(safeOpts.strikeDuration, 'anticipateAndStrike strikeDuration')
+      : 0.18;
+    const settleDuration = safeOpts.settleDuration !== undefined
+      ? assertNonNegativeFinite(safeOpts.settleDuration, 'anticipateAndStrike settleDuration')
+      : 0.24;
+
+    const anticipationPoseObj = normalizePoseInput(safeOpts.anticipationPose ?? 'brace', STICK_POSES.idle);
+    const strikePoseObj = normalizePoseInput(safeOpts.strikePose ?? 'point', STICK_POSES.idle);
+    const restPoseObj = normalizePoseInput(safeOpts.restPose ?? 'idle', STICK_POSES.idle);
+    const strikeIk = safeOpts.strikeIkTargets ? normalizeIkTargets(safeOpts.strikeIkTargets) : null;
+    const overshootAmp = num(safeOpts.overshootAmp, 0.18);
+    const hitStopFrames = safeOpts.hitStopFrames !== undefined
+      ? Math.max(0, Math.round(num(safeOpts.hitStopFrames, 0)))
+      : 2;
+
+    const startAt = safeOpts.at !== undefined ? Math.max(0, num(safeOpts.at, timeline.cursor)) : timeline.cursor;
+    const tStrike = startAt + anticipationDuration;
+    const tSettle = tStrike + strikeDuration;
+    let smearNode = null;
+    if (safeOpts.smearNode !== undefined && safeOpts.smearNode !== null) {
+      if (typeof safeOpts.smearNode !== 'object' || Array.isArray(safeOpts.smearNode)) {
+        throw new TypeError('StickCharacterRig.anticipateAndStrike opts.smearNode must be a Node/object or null');
+      }
+      smearNode = safeOpts.smearNode;
+    }
+    const initialSmearOpacity =
+      smearNode && typeof smearNode.opacity === 'number' && Number.isFinite(smearNode.opacity)
+        ? clamp(smearNode.opacity, 0, 1)
+        : 0.55;
+
+    timeline.registerTarget(this);
+    this._activeTimeline = timeline;
+    if (smearNode) timeline.registerTarget(smearNode);
+
+    const interpPose = (poseA, poseB, u) => {
+      const out = {};
+      for (const k of STICK_POSE_BONE_KEYS) {
+        out[k] = lerp(poseA[k], poseB[k], u);
+      }
+      return out;
+    };
+
+    // Phase 1: Anticipation
+    if (anticipationDuration > 0) {
+      const startBase = { ...this.pose };
+      timeline.action(
+        (p) => {
+          this.pose = interpPose(startBase, anticipationPoseObj, p);
+          this._syncJointNodes(this._solveJoints());
+        },
+        {
+          target: this,
+          at: startAt,
+          duration: anticipationDuration,
+          ease: 'power2.inOut',
+          persist: false,
+          advance: false,
+          label: 'stick_anticipate',
+        },
+      );
+      squashStretch(this, safeOpts.anticipationSquash ?? 0.84, {
+        timeline,
+        at: startAt,
+        duration: anticipationDuration,
+        anchor: 'bottom',
+        ease: 'power2.inOut',
+        returnToRest: true,
+        persist: false,
+        advance: false,
+      });
+      if (safeOpts.sfx !== false) {
+        this.attachSfxCues(timeline, [{
+          preset: 'tick',
+          time: startAt,
+          volume: 0.45,
+          label: 'anticipate_brace',
+        }]);
+      }
+    }
+
+    // Phase 2: Strike
+    timeline.action(
+      (p) => {
+        this.pose = interpPose(anticipationPoseObj, strikePoseObj, p);
+        if (strikeIk) {
+          this.ikTargets = normalizeIkTargets(strikeIk);
+        }
+        if (smearNode) {
+          smearNode.visible = true;
+          if ('opacity' in smearNode) smearNode.opacity = initialSmearOpacity;
+          if ('drawProgress' in smearNode) smearNode.drawProgress = p;
+        }
+        this._syncJointNodes(this._solveJoints());
+      },
+      {
+        target: this,
+        meta: smearNode ? { targets: [this, smearNode] } : undefined,
+        at: tStrike,
+        duration: strikeDuration,
+        ease: easeName,
+        persist: true,
+        advance: false,
+        label: 'stick_strike',
+      },
+    );
+    squashStretch(this, safeOpts.strikeStretch ?? 1.14, {
+      timeline,
+      at: tStrike,
+      duration: strikeDuration,
+      anchor: 'bottom',
+      ease: 'power2.out',
+      returnToRest: true,
+      persist: false,
+      advance: false,
+    });
+
+    if (safeOpts.sfx !== false) {
+      this.attachSfxCues(timeline, [
+        { preset: safeOpts.strikeSfx ?? 'whoosh', time: tStrike, volume: 0.68, label: 'strike_swing' },
+        { preset: safeOpts.impactSfx ?? 'impact', time: tSettle, volume: 0.72, label: 'strike_impact' },
+      ]);
+    }
+
+    if (hitStopFrames > 0) {
+      hitStop(timeline, hitStopFrames, { at: tSettle });
+    }
+
+    // Phase 3: Overshoot & Follow-Through
+    if (settleDuration > 0) {
+      timeline.action(
+        (u) => {
+          let blend;
+          if (u < 0.35) {
+            const p = u / 0.35;
+            blend = p * (2 - p);
+          } else {
+            const tail = (u - 0.35) / 0.65;
+            const damped = overshootAmp * Math.exp(-4.5 * tail) * Math.sin(2 * Math.PI * 1.2 * tail) * (1 - u);
+            blend = 1 + damped;
+          }
+          this.pose = interpPose(strikePoseObj, restPoseObj, blend);
+          if (strikeIk && u >= 0.999) {
+            this.ikTargets = { handL: null, handR: null, footL: null, footR: null };
+          }
+          if (smearNode) {
+            if ('opacity' in smearNode) {
+              smearNode.opacity = clamp((1 - u) * initialSmearOpacity, 0, 1);
+            }
+            if (u >= 0.999) smearNode.visible = false;
+          }
+          this._syncJointNodes(this._solveJoints());
+        },
+        {
+          target: this,
+          meta: smearNode ? { targets: [this, smearNode] } : undefined,
+          at: tSettle,
+          duration: settleDuration,
+          ease: 'linear',
+          persist: true,
+          advance: false,
+          label: 'stick_follow_through',
+        },
+      );
+    } else if (smearNode) {
+      timeline.action(
+        (u) => {
+          if (u >= 0.999) {
+            smearNode.visible = false;
+          }
+        },
+        {
+          target: smearNode,
+          at: tSettle,
+          duration: 0.0001,
+          ease: 'linear',
+          persist: true,
+          advance: false,
+          label: 'stick_smear_hide',
+        },
+      );
+    }
+
+    if (safeOpts.advance !== false && safeOpts.at === undefined) {
+      timeline.cursor = Math.max(timeline.cursor, tSettle + settleDuration);
+    }
+
+    return timeline;
+  }
+
+  enableSwingSmear(opts = {}) {
+    if (opts !== undefined && (!opts || typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('StickCharacterRig.enableSwingSmear opts must be a plain object');
+    }
+    const safeOpts = opts ?? {};
+    const limb = safeOpts.limb ?? 'handR';
+    if (typeof limb !== 'string' || !Object.hasOwn(SWING_LIMB_MAP, limb)) {
+      throw new RangeError(
+        `Unknown StickCharacterRig swing smear limb "${limb}"; expected one of: ${Object.keys(SWING_LIMB_MAP).join(', ')}`,
+      );
+    }
+    const lookbackFrames = safeOpts.lookbackFrames ?? 2;
+    assertPositiveFinite(lookbackFrames, 'enableSwingSmear lookbackFrames');
+
+    const color = safeOpts.color ?? PALETTE.inkPure;
+    let opacity = 0.55;
+    if (safeOpts.opacity !== undefined) {
+      if (
+        typeof safeOpts.opacity !== 'number'
+        || !Number.isFinite(safeOpts.opacity)
+        || safeOpts.opacity < 0
+        || safeOpts.opacity > 1
+      ) {
+        throw new RangeError(
+          `StickCharacterRig.enableSwingSmear opacity must be a finite number in [0, 1], got ${safeOpts.opacity}`,
+        );
+      }
+      opacity = safeOpts.opacity;
+    }
+    let subArcs = 3;
+    if (safeOpts.subArcs !== undefined) {
+      if (typeof safeOpts.subArcs !== 'number' || !Number.isInteger(safeOpts.subArcs) || safeOpts.subArcs < 1) {
+        throw new RangeError(
+          `StickCharacterRig.enableSwingSmear subArcs must be an integer >= 1, got ${safeOpts.subArcs}`,
+        );
+      }
+      subArcs = safeOpts.subArcs;
+    }
+    const smearTimeline = safeOpts.timeline ?? null;
+    if (smearTimeline !== null && typeof smearTimeline.evaluateTime !== 'function') {
+      throw new TypeError('StickCharacterRig.enableSwingSmear opts.timeline must be a Timeline instance');
+    }
+    this._swingSmearTimeline = smearTimeline;
+
+    this.swingSmearConfig = {
+      enabled: safeOpts.enabled !== false,
+      limb,
+      color,
+      opacity,
+      lookbackFrames,
+      subArcs,
+    };
+    this.smearColor = this.swingSmearConfig.enabled ? color : null;
+    return this;
+  }
+
+  getLimbArcSample(limbName = 'handR', t = 0, fps = 60, opts = {}) {
+    if (typeof limbName !== 'string' || !Object.hasOwn(SWING_LIMB_MAP, limbName)) {
+      throw new RangeError(
+        `Unknown StickCharacterRig limb "${limbName}"; expected one of: ${Object.keys(SWING_LIMB_MAP).join(', ')}`,
+      );
+    }
+    if (typeof t !== 'number' || !Number.isFinite(t)) {
+      throw new RangeError(`getLimbArcSample t must be finite, got ${t}`);
+    }
+    assertPositiveFinite(fps, 'getLimbArcSample fps');
+
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const lookbackFrames = safeOpts.lookbackFrames !== undefined
+      ? assertPositiveFinite(safeOpts.lookbackFrames, 'getLimbArcSample lookbackFrames')
+      : 2;
+    const dt = lookbackFrames / fps;
+    const mapEntry = SWING_LIMB_MAP[limbName];
+    const pivotSocket = safeOpts.pivotSocket ?? mapEntry.pivot;
+    if (!STICK_PROP_SOCKETS_SET.has(pivotSocket)) {
+      throw new RangeError(`Unknown StickCharacterRig pivotSocket "${pivotSocket}"`);
+    }
+    const space = safeOpts.space === 'local' ? 'local' : 'world';
+
+    const readPair = () => {
+      const pts = this._solveJoints();
+      const pivotLocal = this._getSocketLocalTransform(pivotSocket, pts);
+      const tipLocal = pts[mapEntry.tip];
+      const midLocal = mapEntry.mid === 'neck'
+        ? {
+            x: 0.5 * (pts.torso.x + pts.head.x),
+            y: 0.5 * (pts.torso.y + pts.head.y),
+          }
+        : pts[mapEntry.mid];
+
+      if (space === 'local') {
+        return {
+          pivot: { x: pivotLocal.x, y: pivotLocal.y },
+          mid: { x: midLocal.x, y: midLocal.y },
+          tip: { x: tipLocal.x, y: tipLocal.y },
+        };
+      }
+      const m = this.getWorldMatrix();
+      return {
+        pivot: transformPoint(m, pivotLocal.x, pivotLocal.y),
+        mid: transformPoint(m, midLocal.x, midLocal.y),
+        tip: transformPoint(m, tipLocal.x, tipLocal.y),
+      };
+    };
+
+    let prevPair;
+    let currPair;
+    const tl = safeOpts.timeline ?? null;
+    if (tl && typeof tl.evaluateTime === 'function') {
+      const prevTlTime = tl._lastEvaluatedTime;
+      const hadPrevEval = typeof prevTlTime === 'number' && Number.isFinite(prevTlTime);
+      try {
+        tl.evaluateTime(t - dt);
+        prevPair = readPair();
+        tl.evaluateTime(t);
+        currPair = readPair();
+      } finally {
+        if (hadPrevEval) {
+          if (Math.abs(prevTlTime - t) > 1e-9) {
+            tl.evaluateTime(prevTlTime);
+          }
+        } else {
+          if (typeof tl.reset === 'function') {
+            tl.reset();
+          } else if (typeof tl._resetAllTargets === 'function') {
+            tl._resetAllTargets();
+          }
+          tl._lastEvaluatedTime = undefined;
+        }
+      }
+    } else {
+      currPair = readPair();
+      prevPair = currPair;
+    }
+
+    const dxPrev = prevPair.tip.x - prevPair.pivot.x;
+    const dyPrev = prevPair.tip.y - prevPair.pivot.y;
+    const dxCurr = currPair.tip.x - currPair.pivot.x;
+    const dyCurr = currPair.tip.y - currPair.pivot.y;
+
+    const rPrev = Math.hypot(dxPrev, dyPrev);
+    const rCurr = Math.hypot(dxCurr, dyCurr);
+    const radiusOuter = Math.max(1e-3, Math.max(rPrev, rCurr));
+    const radiusInner = Math.max(0, Math.min(
+      Math.hypot(currPair.mid.x - currPair.pivot.x, currPair.mid.y - currPair.pivot.y) * 0.65,
+      radiusOuter * 0.65,
+    ));
+
+    const startAngle = rPrev > 1e-9 ? Math.atan2(dyPrev, dxPrev) : 0;
+    const rawEndAngle = rCurr > 1e-9 ? Math.atan2(dyCurr, dxCurr) : startAngle;
+    const delta = Math.atan2(Math.sin(rawEndAngle - startAngle), Math.cos(rawEndAngle - startAngle));
+    const endAngle = startAngle + delta;
+
+    return {
+      limb: limbName,
+      pivotSocket,
+      center: { x: normZero(currPair.pivot.x), y: normZero(currPair.pivot.y) },
+      radiusInner: normZero(radiusInner),
+      radiusOuter: normZero(radiusOuter),
+      startAngle: normZero(startAngle),
+      endAngle: normZero(endAngle),
+      sweep: normZero(delta),
+      p0Start: { x: normZero(prevPair.mid.x), y: normZero(prevPair.mid.y) },
+      p0End: { x: normZero(currPair.mid.x), y: normZero(currPair.mid.y) },
+      p1Start: { x: normZero(prevPair.tip.x), y: normZero(prevPair.tip.y) },
+      p1End: { x: normZero(currPair.tip.x), y: normZero(currPair.tip.y) },
+    };
+  }
+
+  getNeckAnchorWorld(frame = null) {
+    const st = this.getSocketWorldTransform('neck', frame);
+    return {
+      x: st.x,
+      y: st.y,
+      angle: st.angle,
+      rotation: st.rotation,
+      facing: st.facing,
+    };
+  }
+
+  getShoulderAnchorWorld(side = 'back', frame = null) {
+    if (typeof side !== 'string' || !SHOULDER_SIDES.has(side)) {
+      throw new RangeError(
+        `Unknown getShoulderAnchorWorld side "${side}"; expected 'L', 'R', 'back', or 'front'`,
+      );
+    }
+    let socket;
+    if (side === 'L') socket = 'shoulderL';
+    else if (side === 'R') socket = 'shoulderR';
+    else if (side === 'back') socket = this.facing >= 0 ? 'shoulderL' : 'shoulderR';
+    else socket = this.facing >= 0 ? 'shoulderR' : 'shoulderL';
+
+    const st = this.getSocketWorldTransform(socket, frame);
+    return {
+      x: st.x,
+      y: st.y,
+      angle: st.angle,
+      rotation: st.rotation,
+      facing: st.facing,
+    };
+  }
+
+  draw(ctx, t = 0, stage = null) {
     if (!ctx) return;
     const pts = this._solveJoints();
     this._syncJointNodes(pts);
+
+    const cfg = this.swingSmearConfig;
+    const effT = typeof t === 'number' && Number.isFinite(t) ? t : 0;
+    const effFps = stage?.fps ?? this._stage?.fps ?? LAYOUT.fps ?? 60;
+    const frameIdx = Math.round(effT * effFps);
+    if (this._limbTrajectoryHistory) {
+      this._limbTrajectoryHistory.set(frameIdx, cloneJointPts(pts));
+    }
+
+    let smearArc = null;
+    if (cfg?.enabled && cfg.opacity > 0 && !this._inSwingSmearSample) {
+      const smearTl = this._swingSmearTimeline ?? this._activeTimeline ?? stage?._activeTimeline ?? null;
+      if (smearTl && typeof smearTl.evaluateTime === 'function') {
+        this._inSwingSmearSample = true;
+        try {
+          smearArc = this.getLimbArcSample(cfg.limb, effT, effFps, {
+            lookbackFrames: cfg.lookbackFrames,
+            space: 'local',
+            timeline: smearTl,
+          });
+        } finally {
+          this._inSwingSmearSample = false;
+        }
+      } else {
+        const lookbackStep = Math.max(1, Math.round(cfg.lookbackFrames));
+        const prevPts = this._limbTrajectoryHistory?.get(frameIdx - lookbackStep) ?? this._prevJointPts;
+        if (prevPts) {
+          const mapEntry = SWING_LIMB_MAP[cfg.limb];
+          const prevPivot = this._getSocketLocalTransform(mapEntry.pivot, prevPts);
+          const currPivot = this._getSocketLocalTransform(mapEntry.pivot, pts);
+          const prevTip = prevPts[mapEntry.tip];
+          const currTip = pts[mapEntry.tip];
+          const prevMid = mapEntry.mid === 'neck'
+            ? { x: 0.5 * (prevPts.torso.x + prevPts.head.x), y: 0.5 * (prevPts.torso.y + prevPts.head.y) }
+            : prevPts[mapEntry.mid];
+          const currMid = mapEntry.mid === 'neck'
+            ? { x: 0.5 * (pts.torso.x + pts.head.x), y: 0.5 * (pts.torso.y + pts.head.y) }
+            : pts[mapEntry.mid];
+
+          const dxPrev = prevTip.x - prevPivot.x;
+          const dyPrev = prevTip.y - prevPivot.y;
+          const dxCurr = currTip.x - currPivot.x;
+          const dyCurr = currTip.y - currPivot.y;
+          const rPrev = Math.hypot(dxPrev, dyPrev);
+          const rCurr = Math.hypot(dxCurr, dyCurr);
+          const radiusOuter = Math.max(1e-3, Math.max(rPrev, rCurr));
+          const radiusInner = Math.max(
+            0,
+            Math.min(
+              Math.hypot(currMid.x - currPivot.x, currMid.y - currPivot.y) * 0.65,
+              radiusOuter * 0.65,
+            ),
+          );
+          const startAngle = rPrev > 1e-9 ? Math.atan2(dyPrev, dxPrev) : 0;
+          const rawEndAngle = rCurr > 1e-9 ? Math.atan2(dyCurr, dxCurr) : startAngle;
+          const sweep = Math.atan2(Math.sin(rawEndAngle - startAngle), Math.cos(rawEndAngle - startAngle));
+          smearArc = {
+            center: { x: currPivot.x, y: currPivot.y },
+            radiusInner,
+            radiusOuter,
+            startAngle,
+            endAngle: startAngle + sweep,
+            sweep,
+          };
+        }
+      }
+    }
 
     const f = this.facing >= 0 ? 1 : -1;
     const dxH = pts.head.x - pts.torso.x;
@@ -1030,6 +2622,52 @@ export class StickCharacterRig extends Node {
       : pts.torso;
 
     ctx.save();
+
+    if (smearArc && Math.abs(smearArc.sweep) > 1e-3 && smearArc.radiusOuter > 1e-3) {
+      const { center, radiusInner, radiusOuter, startAngle, endAngle } = smearArc;
+      const steps = 12;
+      const baseAlpha = ctx.globalAlpha ?? 1;
+      ctx.save();
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        const a = lerp(startAngle, endAngle, i / steps);
+        const px = center.x + radiusOuter * Math.cos(a);
+        const py = center.y + radiusOuter * Math.sin(a);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      for (let i = steps; i >= 0; i--) {
+        const a = lerp(startAngle, endAngle, i / steps);
+        const px = center.x + radiusInner * Math.cos(a);
+        const py = center.y + radiusInner * Math.sin(a);
+        ctx.lineTo(px, py);
+      }
+      if (typeof ctx.closePath === 'function') ctx.closePath();
+      ctx.globalAlpha = baseAlpha * cfg.opacity * 0.28;
+      ctx.fillStyle = cfg.color;
+      ctx.fill();
+
+      const span = Math.max(1, radiusOuter - radiusInner);
+      for (let k = 1; k <= cfg.subArcs; k++) {
+        const frac = k / (cfg.subArcs + 1);
+        const rk = lerp(radiusInner, radiusOuter, frac);
+        const arcStart = lerp(startAngle, endAngle, 0.15 + 0.15 * (1 - frac));
+        ctx.globalAlpha = baseAlpha * cfg.opacity * (0.45 + 0.40 * frac);
+        ctx.strokeStyle = cfg.color;
+        ctx.lineWidth = Math.max(1, span * 0.045 * (0.7 + 0.5 * frac));
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        for (let s = 0; s <= steps; s++) {
+          const a = lerp(arcStart, endAngle, s / steps);
+          const px = center.x + rk * Math.cos(a);
+          const py = center.y + rk * Math.sin(a);
+          if (s === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
     ctx.strokeStyle = this.stroke;
     ctx.lineWidth = this.strokeWidth;
     ctx.lineCap = 'round';
