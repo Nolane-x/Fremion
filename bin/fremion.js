@@ -5,7 +5,7 @@
  * Subcommands:
  *   fremion new <name>
  *   fremion studio <scenePath> [--port 4173]
- *   fremion render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080] [--format jpeg|png] [--quality 94] [--crf <0..51>] [--chunks] [--chunk-frames 180] [--resume] [--cache-dir .fremion-cache] [--concurrency 1] [--range start:end] [--no-dedup] [--lufs -14] [--true-peak -1] [--reverb room] [--mastering|--no-mastering]
+ *   fremion render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080] [--proxy <0.1..1.0>] [--format jpeg|png] [--quality 94] [--crf <0..51>] [--chunks] [--chunk-frames 180] [--resume] [--cache-dir .fremion-cache] [--concurrency 1] [--range start:end] [--no-dedup] [--lufs -14] [--true-peak -1] [--reverb room] [--mastering|--no-mastering]
  *   fremion audit <scenePath> [--mp4 <rendered.mp4>] [--out <report.json>]
  *   fremion storyboard <input> --out <output>
  *   fremion thumbnail <scenePath> --frame <N> --out <thumb.png>
@@ -52,7 +52,7 @@ Usage:
 Commands:
   new <name>                                                   Scaffold a new Fremion project directory
   studio <scenePath> [--port 4173]                             Start local Browser Studio HTTP server
-  render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080]
+  render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080] [--proxy <0.1..1.0>]
                                      [--format jpeg|png] [--quality 94] [--crf <0..51>] [--chunks]
                                      [--chunk-frames 180] [--resume] [--cache-dir .fremion-cache]
                                      [--concurrency 1..3] [--range <start>:<end>] [--no-dedup]
@@ -576,6 +576,7 @@ async function cmdRender(args) {
       fps: { required: false },
       width: { required: false },
       height: { required: false },
+      proxy: { required: false },
       format: { required: false },
       quality: { required: false },
       crf: { required: false },
@@ -614,6 +615,13 @@ async function cmdRender(args) {
       height: height ?? LAYOUT.height,
       fps: fps ?? LAYOUT.fps,
     });
+  }
+
+  const proxy = parsed.options.proxy !== undefined
+    ? parseStrictNumber(parsed.options.proxy, '--proxy')
+    : undefined;
+  if (proxy !== undefined && (proxy < 0.1 || proxy > 1.0)) {
+    throw new RangeError(`Invalid --proxy value "${proxy}": expected finite number in [0.1, 1.0]`);
   }
 
   const imageFormat = parsed.options.format !== undefined
@@ -714,6 +722,7 @@ async function cmdRender(args) {
     outPath: parsed.options.out,
     width,
     height,
+    proxy,
     fps,
     imageFormat,
     jpegQuality,
@@ -729,9 +738,10 @@ async function cmdRender(args) {
     reverb,
   });
 
+  const proxyTag = res.proxy && res.proxy !== 1 ? `, proxy=${res.proxy}` : '';
   process.stdout.write(
     `Rendered ${res.outPath} (${res.width}x${res.height} @ ${res.fps}fps, ${res.durationInFrames} frames)\n` +
-    `  [format=${res.stats.imageFormat}, captured=${res.stats.capturedFrames}, reused=${res.stats.reusedFrames}, chunks=${res.stats.chunksCached}/${res.stats.chunksTotal} cached, ${res.stats.elapsedMs}ms]\n`,
+    `  [format=${res.stats.imageFormat}${proxyTag}, captured=${res.stats.capturedFrames}, reused=${res.stats.reusedFrames}, chunks=${res.stats.chunksCached}/${res.stats.chunksTotal} cached, ${res.stats.elapsedMs}ms]\n`,
   );
   return 0;
 }

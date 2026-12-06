@@ -373,6 +373,7 @@ async function startStreamingMuxProcess({
   crf = 18,
   preset = 'fast',
   imageFormat = 'png',
+  scaleToTarget = false,
   requireAudio = true,
   ffmpegPath: explicitFfmpegPath = null,
   ffprobePath: explicitFfprobePath = null,
@@ -437,8 +438,15 @@ async function startStreamingMuxProcess({
     args.push('-i', resolvedWavPath);
   }
 
+  const vfFilters = [];
+  if (scaleToTarget) {
+    vfFilters.push(`scale=${width}:${height}:flags=lanczos`);
+  }
   if (imageFormat === 'jpeg') {
-    args.push('-vf', 'scale=in_range=full:out_range=tv,format=yuv420p');
+    vfFilters.push('scale=in_range=full:out_range=tv', 'format=yuv420p');
+  }
+  if (vfFilters.length > 0) {
+    args.push('-vf', vfFilters.join(','));
   }
 
   args.push(

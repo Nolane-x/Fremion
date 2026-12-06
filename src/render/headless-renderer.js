@@ -161,6 +161,49 @@ class FallbackSampleBank extends SampleBank {
   }
 }
 
+export function validateProxyScale(rawProxy) {
+  if (rawProxy === undefined || rawProxy === null) return 1;
+  if (typeof rawProxy !== 'number' || !Number.isFinite(rawProxy) || rawProxy < 0.1 || rawProxy > 1.0) {
+    throw new RangeError(`Invalid proxy scale "${rawProxy}": expected finite number in [0.1, 1.0]`);
+  }
+  return rawProxy;
+}
+
+export function computeProxyDimensions(logicalWidth, logicalHeight, rawProxy = 1) {
+  const proxy = validateProxyScale(rawProxy);
+  if (typeof logicalWidth !== 'number' || !Number.isInteger(logicalWidth) || logicalWidth <= 0) {
+    throw new RangeError(`Invalid logicalWidth=${logicalWidth}: expected positive integer`);
+  }
+  if (typeof logicalHeight !== 'number' || !Number.isInteger(logicalHeight) || logicalHeight <= 0) {
+    throw new RangeError(`Invalid logicalHeight=${logicalHeight}: expected positive integer`);
+  }
+  if (proxy === 1) {
+    return {
+      width: logicalWidth,
+      height: logicalHeight,
+      logicalWidth,
+      logicalHeight,
+      proxy: 1,
+      deviceScaleFactor: 1,
+      needsExactScaleFilter: false,
+    };
+  }
+  const width = Math.max(2, Math.round((logicalWidth * proxy) / 2) * 2);
+  const height = Math.max(2, Math.round((logicalHeight * proxy) / 2) * 2);
+  const deviceScaleFactor = width / logicalWidth;
+  const expectedCaptureHeight = Math.round(logicalHeight * deviceScaleFactor);
+  const needsExactScaleFilter = expectedCaptureHeight !== height;
+  return {
+    width,
+    height,
+    logicalWidth,
+    logicalHeight,
+    proxy,
+    deviceScaleFactor,
+    needsExactScaleFilter,
+  };
+}
+
 /**
  * Load and validate a Fremion scene ESM module before creating files or launching Chrome/FFmpeg.
  * Supports both named exports and default-export-only wrappers.
@@ -820,7 +863,14 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
           ctorName === 'GridWarp' ||
           ctorName === 'MathDerivation' ||
           ctorName === 'ZoomedLens' ||
-          ctorName === 'LinearTransformGrid'
+          ctorName === 'LinearTransformGrid' ||
+          ctorName === 'PhysicsWorld2D' ||
+          ctorName === 'AgentSim2D' ||
+          ctorName === 'AlgoTrace' ||
+          ctorName === 'NeuralNetViz' ||
+          ctorName === 'LiveHistogram' ||
+          ctorName === 'KdePlot' ||
+          ctorName === 'StackedAreaSeries'
         ) {
           return true;
         }
@@ -949,6 +999,7 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
         const useDedup = Boolean(renderOpts && renderOpts.dedup);
         const dedupGrain = Boolean(renderOpts && renderOpts.dedupGrain === true);
         const forceRender = Boolean(renderOpts && renderOpts.forceRender);
+        const skipRaf = Boolean(renderOpts && renderOpts.skipRaf === true);
         if (forceRender) {
           lastStaticStateKey = null;
         }
@@ -976,7 +1027,9 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
         if (mathLayer && (connectedBefore > 0 || mathLayer.children.length > 0)) {
           void mathLayer.offsetHeight;
         }
-        await new Promise((resolve) => requestAnimationFrame(resolve));
+        if (!skipRaf) {
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+        }
 
         let waitedForFonts = false;
         if (typeof document !== 'undefined' && document.fonts) {
@@ -999,7 +1052,9 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
             if (document.fonts.ready) {
               await document.fonts.ready;
             }
-            await new Promise((resolve) => requestAnimationFrame(resolve));
+            if (!skipRaf) {
+              await new Promise((resolve) => requestAnimationFrame(resolve));
+            }
           }
         }
 
@@ -1012,7 +1067,9 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
           comp.evaluate(frame, ctx);
           ctx.stage.renderFrame(canvasCtx, frame / targetFps, { frame });
           if (mathLayer && mathLayer.children.length > 0) void mathLayer.offsetHeight;
-          await new Promise((resolve) => requestAnimationFrame(resolve));
+          if (!skipRaf) {
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+          }
           if (useDedup) {
             stateKey = computeStaticStateKey(frame, dedupGrain);
           }
@@ -1054,9 +1111,11 @@ async function withSceneCdpHarness(sceneDef, opts, fn) {
       repoRoot: opts.repoRoot ?? REPO_ROOT,
     });
 
+    const proxyDims = computeProxyDimensions(sceneDef.width, sceneDef.height, opts.proxy ?? 1);
     cdp = await launchCdpBrowser({
       width: sceneDef.width,
       height: sceneDef.height,
+      deviceScaleFactor: proxyDims.deviceScaleFactor,
       chromePath: opts.chromePath ?? null,
       launchTimeoutMs: opts.launchTimeoutMs,
       commandTimeoutMs: opts.commandTimeoutMs,
@@ -1361,6 +1420,14 @@ function validateRenderOptions(opts) {
     }
   }
 
+  const proxy = validateProxyScale(options.proxy);
+
+  const rawBeginFrame = options.beginFrame === undefined ? 'auto' : options.beginFrame;
+  if (rawBeginFrame !== 'auto' && typeof rawBeginFrame !== 'boolean') {
+    throw new RangeError(`Invalid beginFrame="${rawBeginFrame}": expected 'auto', true, or false`);
+  }
+  const beginFrame = rawBeginFrame;
+
   return {
     options,
     crf,
@@ -1376,6 +1443,8 @@ function validateRenderOptions(opts) {
     concurrency,
     mastering,
     reverb,
+    proxy,
+    beginFrame,
   };
 }
 
@@ -1499,14 +1568,20 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
   const assetsRoot = path.join(repoRoot, 'assets');
   const sceneDir = sceneDef.sceneDir || path.dirname(path.resolve(sceneDef.scenePath));
 
+  const proxy = validateProxyScale(params?.proxy);
+  const proxyDims = computeProxyDimensions(sceneDef.width, sceneDef.height, proxy);
+
   const hash = crypto.createHash('sha256');
   hash.update(
     JSON.stringify({
-      engineVersion: 'w5-m1',
+      engineVersion: 'w5-m2',
       scenePath: path.resolve(sceneDef.scenePath),
       id: sceneDef.id,
       width: sceneDef.width,
       height: sceneDef.height,
+      outputWidth: proxyDims.width,
+      outputHeight: proxyDims.height,
+      proxy,
       fps: sceneDef.fps,
       durationInFrames: sceneDef.durationInFrames,
       crf: params.crf,
@@ -1628,15 +1703,34 @@ async function pumpRangeToMux({
   mux,
   startFrame,
   endFrame,
+  fps = LAYOUT.fps,
   imageFormat,
   jpegQuality,
   dedupStaticFrames,
   dedupGrain = false,
+  beginFrame = 'auto',
   onFrameAdvance,
 }) {
   const shotOpts = imageFormat === 'jpeg'
     ? { format: 'jpeg', quality: jpegQuality, optimizeForSpeed: true }
     : { format: 'png', optimizeForSpeed: true };
+
+  const beginFrameMode = beginFrame === true ? 'enabled' : (beginFrame === false ? 'disabled' : 'auto');
+  let useBeginFrame = false;
+  let beginFrameSupported = false;
+  let beginFrameFallbackReason = null;
+  let framesViaBeginFrame = 0;
+
+  if (beginFrame !== false && typeof cdp.probeBeginFrame === 'function' && typeof cdp.beginFrame === 'function') {
+    const probeRes = await cdp.probeBeginFrame({ interval: 1000 / fps });
+    beginFrameSupported = Boolean(probeRes?.supported);
+    useBeginFrame = beginFrameSupported;
+    if (!beginFrameSupported) {
+      beginFrameFallbackReason = probeRes?.reason || 'HeadlessExperimental.beginFrame unavailable';
+    }
+  } else if (beginFrame === false) {
+    beginFrameFallbackReason = 'disabled';
+  }
 
   let pendingWrite = Promise.resolve();
   let lastCapturedBuffer = null;
@@ -1646,15 +1740,17 @@ async function pumpRangeToMux({
   try {
     for (let frame = startFrame; frame <= endFrame; frame++) {
       const evalRes = await cdp.evaluate(
-        (f, dedup, dedupGrainFlag, forceRender) => window.__fremionRenderFrame(f, {
+        (f, dedup, dedupGrainFlag, forceRender, skipRaf) => window.__fremionRenderFrame(f, {
           dedup,
           dedupGrain: dedupGrainFlag,
           forceRender,
+          skipRaf,
         }),
         frame,
         dedupStaticFrames,
         dedupGrain,
         frame === startFrame,
+        useBeginFrame,
       );
       assertNoPageExceptions(cdp, `frame ${frame}`);
 
@@ -1662,6 +1758,22 @@ async function pumpRangeToMux({
       if (dedupStaticFrames && evalRes?.staticHit && lastCapturedBuffer) {
         frameBuf = lastCapturedBuffer;
         reusedFrames++;
+      } else if (useBeginFrame) {
+        const bfRes = await cdp.beginFrame({
+          ...shotOpts,
+          frameTimeTicks: (frame + 1) * (1000 / fps),
+          interval: 1000 / fps,
+          fallback: true,
+        });
+        if (bfRes.usedBeginFrame) {
+          framesViaBeginFrame++;
+        } else {
+          useBeginFrame = false;
+          beginFrameFallbackReason = bfRes.fallbackReason || beginFrameFallbackReason;
+        }
+        frameBuf = bfRes.buffer;
+        lastCapturedBuffer = frameBuf;
+        capturedFrames++;
       } else {
         frameBuf = await cdp.captureScreenshot(shotOpts);
         lastCapturedBuffer = frameBuf;
@@ -1679,7 +1791,17 @@ async function pumpRangeToMux({
     throw err;
   }
 
-  return { capturedFrames, reusedFrames };
+  return {
+    capturedFrames,
+    reusedFrames,
+    beginFrame: {
+      mode: beginFrameMode,
+      supported: beginFrameSupported,
+      used: framesViaBeginFrame > 0,
+      framesViaBeginFrame,
+      fallbackReason: framesViaBeginFrame > 0 ? null : beginFrameFallbackReason,
+    },
+  };
 }
 
 async function isValidCachedChunk({
@@ -1748,6 +1870,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     concurrency,
     mastering,
     reverb,
+    proxy,
+    beginFrame,
   } = validateRenderOptions(opts);
 
   const sceneDef = await loadSceneDefinition(scenePath, {
@@ -1757,6 +1881,9 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     props: options.props,
   });
   const effectiveProps = sceneDef.props ?? options.props;
+  const proxyDims = computeProxyDimensions(sceneDef.width, sceneDef.height, proxy);
+  const outWidth = proxyDims.width;
+  const outHeight = proxyDims.height;
 
   const range = parseRenderRange(options.range, sceneDef.durationInFrames);
   const renderFrameCount = range.end - range.start + 1;
@@ -1774,16 +1901,17 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     await mixSceneAudioToWav(sceneDef, effectiveProps, mixWavPath, range, { mastering, reverb });
 
     if (!chunks) {
-      return await withSceneCdpHarness(sceneDef, { ...options, props: effectiveProps }, async (cdp) => {
+      return await withSceneCdpHarness(sceneDef, { ...options, props: effectiveProps, proxy }, async (cdp) => {
         const mux = await startFfmpegMux({
           outPath: resolvedOutPath,
           fps: sceneDef.fps,
           mixWavPath,
-          width: sceneDef.width,
-          height: sceneDef.height,
+          width: outWidth,
+          height: outHeight,
           crf,
           preset,
           imageFormat,
+          scaleToTarget: proxyDims.needsExactScaleFilter,
           ffmpegPath: options.ffmpegPath ?? null,
           ffprobePath: options.ffprobePath ?? null,
           maxAvSyncDeltaSec: options.maxAvSyncDeltaSec ?? 0.1,
@@ -1791,15 +1919,17 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
         activeMuxes.add(mux);
 
         let completed = 0;
-        const { capturedFrames, reusedFrames } = await pumpRangeToMux({
+        const { capturedFrames, reusedFrames, beginFrame: bfStats } = await pumpRangeToMux({
           cdp,
           mux,
           startFrame: range.start,
           endFrame: range.end,
+          fps: sceneDef.fps,
           imageFormat,
           jpegQuality,
           dedupStaticFrames,
           dedupGrain,
+          beginFrame,
           onFrameAdvance: (frame) => {
             completed++;
             if (typeof options.onProgress === 'function') {
@@ -1817,13 +1947,19 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
 
         return {
           outPath: probe.outPath,
-          width: sceneDef.width,
-          height: sceneDef.height,
+          width: outWidth,
+          height: outHeight,
+          logicalWidth: sceneDef.width,
+          logicalHeight: sceneDef.height,
+          proxy,
           fps: sceneDef.fps,
           durationInFrames: renderFrameCount,
           probe,
           stats: {
             imageFormat,
+            proxy,
+            logicalWidth: sceneDef.width,
+            logicalHeight: sceneDef.height,
             dedupEnabled: dedupStaticFrames,
             capturedFrames,
             reusedFrames,
@@ -1832,6 +1968,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
             chunksCached: 0,
             chunksRendered: 1,
             range,
+            beginFrame: bfStats,
             elapsedMs: Math.round(performance.now() - tStart),
           },
         };
@@ -1841,7 +1978,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     // Content-addressed chunked resumable rendering
     const sceneCacheKey = await computeSceneCacheKey(
       sceneDef,
-      { crf, preset, imageFormat, jpegQuality, dedupStaticFrames, dedupGrain, mastering, reverb },
+      { crf, preset, imageFormat, jpegQuality, dedupStaticFrames, dedupGrain, mastering, reverb, proxy },
       effectiveProps,
     );
     const chunkDir = path.join(path.resolve(cacheDir), sceneCacheKey);
@@ -1874,8 +2011,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
           sceneCacheKey,
           start: spec.start,
           end: spec.end,
-          width: sceneDef.width,
-          height: sceneDef.height,
+          width: outWidth,
+          height: outHeight,
           fps: sceneDef.fps,
           ffprobePath: options.ffprobePath ?? null,
         })
@@ -1901,13 +2038,17 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
 
     let capturedFrames = 0;
     let reusedFrames = 0;
+    let framesViaBeginFrame = 0;
+    let beginFrameSupported = false;
+    let beginFrameFallbackReason = beginFrame === false ? 'disabled' : null;
+    const beginFrameMode = beginFrame === true ? 'enabled' : (beginFrame === false ? 'disabled' : 'auto');
 
     if (pendingJobs.length > 0) {
       let nextJobIdx = 0;
       const workerCount = Math.min(concurrency, pendingJobs.length);
 
       const runWorker = async () => {
-        await withSceneCdpHarness(sceneDef, { ...options, props: effectiveProps }, async (cdp) => {
+        await withSceneCdpHarness(sceneDef, { ...options, props: effectiveProps, proxy }, async (cdp) => {
           while (true) {
             const jobIdx = nextJobIdx++;
             if (jobIdx >= pendingJobs.length) break;
@@ -1916,11 +2057,12 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
             const mux = await startFfmpegVideoOnlyMux({
               outPath: job.chunkPath,
               fps: sceneDef.fps,
-              width: sceneDef.width,
-              height: sceneDef.height,
+              width: outWidth,
+              height: outHeight,
               crf,
               preset,
               imageFormat,
+              scaleToTarget: proxyDims.needsExactScaleFilter,
               ffmpegPath: options.ffmpegPath ?? null,
               ffprobePath: options.ffprobePath ?? null,
             });
@@ -1932,10 +2074,12 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
                 mux,
                 startFrame: job.start,
                 endFrame: job.end,
+                fps: sceneDef.fps,
                 imageFormat,
                 jpegQuality,
                 dedupStaticFrames,
                 dedupGrain,
+                beginFrame,
                 onFrameAdvance: (frame) => {
                   completedFrames++;
                   if (typeof options.onProgress === 'function') {
@@ -1953,6 +2097,13 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
 
               capturedFrames += pumpStats.capturedFrames;
               reusedFrames += pumpStats.reusedFrames;
+              if (pumpStats.beginFrame) {
+                framesViaBeginFrame += pumpStats.beginFrame.framesViaBeginFrame;
+                if (pumpStats.beginFrame.supported) beginFrameSupported = true;
+                if (!beginFrameFallbackReason && pumpStats.beginFrame.fallbackReason) {
+                  beginFrameFallbackReason = pumpStats.beginFrame.fallbackReason;
+                }
+              }
 
               await mux.finish();
               activeMuxes.delete(mux);
@@ -1963,8 +2114,11 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
                 start: job.start,
                 end: job.end,
                 frames: job.frames,
-                width: sceneDef.width,
-                height: sceneDef.height,
+                width: outWidth,
+                height: outHeight,
+                logicalWidth: sceneDef.width,
+                logicalHeight: sceneDef.height,
+                proxy,
                 fps: sceneDef.fps,
                 imageFormat,
                 crf,
@@ -1992,8 +2146,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
       chunkPaths: chunkSpecs.map((c) => c.chunkPath),
       outPath: resolvedOutPath,
       mixWavPath,
-      width: sceneDef.width,
-      height: sceneDef.height,
+      width: outWidth,
+      height: outHeight,
       fps: sceneDef.fps,
       expectedFrames: renderFrameCount,
       ffmpegPath: options.ffmpegPath ?? null,
@@ -2003,13 +2157,19 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
 
     return {
       outPath: probe.outPath,
-      width: sceneDef.width,
-      height: sceneDef.height,
+      width: outWidth,
+      height: outHeight,
+      logicalWidth: sceneDef.width,
+      logicalHeight: sceneDef.height,
+      proxy,
       fps: sceneDef.fps,
       durationInFrames: renderFrameCount,
       probe,
       stats: {
         imageFormat,
+        proxy,
+        logicalWidth: sceneDef.width,
+        logicalHeight: sceneDef.height,
         dedupEnabled: dedupStaticFrames,
         capturedFrames,
         reusedFrames,
@@ -2018,6 +2178,13 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
         chunksCached,
         chunksRendered: pendingJobs.length,
         range,
+        beginFrame: {
+          mode: beginFrameMode,
+          supported: beginFrameSupported,
+          used: framesViaBeginFrame > 0,
+          framesViaBeginFrame,
+          fallbackReason: framesViaBeginFrame > 0 ? null : beginFrameFallbackReason,
+        },
         elapsedMs: Math.round(performance.now() - tStart),
       },
     };

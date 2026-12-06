@@ -1595,7 +1595,7 @@ export class Timeline {
           : ev.time;
       this._evaluateOpsAt(sampleTime);
       needsReset = true;
-      const cam = registeredCam ?? target?._stage?.camera ?? null;
+      const cam = target?._camera ?? registeredCam ?? target?._stage?.camera ?? null;
       ev._resolvedPan = computeSpatialPan(target, cam, {
         width: this.width,
         height: this.height,

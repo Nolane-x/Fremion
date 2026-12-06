@@ -22,6 +22,13 @@ export * from './core/choreography.js';
 export * from './core/stage.js';
 export * from './core/layout.js';
 
+// Pre-Baked Simulation Engine (W5-M2)
+export * from './sim/sim-trace.js';
+export * from './sim/physics-world-2d.js';
+export * from './sim/agent-sim-2d.js';
+export * from './sim/algo-trace.js';
+export * from './sim/neural-net-viz.js';
+
 // Visual Primitives & Kinetic FX (M3A + M3B)
 export * from './primitives/vector-path.js';
 export * from './primitives/math-expr.js';
@@ -48,6 +55,7 @@ export * from './primitives/contour-morph.js';
 export * from './primitives/cinema-optics.js';
 export * from './primitives/numeric-readout.js';
 export * from './primitives/space-warp.js';
+export * from './primitives/live-histogram.js';
 
 // Audio Engine & Voiceover Adapters (M4 + W4-M3)
 export * from './audio/foley.js';

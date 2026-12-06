@@ -19,6 +19,7 @@ import { Axes } from '../src/primitives/axes.js';
 import { Table } from '../src/primitives/table.js';
 import { TimelineRuler } from '../src/primitives/timeline-ruler.js';
 import { Particles } from '../src/primitives/particles.js';
+import { PhysicsWorld2D } from '../src/sim/physics-world-2d.js';
 
 import {
   auditSceneGeometry,
@@ -1153,4 +1154,88 @@ test('auditSceneGeometry surfaces voiceover overlaps as warning by default and e
 
   const skipRes = auditSceneGeometry(stage, tl, [0], { checkVoiceover: false });
   assert.equal(skipRes.violations.filter((v) => v.rule === 'voiceover-overlap').length, 0);
+});
+
+test('VisualAuditor counts visible PhysicsWorld2D collider chromatic colors toward accent budget and enforces 4.5:1 text contrast on W5-M2 text classes', async () => {
+  // 1. PhysicsWorld2D collider chromatic accents count toward <= 2 accent budget
+  const stage = new Stage({ grainOpacity: 0 });
+  const tl = new Timeline({ fps: 60, duration: 1 });
+  const world = new PhysicsWorld2D({
+    id: 'pw_collider_budget',
+    fps: 60,
+    durationInFrames: 30,
+    showImpacts: false,
+  });
+  world.addWall({ id: 'w1', x1: -200, y1: 100, x2: 200, y2: 100, color: PALETTE.accentAmber });
+  world.addWall({ id: 'w2', x1: -200, y1: 140, x2: 200, y2: 140, color: PALETTE.accentSlate });
+  world.addWall({ id: 'w3', x1: -200, y1: 180, x2: 200, y2: 180, color: PALETTE.accentCoral });
+  world.bake();
+  stage.add(world);
+  tl.registerRoot(stage.root);
+  tl.bake();
+
+  const overBudget = auditSceneGeometry(stage, tl, [0]);
+  assert.equal(overBudget.passed, false);
+  const accentViol = overBudget.violations.find((v) => v.rule === 'accent-budget');
+  assert.ok(accentViol, 'Expected accent-budget violation from 3 chromatic PhysicsWorld2D colliders');
+
+  // Hiding the 3rd collider (hidden = true) brings chromatic accent count back to 2 -> passes
+  world._colliders[2].hidden = true;
+  const withinBudget = auditSceneGeometry(stage, tl, [0]);
+  assert.equal(withinBudget.violations.some((v) => v.rule === 'accent-budget'), false);
+
+  // showColliders: false ignores collider chromatic accents + colliderColor
+  const hiddenCollidersWorld = new PhysicsWorld2D({
+    id: 'pw_hidden_colliders',
+    fps: 60,
+    durationInFrames: 30,
+    showColliders: false,
+    showImpacts: false,
+    colliderColor: PALETTE.accentCoral,
+  });
+  hiddenCollidersWorld.addWall({ id: 'hw1', x1: -100, y1: 100, x2: 100, y2: 100, color: PALETTE.accentAmber });
+  hiddenCollidersWorld.addWall({ id: 'hw2', x1: -100, y1: 140, x2: 100, y2: 140, color: PALETTE.accentSlate });
+  hiddenCollidersWorld.bake();
+  const hcStage = new Stage({ grainOpacity: 0 });
+  const hcTl = new Timeline({ fps: 60, duration: 1 });
+  hcStage.add(hiddenCollidersWorld);
+  hcTl.registerRoot(hcStage.root);
+  hcTl.bake();
+  const hcRes = auditSceneGeometry(hcStage, hcTl, [0]);
+  assert.equal(hcRes.geometryPerFrame[0].accents.length, 0);
+  assert.equal(hcRes.passed, true);
+
+  // 2. W5-M2 text-rendering classes require >= 4.5:1 contrast, whereas PhysicsWorld2D uses 3.0:1 diagram tier
+  const midGrayBuf = makePngBuffer({
+    width: 80,
+    height: 80,
+    colorType: 6,
+    bgRgba: [6, 6, 8, 255],
+    rects: [{ x: 20, y: 20, width: 40, height: 40, rgba: [100, 100, 108, 255] }], // CR ~ 3.56 (passes 3.0, fails 4.5)
+  });
+
+  const makeGeo = (type) => ([{
+    frame: 0,
+    negativeSpaceRatio: 0.75,
+    maxOverlapAreaPx: 0,
+    nodes: [{
+      id: `node_${type}`,
+      type,
+      visible: true,
+      opacity: 1,
+      screenBounds: { x: 20, y: 20, width: 40, height: 40 },
+    }],
+  }]);
+
+  const physicsRes = await auditRenderedFrames([midGrayBuf], makeGeo('PhysicsWorld2D'));
+  assert.equal(physicsRes.passed, true, 'PhysicsWorld2D non-text tier should accept CR ~ 3.56 >= 3.0');
+
+  for (const textSimType of ['AgentSim2D', 'AlgoTrace', 'NeuralNetViz', 'LiveHistogram', 'KdePlot', 'StackedAreaSeries']) {
+    const res = await auditRenderedFrames([midGrayBuf], makeGeo(textSimType));
+    assert.equal(res.passed, false, `Expected ${textSimType} to fail 4.5:1 text contrast at CR ~ 3.56`);
+    assert.ok(
+      res.violations.some((v) => v.rule === 'contrast' && v.nodeIds.includes(`node_${textSimType}`)),
+      `Expected contrast violation for ${textSimType}`,
+    );
+  }
 });

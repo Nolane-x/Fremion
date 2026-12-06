@@ -41,6 +41,12 @@ const TEXT_CONTRAST_TYPES = new Set([
   'Table',
   'Callout',
   'Underbrace',
+  'AgentSim2D',
+  'AlgoTrace',
+  'NeuralNetViz',
+  'LiveHistogram',
+  'KdePlot',
+  'StackedAreaSeries',
 ]);
 
 const SAFE_MARGIN_ERROR_TYPES = new Set([
@@ -59,6 +65,13 @@ const SAFE_MARGIN_ERROR_TYPES = new Set([
   'Table',
   'Callout',
   'Underbrace',
+  'PhysicsWorld2D',
+  'AgentSim2D',
+  'AlgoTrace',
+  'NeuralNetViz',
+  'LiveHistogram',
+  'KdePlot',
+  'StackedAreaSeries',
 ]);
 
 const CONTAINER_ONLY_TYPES = new Set([
@@ -648,6 +661,78 @@ function collectNodeChromaticColors(node) {
     if (node.showReticle || node.showTether) add(node.reticleColor);
   } else if (type === 'ShowPassingFlash') {
     add(node.color);
+  } else if (type === 'PhysicsWorld2D') {
+    add(node.bodyColor);
+    add(node.strokeColor);
+    add(node.constraintColor);
+    if (node.showColliders !== false) add(node.colliderColor);
+    if (node.showVelocities) add(node.vectorColor);
+    if (node.showImpacts !== false) add(node.impactColor);
+    const bodies = Array.isArray(node._bodies) ? node._bodies : node.bodies;
+    if (Array.isArray(bodies)) {
+      for (const b of bodies) {
+        if (!b) continue;
+        add(b.color);
+        add(b.stroke);
+      }
+    }
+    const colliders = Array.isArray(node._colliders) ? node._colliders : node.colliders;
+    if (node.showColliders !== false && Array.isArray(colliders)) {
+      for (const col of colliders) {
+        if (col && !col.hidden) {
+          add(col.color);
+          add(col.stroke);
+        }
+      }
+    }
+  } else if (type === 'AgentSim2D') {
+    add(node.bgColor);
+    add(node.borderColor);
+    add(node.gridColor);
+    add(node.primaryColor);
+    add(node.mutedColor);
+    add(node.labelColor);
+    if (Array.isArray(node.stateColors) && node.stateColors.length > 0) {
+      for (const sc of node.stateColors) add(sc);
+    } else {
+      add(node.accentColor);
+      add(node.secondaryAccentColor);
+    }
+  } else if (type === 'AlgoTrace') {
+    add(node.accentColor);
+    add(node.secondaryColor);
+  } else if (type === 'NeuralNetViz') {
+    add(node.positiveColor);
+    add(node.negativeColor);
+  } else if (type === 'LiveHistogram') {
+    add(node.bgColor);
+    add(node.borderColor);
+    add(node.gridColor);
+    add(node.axisColor);
+    add(node.labelColor);
+    add(node.barColor);
+    if (node.highlightPeak) add(node.highlightColor);
+    if (node.showMean) add(node.meanColor);
+    if (node.showMedian) add(node.medianColor);
+  } else if (type === 'KdePlot') {
+    add(node.bgColor);
+    add(node.borderColor);
+    add(node.gridColor);
+    add(node.axisColor);
+    add(node.labelColor);
+    add(node.curveColor);
+    if ((node.fillOpacity ?? 0) > 0.001) add(node.fillColor);
+    if (node.showMean) add(node.meanColor);
+  } else if (type === 'StackedAreaSeries') {
+    add(node.bgColor);
+    add(node.borderColor);
+    add(node.gridColor);
+    add(node.axisColor);
+    add(node.labelColor);
+    if (node.showPlayhead) add(node.playheadColor);
+    if (Array.isArray(node.colors)) {
+      for (const sc of node.colors) add(sc);
+    }
   } else {
     for (const key of ['color', 'strokeColor', 'stroke', 'fill', 'accentColor', 'dotColor', 'lineColor']) {
       if (typeof node[key] === 'string') add(node[key]);
@@ -774,6 +859,13 @@ const CONTINUOUS_MOMENTUM_TYPES = new Set([
   'VectorField2D',
   'WaveOptics',
   'Particles',
+  'PhysicsWorld2D',
+  'AgentSim2D',
+  'AlgoTrace',
+  'NeuralNetViz',
+  'LiveHistogram',
+  'KdePlot',
+  'StackedAreaSeries',
 ]);
 
 const TRACKED_NUMERIC_PROPS = [
@@ -1287,6 +1379,58 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
           if (resolvedAllowOffscreen === false && entryMeta.allowOffscreen === undefined) {
             entryMeta.allowOffscreen = false;
           }
+          let auditSubBounds = null;
+          if (typeof node.getAuditSubBounds === 'function') {
+            const rawSubs = node.getAuditSubBounds(frame);
+            if (Array.isArray(rawSubs) && rawSubs.length > 0) {
+              const effectiveParallax = typeof node.getEffectiveParallax === 'function'
+                ? node.getEffectiveParallax()
+                : 1;
+              const camMat = stage.camera
+                ? stage.camera.getTransformMatrix(W, H, t, effectiveParallax)
+                : [1, 0, 0, 1, W * 0.5, H * 0.5];
+              const mapped = [];
+              for (const sb of rawSubs) {
+                if (
+                  !sb
+                  || !Number.isFinite(sb.x)
+                  || !Number.isFinite(sb.y)
+                  || !Number.isFinite(sb.width)
+                  || !Number.isFinite(sb.height)
+                ) {
+                  continue;
+                }
+                const sx = sb.x;
+                const sy = sb.y;
+                const sw = sb.width;
+                const sh = sb.height;
+                const p1x = camMat[0] * sx + camMat[2] * sy + camMat[4];
+                const p1y = camMat[1] * sx + camMat[3] * sy + camMat[5];
+                const p2x = camMat[0] * (sx + sw) + camMat[2] * sy + camMat[4];
+                const p2y = camMat[1] * (sx + sw) + camMat[3] * sy + camMat[5];
+                const p3x = camMat[0] * (sx + sw) + camMat[2] * (sy + sh) + camMat[4];
+                const p3y = camMat[1] * (sx + sw) + camMat[3] * (sy + sh) + camMat[5];
+                const p4x = camMat[0] * sx + camMat[2] * (sy + sh) + camMat[4];
+                const p4y = camMat[1] * sx + camMat[3] * (sy + sh) + camMat[5];
+                const minX = Math.min(p1x, p2x, p3x, p4x);
+                const minY = Math.min(p1y, p2y, p3y, p4y);
+                const maxX = Math.max(p1x, p2x, p3x, p4x);
+                const maxY = Math.max(p1y, p2y, p3y, p4y);
+                mapped.push({
+                  id: sb.id ?? `${node.id}_sub`,
+                  ...(sb.kind !== undefined ? { kind: sb.kind } : {}),
+                  ...(sb.label !== undefined ? { label: sb.label } : {}),
+                  x: minX,
+                  y: minY,
+                  width: maxX - minX,
+                  height: maxY - minY,
+                });
+              }
+              if (mapped.length > 0) {
+                auditSubBounds = mapped;
+              }
+            }
+          }
           activeNodes.push({
             node,
             id: node.id,
@@ -1297,6 +1441,7 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
             visible: effectiveVisible,
             opacity: effectiveOpacity,
             screenBounds,
+            auditSubBounds,
             axesAncestor: findAxesAncestor(node),
             chromaticColors: collectNodeChromaticColors(node),
             color: node.color ?? node.stroke ?? node.axisColor ?? null,
@@ -1331,8 +1476,10 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
 
       const right = b.x + b.width;
       const bottom = b.y + b.height;
+      let emittedClip = false;
 
       if (b.x < -0.5 || b.y < -0.5 || right > W + 0.5 || bottom > H + 0.5) {
+        emittedClip = true;
         violations.push({
           frame,
           severity: 'error',
@@ -1350,6 +1497,46 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
             },
           },
         });
+      } else if (Array.isArray(entry.auditSubBounds) && entry.auditSubBounds.length > 0) {
+        let firstClipped = null;
+        let clippedCount = 0;
+        for (const sb of entry.auditSubBounds) {
+          if (sb.width <= 0 && sb.height <= 0) continue;
+          const sbR = sb.x + sb.width;
+          const sbB = sb.y + sb.height;
+          if (sb.x < -0.5 || sb.y < -0.5 || sbR > W + 0.5 || sbB > H + 0.5) {
+            clippedCount += 1;
+            if (!firstClipped) {
+              firstClipped = {
+                subBoundId: sb.id,
+                bounds: sb,
+                edges: {
+                  left: sb.x < -0.5,
+                  top: sb.y < -0.5,
+                  right: sbR > W + 0.5,
+                  bottom: sbB > H + 0.5,
+                },
+              };
+            }
+          }
+        }
+        if (firstClipped) {
+          emittedClip = true;
+          violations.push({
+            frame,
+            severity: 'error',
+            rule: 'clipping',
+            nodeIds: [entry.id],
+            details: {
+              subBoundId: firstClipped.subBoundId,
+              clippedCount,
+              bounds: firstClipped.bounds,
+              stageWidth: W,
+              stageHeight: H,
+              edges: firstClipped.edges,
+            },
+          });
+        }
       }
 
       if (entry.type === 'TimelineRuler' || entry.meta?.allowSafeMargin) continue;
@@ -1371,6 +1558,35 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
             hasTimelineRuler: hasVisibleRuler,
           },
         });
+      } else if (!emittedClip && Array.isArray(entry.auditSubBounds) && entry.auditSubBounds.length > 0) {
+        let firstSubViolation = null;
+        let subViolationCount = 0;
+        for (const sb of entry.auditSubBounds) {
+          if (sb.width <= 0 && sb.height <= 0) continue;
+          const sbR = sb.x + sb.width;
+          const sbB = sb.y + sb.height;
+          if (sb.x < safeX - 0.5 || sbR > W - safeX + 0.5 || sb.y < safeY - 0.5 || sbB > maxBottom + 0.5) {
+            subViolationCount += 1;
+            if (!firstSubViolation) firstSubViolation = sb;
+          }
+        }
+        if (firstSubViolation) {
+          const isErrorType = SAFE_MARGIN_ERROR_TYPES.has(entry.type);
+          violations.push({
+            frame,
+            severity: isErrorType ? 'error' : 'warning',
+            rule: 'safe-margin',
+            nodeIds: [entry.id],
+            details: {
+              nodeType: entry.type,
+              subBoundId: firstSubViolation.id,
+              subViolationCount,
+              bounds: firstSubViolation,
+              safeBox: { left: safeX, top: safeY, right: W - safeX, bottom: maxBottom },
+              hasTimelineRuler: hasVisibleRuler,
+            },
+          });
+        }
       }
     }
 
@@ -1510,6 +1726,7 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
         visible: n.visible,
         opacity: n.opacity,
         screenBounds: n.screenBounds,
+        ...(n.auditSubBounds ? { auditSubBounds: n.auditSubBounds } : {}),
         color: n.color,
         strokeColor: n.strokeColor,
         fill: n.fill,
@@ -2337,6 +2554,12 @@ import * as ContourMorphMod from '/src/primitives/contour-morph.js';
 import * as CinemaOpticsMod from '/src/primitives/cinema-optics.js';
 import * as NumericReadoutMod from '/src/primitives/numeric-readout.js';
 import * as SpaceWarpMod from '/src/primitives/space-warp.js';
+import * as LiveHistogramMod from '/src/primitives/live-histogram.js';
+import * as SimTraceMod from '/src/sim/sim-trace.js';
+import * as PhysicsWorld2DMod from '/src/sim/physics-world-2d.js';
+import * as AgentSim2DMod from '/src/sim/agent-sim-2d.js';
+import * as AlgoTraceMod from '/src/sim/algo-trace.js';
+import * as NeuralNetVizMod from '/src/sim/neural-net-viz.js';
 ${includeSpatialWorld ? "import * as SpatialWorldMod from '/src/director/spatial-world.js';" : 'const SpatialWorldMod = {};'}
 
 const { Camera } = CameraMod;
@@ -2368,6 +2591,12 @@ const { flattenPathToPolylines, resampleRing, alignRingRotation, alignContours, 
 const { TRANSITION_PRESETS, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash, scheduleImpactFrames, showPassingFlash } = CinemaOpticsMod;
 const { DecimalNumber, Variable, Odometer } = NumericReadoutMod;
 const { applyPointwiseFunction, TracedPath, GridWarp } = SpaceWarpMod;
+const { computeHistogramBins, computeSilvermanBandwidth, evaluateKde, LiveHistogram, KdePlot, StackedAreaSeries } = LiveHistogramMod;
+const { SIM_EVENT_TYPES, SIM_PITCH_SCALES, DEFAULT_EVENT_PRESET_MAP, shortestAngleDelta, lerpAngle, SimTrace } = SimTraceMod;
+const { PhysicsWorld2D, createNewtonsCradle, createPendulum, createInclinedPlane } = PhysicsWorld2DMod;
+const { AGENT_SIM_MAX_AGENTS, AGENT_SIM_CHANNELS, AGENT_SIM_MODES, SpatialHashGrid2D, AgentSim2D } = AgentSim2DMod;
+const { ALGO_SORT_ALGORITHMS, ALGO_GRAPH_ALGORITHMS, ALGO_DS_ALGORITHMS, ALGO_TRACE_ALGORITHMS, AlgoTrace } = AlgoTraceMod;
+const { NN_DATASETS, NN_ACTIVATIONS, NN_OPTIMIZERS, MAX_HEATMAP_ALPHA, NeuralNetViz } = NeuralNetVizMod;
 const { SPATIAL_LAYOUT_PRESETS, DEFAULT_SPATIAL_OPTIONS, SpatialWorld, CameraJourney, briefToSpatialWorld, briefToSpatialExcalidraw, directorV2SceneModule, runDirectorV2Pipeline } = SpatialWorldMod;
 
 export const id = ${JSON.stringify(sceneObj.id)};
@@ -2739,26 +2968,38 @@ function openCdpWebSocket(url, timeoutMs = 5000) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
     let settled = false;
+    let onOpen;
+    let onError;
+    const cleanup = () => {
+      if (onOpen) ws.removeEventListener('open', onOpen);
+      if (onError) ws.removeEventListener('error', onError);
+    };
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
+      cleanup();
       try { ws.close(); } catch {}
       reject(new Error(`CDP WebSocket connection to ${url} timed out after ${timeoutMs}ms`));
     }, timeoutMs);
 
-    ws.addEventListener('open', () => {
+    onOpen = () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      cleanup();
       resolve(ws);
-    }, { once: true });
+    };
 
-    ws.addEventListener('error', (evt) => {
+    onError = (evt) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      cleanup();
       reject(new Error(`CDP WebSocket error for ${url}: ${evt?.message || 'error'}`));
-    }, { once: true });
+    };
+
+    ws.addEventListener('open', onOpen, { once: true });
+    ws.addEventListener('error', onError, { once: true });
   });
 }
 
@@ -3303,6 +3544,12 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         'Odometer',
         'PolarPlane',
         'LinearTransformGrid',
+        'AgentSim2D',
+        'AlgoTrace',
+        'NeuralNetViz',
+        'LiveHistogram',
+        'KdePlot',
+        'StackedAreaSeries',
       ]);
       let hasMathExpr = false;
       let hasCanvasText = false;

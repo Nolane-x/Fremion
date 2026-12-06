@@ -402,26 +402,38 @@ function openCdpWebSocket(url, timeoutMs = 5000) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
     let settled = false;
+    let onOpen;
+    let onError;
+    const cleanup = () => {
+      if (onOpen) ws.removeEventListener('open', onOpen);
+      if (onError) ws.removeEventListener('error', onError);
+    };
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
+      cleanup();
       try { ws.close(); } catch {}
       reject(new Error(`CDP WebSocket connection to ${url} timed out after ${timeoutMs}ms`));
     }, timeoutMs);
 
-    ws.addEventListener('open', () => {
+    onOpen = () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      cleanup();
       resolve(ws);
-    }, { once: true });
+    };
 
-    ws.addEventListener('error', (evt) => {
+    onError = (evt) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      cleanup();
       reject(new Error(`CDP WebSocket error for ${url}: ${evt?.message || 'error'}`));
-    }, { once: true });
+    };
+
+    ws.addEventListener('open', onOpen, { once: true });
+    ws.addEventListener('error', onError, { once: true });
   });
 }
 
@@ -467,7 +479,10 @@ function attachCdpClient(ws, commandTimeoutMs = 45_000) {
     }
   });
 
-  ws.addEventListener('close', () => rejectAll(new Error('CDP WebSocket closed')));
+  ws.addEventListener('close', () => {
+    rejectAll(new Error('CDP WebSocket closed'));
+    listeners.clear();
+  });
   ws.addEventListener('error', (evt) => {
     rejectAll(new Error(`CDP WebSocket errored: ${evt?.message || 'socket error'}`));
   });
@@ -557,6 +572,219 @@ function validateViewportDimension(value, name) {
   return Math.round(value);
 }
 
+function validateDeviceScaleFactor(value) {
+  if (value === undefined || value === null) return 1;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new RangeError(`deviceScaleFactor must be a positive finite number, got ${value}`);
+  }
+  return value;
+}
+
+function validateCaptureFormatAndQuality(opts = {}, caller = 'captureScreenshot') {
+  const format = opts.format ?? 'png';
+  if (format !== 'png' && format !== 'jpeg') {
+    throw new RangeError(`${caller} format must be 'png' or 'jpeg', got ${String(format)}`);
+  }
+  let quality;
+  if (format === 'jpeg') {
+    quality = opts.quality ?? 94;
+    if (!Number.isInteger(quality) || quality < 1 || quality > 100) {
+      throw new RangeError(`${caller} JPEG quality must be an integer in [1, 100], got ${String(quality)}`);
+    }
+  } else if (opts.quality !== undefined) {
+    throw new RangeError(`${caller} quality is only valid when format is "jpeg"`);
+  }
+  return { format, quality };
+}
+
+/**
+ * Deterministic `HeadlessExperimental.beginFrame` capability probe & compositor controller
+ * with automatic fallback to `Page.captureScreenshot` when unsupported or unavailable.
+ */
+export function createBeginFrameController(sendFn, fallbackCaptureFn, opts = {}) {
+  if (typeof sendFn !== 'function') {
+    throw new TypeError('createBeginFrameController requires a sendFn(method, params) function');
+  }
+  if (typeof fallbackCaptureFn !== 'function') {
+    throw new TypeError('createBeginFrameController requires a fallbackCaptureFn(shotOpts) function');
+  }
+  const options = opts && typeof opts === 'object' ? opts : {};
+  const defaultInterval = Number.isFinite(options.interval) && options.interval > 0
+    ? options.interval
+    : 1000 / 60;
+
+  let probed = false;
+  let supported = false;
+  let reason = null;
+  let lastFrameTimeTicks = null;
+  let tickBaselineOffset = null;
+
+  const probe = async (probeOpts = {}) => {
+    const pOpts = probeOpts && typeof probeOpts === 'object' ? probeOpts : {};
+    if (probed && !pOpts.force) {
+      return { supported, reason };
+    }
+    const probeInterval = pOpts.interval ?? defaultInterval;
+    if (typeof probeInterval !== 'number' || !Number.isFinite(probeInterval) || probeInterval <= 0) {
+      throw new RangeError(`probe interval must be a positive finite number, got ${probeInterval}`);
+    }
+    const requestedTicks = pOpts.frameTimeTicks;
+    if (
+      requestedTicks !== undefined &&
+      (typeof requestedTicks !== 'number' || !Number.isFinite(requestedTicks) || requestedTicks < 0)
+    ) {
+      throw new RangeError(`probe frameTimeTicks must be a finite number >= 0, got ${requestedTicks}`);
+    }
+    let probeTicks = requestedTicks ?? (lastFrameTimeTicks === null ? 0 : lastFrameTimeTicks + probeInterval);
+    if (lastFrameTimeTicks !== null && probeTicks <= lastFrameTimeTicks) {
+      probeTicks = lastFrameTimeTicks + probeInterval;
+    }
+
+    try {
+      await sendFn('HeadlessExperimental.enable', {}).catch(() => {});
+      await sendFn('HeadlessExperimental.beginFrame', {
+        frameTimeTicks: probeTicks,
+        interval: probeInterval,
+        noDisplayUpdates: true,
+      });
+      lastFrameTimeTicks = probeTicks;
+      tickBaselineOffset = null;
+      probed = true;
+      supported = true;
+      reason = null;
+      return { supported: true, reason: null };
+    } catch (err) {
+      probed = true;
+      supported = false;
+      reason = err?.message || String(err);
+      return { supported: false, reason };
+    }
+  };
+
+  const beginFrame = async (frameOpts = {}) => {
+    const fOpts = frameOpts && typeof frameOpts === 'object' ? frameOpts : {};
+    const { format, quality } = validateCaptureFormatAndQuality(fOpts, 'beginFrame');
+    const noDisplayUpdates = Boolean(fOpts.noDisplayUpdates);
+    const wantScreenshot = fOpts.captureScreenshot !== undefined
+      ? Boolean(fOpts.captureScreenshot)
+      : !noDisplayUpdates;
+    const fallback = fOpts.fallback !== false;
+    const optimizeForSpeed = fOpts.optimizeForSpeed !== false;
+
+    const frameTimeTicks = fOpts.frameTimeTicks;
+    if (
+      frameTimeTicks !== undefined &&
+      (typeof frameTimeTicks !== 'number' || !Number.isFinite(frameTimeTicks) || frameTimeTicks < 0)
+    ) {
+      throw new RangeError(`beginFrame frameTimeTicks must be a finite number >= 0, got ${frameTimeTicks}`);
+    }
+
+    const interval = fOpts.interval ?? defaultInterval;
+    if (typeof interval !== 'number' || !Number.isFinite(interval) || interval <= 0) {
+      throw new RangeError(`beginFrame interval must be a positive finite number, got ${interval}`);
+    }
+
+    if (!probed) {
+      await probe({ interval });
+    }
+
+    const shotOpts = format === 'jpeg'
+      ? { format: 'jpeg', quality, optimizeForSpeed }
+      : { format: 'png', optimizeForSpeed };
+
+    if (supported) {
+      let effectiveTicks;
+      if (frameTimeTicks === undefined) {
+        effectiveTicks = lastFrameTimeTicks === null ? 0 : lastFrameTimeTicks + interval;
+      } else {
+        if (tickBaselineOffset === null) {
+          tickBaselineOffset = (lastFrameTimeTicks !== null && frameTimeTicks <= lastFrameTimeTicks)
+            ? (lastFrameTimeTicks - frameTimeTicks) + interval
+            : 0;
+        }
+        let candidate = frameTimeTicks + tickBaselineOffset;
+        if (lastFrameTimeTicks !== null && candidate <= lastFrameTimeTicks) {
+          tickBaselineOffset = (lastFrameTimeTicks - frameTimeTicks) + interval;
+          candidate = frameTimeTicks + tickBaselineOffset;
+        }
+        effectiveTicks = candidate;
+      }
+
+      const params = {
+        interval,
+        noDisplayUpdates,
+        frameTimeTicks: effectiveTicks,
+        ...(wantScreenshot && !noDisplayUpdates
+          ? {
+              screenshot: {
+                format,
+                ...(format === 'jpeg' ? { quality } : {}),
+                optimizeForSpeed,
+              },
+            }
+          : {}),
+      };
+
+      lastFrameTimeTicks = effectiveTicks;
+      try {
+        const res = await sendFn('HeadlessExperimental.beginFrame', params);
+        const hasDamage = Boolean(res?.hasDamage);
+        if (!wantScreenshot || noDisplayUpdates) {
+          return {
+            hasDamage,
+            buffer: null,
+            usedBeginFrame: true,
+            fallbackReason: null,
+          };
+        }
+        if (typeof res?.screenshotData === 'string' && res.screenshotData.length > 0) {
+          return {
+            hasDamage,
+            buffer: Buffer.from(res.screenshotData, 'base64'),
+            usedBeginFrame: true,
+            fallbackReason: null,
+          };
+        }
+        if (!fallback) {
+          throw new Error('HeadlessExperimental.beginFrame returned no screenshotData');
+        }
+        const buffer = await fallbackCaptureFn(shotOpts);
+        return {
+          hasDamage,
+          buffer,
+          usedBeginFrame: false,
+          fallbackReason: 'HeadlessExperimental.beginFrame returned empty screenshotData',
+        };
+      } catch (err) {
+        supported = false;
+        reason = err?.message || String(err);
+        if (!fallback) {
+          throw err;
+        }
+      }
+    }
+
+    if (!fallback) {
+      throw new Error(`HeadlessExperimental.beginFrame unavailable: ${reason || 'unsupported'}`);
+    }
+
+    const buffer = wantScreenshot && !noDisplayUpdates
+      ? await fallbackCaptureFn(shotOpts)
+      : null;
+
+    return {
+      hasDamage: true,
+      buffer,
+      usedBeginFrame: false,
+      fallbackReason: reason || 'HeadlessExperimental.beginFrame unsupported',
+    };
+  };
+
+  const getState = () => ({ probed, supported, reason, lastFrameTimeTicks });
+
+  return { probe, beginFrame, getState };
+}
+
 /**
  * Launch an isolated Headless Chrome session over Node 24 native WebSocket CDP.
  * Coordinates concurrency via the shared 3-slot Chrome TCP semaphore [47911, 47912, 47913].
@@ -565,6 +793,7 @@ export async function launchCdpBrowser(opts = {}) {
   const options = opts && typeof opts === 'object' ? opts : {};
   let viewportWidth = validateViewportDimension(options.width ?? 1920, 'width');
   let viewportHeight = validateViewportDimension(options.height ?? 1080, 'height');
+  let deviceScaleFactor = validateDeviceScaleFactor(options.deviceScaleFactor);
   const launchTimeoutMs = options.launchTimeoutMs ?? 20_000;
   const commandTimeoutMs = options.commandTimeoutMs ?? 45_000;
   const disableGpu = options.disableGpu ?? true;
@@ -802,7 +1031,7 @@ export async function launchCdpBrowser(opts = {}) {
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: viewportWidth,
       height: viewportHeight,
-      deviceScaleFactor: 1,
+      deviceScaleFactor,
       mobile: false,
     });
 
@@ -914,18 +1143,25 @@ export async function launchCdpBrowser(opts = {}) {
       return Buffer.from(res.data, 'base64');
     };
 
-    const setViewport = async (width, height) => {
+    const setViewport = async (width, height, nextDeviceScaleFactor = deviceScaleFactor) => {
       const w = validateViewportDimension(width, 'width');
       const h = validateViewportDimension(height, 'height');
+      const dpr = validateDeviceScaleFactor(nextDeviceScaleFactor);
       viewportWidth = w;
       viewportHeight = h;
+      deviceScaleFactor = dpr;
       await cdp.send('Emulation.setDeviceMetricsOverride', {
         width: w,
         height: h,
-        deviceScaleFactor: 1,
+        deviceScaleFactor: dpr,
         mobile: false,
       });
     };
+
+    const beginFrameController = createBeginFrameController(cdp.send, captureScreenshot);
+    const probeBeginFrame = (probeOpts = {}) => beginFrameController.probe(probeOpts);
+    const beginFrame = (frameOpts = {}) => beginFrameController.beginFrame(frameOpts);
+    const getBeginFrameState = () => beginFrameController.getState();
 
     const getConsoleEvents = () => consoleEvents.map((e) => ({ ...e }));
 
@@ -935,11 +1171,17 @@ export async function launchCdpBrowser(opts = {}) {
       workspaceDir,
       userDataDir,
       browserWsUrl,
+      get deviceScaleFactor() {
+        return deviceScaleFactor;
+      },
       send: cdp.send,
       on: cdp.on,
       navigate,
       evaluate,
       captureScreenshot,
+      probeBeginFrame,
+      beginFrame,
+      getBeginFrameState,
       setViewport,
       getConsoleEvents,
       close,

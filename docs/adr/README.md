@@ -27,6 +27,7 @@
 | [ADR-013](./013-generator-dsl-studio-v2.md) | Voice-Locked Generator Choreography DSL & Browser Studio v2 | Wave 4 (M4) | `src/core/choreography.js`, `src/core/{timeline,easing}.js`, `src/qa/visual-auditor.js`, `src/studio/{server,ui/*}.js`, `src/index.js` | Accepted |
 | [ADR-014](./014-director-v2-cinema-showcase.md) | AI Director v2 Continuous 2D Spatial World, Visual Momentum & 60s Cinema Showcase | Wave 4 (M5) | `src/director/spatial-world.js`, `src/director/director-pipeline.js`, `src/bridge/excalidraw-codec.js`, `src/qa/visual-auditor.js`, `scenes/wave4-cinema-showcase/*`, `src/index.js` | Accepted |
 | [ADR-015](./015-cinema-polish-layout-metadata.md) | Cinema Polish, Declarative Layout & Dynamic Metadata (`W5-M1`) | Wave 5 (M1) | `src/render/{ffmpeg-muxer,headless-renderer}.js`, `src/audio/sample-bank.js`, `src/core/{node,stage,timeline,composition,layout}.js`, `src/primitives/{cinema-optics,transform-matching-math,code-block,numeric-readout,space-warp,axes}.js`, `src/director/spatial-world.js`, `src/qa/visual-auditor.js`, `src/studio/server.js`, `bin/fremion.js`, `scenes/wave4-cinema-showcase/*`, `src/index.js` | Accepted |
+| [ADR-016](./016-prebaked-simulation-engine.md) | Pre-Baked Simulation Engine & Hyper-Render v2 (`W5-M2`) | Wave 5 (M2) | `src/sim/{sim-trace,physics-world-2d,agent-sim-2d,algo-trace,neural-net-viz}.js`, `src/primitives/live-histogram.js`, `src/render/{cdp-client,headless-renderer}.js`, `bin/fremion.js`, `src/qa/visual-auditor.js`, `src/index.js` | Accepted |
 
 ---
 

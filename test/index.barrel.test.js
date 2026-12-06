@@ -10,7 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const SRC_ROOT = path.join(REPO_ROOT, 'src');
 
-const EXPECTED_MODULE_DIRS = ['core', 'primitives', 'audio', 'bridge', 'director', 'qa'];
+const EXPECTED_MODULE_DIRS = ['core', 'sim', 'primitives', 'audio', 'bridge', 'director', 'qa'];
 
 function extractStaticModuleSpecifiers(code) {
   const specifiers = [];
@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 49 M2-M5 + Wave 2-5 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 55 M2-M5 + Wave 2-5 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,8 +53,8 @@ test('src/index.js re-exports every public named symbol from all 49 M2-M5 + Wave
     }
   }
 
-  assert.equal(moduleCount, 49, `Expected 49 modules across M2-M5 and Wave 2-5, found ${moduleCount}`);
-  assert.ok(expectedExports.size >= 165, `Expected >= 165 named exports, found ${expectedExports.size}`);
+  assert.equal(moduleCount, 55, `Expected 55 modules across M2-M5 and Wave 2-5, found ${moduleCount}`);
+  assert.ok(expectedExports.size >= 190, `Expected >= 190 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
   for (const requiredSymbol of [
@@ -79,6 +79,12 @@ test('src/index.js re-exports every public named symbol from all 49 M2-M5 + Wave
     'ImpactFrameFX', 'ShutterMotionBlur', 'ZoomedLens', 'ShowPassingFlash', 'scheduleImpactFrames', 'showPassingFlash',
     'DecimalNumber', 'Variable', 'Odometer',
     'applyPointwiseFunction', 'TracedPath', 'GridWarp',
+    'SIM_EVENT_TYPES', 'SIM_PITCH_SCALES', 'DEFAULT_EVENT_PRESET_MAP', 'shortestAngleDelta', 'lerpAngle', 'SimTrace',
+    'PhysicsWorld2D', 'createNewtonsCradle', 'createPendulum', 'createInclinedPlane',
+    'AGENT_SIM_MAX_AGENTS', 'AGENT_SIM_CHANNELS', 'AGENT_SIM_MODES', 'SpatialHashGrid2D', 'AgentSim2D',
+    'ALGO_SORT_ALGORITHMS', 'ALGO_GRAPH_ALGORITHMS', 'ALGO_DS_ALGORITHMS', 'ALGO_TRACE_ALGORITHMS', 'AlgoTrace',
+    'NN_DATASETS', 'NN_ACTIVATIONS', 'NN_OPTIMIZERS', 'MAX_HEATMAP_ALPHA', 'NeuralNetViz',
+    'computeHistogramBins', 'computeSilvermanBandwidth', 'evaluateKde', 'LiveHistogram', 'KdePlot', 'StackedAreaSeries',
     'generateFoleySamples', 'FOLEY_CORE_PRESETS', 'FOLEY_CATEGORIES', 'listFoleyPresets',
     'DEFAULT_MAX_AUTO_PAN', 'computeSpatialPan', 'resolveEventSpatialPan',
     'REVERB_PRESETS', 'REVERB_PRESET_CONFIGS', 'generateImpulseResponse', 'convolveStereo', 'applyConvolutionReverb',
@@ -142,7 +148,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 50, `Expected >= 50 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 56, `Expected >= 56 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {

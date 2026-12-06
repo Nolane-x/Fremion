@@ -45,8 +45,8 @@ export function segmentGraphemes(str) {
 const EXCLUDED_SERIF_FONT = String.fromCharCode(103, 101, 111, 114, 103, 105, 97);
 const EXCLUDED_SERIF_RE = new RegExp(`^['"]?${EXCLUDED_SERIF_FONT}['"]?$`, 'i');
 
-export function resolveFontFamily(fontFamily = 'sans') {
-  if (!fontFamily || typeof fontFamily !== 'string') return TYPOGRAPHY.sans;
+export function resolveFontFamily(fontFamily = 'sans', fallback = TYPOGRAPHY.sans) {
+  if (!fontFamily || typeof fontFamily !== 'string') return fallback;
   const trimmed = fontFamily.trim();
   if (trimmed === 'sans') return TYPOGRAPHY.sans;
   if (trimmed === 'math') return TYPOGRAPHY.math;
@@ -57,7 +57,7 @@ export function resolveFontFamily(fontFamily = 'sans') {
     .map((part) => part.trim())
     .filter((part) => part.length > 0 && !EXCLUDED_SERIF_RE.test(part));
 
-  return filtered.length > 0 ? filtered.join(', ') : TYPOGRAPHY.sans;
+  return filtered.length > 0 ? filtered.join(', ') : fallback;
 }
 
 function isMonoStack(fontFamily) {
