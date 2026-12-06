@@ -696,6 +696,7 @@ export class StickCharacterRig extends Node {
           this.setPose('brace');
         },
         {
+          target: this,
           at: startAt,
           duration: anticipationDuration,
           ease: 'linear',
@@ -731,6 +732,7 @@ export class StickCharacterRig extends Node {
         this._syncJointNodes(this._solveJoints());
       },
       {
+        target: this,
         at: tJumpStart,
         duration,
         ease: 'linear',
@@ -769,6 +771,7 @@ export class StickCharacterRig extends Node {
         this.setPose('idle');
       },
       {
+        target: this,
         at: tLand,
         duration: Math.max(0.0001, landingDuration),
         ease: 'linear',
@@ -885,6 +888,8 @@ export class StickCharacterRig extends Node {
         this._syncJointNodes(this._solveJoints());
       },
       {
+        target: this,
+        meta: { targets: [this, targetNode].filter(Boolean) },
         at: startAt,
         duration,
         ease: easeName,
@@ -977,6 +982,7 @@ export class StickCharacterRig extends Node {
         this._syncJointNodes(this._solveJoints());
       },
       {
+        target: this,
         at: startAt,
         duration,
         ease: easeName,

@@ -33,6 +33,10 @@ const TEXT_CONTRAST_TYPES = new Set([
   'TextNode',
   'MathExpr',
   'TransformMatchingMath',
+  'MathDerivation',
+  'DecimalNumber',
+  'Variable',
+  'Odometer',
   'CodeBlock',
   'Table',
   'Callout',
@@ -43,9 +47,15 @@ const SAFE_MARGIN_ERROR_TYPES = new Set([
   'TextNode',
   'MathExpr',
   'TransformMatchingMath',
+  'MathDerivation',
+  'DecimalNumber',
+  'Variable',
+  'Odometer',
   'CodeBlock',
   'Axes',
   'NumberPlane',
+  'PolarPlane',
+  'LinearTransformGrid',
   'Table',
   'Callout',
   'Underbrace',
@@ -55,11 +65,15 @@ const CONTAINER_ONLY_TYPES = new Set([
   'Group',
   'RiemannGroup',
   'ShutterMotionBlur',
+  'Stack',
+  'FlexRow',
+  'FlexCol',
 ]);
 
 const DOM_MATH_TYPES = new Set([
   'MathExpr',
   'TransformMatchingMath',
+  'MathDerivation',
 ]);
 
 function clamp(v, lo, hi) {
@@ -548,8 +562,41 @@ function collectNodeChromaticColors(node) {
   } else if (type === 'InkStroke') {
     if (node.color && (node.fillOpacity ?? 1) > 0.001) add(node.color);
     if (node.strokeColor && (node.strokeWidth ?? 0) > 0) add(node.strokeColor);
-  } else if (type === 'TransformMatchingMath') {
+  } else if (type === 'TransformMatchingMath' || type === 'MathDerivation') {
     add(node.color);
+  } else if (type === 'DecimalNumber') {
+    add(node.color);
+    if (node.prefixColor) add(node.prefixColor);
+    if (node.suffixColor) add(node.suffixColor);
+    if (node.unitColor) add(node.unitColor);
+  } else if (type === 'Variable') {
+    add(node.labelColor);
+    add(node.separatorColor);
+    add(node.valueColor);
+    add(node.unitColor);
+  } else if (type === 'Odometer') {
+    add(node.color);
+    add(node.signColor);
+    add(node.decimalColor);
+  } else if (type === 'TracedPath') {
+    if ((node.strokeWidth ?? 1) > 0) add(node.stroke);
+  } else if (type === 'GridWarp') {
+    add(node.gridColor);
+    add(node.accentColor);
+  } else if (type === 'PolarPlane') {
+    if (node.showGrid !== false) add(node.gridColor);
+    add(node.axisColor);
+    if (node.showRadialLabels !== false || node.showAngleLabels !== false) {
+      add(node.labelColor);
+    }
+  } else if (type === 'LinearTransformGrid') {
+    if (node.showBackgroundGrid !== false) add(node.backgroundGridColor);
+    add(node.transformedGridColor);
+    if (node.showAxes !== false) add(node.axisColor);
+    if (node.showBasisVectors !== false) {
+      add(node.basisIColor);
+      add(node.basisJColor);
+    }
   } else if (type === 'CodeBlock') {
     const theme = node.theme || {};
     add(theme.bgColor);
@@ -784,6 +831,7 @@ function captureCameraMomentumState(camera) {
 
 function captureForegroundSignatures(stage, brief, tSample) {
   const nodes = new Map();
+  let hasContinuousMomentum = false;
 
   const visit = (node, parentVisible, parentOpacity, parentAllowStatic) => {
     if (!node) return;
@@ -794,12 +842,17 @@ function captureForegroundSignatures(stage, brief, tSample) {
     const nodeType = node.type || node.constructor?.name || 'Node';
     if (nodeType === 'TimelineRuler') return;
 
+    const isContinuous = node.isTimeDependent === true || CONTINUOUS_MOMENTUM_TYPES.has(nodeType);
+    if (isContinuous) {
+      hasContinuousMomentum = true;
+    }
+
     const allowStatic = parentAllowStatic || node.meta?.allowStaticHold === true;
     const isContainerOnly = CONTAINER_ONLY_TYPES.has(nodeType) || node.id === 'stage_root' || node.id === 'stage_hud';
     const isBackdrop = Boolean(node.meta?.isBackdrop);
     const isJointSubNode = nodeType === 'Node' && node.meta?.jointName != null;
 
-    if (!isContainerOnly && !isJointSubNode && (!isBackdrop || CONTINUOUS_MOMENTUM_TYPES.has(nodeType))) {
+    if (!isContainerOnly && !isJointSubNode && (!isBackdrop || isContinuous)) {
       const worldPos = typeof node.getWorldPosition === 'function'
         ? node.getWorldPosition()
         : { x: Number(node.x ?? 0), y: Number(node.y ?? 0) };
@@ -870,6 +923,7 @@ function captureForegroundSignatures(stage, brief, tSample) {
     cam: captureCameraMomentumState(stage.camera),
     nodes,
     idsKey,
+    continuousActive: hasContinuousMomentum,
     allowStaticHold: beatAllowsStatic || allNodesAllowStatic,
   };
 }
@@ -1054,7 +1108,8 @@ export function auditVisualMomentum(stage, timeline, options = {}) {
     }
 
     const actionActive = hasActiveMomentumAction(timeline, prev.t, curr.t);
-    const hasMomentum = cameraMoved || propsChanged || actionActive;
+    const continuousActive = Boolean(curr.continuousActive || prev.continuousActive);
+    const hasMomentum = cameraMoved || propsChanged || actionActive || continuousActive;
     const justified = curr.allowStaticHold;
 
     if (!hasMomentum && !justified) {
@@ -1475,6 +1530,30 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
     }
   }
 
+  let voiceoverOverlapCount = 0;
+  if (
+    timeline
+    && Array.isArray(timeline.voiceTracks)
+    && timeline.voiceTracks.length > 0
+    && opts.checkVoiceover !== false
+    && typeof timeline.checkVoiceoverOverlaps === 'function'
+  ) {
+    const voCheck = timeline.checkVoiceoverOverlaps(opts.voiceoverOptions);
+    if (voCheck && !voCheck.valid && Array.isArray(voCheck.overlaps)) {
+      voiceoverOverlapCount = voCheck.overlaps.length;
+      const voSeverity = opts.strictVoiceover === true ? 'error' : 'warning';
+      for (const ov of voCheck.overlaps) {
+        violations.push({
+          frame: Math.max(0, Math.round((ov.start ?? 0) * fps)),
+          severity: voSeverity,
+          rule: 'voiceover-overlap',
+          nodeIds: [],
+          details: { ...ov },
+        });
+      }
+    }
+  }
+
   return {
     passed: violations.every((v) => v.severity !== 'error'),
     sampledFrames,
@@ -1483,6 +1562,7 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
       minNegativeSpaceRatio: Number(minNegativeSpaceRatio.toFixed(6)),
       maxOverlapAreaPx: Number(maxOverlapAreaPx.toFixed(4)),
       maxStaticHoldSec: Number(maxStaticHoldSec.toFixed(4)),
+      voiceoverOverlapCount,
     },
     geometryPerFrame,
   };
@@ -2232,6 +2312,7 @@ import * as CameraMod from '/src/core/camera.js';
 import * as ChoreographyMod from '/src/core/choreography.js';
 import * as CompositionMod from '/src/core/composition.js';
 import * as EasingMod from '/src/core/easing.js';
+import * as LayoutMod from '/src/core/layout.js';
 import * as NodeMod from '/src/core/node.js';
 import * as PaletteMod from '/src/core/palette.js';
 import * as PrngMod from '/src/core/prng.js';
@@ -2254,12 +2335,15 @@ import * as TransformMatchingMathMod from '/src/primitives/transform-matching-ma
 import * as CodeBlockMod from '/src/primitives/code-block.js';
 import * as ContourMorphMod from '/src/primitives/contour-morph.js';
 import * as CinemaOpticsMod from '/src/primitives/cinema-optics.js';
+import * as NumericReadoutMod from '/src/primitives/numeric-readout.js';
+import * as SpaceWarpMod from '/src/primitives/space-warp.js';
 ${includeSpatialWorld ? "import * as SpatialWorldMod from '/src/director/spatial-world.js';" : 'const SpatialWorldMod = {};'}
 
 const { Camera } = CameraMod;
 const { CHOREO_EFFECT, all, chain, sequence, waitFor, waitUntil, runChoreography } = ChoreographyMod;
-const { Composition, RenderGate, Sequence, Series, TransitionSeries } = CompositionMod;
+const { Composition, RenderGate, Sequence, Series, TransitionSeries, resolveSceneMetadata } = CompositionMod;
 const { resolveEasing, clamp, lerp, cubicBezier, spring, springEasing, describeEasing } = EasingMod;
+const { nextTo, alignTo, arrange, arrangeInGrid, fitIntoSafeArea, fitText, Stack, FlexRow, FlexCol } = LayoutMod;
 const { Node, Group, quantizeFrame, quantizeTime } = NodeMod;
 const { PALETTE, TYPOGRAPHY, LAYOUT } = PaletteMod;
 const { createPrng, deriveSeed } = PrngMod;
@@ -2268,7 +2352,7 @@ const { Stage } = StageMod;
 const { Timeline } = TimelineMod;
 const { HighlightBox, Underbrace, VectorArrow, CrossOut, Callout } = AnnotationsMod;
 const { ArchivalMedia } = ArchivalMediaMod;
-const { Axes, NumberPlane } = AxesMod;
+const { Axes, NumberPlane, PolarPlane, LinearTransformGrid } = AxesMod;
 const { Iso3D } = Iso3DMod;
 const { MathExpr } = MathExprMod;
 const { squashStretch, arcMove, smearTrail, followThrough, hitStop } = MotionFxMod;
@@ -2278,10 +2362,12 @@ const { TextNode } = TextNodeMod;
 const { TimelineRuler } = TimelineRulerMod;
 const { VectorPath } = VectorPathMod;
 const { INK_MODES, computeVariableWidthStroke, InkStroke } = InkStrokeMod;
-const { matchMathTokens, TransformMatchingMath, transformMatchingMath } = TransformMatchingMathMod;
+const { autoInstrumentLatex, matchMathTokens, TransformMatchingMath, MathDerivation, transformMatchingMath } = TransformMatchingMathMod;
 const { CODE_LANGUAGES, CODE_THEMES, tokenizeCode, patienceDiff, CodeBlock } = CodeBlockMod;
 const { flattenPathToPolylines, resampleRing, alignRingRotation, alignContours, morphPaths, MorphShape } = ContourMorphMod;
 const { TRANSITION_PRESETS, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash, scheduleImpactFrames, showPassingFlash } = CinemaOpticsMod;
+const { DecimalNumber, Variable, Odometer } = NumericReadoutMod;
+const { applyPointwiseFunction, TracedPath, GridWarp } = SpaceWarpMod;
 const { SPATIAL_LAYOUT_PRESETS, DEFAULT_SPATIAL_OPTIONS, SpatialWorld, CameraJourney, briefToSpatialWorld, briefToSpatialExcalidraw, directorV2SceneModule, runDirectorV2Pipeline } = SpatialWorldMod;
 
 export const id = ${JSON.stringify(sceneObj.id)};
@@ -2787,7 +2873,15 @@ async function discoverCdpEndpoint(userDataDir, launchTimeoutMs, getStderr, hasE
 async function extractMp4Frames(mp4Path, frames, outDir, options, childProcessMod, utilMod, fsPromises, pathMod) {
   const execFileAsync = utilMod.promisify(childProcessMod.execFile);
   const ffmpegNames = process.platform === 'win32' ? ['ffmpeg.exe', 'ffmpeg'] : ['ffmpeg'];
-  const ffmpegPath = await resolveBinaryExecutable(ffmpegNames, ['FFMPEG_PATH'], options.ffmpegPath, fsPromises, pathMod);
+  let ffmpegPath = await resolveBinaryExecutable(ffmpegNames, ['FFMPEG_PATH'], options.ffmpegPath, fsPromises, pathMod);
+  if (!ffmpegPath) {
+    try {
+      const { discoverFfmpegBinary } = await import('../render/ffmpeg-muxer.js');
+      ffmpegPath = await discoverFfmpegBinary(options.ffmpegPath ?? null);
+    } catch {
+      ffmpegPath = null;
+    }
+  }
   if (!ffmpegPath) {
     throw new Error('ffmpeg binary not found; cannot extract keyframes from mp4Path');
   }
@@ -2834,6 +2928,8 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
   const execFileAsync = utilMod.promisify(childProcessMod.execFile);
   const repoRoot = getRepoRootSync(pathMod, urlMod);
 
+  const { resolveSceneMetadata } = await import('../core/composition.js');
+
   let scenePath = null;
   let sceneDir = null;
   let sceneSource = null;
@@ -2842,22 +2938,42 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
   if (typeof sceneOrPath === 'string') {
     scenePath = pathMod.resolve(sceneOrPath);
     sceneDir = pathMod.dirname(scenePath);
-    const rawSource = await fsPromises.readFile(scenePath, 'utf8');
+    const [rawSource, st] = await Promise.all([
+      fsPromises.readFile(scenePath, 'utf8'),
+      fsPromises.stat(scenePath),
+    ]);
     sceneSource = rewriteSceneImportsForHttp(rawSource, repoRoot, sceneDir, pathMod);
-    const imported = await import(urlMod.pathToFileURL(scenePath).href);
+    const importUrl = `${urlMod.pathToFileURL(scenePath).href}?mtime=${Math.trunc(st.mtimeMs)}-${st.size}`;
+    const imported = await import(importUrl);
     const def = imported.default && typeof imported.default === 'object' ? { ...imported.default, ...imported } : imported;
+    const fallbackId = pathMod.basename(scenePath, pathMod.extname(scenePath)) || 'fremion-scene';
+    const resolvedMeta = await resolveSceneMetadata(def, {
+      props: opts.inputProps ?? opts.props,
+      scenePath,
+      fallbackId,
+    });
     sceneMeta = {
-      width: Number(def.width ?? LAYOUT.width),
-      height: Number(def.height ?? LAYOUT.height),
-      fps: Number(def.fps ?? LAYOUT.fps),
-      durationInFrames: Number(def.durationInFrames ?? 60),
+      id: resolvedMeta.id,
+      width: resolvedMeta.width,
+      height: resolvedMeta.height,
+      fps: resolvedMeta.fps,
+      durationInFrames: resolvedMeta.durationInFrames,
+      defaultProps: resolvedMeta.defaultProps,
+      props: resolvedMeta.props,
     };
   } else if (sceneOrPath && typeof sceneOrPath === 'object') {
+    const resolvedMeta = await resolveSceneMetadata(sceneOrPath, {
+      props: opts.inputProps ?? opts.props,
+      fallbackId: 'qa-scene-object',
+    });
     sceneMeta = {
-      width: Number(sceneOrPath.width ?? LAYOUT.width),
-      height: Number(sceneOrPath.height ?? LAYOUT.height),
-      fps: Number(sceneOrPath.fps ?? LAYOUT.fps),
-      durationInFrames: Number(sceneOrPath.durationInFrames ?? 60),
+      id: resolvedMeta.id,
+      width: resolvedMeta.width,
+      height: resolvedMeta.height,
+      fps: resolvedMeta.fps,
+      durationInFrames: resolvedMeta.durationInFrames,
+      defaultProps: resolvedMeta.defaultProps,
+      props: resolvedMeta.props,
     };
     const rawSource = opts.sceneSource || sceneOrPath.moduleSource;
     let hasSpatialWorld = true;
@@ -2868,7 +2984,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
     }
     sceneSource = rawSource
       ? rewriteSceneImportsForHttp(rawSource, repoRoot, null, pathMod)
-      : buildSceneObjectWrapperSource(sceneOrPath, { hasSpatialWorld });
+      : buildSceneObjectWrapperSource({ ...sceneOrPath, ...sceneMeta }, { hasSpatialWorld });
   } else {
     throw new TypeError('runVisualAudit requires a scene module path or scene definition object');
   }
@@ -3142,19 +3258,30 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
     };
 
     // Setup Composition inside real Chrome DOM + preload scene-relevant fonts
-    await evalInPage(async (inputProps) => {
+    await evalInPage(async (inputProps, resolvedMeta) => {
       const [{ Composition }, { auditSceneGeometry, auditVisualMomentum }, sceneMod] = await Promise.all([
         import('/src/core/composition.js'),
         import('/src/qa/visual-auditor.js'),
         import('/__audit_scene.js'),
       ]);
 
-      const sceneDef = sceneMod.default && typeof sceneMod.default === 'object'
+      const rawDef = sceneMod.default && typeof sceneMod.default === 'object'
         ? { ...sceneMod.default, ...sceneMod }
         : sceneMod;
 
+      const sceneDef = {
+        ...rawDef,
+        ...(resolvedMeta?.id ? { id: resolvedMeta.id } : {}),
+        ...(resolvedMeta?.width ? { width: resolvedMeta.width } : {}),
+        ...(resolvedMeta?.height ? { height: resolvedMeta.height } : {}),
+        ...(resolvedMeta?.fps ? { fps: resolvedMeta.fps } : {}),
+        ...(resolvedMeta?.durationInFrames ? { durationInFrames: resolvedMeta.durationInFrames } : {}),
+        ...(resolvedMeta?.defaultProps ? { defaultProps: resolvedMeta.defaultProps } : {}),
+        ...(resolvedMeta?.props ? { _resolvedProps: resolvedMeta.props } : {}),
+      };
+
       const comp = new Composition(sceneDef);
-      const ctx = await comp.setup(inputProps || {}, {
+      const ctx = await comp.setup(resolvedMeta?.props ?? inputProps ?? {}, {
         mathLayer: document.getElementById('fm-math-layer'),
         audio: {
           addSfx: (e) => comp._lastTimeline?.sfx?.(e),
@@ -3171,13 +3298,18 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         'Callout',
         'Underbrace',
         'VectorArrow',
+        'DecimalNumber',
+        'Variable',
+        'Odometer',
+        'PolarPlane',
+        'LinearTransformGrid',
       ]);
       let hasMathExpr = false;
       let hasCanvasText = false;
       const walkSetupNodes = (node) => {
         if (!node) return;
         const type = node.type || node.constructor?.name || '';
-        if (type === 'MathExpr' || type === 'TransformMatchingMath') hasMathExpr = true;
+        if (type === 'MathExpr' || type === 'TransformMatchingMath' || type === 'MathDerivation') hasMathExpr = true;
         if (CANVAS_TEXT_TYPES.has(type)) hasCanvasText = true;
         if (Array.isArray(node.children)) {
           for (const ch of node.children) walkSetupNodes(ch);
@@ -3211,7 +3343,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       const canvasCtx = canvas.getContext('2d');
 
       window.__cwAudit = { comp, ctx, canvasCtx, auditSceneGeometry, auditVisualMomentum };
-    }, opts.inputProps || {});
+    }, opts.inputProps || opts.props || {}, sceneMeta);
 
     const pass1Combined = {
       passed: true,

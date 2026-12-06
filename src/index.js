@@ -20,6 +20,7 @@ export * from './core/composition.js';
 export * from './core/timeline.js';
 export * from './core/choreography.js';
 export * from './core/stage.js';
+export * from './core/layout.js';
 
 // Visual Primitives & Kinetic FX (M3A + M3B)
 export * from './primitives/vector-path.js';
@@ -45,6 +46,8 @@ export * from './primitives/transform-matching-math.js';
 export * from './primitives/code-block.js';
 export * from './primitives/contour-morph.js';
 export * from './primitives/cinema-optics.js';
+export * from './primitives/numeric-readout.js';
+export * from './primitives/space-warp.js';
 
 // Audio Engine & Voiceover Adapters (M4 + W4-M3)
 export * from './audio/foley.js';

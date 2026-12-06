@@ -1126,3 +1126,31 @@ test('runVisualAudit concurrent clean + throwing evaluate() Promise.all leaks ze
     await fs.rm(isolatedTmp, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
   }
 });
+
+test('auditSceneGeometry surfaces voiceover overlaps as warning by default and error with strictVoiceover: true', () => {
+  const stage = new Stage({ grainOpacity: 0 });
+  const tl = new Timeline({ fps: 60, duration: 5 });
+  tl.loadBeats([
+    { id: 'b1', start: 0, end: 2.0, narration: 'Đoạn một'.normalize('NFC') },
+    { id: 'b2', start: 2.0, end: 4.5, narration: 'Đoạn hai'.normalize('NFC') },
+  ]);
+  tl.addVoice({ beatId: 'b1', time: 0, durationSec: 3.1 });
+  tl.addVoice({ beatId: 'b2', time: 2.0, durationSec: 1.5 });
+  tl.bake();
+
+  const warnRes = auditSceneGeometry(stage, tl, [0]);
+  assert.equal(warnRes.passed, true, 'Default voiceover-overlap violation must be warning so synthetic tests do not break');
+  const voWarns = warnRes.violations.filter((v) => v.rule === 'voiceover-overlap');
+  assert.equal(voWarns.length, 2);
+  assert.ok(voWarns.every((v) => v.severity === 'warning'));
+  assert.equal(warnRes.metrics.voiceoverOverlapCount, 2);
+
+  const strictRes = auditSceneGeometry(stage, tl, [0], { strictVoiceover: true });
+  assert.equal(strictRes.passed, false);
+  const voErrs = strictRes.violations.filter((v) => v.rule === 'voiceover-overlap');
+  assert.equal(voErrs.length, 2);
+  assert.ok(voErrs.every((v) => v.severity === 'error'));
+
+  const skipRes = auditSceneGeometry(stage, tl, [0], { checkVoiceover: false });
+  assert.equal(skipRes.violations.filter((v) => v.rule === 'voiceover-overlap').length, 0);
+});

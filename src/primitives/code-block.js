@@ -29,11 +29,11 @@ export const CODE_THEMES = Object.freeze({
     name: 'obsidianEditorial',
     bgColor: PALETTE.bgElevated,
     borderColor: PALETTE.inkFaint,
-    lineNumberColor: PALETTE.inkDim,
+    lineNumberColor: PALETTE.inkMuted,
     plain: PALETTE.ink,
     operator: PALETTE.ink,
     punctuation: PALETTE.inkMuted,
-    comment: PALETTE.inkDim,
+    comment: PALETTE.inkMuted,
     keyword: PALETTE.accentSlate,
     type: PALETTE.inkPure,
     string: PALETTE.inkPure,
@@ -46,11 +46,11 @@ export const CODE_THEMES = Object.freeze({
     name: 'obsidianAmber',
     bgColor: PALETTE.bgElevated,
     borderColor: PALETTE.inkFaint,
-    lineNumberColor: PALETTE.inkDim,
+    lineNumberColor: PALETTE.inkMuted,
     plain: PALETTE.ink,
     operator: PALETTE.ink,
     punctuation: PALETTE.inkMuted,
-    comment: PALETTE.inkDim,
+    comment: PALETTE.inkMuted,
     keyword: PALETTE.accentAmber,
     type: PALETTE.inkPure,
     string: PALETTE.inkPure,
@@ -60,6 +60,79 @@ export const CODE_THEMES = Object.freeze({
     focusBarColor: PALETTE.accentAmber,
   }),
 });
+
+const DIFF_MODES = new Set(['phased', 'simultaneous']);
+const DIFF_PHASE_SPLIT = 0.45;
+
+function parseHexRgb(hex) {
+  if (typeof hex !== 'string') return null;
+  const m = hex.trim().match(/^#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})$/);
+  if (!m) return null;
+  let h = m[1];
+  if (h.length === 3) {
+    h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  }
+  return [
+    parseInt(h.slice(0, 2), 16),
+    parseInt(h.slice(2, 4), 16),
+    parseInt(h.slice(4, 6), 16),
+  ];
+}
+
+function linearizeSrgbChannel(c255) {
+  const c = c255 / 255;
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function relativeLuminance(rgb) {
+  return (
+    0.2126 * linearizeSrgbChannel(rgb[0])
+    + 0.7152 * linearizeSrgbChannel(rgb[1])
+    + 0.0722 * linearizeSrgbChannel(rgb[2])
+  );
+}
+
+function compositeRgbOver(fgRgb, bgRgb, alpha) {
+  const a = clamp(alpha, 0, 1);
+  return [
+    fgRgb[0] * a + bgRgb[0] * (1 - a),
+    fgRgb[1] * a + bgRgb[1] * (1 - a),
+    fgRgb[2] * a + bgRgb[2] * (1 - a),
+  ];
+}
+
+export function wcagContrastRatio(fgHex, bgHex, alpha = 1) {
+  const fg = parseHexRgb(fgHex);
+  const bg = parseHexRgb(bgHex);
+  if (!fg || !bg) return 21;
+  const blended = alpha < 1 ? compositeRgbOver(fg, bg, alpha) : fg;
+  const l1 = relativeLuminance(blended);
+  const l2 = relativeLuminance(bg);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+export function minAlphaForContrast(fgHex, bgHex, targetRatio = 4.5) {
+  const fg = parseHexRgb(fgHex);
+  const bg = parseHexRgb(bgHex);
+  if (!fg || !bg) return 0.75;
+  if (wcagContrastRatio(fgHex, bgHex, 1) < targetRatio) {
+    return 0.99;
+  }
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 24; i++) {
+    const mid = (lo + hi) * 0.5;
+    const l1 = relativeLuminance(compositeRgbOver(fg, bg, mid));
+    const l2 = relativeLuminance(bg);
+    const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    if (ratio >= targetRatio) {
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return Math.min(0.99, hi);
+}
 
 const JS_KEYWORDS = new Set([
   'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue',
@@ -798,6 +871,12 @@ export class CodeBlock extends Node {
 
     this.focusLines = normalizeFocusLines(opts.focusLines ?? null);
     this.dimOpacity = clamp(Number(opts.dimOpacity ?? 0.28), 0, 1);
+    this.enforceContrast = opts.enforceContrast !== false;
+    const diffMode = opts.diffMode ?? 'phased';
+    if (!DIFF_MODES.has(diffMode)) {
+      throw new RangeError(`CodeBlock diffMode must be 'phased' or 'simultaneous', got "${diffMode}"`);
+    }
+    this.diffMode = diffMode;
     this.focusBarColor = opts.focusBarColor ?? this.theme.focusBarColor ?? PALETTE.accentAmber;
     this.borderRadius = Math.max(0, Number(opts.borderRadius ?? 10));
     this.revealProgress = clamp(Number(opts.revealProgress ?? 1), 0, 1);
@@ -1017,8 +1096,11 @@ export class CodeBlock extends Node {
 
   _getCurrentDimensions(analysis) {
     const p = this.nextCode != null ? clamp(Number(this.diffProgress ?? 0), 0, 1) : 0;
-    const w = this.nextCode != null ? lerp(analysis.widthA, analysis.widthB, p) : analysis.widthA;
-    const h = this.nextCode != null ? lerp(analysis.heightA, analysis.heightB, p) : analysis.heightA;
+    const t = this.nextCode != null && this.diffMode === 'phased'
+      ? (p <= 1e-6 ? 0 : p >= 1 - 1e-6 ? 1 : clamp((p - DIFF_PHASE_SPLIT) / (1 - DIFF_PHASE_SPLIT), 0, 1))
+      : p;
+    const w = this.nextCode != null ? lerp(analysis.widthA, analysis.widthB, t) : analysis.widthA;
+    const h = this.nextCode != null ? lerp(analysis.heightA, analysis.heightB, t) : analysis.heightA;
     return { width: normZero(w), height: normZero(h), p };
   }
 
@@ -1047,7 +1129,10 @@ export class CodeBlock extends Node {
     if (this.nextCode != null && p > 1e-6 && p < 1 - 1e-6 && analysis.diffOps) {
       const matched = analysis.diffOps.find((op) => op.op === 'equal' && op.oldIndex === idx);
       if (matched) {
-        yOffset = lerp(matched.oldIndex * analysis.lineHeightPx, matched.newIndex * analysis.lineHeightPx, p);
+        const glideT = this.diffMode === 'phased'
+          ? clamp((p - DIFF_PHASE_SPLIT) / (1 - DIFF_PHASE_SPLIT), 0, 1)
+          : p;
+        yOffset = lerp(matched.oldIndex * analysis.lineHeightPx, matched.newIndex * analysis.lineHeightPx, glideT);
       }
     }
 
@@ -1117,8 +1202,20 @@ export class CodeBlock extends Node {
 
     const focusSet = this.focusLines && this.focusLines.length > 0 ? new Set(this.focusLines) : null;
     const isFocused = focusSet ? focusSet.has(lineNumber) : true;
-    const effectiveAlpha = lineAlpha * (isFocused ? 1 : this.dimOpacity);
-    if (effectiveAlpha <= 0.001) return;
+    if (!isFocused && this.dimOpacity <= 0.001) return;
+
+    const bgColor = this.theme.bgColor ?? PALETTE.bgElevated;
+    const resolveDimFactor = (fgHex) => {
+      if (isFocused) return 1;
+      if (this.dimOpacity <= 0) return 0;
+      if (!this.enforceContrast) return this.dimOpacity;
+      if (this.dimOpacity >= 1) return 1;
+      const floor = minAlphaForContrast(fgHex, bgColor, 4.5);
+      return clamp(Math.max(this.dimOpacity, floor), 0, 0.99);
+    };
+
+    const baseLineAlpha = lineAlpha * resolveDimFactor(this.theme.plain ?? PALETTE.ink);
+    if (baseLineAlpha <= 0.001) return;
 
     const leftEdge = -cardW * 0.5;
     const contentLeft = leftEdge + this.padding;
@@ -1126,7 +1223,8 @@ export class CodeBlock extends Node {
     const baselineY = lineTopY + (lh - this.fontSize) * 0.5 + this.fontSize * 0.8;
 
     ctx.save();
-    ctx.globalAlpha *= effectiveAlpha;
+    const inheritedAlpha = ctx.globalAlpha;
+    ctx.globalAlpha = inheritedAlpha * baseLineAlpha;
 
     if (focusSet && isFocused) {
       ctx.fillStyle = this.focusBarColor;
@@ -1157,10 +1255,12 @@ export class CodeBlock extends Node {
     }
 
     if (this.showLineNumbers) {
+      const numColor = this.theme.lineNumberColor ?? PALETTE.inkMuted;
       ctx.font = `normal 400 ${this.fontSize}px ${this.fontFamily}`;
       ctx.textAlign = 'right';
       ctx.textBaseline = 'alphabetic';
-      ctx.fillStyle = this.theme.lineNumberColor ?? PALETTE.inkDim;
+      ctx.fillStyle = numColor;
+      ctx.globalAlpha = inheritedAlpha * lineAlpha * resolveDimFactor(numColor);
       if (typeof ctx.fillText === 'function') {
         ctx.fillText(String(lineNumber), contentLeft + analysis.digitW + dx, baselineY);
       }
@@ -1176,6 +1276,7 @@ export class CodeBlock extends Node {
       const color = this.theme[tok.type] ?? this.theme.plain ?? PALETTE.ink;
       ctx.font = `${fs} ${fw} ${this.fontSize}px ${this.fontFamily}`;
       ctx.fillStyle = color;
+      ctx.globalAlpha = inheritedAlpha * lineAlpha * resolveDimFactor(color);
       if (typeof ctx.fillText === 'function') {
         ctx.fillText(tok.text, curX, baselineY);
       }
@@ -1254,6 +1355,84 @@ export class CodeBlock extends Node {
           analysis,
           cardW,
         );
+      }
+      ctx.restore();
+      return;
+    }
+
+    if (this.diffMode === 'phased') {
+      if (p <= DIFF_PHASE_SPLIT) {
+        const u1 = clamp(p / DIFF_PHASE_SPLIT, 0, 1);
+        const delPulse = Math.sin(u1 * Math.PI);
+        for (const op of analysis.diffOps) {
+          if (op.op === 'equal') {
+            this._drawLine(
+              ctx,
+              analysis.tokensA[op.oldIndex],
+              this.startLine + op.oldIndex,
+              topY + op.oldIndex * lh,
+              0,
+              reveal,
+              null,
+              0,
+              analysis,
+              cardW,
+            );
+          } else if (op.op === 'delete') {
+            const alpha = clamp(1 - u1, 0, 1) * reveal;
+            const dx = -lerp(0, 18, u1);
+            const y = topY + op.oldIndex * lh;
+            this._drawLine(
+              ctx,
+              analysis.tokensA[op.oldIndex],
+              this.startLine + op.oldIndex,
+              y,
+              dx,
+              alpha,
+              'delete',
+              delPulse,
+              analysis,
+              cardW,
+            );
+          }
+        }
+      } else {
+        const u2 = clamp((p - DIFF_PHASE_SPLIT) / (1 - DIFF_PHASE_SPLIT), 0, 1);
+        const insPulse = Math.sin(u2 * Math.PI);
+        for (const op of analysis.diffOps) {
+          if (op.op === 'equal') {
+            const y = topY + lerp(op.oldIndex * lh, op.newIndex * lh, u2);
+            const lineNum = u2 < 0.5 ? this.startLine + op.oldIndex : this.startLine + op.newIndex;
+            this._drawLine(
+              ctx,
+              analysis.tokensA[op.oldIndex],
+              lineNum,
+              y,
+              0,
+              reveal,
+              null,
+              0,
+              analysis,
+              cardW,
+            );
+          } else if (op.op === 'insert') {
+            const alpha = clamp(u2, 0, 1) * reveal;
+            const dx = lerp(18, 0, u2);
+            const y = topY + op.newIndex * lh;
+            this._drawLine(
+              ctx,
+              analysis.tokensB[op.newIndex],
+              this.startLine + op.newIndex,
+              y,
+              dx,
+              alpha,
+              'insert',
+              insPulse,
+              analysis,
+              cardW,
+            );
+          }
+        }
       }
       ctx.restore();
       return;

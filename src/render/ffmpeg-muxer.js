@@ -15,6 +15,62 @@ async function assertExecutableFile(filePath, label) {
   return filePath;
 }
 
+async function scanWinGetPackagesForBinary(localAppData, exeName) {
+  if (!localAppData) return null;
+  const packagesDir = path.join(localAppData, 'Microsoft', 'WinGet', 'Packages');
+  let entries;
+  try {
+    entries = await fs.readdir(packagesDir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+
+  const pkgDirs = entries
+    .filter((d) => d.isDirectory() || d.isSymbolicLink())
+    .map((d) => d.name);
+
+  // Prioritize Gyan.FFmpeg* (case-insensitive), then any *ffmpeg* package;
+  // descending lexicographical sort within each tier so newest version wins.
+  const descLex = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
+  const gyanDirs = pkgDirs.filter((n) => /^gyan\.ffmpeg/i.test(n)).sort(descLex);
+  const otherFfmpegDirs = pkgDirs
+    .filter((n) => !/^gyan\.ffmpeg/i.test(n) && /ffmpeg/i.test(n))
+    .sort(descLex);
+  const orderedPkgs = [...gyanDirs, ...otherFfmpegDirs];
+
+  const probeDirDepth = async (dir, depth) => {
+    const binCandidate = path.join(dir, 'bin', exeName);
+    try {
+      await assertExecutableFile(binCandidate, 'WinGet Packages');
+      return binCandidate;
+    } catch {
+      // continue bounded scan
+    }
+    if (depth >= 2) return null;
+    let children;
+    try {
+      children = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return null;
+    }
+    const subDirs = children
+      .filter((d) => d.isDirectory() || d.isSymbolicLink())
+      .map((d) => d.name)
+      .sort(descLex);
+    for (const sub of subDirs) {
+      const found = await probeDirDepth(path.join(dir, sub), depth + 1);
+      if (found) return found;
+    }
+    return null;
+  };
+
+  for (const pkg of orderedPkgs) {
+    const found = await probeDirDepth(path.join(packagesDir, pkg), 0);
+    if (found) return found;
+  }
+  return null;
+}
+
 async function discoverMediaBinary(name, envKey, explicitPath = null) {
   if (explicitPath) {
     return assertExecutableFile(String(explicitPath).trim(), `options.${name}Path`);
@@ -51,7 +107,9 @@ async function discoverMediaBinary(name, envKey, explicitPath = null) {
     ? [
       `C:\\ffmpeg\\bin\\${name}.exe`,
       path.join(programFiles, 'ffmpeg', 'bin', `${name}.exe`),
+      path.join(programFiles, 'Gyan', 'FFmpeg', 'bin', `${name}.exe`),
       path.join(programData, 'chocolatey', 'bin', `${name}.exe`),
+      path.join(programData, 'chocolatey', 'lib', 'ffmpeg', 'tools', 'ffmpeg', 'bin', `${name}.exe`),
       userProfile ? path.join(userProfile, 'scoop', 'shims', `${name}.exe`) : '',
       localAppData ? path.join(localAppData, 'Microsoft', 'WinGet', 'Links', `${name}.exe`) : '',
     ]
@@ -67,6 +125,13 @@ async function discoverMediaBinary(name, envKey, explicitPath = null) {
       return candidate;
     } catch {
       // continue searching standard locations
+    }
+  }
+
+  if (process.platform === 'win32' && localAppData) {
+    const winGetFound = await scanWinGetPackagesForBinary(localAppData, `${name}.exe`);
+    if (winGetFound) {
+      return winGetFound;
     }
   }
 

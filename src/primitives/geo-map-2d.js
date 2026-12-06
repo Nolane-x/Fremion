@@ -977,6 +977,7 @@ export class GeoMap2D extends Node {
           }
         },
         {
+          target: this,
           at,
           duration,
           ease: easeName,
@@ -1118,7 +1119,7 @@ export class GeoMap2D extends Node {
             this.routeProgress = active.routeProgress;
           }
         },
-        { at: 0, duration: totalDur, advance: false, persist: true },
+        { target: this, at: 0, duration: totalDur, advance: false, persist: true },
       );
       if (opts.sfx !== false) {
         for (const era of normalizedEras) {

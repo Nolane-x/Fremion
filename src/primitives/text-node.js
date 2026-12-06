@@ -168,6 +168,8 @@ export class TextNode extends Node {
     this._lazyCanvasCtx = null;
     this._layoutCache = null;
     this._layoutSignature = '';
+    this._analyticalLayoutCache = null;
+    this._analyticalLayoutSignature = '';
     this._renderGate = safeOpts.renderGate ?? null;
     if (this._renderGate) {
       this.registerWithRenderGate(this._renderGate);
@@ -290,38 +292,35 @@ export class TextNode extends Node {
     };
   }
 
-  _ensureLayout(passedCtx = null) {
+  _buildLayoutSignature(fontKey, hasMeasureCtx) {
     const normalizedText = normalizeNfc(this.text);
     if (this.text !== normalizedText) {
       this.text = normalizedText;
     }
     this.fontFamily = resolveFontFamily(this.fontFamily);
-
-    const measureCtx = this._resolveMeasureCtx(passedCtx);
-    const hasMeasureCtx = Boolean(measureCtx && typeof measureCtx.measureText === 'function');
-    const fontKeyBefore = getDocumentFontStateKey();
-
-    const sig = [
+    return {
       normalizedText,
-      this.fontSize,
-      this.fontFamily,
-      this.fontWeight,
-      this.fontStyle,
-      this.align,
-      this.verticalAlign,
-      this.lineHeight,
-      this.letterSpacing,
-      this.tracking,
-      this.maxWidth,
-      this.uppercase,
-      this.padding,
-      fontKeyBefore,
-      hasMeasureCtx ? 'ctx' : 'node',
-    ].join('|');
+      sig: [
+        normalizedText,
+        this.fontSize,
+        this.fontFamily,
+        this.fontWeight,
+        this.fontStyle,
+        this.align,
+        this.verticalAlign,
+        this.lineHeight,
+        this.letterSpacing,
+        this.tracking,
+        this.maxWidth,
+        this.uppercase,
+        this.padding,
+        fontKey,
+        hasMeasureCtx ? 'ctx' : 'node',
+      ].join('|'),
+    };
+  }
 
-    if (this._layoutCache && this._layoutSignature === sig) {
-      return this._layoutCache;
-    }
+  _computeLayout(normalizedText, measureCtx, hasMeasureCtx) {
 
     const displayRaw = this.uppercase
       ? normalizedText.toLocaleUpperCase('vi-VN').normalize('NFC')
@@ -468,10 +467,7 @@ export class TextNode extends Node {
       };
     });
 
-    const fontKeyAfter = getDocumentFontStateKey();
-    const isFontsLoading = typeof document !== 'undefined' && document.fonts?.status === 'loading';
-    this._layoutSignature = (!isFontsLoading && fontKeyAfter === fontKeyBefore) ? sig : '';
-    this._layoutCache = {
+    return {
       usedMeasureText: hasMeasureCtx,
       trackingPx,
       lineHeightPx,
@@ -485,17 +481,50 @@ export class TextNode extends Node {
         height: normZero(totalH),
       },
     };
+  }
+
+  _ensureLayout(passedCtx = null) {
+    const measureCtx = this._resolveMeasureCtx(passedCtx);
+    const hasMeasureCtx = Boolean(measureCtx && typeof measureCtx.measureText === 'function');
+    const fontKeyBefore = getDocumentFontStateKey();
+    const { normalizedText, sig } = this._buildLayoutSignature(fontKeyBefore, hasMeasureCtx);
+    if (this._layoutCache && this._layoutSignature === sig) {
+      return this._layoutCache;
+    }
+    const layout = this._computeLayout(normalizedText, measureCtx, hasMeasureCtx);
+    const fontKeyAfter = getDocumentFontStateKey();
+    const isFontsLoading = typeof document !== 'undefined' && document.fonts?.status === 'loading';
+    this._layoutSignature = (!isFontsLoading && fontKeyAfter === fontKeyBefore) ? sig : '';
+    this._layoutCache = layout;
     return this._layoutCache;
+  }
+
+  _ensureAnalyticalLayout() {
+    const { normalizedText, sig } = this._buildLayoutSignature('analytical', false);
+    if (this._analyticalLayoutCache && this._analyticalLayoutSignature === sig) {
+      return this._analyticalLayoutCache;
+    }
+    const layout = this._computeLayout(normalizedText, null, false);
+    this._analyticalLayoutSignature = sig;
+    this._analyticalLayoutCache = layout;
+    return this._analyticalLayoutCache;
   }
 
   invalidateBounds() {
     this._layoutCache = null;
     this._layoutSignature = '';
+    this._analyticalLayoutCache = null;
+    this._analyticalLayoutSignature = '';
     return this;
   }
 
   getLocalBounds() {
     const b = this._ensureLayout().bounds;
+    return { x: b.x, y: b.y, width: b.width, height: b.height };
+  }
+
+  getAnalyticalBounds() {
+    const b = this._ensureAnalyticalLayout().bounds;
     return { x: b.x, y: b.y, width: b.width, height: b.height };
   }
 

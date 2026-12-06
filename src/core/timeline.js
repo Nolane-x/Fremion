@@ -102,6 +102,195 @@ function interpolateProp(startVal, endVal, rawP, eased) {
   return rawP >= 0.5 ? endVal : startVal;
 }
 
+function isDomLike(val) {
+  if (!val || typeof val !== 'object') return false;
+  if (typeof Element !== 'undefined' && val instanceof Element) return true;
+  return typeof val.nodeType === 'number' && typeof val.nodeName === 'string';
+}
+
+function snapshotOwnProps(obj) {
+  const snap = {};
+  if (!obj || typeof obj !== 'object') return snap;
+  for (const [k, v] of Object.entries(obj)) {
+    if (k.startsWith('_') || k === 'parent' || k === 'children' || k === 'meta') continue;
+    if (k === 'value' && obj._valueSignal != null) continue;
+    if (typeof v === 'function' || isDomLike(v)) continue;
+    if (v === null || v === undefined || typeof v !== 'object') {
+      snap[k] = v;
+    } else {
+      const cloned = deepClone(v);
+      if (cloned !== undefined) {
+        snap[k] = cloned;
+      }
+    }
+  }
+  return snap;
+}
+
+function propsEqual(a, b) {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!propsEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) {
+    if (!Object.hasOwn(b, k) || !propsEqual(a[k], b[k])) return false;
+  }
+  return true;
+}
+
+function getActionTargets(op) {
+  const out = [];
+  if (op?.target && typeof op.target === 'object') {
+    out.push(op.target);
+  }
+  if (Array.isArray(op?.meta?.targets)) {
+    for (const t of op.meta.targets) {
+      if (t && typeof t === 'object' && !out.includes(t)) {
+        out.push(t);
+      }
+    }
+  }
+  return out;
+}
+
+function normalizeBeatMap(beats) {
+  const map = new Map();
+  if (!beats) return map;
+  if (beats instanceof Map) {
+    for (const [k, b] of beats.entries()) {
+      if (!b) continue;
+      const id = String(b.id ?? k).normalize('NFC');
+      map.set(id, { ...b, id });
+    }
+    return map;
+  }
+  if (Array.isArray(beats)) {
+    for (const b of beats) {
+      if (!b || b.id == null) continue;
+      const id = String(b.id).normalize('NFC');
+      map.set(id, { ...b, id });
+    }
+    return map;
+  }
+  if (typeof beats === 'object') {
+    for (const [k, b] of Object.entries(beats)) {
+      if (!b) continue;
+      const id = String(b.id ?? k).normalize('NFC');
+      map.set(id, { ...b, id });
+    }
+  }
+  return map;
+}
+
+/**
+ * Validate voiceover tracks for track-to-track collisions and beat-slot overflows.
+ */
+export function validateVoiceoverSchedule(voiceTracks = [], beats = new Map(), opts = {}) {
+  if (voiceTracks != null && (typeof voiceTracks === 'string' || (!Array.isArray(voiceTracks) && typeof voiceTracks[Symbol.iterator] !== 'function'))) {
+    throw new TypeError('validateVoiceoverSchedule requires an iterable/array of voiceTracks');
+  }
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const toleranceSec = safeOpts.toleranceSec ?? 0.05;
+  if (typeof toleranceSec !== 'number' || !Number.isFinite(toleranceSec) || toleranceSec < 0) {
+    throw new RangeError(`validateVoiceoverSchedule toleranceSec must be a finite number >= 0, got ${toleranceSec}`);
+  }
+  const strict = Boolean(safeOpts.strict ?? false);
+
+  const beatMap = normalizeBeatMap(beats);
+  const tracks = [];
+  let idx = 0;
+  for (const raw of (voiceTracks || [])) {
+    if (!raw || typeof raw !== 'object') {
+      idx++;
+      continue;
+    }
+    const start = Number(raw.time ?? raw.start ?? 0);
+    const rawDur = Number(raw.adapterResult?.durationSec ?? raw.durationSec ?? 0);
+    const durationSec = Number.isFinite(rawDur) ? Math.max(0, rawDur) : 0;
+    const safeStart = Number.isFinite(start) ? start : 0;
+    const beatId = raw.beatId != null ? String(raw.beatId).normalize('NFC') : null;
+    tracks.push({
+      idx,
+      start: safeStart,
+      end: safeStart + durationSec,
+      durationSec,
+      beatId,
+    });
+    idx++;
+  }
+
+  tracks.sort((a, b) => (a.start - b.start) || (a.end - b.end) || (a.idx - b.idx));
+
+  const overlaps = [];
+
+  // 1. Beat-slot overflow check
+  for (const tr of tracks) {
+    if (tr.beatId != null && beatMap.has(tr.beatId)) {
+      const beat = beatMap.get(tr.beatId);
+      if (Number.isFinite(beat.end)) {
+        const overflowSec = tr.end - beat.end;
+        if (overflowSec > toleranceSec) {
+          overlaps.push({
+            type: 'beat-overflow',
+            beatId: tr.beatId,
+            start: tr.start,
+            end: tr.end,
+            limitEnd: beat.end,
+            overflowSec: Number(overflowSec.toFixed(6)),
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Track-to-track collision check
+  if (tracks.length > 1) {
+    let activeEndTrack = tracks[0];
+    for (let i = 1; i < tracks.length; i++) {
+      const curr = tracks[i];
+      const overlapSec = activeEndTrack.end - curr.start;
+      if (overlapSec > toleranceSec) {
+        overlaps.push({
+          type: 'track-overlap',
+          beatId: activeEndTrack.beatId ?? `track_${activeEndTrack.idx}`,
+          nextBeatId: curr.beatId ?? `track_${curr.idx}`,
+          start: activeEndTrack.start,
+          end: activeEndTrack.end,
+          limitEnd: curr.start,
+          overflowSec: Number(overlapSec.toFixed(6)),
+        });
+      }
+      if (curr.end > activeEndTrack.end) {
+        activeEndTrack = curr;
+      }
+    }
+  }
+
+  const result = {
+    valid: overlaps.length === 0,
+    overlaps,
+  };
+
+  if (strict && !result.valid) {
+    const details = overlaps.map((ov) => (
+      ov.type === 'beat-overflow'
+        ? `beat-overflow [${ov.beatId}] (+${ov.overflowSec.toFixed(3)}s past ${ov.limitEnd.toFixed(3)}s)`
+        : `track-overlap [${ov.beatId} -> ${ov.nextBeatId}] (+${ov.overflowSec.toFixed(3)}s)`
+    )).join('; ');
+    throw new RangeError(`Voiceover schedule overlap/overflow detected: ${details}`);
+  }
+
+  return result;
+}
+
 function normalizeSfx(sfx, startTime, duration, label = '', fallbackSeed = 1, spatialTarget = null) {
   if (!sfx) return null;
   if (typeof sfx === 'string') {
@@ -733,6 +922,10 @@ export class Timeline {
     if (actionTarget) {
       this._targets.add(actionTarget);
     }
+    let clonedMeta = opts?.meta ? deepClone(opts.meta) : undefined;
+    if (clonedMeta && Array.isArray(opts.meta?.targets)) {
+      clonedMeta.targets = opts.meta.targets.filter((t) => t && typeof t === 'object');
+    }
     const act = {
       _kind: 'action',
       _order: this._opSeq++,
@@ -743,7 +936,7 @@ export class Timeline {
       duration,
       easeFn,
       persist: opts.persist ?? true,
-      meta: opts?.meta ? deepClone(opts.meta) : undefined,
+      meta: clonedMeta,
     };
     this._tagChoreoOp(act);
     this.actions.push(act);
@@ -1235,6 +1428,12 @@ export class Timeline {
     for (const root of this._rootNodes) captureTarget(root);
     for (const cam of this._cameras) captureTarget(cam);
     for (const target of this._targets) captureTarget(target);
+    for (const ac of this.actions) {
+      for (const t of getActionTargets(ac)) {
+        this._targets.add(t);
+        captureTarget(t);
+      }
+    }
 
     this.tweens.sort((a, b) => (a.start - b.start) || (a._order - b._order));
     this.actions.sort((a, b) => (a.start - b.start) || (a._order - b._order));
@@ -1244,13 +1443,113 @@ export class Timeline {
       (a, b) => (a.start - b.start) || (a._order - b._order)
     );
     this._hasFpsStepOps = this._ops.some((op) => {
-      const s = op.target?.fpsStep;
+      const s = typeof op.target?.getEffectiveFpsStep === 'function'
+        ? op.target.getEffectiveFpsStep()
+        : op.target?.fpsStep;
       return typeof s === 'number' && Number.isFinite(s) && s > 0 && s < this.fps;
     });
 
-    // Pre-compute frozen `from` baselines per tween using sequential virtual target state
+    const resetSingleTarget = (target) => {
+      if (!target || typeof target !== 'object') return;
+      if (typeof target.resetToInitialState === 'function') {
+        target.resetToInitialState();
+      } else if (this._plainSnapshots.has(target)) {
+        const snap = this._plainSnapshots.get(target);
+        for (const [k, v] of Object.entries(snap)) {
+          target[k] = typeof v === 'object' && v !== null ? deepClone(v) : v;
+        }
+      }
+    };
+
+    // Pre-compute frozen `from` baselines per tween using chronological action + tween virtual target state
     const virtualState = new Map();
-    for (const tw of this.tweens) {
+    const pendingActionsByTarget = new Map();
+    const lastActionEndByTarget = new Map();
+    const evaluatedActions = new Set();
+
+    const applyVirtualState = (target) => {
+      resetSingleTarget(target);
+      const stateObj = virtualState.get(target);
+      if (!stateObj) return;
+      for (const [k, v] of Object.entries(stateObj)) {
+        target[k] = typeof v === 'object' && v !== null ? deepClone(v) : v;
+      }
+    };
+
+    const flushCompletedActions = (target, upToTime) => {
+      const list = pendingActionsByTarget.get(target);
+      if (!list || list.length === 0) return;
+
+      const ready = [];
+      const remaining = [];
+      for (const act of list) {
+        if (evaluatedActions.has(act)) continue;
+        if (act.end <= upToTime + TIME_EPS) {
+          ready.push(act);
+        } else {
+          remaining.push(act);
+        }
+      }
+      pendingActionsByTarget.set(target, remaining);
+      if (ready.length === 0) return;
+
+      ready.sort((a, b) => (a.end - b.end) || (a._order - b._order));
+      for (const act of ready) {
+        if (evaluatedActions.has(act)) continue;
+        evaluatedActions.add(act);
+        const actTargets = getActionTargets(act);
+        const beforeSnaps = new Map();
+        for (const at of actTargets) {
+          applyVirtualState(at);
+          beforeSnaps.set(at, snapshotOwnProps(at));
+        }
+        try {
+          act.fn(1, act.end);
+          for (const at of actTargets) {
+            const before = beforeSnaps.get(at);
+            const after = snapshotOwnProps(at);
+            let stateObj = virtualState.get(at);
+            if (!stateObj) {
+              stateObj = {};
+              virtualState.set(at, stateObj);
+            }
+            for (const [k, v] of Object.entries(after)) {
+              if (!Object.hasOwn(before, k) || !propsEqual(before[k], v)) {
+                stateObj[k] = typeof v === 'object' && v !== null ? deepClone(v) : v;
+              }
+            }
+          }
+        } finally {
+          for (const at of actTargets) {
+            resetSingleTarget(at);
+          }
+        }
+      }
+    };
+
+    for (const op of this._ops) {
+      if (op._kind === 'action') {
+        if (op.persist !== false) {
+          const actTargets = getActionTargets(op);
+          for (const at of actTargets) {
+            let list = pendingActionsByTarget.get(at);
+            if (!list) {
+              list = [];
+              pendingActionsByTarget.set(at, list);
+            }
+            list.push(op);
+            const prevEnd = lastActionEndByTarget.get(at) ?? -Infinity;
+            if (op.end > prevEnd) {
+              lastActionEndByTarget.set(at, op.end);
+            }
+          }
+        }
+        continue;
+      }
+
+      const tw = op;
+      flushCompletedActions(tw.target, tw.start);
+
       let stateObj = virtualState.get(tw.target);
       if (!stateObj) {
         stateObj = {};
@@ -1273,6 +1572,7 @@ export class Timeline {
       tw._resolvedFrom = resolvedFrom;
     }
 
+    this._resetAllTargets();
     this._resolveSpatialPanEvents();
 
     this._baked = true;
@@ -1344,10 +1644,15 @@ export class Timeline {
     this._resetAllTargets();
 
     for (const op of this._ops) {
-      const step = op.target?.fpsStep;
+      const step = typeof op.target?.getEffectiveFpsStep === 'function'
+        ? op.target.getEffectiveFpsStep()
+        : op.target?.fpsStep;
+      const phase = typeof op.target?.getEffectiveFpsPhase === 'function'
+        ? op.target.getEffectiveFpsPhase()
+        : (op.target?.fpsPhase ?? 0);
       const hasFpsStep = typeof step === 'number' && Number.isFinite(step) && step > 0 && step < this.fps;
       const tEff = hasFpsStep
-        ? quantizeTime(t, this.fps, step, op.target.fpsPhase ?? 0)
+        ? quantizeTime(t, this.fps, step, phase)
         : t;
 
       if (tEff + TIME_EPS < op.start) {
@@ -1423,10 +1728,13 @@ export class Timeline {
         _resolvedFrom: tw._resolvedFrom ? deepClone(tw._resolvedFrom) : undefined,
         _easeSpec: tw._easeSpec ? deepClone(tw._easeSpec) : undefined,
       })),
-      actions: this.actions.map((ac) => ({
-        ...ac,
-        meta: ac.meta ? deepClone(ac.meta) : undefined,
-      })),
+      actions: this.actions.map((ac) => {
+        const meta = ac.meta ? deepClone(ac.meta) : undefined;
+        if (meta && Array.isArray(ac.meta?.targets)) {
+          meta.targets = [...ac.meta.targets];
+        }
+        return { ...ac, meta };
+      }),
       sfxEvents,
       choreographies: this._choreographies.map((entry) => ({
         ...entry,
@@ -1469,10 +1777,13 @@ export class Timeline {
       _resolvedFrom: tw._resolvedFrom ? deepClone(tw._resolvedFrom) : undefined,
       _easeSpec: tw._easeSpec ? deepClone(tw._easeSpec) : undefined,
     }));
-    this.actions = snap.actions.map((ac) => ({
-      ...ac,
-      meta: ac.meta ? deepClone(ac.meta) : undefined,
-    }));
+    this.actions = snap.actions.map((ac) => {
+      const meta = ac.meta ? deepClone(ac.meta) : undefined;
+      if (meta && Array.isArray(ac.meta?.targets)) {
+        meta.targets = [...ac.meta.targets];
+      }
+      return { ...ac, meta };
+    });
 
     this._sfxTargets = new WeakMap();
     this.sfxEvents = snap.sfxEvents.map(({ ev, target }) => {
@@ -1550,5 +1861,13 @@ export class Timeline {
       graph.reverb = this.reverb;
     }
     return graph;
+  }
+
+  checkVoiceoverOverlaps(opts = {}) {
+    return validateVoiceoverSchedule(this.voiceTracks, this.beats, { ...opts, strict: false });
+  }
+
+  validateVoiceoverSchedule(opts = {}) {
+    return validateVoiceoverSchedule(this.voiceTracks, this.beats, opts);
   }
 }

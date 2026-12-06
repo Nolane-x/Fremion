@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { Stage } from '../src/core/stage.js';
 import { Node, Group } from '../src/core/node.js';
 import { LAYOUT } from '../src/core/palette.js';
+import { ImpactFrameFX } from '../src/primitives/cinema-optics.js';
+import { TimelineRuler } from '../src/primitives/timeline-ruler.js';
 
 function createRecordingCtx() {
   const ops = [];
@@ -256,4 +258,61 @@ test('Stage._syncMathLayer propagates ancestor Group.clipRect (axis-aligned, dis
   rotStage.add(rotGroup);
   rotStage.renderFrame(ctx, 0);
   assert.ok(rotChild._domElement.style.clipPath.startsWith('polygon('), `Expected polygon clipPath, got ${rotChild._domElement.style.clipPath}`);
+});
+
+test('Stage renders root overlay ImpactFrameFX after parallax=1 world nodes and before HUD TimelineRuler while inverting #fm-math-layer', () => {
+  const fakeLayer = {
+    style: {},
+    appendChild(el) { el.parentNode = fakeLayer; },
+  };
+  const stage = new Stage({ mathLayer: fakeLayer, grainOpacity: 0, vignette: 0 });
+  const drawOrder = [];
+
+  class WorldProbe extends Node {
+    draw() {
+      drawOrder.push(this.id);
+    }
+  }
+
+  const worldNode = new WorldProbe({ id: 'world_p1', parallax: 1.0, zIndex: 10 });
+  const impact = new ImpactFrameFX({
+    id: 'z1_impact',
+    startFrame: 5,
+    durationFrames: 2,
+    overlay: true,
+    rayCount: 2,
+  });
+  const origImpactDraw = impact.draw.bind(impact);
+  impact.draw = (ctx, t, st) => {
+    drawOrder.push('z1_impact');
+    return origImpactDraw(ctx, t, st);
+  };
+
+  const ruler = new TimelineRuler({ id: 'hud_timeline_ruler', durationSec: 2 });
+  const origRulerDraw = ruler.draw.bind(ruler);
+  ruler.draw = (ctx, t, st) => {
+    drawOrder.push('hud_timeline_ruler');
+    return origRulerDraw(ctx, t, st);
+  };
+
+  const hudOverlay = new WorldProbe({ id: 'hud_overlay', overlay: true, zIndex: 1 });
+
+  stage.add(worldNode, impact);
+  stage.addHud(ruler, hudOverlay);
+
+  const { ctx } = createRecordingCtx();
+  ctx.closePath = () => {};
+  ctx.fill = () => {};
+  ctx.arc = () => {};
+  ctx.fillText = () => {};
+  ctx.measureText = () => ({ width: 20 });
+  stage.renderFrame(ctx, 5 / 60, { frame: 5 });
+
+  assert.deepEqual(drawOrder, ['world_p1', 'z1_impact', 'hud_timeline_ruler', 'hud_overlay']);
+  assert.equal(fakeLayer.style.filter, 'invert(1)');
+
+  drawOrder.length = 0;
+  stage.renderFrame(ctx, 6 / 60, { frame: 6 });
+  assert.deepEqual(drawOrder, ['world_p1', 'z1_impact', 'hud_timeline_ruler', 'hud_overlay']);
+  assert.equal(fakeLayer.style.filter, '');
 });

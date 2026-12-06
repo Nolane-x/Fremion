@@ -5,7 +5,7 @@
  * Subcommands:
  *   fremion new <name>
  *   fremion studio <scenePath> [--port 4173]
- *   fremion render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080] [--format jpeg|png] [--quality 94] [--chunks] [--chunk-frames 180] [--resume] [--cache-dir .fremion-cache] [--concurrency 1] [--range start:end] [--no-dedup] [--lufs -14] [--true-peak -1] [--reverb room] [--mastering|--no-mastering]
+ *   fremion render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080] [--format jpeg|png] [--quality 94] [--crf <0..51>] [--chunks] [--chunk-frames 180] [--resume] [--cache-dir .fremion-cache] [--concurrency 1] [--range start:end] [--no-dedup] [--lufs -14] [--true-peak -1] [--reverb room] [--mastering|--no-mastering]
  *   fremion audit <scenePath> [--mp4 <rendered.mp4>] [--out <report.json>]
  *   fremion storyboard <input> --out <output>
  *   fremion thumbnail <scenePath> --frame <N> --out <thumb.png>
@@ -22,7 +22,7 @@ import {
   generateSceneModule,
   sceneToExcalidraw,
 } from '../src/bridge/excalidraw-codec.js';
-import { Composition } from '../src/core/composition.js';
+import { Composition, resolveSceneMetadata } from '../src/core/composition.js';
 import { LAYOUT, PALETTE } from '../src/core/palette.js';
 import { Timeline } from '../src/core/timeline.js';
 import {
@@ -53,7 +53,7 @@ Commands:
   new <name>                                                   Scaffold a new Fremion project directory
   studio <scenePath> [--port 4173]                             Start local Browser Studio HTTP server
   render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080]
-                                     [--format jpeg|png] [--quality 94] [--chunks]
+                                     [--format jpeg|png] [--quality 94] [--crf <0..51>] [--chunks]
                                      [--chunk-frames 180] [--resume] [--cache-dir .fremion-cache]
                                      [--concurrency 1..3] [--range <start>:<end>] [--no-dedup]
                                      [--lufs <dB>] [--true-peak <dB>] [--reverb <preset>]
@@ -238,7 +238,7 @@ async function assertRegularFile(filePath, label) {
   return absPath;
 }
 
-async function loadSceneLoose(scenePath) {
+async function loadSceneLoose(scenePath, opts = {}) {
   const absPath = await assertRegularFile(scenePath, 'Scene file');
   const st = await fs.stat(absPath);
   const importUrl = `${pathToFileURL(absPath).href}?mtime=${Math.trunc(st.mtimeMs)}-${st.size}`;
@@ -250,32 +250,25 @@ async function loadSceneLoose(scenePath) {
   if (typeof rawDef.setup !== 'function') {
     throw new TypeError(`Invalid scene contract: "${absPath}" must export a setup(ctx) function`);
   }
-  if (!Number.isInteger(rawDef.durationInFrames) || rawDef.durationInFrames < 1) {
-    throw new RangeError(
-      `Invalid scene contract: "${absPath}" durationInFrames must be an integer >= 1, got ${rawDef.durationInFrames}`,
-    );
-  }
-
-  const width = rawDef.width ?? LAYOUT.width;
-  const height = rawDef.height ?? LAYOUT.height;
-  const fps = rawDef.fps ?? LAYOUT.fps;
-  if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
-    throw new RangeError(`Invalid scene dimensions: ${width}x${height}`);
-  }
-  if (!Number.isFinite(fps) || fps <= 0) {
-    throw new RangeError(`Invalid scene fps: ${fps}`);
-  }
 
   const fallbackId = path.basename(absPath, path.extname(absPath)) || 'fremion_scene';
-  const id = nfc(typeof rawDef.id === 'string' && rawDef.id.trim().length > 0 ? rawDef.id.trim() : fallbackId);
+  const meta = await resolveSceneMetadata(rawDef, {
+    props: opts?.props,
+    scenePath: absPath,
+    fallbackId,
+  });
 
   return {
     ...rawDef,
-    id,
-    width,
-    height,
-    fps,
-    durationInFrames: rawDef.durationInFrames,
+    id: nfc(meta.id || fallbackId),
+    width: meta.width,
+    height: meta.height,
+    fps: meta.fps,
+    durationInFrames: meta.durationInFrames,
+    defaultProps: meta.defaultProps,
+    props: meta.props,
+    _resolvedProps: meta.props,
+    hasDynamicMetadata: meta.hasDynamicMetadata,
     scenePath: absPath,
     sceneDir: path.dirname(absPath),
   };
@@ -585,6 +578,7 @@ async function cmdRender(args) {
       height: { required: false },
       format: { required: false },
       quality: { required: false },
+      crf: { required: false },
       chunks: { required: false, type: 'boolean' },
       'chunk-frames': { required: false },
       resume: { required: false, type: 'boolean' },
@@ -639,6 +633,13 @@ async function cmdRender(args) {
     if (jpegQuality < 1 || jpegQuality > 100) {
       throw new CliUsageError(`Invalid --quality value "${jpegQuality}": expected integer in [1, 100]`);
     }
+  }
+
+  const crf = parsed.options.crf !== undefined
+    ? parseStrictNumber(parsed.options.crf, '--crf')
+    : undefined;
+  if (crf !== undefined && (crf < 0 || crf > 51)) {
+    throw new CliUsageError(`Invalid --crf value "${crf}": expected finite number in [0, 51]`);
   }
 
   const chunkFrames = parsed.options['chunk-frames'] !== undefined
@@ -716,6 +717,7 @@ async function cmdRender(args) {
     fps,
     imageFormat,
     jpegQuality,
+    crf,
     chunks,
     chunkFrames,
     resume,
@@ -829,7 +831,7 @@ async function cmdStoryboard(args) {
     });
     const audio = createTimelineAudioBridge(timeline);
     const comp = new Composition(sceneDef);
-    const compCtx = await comp.setup(sceneDef.defaultProps ?? {}, {
+    const compCtx = await comp.setup(sceneDef.props ?? sceneDef.defaultProps ?? {}, {
       timeline,
       audio,
       readyOptions: { checkFonts: false, checkMedia: false },

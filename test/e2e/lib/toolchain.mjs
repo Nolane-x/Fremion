@@ -185,6 +185,7 @@ async function probeMediaBinary({
   platform,
   accessFn,
   execFn,
+  usingHostFs = false,
 }) {
   const rawEnv = getEnvValue(env, envKey, platform);
   const envValue = typeof rawEnv === 'string' ? rawEnv.trim() : '';
@@ -208,7 +209,25 @@ async function probeMediaBinary({
   }
 
   const names = platform === 'win32' ? [`${name}.exe`, name] : [name];
-  const foundPath = await lookupOnPath(names, { platform, accessFn, env });
+  let foundPath = await lookupOnPath(names, { platform, accessFn, env });
+  let source = foundPath ? 'path' : null;
+
+  if (!foundPath && usingHostFs && platform === 'win32' && env === process.env) {
+    try {
+      const muxerMod = await import('../../../src/render/ffmpeg-muxer.js');
+      const discoverFn = name === 'ffprobe' ? muxerMod.discoverFfprobeBinary : muxerMod.discoverFfmpegBinary;
+      if (typeof discoverFn === 'function') {
+        const candidate = await discoverFn(null);
+        if (candidate && (await pathExists(accessFn, candidate))) {
+          foundPath = candidate;
+          source = 'standard-path';
+        }
+      }
+    } catch {
+      // Fall through to missing error below
+    }
+  }
+
   if (!foundPath) {
     return {
       ok: false,
@@ -224,7 +243,7 @@ async function probeMediaBinary({
     ok: true,
     path: foundPath,
     version,
-    source: 'path',
+    source,
   };
 }
 
@@ -342,8 +361,8 @@ export async function resolveToolchain(opts = {}) {
   }
 
   const [ffmpeg, ffprobe, browser] = await Promise.all([
-    probeMediaBinary({ name: 'ffmpeg', envKey: 'FFMPEG_PATH', env, platform, accessFn, execFn }),
-    probeMediaBinary({ name: 'ffprobe', envKey: 'FFPROBE_PATH', env, platform, accessFn, execFn }),
+    probeMediaBinary({ name: 'ffmpeg', envKey: 'FFMPEG_PATH', env, platform, accessFn, execFn, usingHostFs: !opts.accessFn }),
+    probeMediaBinary({ name: 'ffprobe', envKey: 'FFPROBE_PATH', env, platform, accessFn, execFn, usingHostFs: !opts.accessFn }),
     probeBrowser({ env, platform, accessFn, execFn }),
   ]);
 

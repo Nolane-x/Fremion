@@ -88,6 +88,7 @@ export function squashStretch(node, stretch = 1, anchorOrOpts = 'center', maybeO
         applySquash(node, curS, anchor, axis, minS, maxS);
       },
       {
+        target: node,
         at,
         duration,
         ease: opts.ease ?? 'linear',
@@ -127,6 +128,7 @@ export function arcMove(timeline, node, p0, p1, arcHeight = 80, opts = {}) {
       node.y = lerp(startPt.y, endPt.y, p) - 4 * h * p * (1 - p);
     },
     {
+      target: node,
       at: start,
       duration,
       ease: opts.ease ?? 'power3.inOut',
@@ -323,6 +325,7 @@ export function followThrough(target, driver, opts = {}) {
         }
       },
       {
+        target,
         at: start,
         duration,
         ease: 'linear',

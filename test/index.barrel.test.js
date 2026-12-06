@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 46 M2-M5 + Wave 2-4 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 49 M2-M5 + Wave 2-5 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,8 +53,8 @@ test('src/index.js re-exports every public named symbol from all 46 M2-M5 + Wave
     }
   }
 
-  assert.equal(moduleCount, 46, `Expected 46 modules across M2-M5 and Wave 2-4, found ${moduleCount}`);
-  assert.ok(expectedExports.size >= 150, `Expected >= 150 named exports, found ${expectedExports.size}`);
+  assert.equal(moduleCount, 49, `Expected 49 modules across M2-M5 and Wave 2-5, found ${moduleCount}`);
+  assert.ok(expectedExports.size >= 165, `Expected >= 165 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
   for (const requiredSymbol of [
@@ -64,18 +64,21 @@ test('src/index.js re-exports every public named symbol from all 46 M2-M5 + Wave
     'Camera', 'Node', 'Group', 'Stage', 'Timeline', 'quantizeFrame', 'quantizeTime',
     'describeEasing',
     'CHOREO_EFFECT', 'normalizeCueText', 'resolveCueTimestamp', 'waitFor', 'waitUntil', 'all', 'chain', 'sequence', 'runChoreography',
-    'Composition', 'Sequence', 'Series', 'TransitionSeries', 'TRANSITION_PRESETS', 'RenderGate',
-    'VectorPath', 'MathExpr', 'TextNode', 'Axes', 'NumberPlane', 'RiemannGroup',
+    'Composition', 'Sequence', 'Series', 'TransitionSeries', 'TRANSITION_PRESETS', 'RenderGate', 'resolveSceneMetadata',
+    'nextTo', 'alignTo', 'arrange', 'arrangeInGrid', 'fitIntoSafeArea', 'fitText', 'Stack', 'FlexRow', 'FlexCol',
+    'VectorPath', 'MathExpr', 'TextNode', 'Axes', 'NumberPlane', 'RiemannGroup', 'PolarPlane', 'LinearTransformGrid',
     'HighlightBox', 'Underbrace', 'VectorArrow', 'CrossOut', 'Callout',
     'squashStretch', 'arcMove', 'smearTrail', 'followThrough', 'hitStop',
     'Iso3D', 'Table', 'TimelineRuler', 'ArchivalMedia', 'Particles',
     'Molecule2D', 'VectorField2D', 'WaveOptics',
     'DataSeries', 'GeoMap2D', 'SystemArchitecture', 'StickCharacterRig',
     'INK_MODES', 'computeVariableWidthStroke', 'InkStroke',
-    'matchMathTokens', 'TransformMatchingMath', 'transformMatchingMath',
+    'autoInstrumentLatex', 'matchMathTokens', 'TransformMatchingMath', 'MathDerivation', 'transformMatchingMath',
     'CODE_LANGUAGES', 'CODE_THEMES', 'tokenizeCode', 'patienceDiff', 'CodeBlock',
     'flattenPathToPolylines', 'resampleRing', 'alignRingRotation', 'alignContours', 'morphPaths', 'MorphShape',
     'ImpactFrameFX', 'ShutterMotionBlur', 'ZoomedLens', 'ShowPassingFlash', 'scheduleImpactFrames', 'showPassingFlash',
+    'DecimalNumber', 'Variable', 'Odometer',
+    'applyPointwiseFunction', 'TracedPath', 'GridWarp',
     'generateFoleySamples', 'FOLEY_CORE_PRESETS', 'FOLEY_CATEGORIES', 'listFoleyPresets',
     'DEFAULT_MAX_AUTO_PAN', 'computeSpatialPan', 'resolveEventSpatialPan',
     'REVERB_PRESETS', 'REVERB_PRESET_CONFIGS', 'generateImpulseResponse', 'convolveStereo', 'applyConvolutionReverb',
@@ -139,7 +142,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 47, `Expected >= 47 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 50, `Expected >= 50 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {

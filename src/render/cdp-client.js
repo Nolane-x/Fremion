@@ -890,7 +890,24 @@ export async function launchCdpBrowser(opts = {}) {
         delete params.quality;
       }
 
-      const res = await cdp.send('Page.captureScreenshot', params);
+      let res = null;
+      let lastErr = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          res = await cdp.send('Page.captureScreenshot', params);
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          const msg = String(err?.message ?? '');
+          const isTransient = msg.includes('-32000') || msg.includes('Unable to capture screenshot');
+          if (!isTransient || attempt === 2) {
+            throw err;
+          }
+          await sleep(120 * (attempt + 1));
+        }
+      }
+      if (lastErr) throw lastErr;
       if (!res?.data) {
         throw new Error('Page.captureScreenshot returned empty image data');
       }

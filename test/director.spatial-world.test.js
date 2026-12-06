@@ -371,6 +371,8 @@ test('directorV2SceneModule emits browser-safe NFC ESM with SpatialWorld, Camera
   });
   assert.ok(codeOptional.includes('loadLocalVoiceoverAdapter'));
   assert.ok(codeOptional.includes('createTransitionSeries'));
+  assert.equal(codeOptional.includes('trOverlay_'), false, 'useTransitionSeries must not emit hollow trOverlay_* groups');
+  assert.equal(codeOptional.includes('tr_overlay_'), false, 'useTransitionSeries must not emit hollow tr_overlay_* backdrops');
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fm-spatial-v2-'));
   try {
@@ -391,6 +393,37 @@ test('directorV2SceneModule emits browser-safe NFC ESM with SpatialWorld, Camera
     const xAt0 = ctx.camera.x;
     comp.evaluate(240, ctx);
     assert.notEqual(ctx.camera.x, xAt0);
+
+    // Non-hollow TransitionSeries zone attachments verification
+    const trScenePath = path.join(tmpDir, 'spatial-tr-scene.mjs');
+    await fs.writeFile(trScenePath, codeOptional, 'utf8');
+    await execFileAsync(process.execPath, ['--check', trScenePath], { windowsHide: true });
+
+    const trMod = await import(pathToFileURL(trScenePath).href);
+    const trComp = new Composition(trMod.default ?? trMod);
+    const trCtx = await trComp.setup({ voiceoverDir: path.join(tmpDir, 'vo-tr') });
+
+    assert.equal(trCtx.series.length, 1);
+    const trSeries = trCtx.series[0];
+    assert.equal(trSeries.sequences.length, 2);
+    assert.equal(trSeries.transitions.length, 1);
+    const trZones = trCtx.stage.root.children.filter((n) => n.meta?.spatialZone);
+    assert.equal(trZones.length, 2, 'Stage must contain only the 2 real zone Groups, zero hollow overlay Groups');
+    for (let i = 0; i < trSeries.sequences.length; i++) {
+      const seqNode = trSeries.sequences[i].node;
+      assert.strictEqual(seqNode, trZones[i], `TransitionSeries sequence[${i}] must bind real zone Group`);
+      assert.ok(seqNode.children.length > 0, `TransitionSeries zone[${i}] must have non-empty content children`);
+    }
+
+    const trMidFrame = Math.floor((trSeries.transitions[0].startFrame + trSeries.transitions[0].endFrame) * 0.5);
+    trComp.evaluate(0, trCtx);
+    assert.equal(trZones[0].visible, true);
+    assert.equal(trZones[1].visible, false);
+    trComp.evaluate(trMidFrame, trCtx);
+    assert.equal(trZones[0].visible, true);
+    assert.equal(trZones[1].visible, true);
+    assert.ok(trZones[0].opacity > 0 && trZones[0].opacity < 1, `Expected crossfade prev opacity in (0,1), got ${trZones[0].opacity}`);
+    assert.ok(trZones[1].opacity > 0 && trZones[1].opacity < 1, `Expected crossfade next opacity in (0,1), got ${trZones[1].opacity}`);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
@@ -475,4 +508,146 @@ test('runDirectorV2Pipeline, DirectorPipeline v2 methods & Priority 6 visual-mom
   );
   assert.ok(v2Res.auditReport.metrics.minNegativeSpaceRatio >= 0.60);
   assert.ok(v2Res.auditReport.metrics.maxOverlapAreaPx <= 4);
+});
+
+test('directorV2SceneModule with useTransitionSeries aligns staggered VOICE_BEATS and keeps all zones visible during overview outro', async () => {
+  const brief = makeDirectorBrief({
+    language: 'vi',
+    durationSec: 11.0,
+    beats: [
+      {
+        id: 'beat_01',
+        chapter: 'ch_01',
+        start: 0.5,
+        end: 2.5,
+        narration: 'Nhịp một bắt đầu tại 0.5 giây.'.normalize('NFC'),
+        latex: 'f(x) = x^2',
+        sfx: ['subDrop'],
+      },
+      {
+        id: 'beat_02',
+        chapter: 'ch_02',
+        start: 3.5,
+        end: 6.0,
+        narration: 'Nhịp hai bắt đầu tại 3.5 giây sau khoảng nghỉ.'.normalize('NFC'),
+        latex: "f'(x) = 2x",
+        sfx: ['whoosh'],
+      },
+      {
+        id: 'beat_03',
+        chapter: 'ch_03',
+        start: 6.5,
+        end: 9.0,
+        narration: 'Nhịp ba kết thúc trước phần toàn cảnh.'.normalize('NFC'),
+        latex: "f'(3) = 6",
+        sfx: ['chime'],
+      },
+    ],
+  });
+
+  const code = directorV2SceneModule(brief, {
+    useTransitionSeries: true,
+    includeOverviewOutro: true,
+  });
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fm-spatial-overview-'));
+  try {
+    const scenePath = path.join(tmpDir, 'staggered-tr.mjs');
+    await fs.writeFile(scenePath, code, 'utf8');
+    await execFileAsync(process.execPath, ['--check', scenePath], { windowsHide: true });
+
+    const mod = await import(pathToFileURL(scenePath).href);
+    const comp = new Composition(mod.default ?? mod);
+    const ctx = await comp.setup({ voiceoverDir: path.join(tmpDir, 'vo') });
+
+    assert.equal(ctx.series.length, 1);
+    const ts = ctx.series[0];
+    assert.equal(ts.sequences.length, 3);
+    // Zone 0 starts at 0.5s (frame 30) matching beat_01.start
+    assert.equal(ts.sequences[0].from, 30);
+    // Zone 1 finishes crossfade at 3.5s (frame 210) matching beat_02.start
+    assert.equal(ts.transitions[0].endFrame, 210);
+    // Zone 2 finishes crossfade at 6.5s (frame 390) matching beat_03.start
+    assert.equal(ts.transitions[1].endFrame, 390);
+
+    const zones = ctx.stage.root.children.filter((n) => n.meta?.spatialZone);
+    assert.equal(zones.length, 3);
+
+    // Before beat_01 start (frame 0): zone 0 not yet active in TransitionSeries
+    comp.evaluate(0, ctx);
+    assert.equal(zones[0].visible, false);
+
+    // Active during beat_02 (frame 250): zone 1 visible, others hidden
+    comp.evaluate(250, ctx);
+    assert.equal(zones[0].visible, false);
+    assert.equal(zones[1].visible, true);
+    assert.equal(zones[2].visible, false);
+
+    // During final overview outro (t = 10.5s -> frame 630): ALL spatial zones remain visible === true
+    comp.evaluate(630, ctx);
+    for (let i = 0; i < zones.length; i++) {
+      assert.equal(zones[i].visible, true, `Zone ${i} must remain visible during overview outro`);
+    }
+
+    // Backward seek to frame 250 restores TransitionSeries isolation cleanly
+    comp.evaluate(250, ctx);
+    assert.equal(zones[0].visible, false);
+    assert.equal(zones[1].visible, true);
+    assert.equal(zones[2].visible, false);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('directorV2SceneModule with useTransitionSeries avoids blackout before delayed overview outro and handles short/clamped zone beats', async () => {
+  const brief = makeDirectorBrief({
+    language: 'vi',
+    durationSec: 6.0,
+    beats: [
+      { id: 'b1', chapter: 'ch_01', start: 0, end: 0.08, narration: 'Ngắn'.normalize('NFC'), latex: 'x=1', sfx: ['subDrop'] },
+      { id: 'b2', chapter: 'ch_02', start: 0.08, end: 0.18, narration: 'Kế tiếp'.normalize('NFC'), latex: 'x=2', sfx: ['whoosh'] },
+      { id: 'b3', chapter: 'ch_03', start: 0.18, end: 2.5, narration: 'Vùng ba'.normalize('NFC'), latex: 'x=3', sfx: ['chime'] },
+    ],
+  });
+
+  const spatial = briefToSpatialWorld(brief);
+  const delayedWaypoints = spatial.waypoints.map((w) => (
+    w.zoneId === 'overview' ? { ...w, at: 4.5, flightDuration: 0.6, dwellDuration: 0.9 } : w
+  ));
+
+  const code = directorV2SceneModule(brief, {
+    useTransitionSeries: true,
+    includeOverviewOutro: true,
+    spatialWorld: { waypoints: delayedWaypoints },
+  });
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fm-spatial-gap-'));
+  try {
+    const scenePath = path.join(tmpDir, 'overlap-gap-tr.mjs');
+    await fs.writeFile(scenePath, code, 'utf8');
+    await execFileAsync(process.execPath, ['--check', scenePath], { windowsHide: true });
+
+    const mod = await import(pathToFileURL(scenePath).href);
+    const comp = new Composition(mod.default ?? mod);
+    const ctx = await comp.setup({ voiceoverDir: path.join(tmpDir, 'vo') });
+    const zones = ctx.stage.root.children.filter((n) => n.meta?.spatialZone);
+    assert.equal(zones.length, 3);
+
+    // Every sampled frame (including between last beat end 2.5s and delayed overview 4.5s) has >= 1 visible zone
+    for (let f = 0; f < comp.durationInFrames; f += 10) {
+      comp.evaluate(f, ctx);
+      assert.ok(
+        zones.some((z) => z.visible === true),
+        `Expected at least one visible zone at frame ${f} (no blackout gap)`,
+      );
+    }
+
+    // Delayed overview frame keeps all zones visible === true
+    comp.evaluate(Math.round(4.6 * 60), ctx);
+    for (const z of zones) {
+      assert.equal(z.visible, true);
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 });

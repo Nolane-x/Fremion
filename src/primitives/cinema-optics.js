@@ -18,6 +18,7 @@ export { TRANSITION_PRESETS } from '../core/composition.js';
 
 const BLUR_PHASES = new Set(['center', 'trailing']);
 const BLUR_MODES = new Set(['accumulation', 'directional']);
+const FPS_STEP_MODES = new Set(['quantized', 'pre-quantize', 'substep-velocity']);
 const LENS_SHAPES = new Set(['circle', 'rounded']);
 
 function toFiniteNumber(val, fallback) {
@@ -35,6 +36,7 @@ function snapshotNodeHierarchyStates(timeline, extraNodes = []) {
     const snap = {};
     for (const [k, v] of Object.entries(obj)) {
       if (k.startsWith('_') || k === 'children' || k === 'parent' || typeof v === 'function') continue;
+      if (k === 'value' && obj._valueSignal != null) continue;
       const cloned = deepClone(v);
       if (cloned !== undefined || v === undefined) {
         snap[k] = cloned;
@@ -66,6 +68,7 @@ function snapshotNodeHierarchyStates(timeline, extraNodes = []) {
 function restoreNodeHierarchyStates(snapshots) {
   for (const { obj, snap } of snapshots) {
     for (const [k, v] of Object.entries(snap)) {
+      if (k === 'value' && obj._valueSignal != null) continue;
       obj[k] = v && typeof v === 'object' ? deepClone(v) : v;
     }
   }
@@ -141,6 +144,8 @@ export class ImpactFrameFX extends Node {
     this.invertFlashColor = opts.invertFlashColor ?? PALETTE.inkPure;
     this.darkFlashColor = opts.darkFlashColor ?? PALETTE.bg;
     this.seed = opts.seed ?? 1337;
+    this.overlay = opts.overlay ?? true;
+    this.invertWorld = opts.invertWorld ?? true;
   }
 
   getLocalBounds() {
@@ -155,16 +160,30 @@ export class ImpactFrameFX extends Node {
     };
   }
 
-  isActiveAtTime(t, stage = null) {
-    const fps = stage?.fps ?? LAYOUT.fps;
-    const frame = Math.round((Number.isFinite(t) ? t : 0) * fps);
-    return frame >= this.startFrame && frame < this.startFrame + this.durationFrames;
-  }
-
-  draw(ctx, t = 0, stage = null) {
+  getActiveInvertState(t = 0, stage = null) {
+    if (!this.visible || this.opacity <= 0.001) {
+      return { active: false, localIdx: -1, phase: 'inactive' };
+    }
     const fps = stage?.fps ?? LAYOUT.fps;
     const frame = Math.round((Number.isFinite(t) ? t : 0) * fps);
     if (frame < this.startFrame || frame >= this.startFrame + this.durationFrames) {
+      return { active: false, localIdx: -1, phase: 'inactive' };
+    }
+    const localIdx = frame - this.startFrame;
+    return {
+      active: true,
+      localIdx,
+      phase: localIdx === 0 ? 'bright-invert' : 'dark-recovery',
+    };
+  }
+
+  isActiveAtTime(t, stage = null) {
+    return this.getActiveInvertState(t, stage).active;
+  }
+
+  draw(ctx, t = 0, stage = null) {
+    const state = this.getActiveInvertState(t, stage);
+    if (!state.active) {
       return;
     }
 
@@ -175,7 +194,7 @@ export class ImpactFrameFX extends Node {
     const rh = Math.max(0, this.height - 2 * m);
     if (rw <= 0 || rh <= 0) return;
 
-    const localIdx = frame - this.startFrame;
+    const localIdx = state.localIdx;
     const isBrightInvert = localIdx === 0;
     const bgFill = isBrightInvert ? this.invertFlashColor : this.darkFlashColor;
     const rayFill = isBrightInvert ? this.darkFlashColor : this.invertFlashColor;
@@ -191,8 +210,17 @@ export class ImpactFrameFX extends Node {
       ctx.globalAlpha *= Math.max(0.2, 1 - (localIdx - 1) * 0.35);
     }
 
-    ctx.fillStyle = bgFill;
-    ctx.fillRect(rx, ry, rw, rh);
+    if (this.invertWorld && this.blendMode === 'source-over') {
+      ctx.save();
+      ctx.globalCompositeOperation = isBrightInvert ? 'difference' : 'destination-over';
+      ctx.fillStyle = bgFill;
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.restore();
+      ctx.globalCompositeOperation = 'source-over';
+    } else {
+      ctx.fillStyle = bgFill;
+      ctx.fillRect(rx, ry, rw, rh);
+    }
 
     if (this.rayCount > 0) {
       const prng = createPrng(deriveSeed(this.seed, `impact_rays_${localIdx}`));
@@ -297,13 +325,25 @@ export class ShutterMotionBlur extends Node {
     }
     this.mode = mode;
 
+    const fpsStepMode = opts.fpsStepMode ?? 'substep-velocity';
+    if (!FPS_STEP_MODES.has(fpsStepMode)) {
+      throw new RangeError(
+        `ShutterMotionBlur fpsStepMode must be 'quantized', 'pre-quantize', or 'substep-velocity', got "${fpsStepMode}"`,
+      );
+    }
+    this.fpsStepMode = fpsStepMode;
+
     this.enabled = opts.enabled ?? true;
     this.velocity = opts.velocity ? { x: toFiniteNumber(opts.velocity.x ?? opts.velocity.vx, 0), y: toFiniteNumber(opts.velocity.y ?? opts.velocity.vy, 0) } : null;
 
     this._timeline = opts.timeline ?? null;
+    this._composition = opts.composition ?? null;
+    this._compositionCtx = opts.compositionCtx ?? null;
+    this._evaluate = typeof opts.evaluate === 'function' ? opts.evaluate : null;
     this._targets = Array.isArray(opts.targets) ? [...opts.targets] : [];
     this._createCanvas = typeof opts.createCanvas === 'function' ? opts.createCanvas : null;
     this._scratchCanvas = null;
+    this._accumCanvas = null;
     this._evaluatingSubsample = false;
   }
 
@@ -337,10 +377,7 @@ export class ShutterMotionBlur extends Node {
     return merged;
   }
 
-  _getScratchCanvas(width, height) {
-    if (this._scratchCanvas && this._scratchCanvas.width === width && this._scratchCanvas.height === height) {
-      return this._scratchCanvas;
-    }
+  _createScratchSurface(width, height) {
     let canvas = null;
     if (this._createCanvas) {
       canvas = this._createCanvas(width, height);
@@ -354,9 +391,67 @@ export class ShutterMotionBlur extends Node {
     if (canvas) {
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
-      this._scratchCanvas = canvas;
     }
     return canvas;
+  }
+
+  _getScratchCanvas(width, height) {
+    if (this._scratchCanvas && this._scratchCanvas.width === width && this._scratchCanvas.height === height) {
+      return this._scratchCanvas;
+    }
+    const canvas = this._createScratchSurface(width, height);
+    if (canvas) this._scratchCanvas = canvas;
+    return canvas;
+  }
+
+  _getAccumCanvas(width, height) {
+    if (this._accumCanvas && this._accumCanvas.width === width && this._accumCanvas.height === height) {
+      return this._accumCanvas;
+    }
+    const canvas = this._createScratchSurface(width, height);
+    if (canvas) this._accumCanvas = canvas;
+    return canvas;
+  }
+
+  _collectFpsStepNodes(renderTargets, stage) {
+    const saved = new Map();
+    if (this.fpsStep != null) {
+      saved.set(this, this.fpsStep);
+    }
+    const visitDown = (node) => {
+      if (!node || saved.has(node)) return;
+      if (node.fpsStep != null) {
+        saved.set(node, node.fpsStep);
+      }
+      if (Array.isArray(node.children)) {
+        for (const ch of node.children) visitDown(ch);
+      }
+    };
+    for (const target of renderTargets) {
+      visitDown(target);
+      let anc = target?.parent;
+      while (anc && anc !== stage?.root && anc !== stage?.hud) {
+        if (!saved.has(anc) && anc.fpsStep != null) {
+          saved.set(anc, anc.fpsStep);
+        }
+        anc = anc.parent;
+      }
+    }
+    return saved;
+  }
+
+  _getQuantizedTargets(renderTargets, fps) {
+    const quantized = new Set();
+    for (const target of renderTargets) {
+      if (!target) continue;
+      const effStep = typeof target.getEffectiveFpsStep === 'function'
+        ? target.getEffectiveFpsStep()
+        : (target.fpsStep ?? this.fpsStep);
+      if (typeof effStep === 'number' && Number.isFinite(effStep) && effStep > 0 && effStep < fps) {
+        quantized.add(target);
+      }
+    }
+    return quantized;
   }
 
   _computeSampleTimes(t, fps) {
@@ -462,85 +557,288 @@ export class ShutterMotionBlur extends Node {
     const baseFrame = Math.round(safeT * fps);
     const sampleTimes = this._computeSampleTimes(safeT, fps);
     const hasTimeline = Boolean(this._timeline && typeof this._timeline.evaluateTime === 'function');
+    const comp = this._composition ?? stage?._composition ?? null;
+    const compCtx = this._compositionCtx ?? stage?._compositionCtx ?? null;
+    const isCoreComposition = Boolean(
+      comp && (typeof comp.evaluateFrame === 'function' || Object.hasOwn(comp, '_evaluate'))
+    );
+    const resolvedCompCtx = compCtx ?? (
+      isCoreComposition && stage
+        ? {
+            stage,
+            camera: stage.camera ?? null,
+            timeline: this._timeline ?? null,
+            fps,
+            width: stage.width ?? LAYOUT.width,
+            height: stage.height ?? LAYOUT.height,
+            props: comp._resolvedProps ?? comp.defaultProps ?? {},
+          }
+        : null
+    );
 
-    if (this.mode === 'accumulation' && hasTimeline) {
+    const evaluateSubsampleAt = (ti) => {
+      if (hasTimeline) {
+        this._timeline.evaluateTime(ti);
+      }
+      const subFrame = Math.round(ti * fps);
+      if (this._evaluate) {
+        this._evaluate(ti, { t: ti, frame: subFrame, fps, stage, timeline: this._timeline });
+      }
+      if (comp) {
+        if (typeof comp.evaluateTime === 'function') {
+          comp.evaluateTime(ti, compCtx);
+        } else if (isCoreComposition) {
+          if (Array.isArray(compCtx?.sequences)) {
+            for (const seq of compCtx.sequences) seq.applyFrame(subFrame);
+          }
+          if (Array.isArray(compCtx?.series)) {
+            for (const ser of compCtx.series) ser.applyFrame(subFrame);
+          }
+          if (typeof comp._evaluate === 'function') {
+            comp._evaluate(subFrame, resolvedCompCtx);
+          }
+        } else if (typeof comp.evaluate === 'function') {
+          comp.evaluate(ti, compCtx);
+        }
+      }
+    };
+
+    const restoreBaseEvaluation = () => {
+      if (hasTimeline) {
+        this._timeline.evaluateFrame(baseFrame);
+      }
+      if (this._evaluate) {
+        this._evaluate(baseFrame / fps, {
+          t: baseFrame / fps,
+          frame: baseFrame,
+          fps,
+          stage,
+          timeline: this._timeline,
+        });
+      }
+      if (comp) {
+        if (typeof comp.evaluateTime === 'function') {
+          comp.evaluateTime(baseFrame / fps, compCtx);
+        } else if (isCoreComposition) {
+          if (compCtx && typeof comp.evaluate === 'function') {
+            comp.evaluate(baseFrame, compCtx);
+          } else {
+            if (Array.isArray(compCtx?.sequences)) {
+              for (const seq of compCtx.sequences) seq.applyFrame(baseFrame);
+            }
+            if (Array.isArray(compCtx?.series)) {
+              for (const ser of compCtx.series) ser.applyFrame(baseFrame);
+            }
+            if (typeof comp._evaluate === 'function') {
+              comp._evaluate(baseFrame, resolvedCompCtx);
+            }
+          }
+        } else if (typeof comp.evaluate === 'function') {
+          comp.evaluate(baseFrame / fps, compCtx);
+        }
+      }
+    };
+
+    if (this.mode === 'accumulation' && (hasTimeline || this._evaluate || comp)) {
       const W = stage?.width ?? LAYOUT.width;
       const H = stage?.height ?? LAYOUT.height;
-      const scratch = this._getScratchCanvas(W, H);
-      const scratchCtx = scratch && typeof scratch.getContext === 'function' ? scratch.getContext('2d') : null;
+      const subCanvas = this._getScratchCanvas(W, H);
+      const subCtx = subCanvas && typeof subCanvas.getContext === 'function' ? subCanvas.getContext('2d') : null;
+      const accumCanvas = subCtx ? this._getAccumCanvas(W, H) : null;
+      const accumCtx = accumCanvas && typeof accumCanvas.getContext === 'function' ? accumCanvas.getContext('2d') : null;
       const canCompositeFullStage = Boolean(
-        scratchCtx
+        subCtx
+        && accumCtx
+        && typeof accumCtx.drawImage === 'function'
         && typeof ctx.drawImage === 'function'
         && typeof ctx.setTransform === 'function'
       );
 
-      const wasEvaluatedAtBase = typeof this._timeline._lastEvaluatedTime === 'number'
-        && Math.abs(this._timeline._lastEvaluatedTime - baseFrame / (this._timeline.fps || fps)) < 1e-6;
+      const wasEvaluatedAtBase = hasTimeline
+        ? (typeof this._timeline._lastEvaluatedTime === 'number'
+          && Math.abs(this._timeline._lastEvaluatedTime - baseFrame / (this._timeline.fps || fps)) < 1e-6)
+        : true;
       const preSnapshot = wasEvaluatedAtBase
         ? snapshotNodeHierarchyStates(this._timeline, [this, stage?.root, stage?.hud, stage?.camera, ...renderTargets])
         : null;
       const outerOpacity = clamp(this.opacity, 0, 1);
+
+      const fpsStepNodes = this._collectFpsStepNodes(renderTargets, stage);
+      const quantizedTargets = this._getQuantizedTargets(renderTargets, fps);
+      const hasQuantized = fpsStepNodes.size > 0 || quantizedTargets.size > 0;
+      const usePreQuantize = this.fpsStepMode === 'pre-quantize' && hasQuantized;
+      const useSubstepVelocity = this.fpsStepMode === 'substep-velocity' && hasQuantized;
+
+      const suspendFpsSteps = () => {
+        for (const node of fpsStepNodes.keys()) {
+          node.fpsStep = null;
+          if (node._initialState && Object.hasOwn(node._initialState, 'fpsStep')) {
+            node._initialState.fpsStep = null;
+          }
+        }
+      };
+      const restoreFpsSteps = () => {
+        for (const [node, step] of fpsStepNodes.entries()) {
+          node.fpsStep = step;
+          if (node._initialState && Object.hasOwn(node._initialState, 'fpsStep')) {
+            node._initialState.fpsStep = step;
+          }
+        }
+      };
+
+      const velocities = new Map();
+      const quantizedPoses = new Map();
+      let allTargetsQuantized = false;
+
       this._evaluatingSubsample = true;
       try {
+        if (useSubstepVelocity) {
+          const dt = Math.max(1e-4, 0.5 / fps);
+          const tMinus = Math.max(0, safeT - dt);
+          const tPlus = safeT + dt;
+          const spanDt = Math.max(1e-9, tPlus - tMinus);
+
+          suspendFpsSteps();
+          try {
+            const posMinus = new Map();
+            evaluateSubsampleAt(tMinus);
+            for (const target of renderTargets) {
+              posMinus.set(target, { x: target.x, y: target.y, rotation: target.rotation });
+            }
+            evaluateSubsampleAt(tPlus);
+            for (const target of renderTargets) {
+              const p0 = posMinus.get(target) || { x: target.x, y: target.y, rotation: target.rotation };
+              velocities.set(target, {
+                vx: (target.x - p0.x) / spanDt,
+                vy: (target.y - p0.y) / spanDt,
+                vRot: (target.rotation - p0.rotation) / spanDt,
+              });
+            }
+          } finally {
+            restoreFpsSteps();
+          }
+
+          // Evaluate quantized pose at base timestamp safeT
+          evaluateSubsampleAt(safeT);
+          for (const target of quantizedTargets) {
+            quantizedPoses.set(target, { x: target.x, y: target.y, rotation: target.rotation });
+          }
+          allTargetsQuantized = quantizedTargets.size === renderTargets.length;
+        } else if (usePreQuantize) {
+          suspendFpsSteps();
+        }
+
+        const renderTargetsAtSample = (targetCtx, ti) => {
+          const sorted = renderTargets.slice().sort((a, b) => a.zIndex - b.zIndex);
+          const offsetT = ti - safeT;
+          for (const target of sorted) {
+            if (useSubstepVelocity && quantizedTargets.has(target)) {
+              const qPose = quantizedPoses.get(target) || { x: target.x, y: target.y, rotation: target.rotation };
+              const v = velocities.get(target) || { vx: 0, vy: 0, vRot: 0 };
+              const savedX = target.x;
+              const savedY = target.y;
+              const savedRot = target.rotation;
+              target.x = qPose.x + v.vx * offsetT;
+              target.y = qPose.y + v.vy * offsetT;
+              target.rotation = qPose.rotation + v.vRot * offsetT;
+              try {
+                target.render(targetCtx, safeT, stage);
+              } finally {
+                target.x = savedX;
+                target.y = savedY;
+                target.rotation = savedRot;
+              }
+            } else {
+              target.render(targetCtx, ti, stage);
+            }
+          }
+        };
+
         if (canCompositeFullStage) {
+          accumCtx.save();
+          if (typeof accumCtx.setTransform === 'function') {
+            accumCtx.setTransform(1, 0, 0, 1, 0, 0);
+          }
+          if (typeof accumCtx.clearRect === 'function') {
+            accumCtx.clearRect(0, 0, W, H);
+          }
+          accumCtx.restore();
+
           for (let i = 0; i < sampleTimes.length; i++) {
             const ti = sampleTimes[i];
-            this._timeline.evaluateTime(ti);
+            if (!useSubstepVelocity || !allTargetsQuantized) {
+              evaluateSubsampleAt(ti);
+            }
             if (!this.visible || this.opacity <= 0.001) continue;
 
-            scratchCtx.save();
-            if (typeof scratchCtx.setTransform === 'function') {
-              scratchCtx.setTransform(1, 0, 0, 1, 0, 0);
+            subCtx.save();
+            if (typeof subCtx.setTransform === 'function') {
+              subCtx.setTransform(1, 0, 0, 1, 0, 0);
             }
-            if (typeof scratchCtx.clearRect === 'function') {
-              scratchCtx.clearRect(0, 0, W, H);
+            if (typeof subCtx.clearRect === 'function') {
+              subCtx.clearRect(0, 0, W, H);
             }
 
+            const renderTime = useSubstepVelocity && allTargetsQuantized ? safeT : ti;
             const parallax = this.getEffectiveParallax();
             if (stage?.camera) {
-              stage.camera.applyTransform(scratchCtx, W, H, ti, parallax);
+              stage.camera.applyTransform(subCtx, W, H, renderTime, parallax);
             } else {
-              scratchCtx.translate(W * 0.5, H * 0.5);
+              subCtx.translate(W * 0.5, H * 0.5);
             }
             if (this.parent && this.parent.id !== 'stage_root' && this.parent.id !== 'stage_hud') {
               const pm = this.parent.getWorldMatrix();
-              scratchCtx.transform(pm[0], pm[1], pm[2], pm[3], pm[4], pm[5]);
+              subCtx.transform(pm[0], pm[1], pm[2], pm[3], pm[4], pm[5]);
             }
-            this._applyLocalTransform(scratchCtx);
+            this._applyLocalTransform(subCtx);
 
-            const sorted = renderTargets.slice().sort((a, b) => a.zIndex - b.zIndex);
-            for (const target of sorted) {
-              target.render(scratchCtx, ti, stage);
+            renderTargetsAtSample(subCtx, ti);
+            subCtx.restore();
+
+            accumCtx.save();
+            if (typeof accumCtx.setTransform === 'function') {
+              accumCtx.setTransform(1, 0, 0, 1, 0, 0);
             }
-            scratchCtx.restore();
-
-            ctx.save();
-            ctx.setTransform(1, 0, 0, 1, 0, 0);
-            ctx.globalAlpha *= outerOpacity / sampleTimes.length;
-            ctx.drawImage(scratch, 0, 0);
-            ctx.restore();
+            accumCtx.globalCompositeOperation = 'source-over';
+            accumCtx.globalAlpha = 1 / (i + 1);
+            accumCtx.drawImage(subCanvas, 0, 0);
+            accumCtx.restore();
           }
+
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.globalAlpha *= outerOpacity;
+          if (this.blendMode && this.blendMode !== 'source-over') {
+            ctx.globalCompositeOperation = this.blendMode;
+          }
+          if (this.glowColor && this.glowBlur > 0) {
+            ctx.shadowColor = this.glowColor;
+            ctx.shadowBlur = this.glowBlur;
+          }
+          ctx.drawImage(accumCanvas, 0, 0);
+          ctx.restore();
         } else {
           const baseAlpha = ctx.globalAlpha ?? 1;
           for (let i = 0; i < sampleTimes.length; i++) {
             const ti = sampleTimes[i];
-            this._timeline.evaluateTime(ti);
+            if (!useSubstepVelocity || !allTargetsQuantized) {
+              evaluateSubsampleAt(ti);
+            }
             if (!this.visible || this.opacity <= 0.001) continue;
 
             ctx.save();
             ctx.globalAlpha = baseAlpha * outerOpacity / sampleTimes.length;
             this._applyLocalTransform(ctx);
-
-            const sorted = renderTargets.slice().sort((a, b) => a.zIndex - b.zIndex);
-            for (const target of sorted) {
-              target.render(ctx, ti, stage);
-            }
+            renderTargetsAtSample(ctx, ti);
             ctx.restore();
           }
         }
       } finally {
+        if (usePreQuantize) {
+          restoreFpsSteps();
+        }
         this._evaluatingSubsample = false;
-        this._timeline.evaluateFrame(baseFrame);
+        restoreBaseEvaluation();
         if (preSnapshot) restoreNodeHierarchyStates(preSnapshot);
       }
       return;
@@ -767,7 +1065,55 @@ export class ZoomedLens extends Node {
     if (stage) stage._inZoomLensPass = true;
     try {
       for (const src of candidates) {
+        let ancestorVisible = true;
+        let ancestorOpacity = 1;
+        let curr = src.parent;
+        while (curr) {
+          if (curr.visible === false) {
+            ancestorVisible = false;
+            break;
+          }
+          ancestorOpacity *= clamp(curr.opacity ?? 1, 0, 1);
+          if (ancestorOpacity <= 0.001) break;
+          curr = curr.parent;
+        }
+        if (!ancestorVisible || ancestorOpacity <= 0.001) continue;
+
+        const srcParallax = typeof src.getEffectiveParallax === 'function'
+          ? src.getEffectiveParallax()
+          : (src.parallax ?? 1);
+        const hasParallaxOffset = Boolean(stage?.camera && srcParallax !== 1);
+        const hasParentTransform = Boolean(
+          src.parent && src.parent.id !== 'stage_root' && src.parent.id !== 'stage_hud',
+        );
+        const needsWrapper = ancestorOpacity < 1 || hasParallaxOffset || hasParentTransform;
+
+        if (!needsWrapper) {
+          src.render(ctx, t, stage);
+          continue;
+        }
+
+        ctx.save();
+        if (ancestorOpacity < 1) {
+          ctx.globalAlpha *= ancestorOpacity;
+        }
+        if (hasParallaxOffset) {
+          const worldCamMat = stage.camera.getTransformMatrix(W, H, t, 1);
+          const invWorldCam = invertMatrix(worldCamMat);
+          if (invWorldCam) {
+            const srcCamMat = stage.camera.getTransformMatrix(W, H, t, srcParallax);
+            const relCam = mulMatrix(invWorldCam, srcCamMat);
+            ctx.transform(relCam[0], relCam[1], relCam[2], relCam[3], relCam[4], relCam[5]);
+          }
+        }
+        if (hasParentTransform) {
+          const pm = src.parent.getWorldMatrix();
+          if (pm[0] !== 1 || pm[1] !== 0 || pm[2] !== 0 || pm[3] !== 1 || pm[4] !== 0 || pm[5] !== 0) {
+            ctx.transform(pm[0], pm[1], pm[2], pm[3], pm[4], pm[5]);
+          }
+        }
         src.render(ctx, t, stage);
+        ctx.restore();
       }
     } finally {
       this._inZoomLensPass = false;

@@ -7,7 +7,7 @@
  */
 
 import { PALETTE, LAYOUT } from './palette.js';
-import { Group, mulMatrix, invertMatrix, transformPoint, normalizeClipRect } from './node.js';
+import { Group, mulMatrix, invertMatrix, transformPoint, normalizeClipRect, quantizeFrame } from './node.js';
 import { Camera } from './camera.js';
 import { createPrng, deriveSeed } from './prng.js';
 
@@ -168,6 +168,16 @@ export class Stage {
     this.radialGlow = opts.radialGlow ?? 0.08;
     this.grainOpacity = opts.grainOpacity ?? 0.025;
     this.grainSize = opts.grainSize ?? 128;
+    const rawGrainFps = opts.grainFps === undefined ? 24 : opts.grainFps;
+    if (rawGrainFps !== null && (typeof rawGrainFps !== 'number' || !Number.isFinite(rawGrainFps) || rawGrainFps < 0)) {
+      throw new RangeError(`Stage grainFps must be null or a finite number >= 0, got ${rawGrainFps}`);
+    }
+    this.grainFps = rawGrainFps ?? 0;
+    const rawGrainPhase = opts.grainPhase ?? 0;
+    if (typeof rawGrainPhase !== 'number' || !Number.isFinite(rawGrainPhase)) {
+      throw new RangeError(`Stage grainPhase must be a finite number, got ${rawGrainPhase}`);
+    }
+    this.grainPhase = rawGrainPhase;
     this.mathLayer = opts.mathLayer ?? null;
 
     this._idCounters = new Map();
@@ -175,8 +185,10 @@ export class Stage {
     this.root = new Group({ id: 'stage_root', stage: this });
     this.hud = new Group({ id: 'stage_hud', parallax: 0, stage: this });
 
+    this._grainTiles = null;
     this._grainPixels = null;
     this._grainCanvas = null;
+    this._layoutPasses = [];
   }
 
   allocateId(prefix = 'node') {
@@ -205,22 +217,7 @@ export class Stage {
     return this;
   }
 
-  _ensureGrainTile() {
-    if (this._grainPixels) return;
-    const size = this.grainSize;
-    const total = size * size * 4;
-    const pixels = new Uint8ClampedArray(total);
-    const prng = createPrng(deriveSeed(this.seed, 'stage_grain'));
-
-    for (let i = 0; i < total; i += 4) {
-      const v = Math.floor(prng.next() * 256);
-      pixels[i] = v;
-      pixels[i + 1] = v;
-      pixels[i + 2] = v;
-      pixels[i + 3] = 255;
-    }
-    this._grainPixels = pixels;
-
+  _createGrainCanvas(pixels, size) {
     let canvas = null;
     if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
       canvas = document.createElement('canvas');
@@ -229,7 +226,6 @@ export class Stage {
     } else if (typeof OffscreenCanvas !== 'undefined') {
       canvas = new OffscreenCanvas(size, size);
     }
-
     if (canvas) {
       const gctx = canvas.getContext('2d');
       if (gctx && typeof gctx.createImageData === 'function') {
@@ -237,35 +233,178 @@ export class Stage {
         imgData.data.set(pixels);
         gctx.putImageData(imgData, 0, 0);
       }
-      this._grainCanvas = canvas;
     }
+    return canvas;
   }
 
-  _renderFilmGrain(ctx, W, H) {
+  _ensureGrainTiles() {
+    const size = this.grainSize;
+    const total = size * size * 4;
+    if (!this._grainTiles || this._grainTiles.length !== 8) {
+      const tiles = new Array(8);
+      for (let slot = 0; slot < 8; slot++) {
+        const pixels = new Uint8ClampedArray(total);
+        const prng = createPrng(deriveSeed(this.seed, `stage_grain_${slot}`));
+        for (let i = 0; i < total; i += 4) {
+          const v = Math.floor(prng.next() * 256);
+          pixels[i] = v;
+          pixels[i + 1] = v;
+          pixels[i + 2] = v;
+          pixels[i + 3] = 255;
+        }
+        tiles[slot] = {
+          pixels,
+          canvas: this._createGrainCanvas(pixels, size),
+        };
+      }
+      this._grainTiles = tiles;
+    } else {
+      for (let slot = 0; slot < 8; slot++) {
+        if (!this._grainTiles[slot].canvas) {
+          this._grainTiles[slot].canvas = this._createGrainCanvas(this._grainTiles[slot].pixels, size);
+        }
+      }
+    }
+    this._grainPixels = this._grainTiles[0].pixels;
+    this._grainCanvas = this._grainTiles[0].canvas;
+  }
+
+  _ensureGrainTile() {
+    this._ensureGrainTiles();
+  }
+
+  _renderFilmGrain(ctx, W, H, t = 0, frameOpt = null) {
     if (this.grainOpacity <= 0) return;
-    this._ensureGrainTile();
-    if (!this._grainCanvas) return;
+    this._ensureGrainTiles();
+
+    const frame = Number.isInteger(frameOpt)
+      ? frameOpt
+      : Math.round((Number.isFinite(t) ? t : 0) * this.fps);
+
+    let tileIdx = 0;
+    let dx = 0;
+    let dy = 0;
+    if (this.grainFps > 0) {
+      const bucketFrame = quantizeFrame(frame, this.fps, this.grainFps, this.grainPhase);
+      const phase = Math.round(this.grainPhase || 0);
+      const bucketIdx = this.grainFps < this.fps
+        ? Math.floor((Math.max(0, Math.round(frame) - phase) * this.grainFps) / this.fps)
+        : bucketFrame;
+      tileIdx = ((bucketIdx % 8) + 8) % 8;
+      const offsetPrng = createPrng(deriveSeed(this.seed, `stage_grain_offset_${bucketFrame}`));
+      const maxOffset = Math.max(0, this.grainSize - 1);
+      dx = maxOffset > 0 ? offsetPrng.int(0, maxOffset) : 0;
+      dy = maxOffset > 0 ? offsetPrng.int(0, maxOffset) : 0;
+    }
+
+    const tileCanvas = this._grainTiles?.[tileIdx]?.canvas ?? this._grainCanvas;
+    if (!tileCanvas) return;
 
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, this.grainOpacity));
     if (typeof ctx.createPattern === 'function') {
-      const pattern = ctx.createPattern(this._grainCanvas, 'repeat');
+      const pattern = ctx.createPattern(tileCanvas, 'repeat');
       if (pattern) {
         ctx.fillStyle = pattern;
-        ctx.fillRect(0, 0, W, H);
+        if (dx !== 0 || dy !== 0) {
+          ctx.translate(-dx, -dy);
+          ctx.fillRect(dx, dy, W, H);
+        } else {
+          ctx.fillRect(0, 0, W, H);
+        }
         ctx.restore();
         return;
       }
     }
     if (typeof ctx.drawImage === 'function') {
       const s = this.grainSize;
-      for (let y = 0; y < H; y += s) {
-        for (let x = 0; x < W; x += s) {
-          ctx.drawImage(this._grainCanvas, x, y);
+      for (let y = -dy; y < H; y += s) {
+        for (let x = -dx; x < W; x += s) {
+          ctx.drawImage(tileCanvas, x, y);
         }
       }
     }
     ctx.restore();
+  }
+
+  registerLayoutPass(fn) {
+    if (typeof fn !== 'function') {
+      throw new TypeError(`Stage.registerLayoutPass requires a function, got ${typeof fn}`);
+    }
+    if (!this._layoutPasses.includes(fn)) {
+      this._layoutPasses.push(fn);
+    }
+    return this;
+  }
+
+  relayout() {
+    const walkBottomUp = (node) => {
+      if (!node) return;
+      if (Array.isArray(node.children)) {
+        for (const child of node.children) {
+          walkBottomUp(child);
+        }
+      }
+      if (typeof node.relayout === 'function') {
+        node.relayout(this);
+      }
+    };
+
+    walkBottomUp(this.root);
+    walkBottomUp(this.hud);
+
+    for (const fn of this._layoutPasses) {
+      fn(this);
+    }
+    return this;
+  }
+
+  setMathInvert(active) {
+    const layer = this._resolveMathLayer();
+    if (!layer || !layer.style) return this;
+    layer.style.filter = active ? 'invert(1)' : '';
+    return this;
+  }
+
+  _shouldInvertMathLayer(t, frameOpt = null) {
+    const frame = Number.isInteger(frameOpt)
+      ? frameOpt
+      : Math.round((Number.isFinite(t) ? t : 0) * this.fps);
+    const tEval = Number.isInteger(frameOpt) ? frameOpt / this.fps : t;
+
+    const visit = (node, parentVisible, parentOpacity) => {
+      if (!node) return false;
+      const effVisible = parentVisible && node.visible !== false;
+      const effOpacity = parentOpacity * Math.max(0, Math.min(1, node.opacity ?? 1));
+      if (!effVisible || effOpacity <= 0.001) return false;
+
+      const isImpactFx = node.type === 'ImpactFrameFX' || node.constructor?.name === 'ImpactFrameFX';
+      if (isImpactFx && node.invertWorld !== false) {
+        if (typeof node.getActiveInvertState === 'function') {
+          const st = node.getActiveInvertState(tEval, this);
+          if (st && st.active && st.localIdx === 0) return true;
+        } else {
+          const active = typeof node.isActiveAtTime === 'function'
+            ? node.isActiveAtTime(tEval, this)
+            : (Number.isFinite(node.startFrame) && frame >= node.startFrame && frame < node.startFrame + (node.durationFrames ?? 1));
+          if (active) {
+            const localIdx = Number.isFinite(node.localIdx)
+              ? node.localIdx
+              : (Number.isFinite(node.startFrame) ? frame - node.startFrame : -1);
+            if (localIdx === 0) return true;
+          }
+        }
+      }
+
+      if (Array.isArray(node.children)) {
+        for (const child of node.children) {
+          if (visit(child, effVisible, effOpacity)) return true;
+        }
+      }
+      return false;
+    };
+
+    return visit(this.root, true, 1) || visit(this.hud, true, 1);
   }
 
   _resolveMathLayer() {
@@ -276,9 +415,11 @@ export class Stage {
     return null;
   }
 
-  _syncMathLayer(t) {
+  _syncMathLayer(t, frameOpt = null) {
     const layer = this._resolveMathLayer();
     if (!layer) return;
+
+    this.setMathInvert(this._shouldInvertMathLayer(t, frameOpt));
 
     const W = this.width;
     const H = this.height;
@@ -328,16 +469,34 @@ export class Stage {
       }
     };
 
-    const worldNodes = this.root.children.slice().sort((a, b) => {
-      const dp = (a.parallax ?? 1) - (b.parallax ?? 1);
-      return dp !== 0 ? dp : (a.zIndex - b.zIndex);
-    });
+    const worldNodes = this.root.children
+      .filter((n) => !n.overlay)
+      .sort((a, b) => {
+        const dp = (a.parallax ?? 1) - (b.parallax ?? 1);
+        return dp !== 0 ? dp : (a.zIndex - b.zIndex);
+      });
     for (const node of worldNodes) {
       visit(node, 1, true, node.parallax ?? 1);
     }
 
-    const hudNodes = this.hud.children.slice().sort((a, b) => a.zIndex - b.zIndex);
+    const worldOverlayNodes = this.root.children
+      .filter((n) => n.overlay === true)
+      .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
+    for (const node of worldOverlayNodes) {
+      visit(node, 1, true, node.parallax ?? 1);
+    }
+
+    const hudNodes = this.hud.children
+      .filter((n) => !n.overlay)
+      .sort((a, b) => a.zIndex - b.zIndex);
     for (const node of hudNodes) {
+      visit(node, 1, true, 0);
+    }
+
+    const hudOverlayNodes = this.hud.children
+      .filter((n) => n.overlay === true)
+      .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
+    for (const node of hudOverlayNodes) {
       visit(node, 1, true, 0);
     }
   }
@@ -348,6 +507,9 @@ export class Stage {
   renderFrame(ctx, t, options = {}) {
     const W = this.width;
     const H = this.height;
+    const frameArg = Number.isInteger(options.frame)
+      ? options.frame
+      : Math.round((Number.isFinite(t) ? t : 0) * this.fps);
 
     ctx.save();
     // 1. Deep obsidian base fill
@@ -364,11 +526,13 @@ export class Stage {
       ctx.fillRect(0, 0, W, H);
     }
 
-    // 3. World-space nodes sorted by (parallax, zIndex)
-    const worldNodes = this.root.children.slice().sort((a, b) => {
-      const dp = (a.parallax ?? 1) - (b.parallax ?? 1);
-      return dp !== 0 ? dp : (a.zIndex - b.zIndex);
-    });
+    // 3. World-space nodes (non-overlay) sorted by (parallax, zIndex)
+    const worldNodes = this.root.children
+      .filter((n) => !n.overlay)
+      .sort((a, b) => {
+        const dp = (a.parallax ?? 1) - (b.parallax ?? 1);
+        return dp !== 0 ? dp : (a.zIndex - b.zIndex);
+      });
     for (const node of worldNodes) {
       if (!node.visible || node.opacity <= 0.001) continue;
       ctx.save();
@@ -377,17 +541,19 @@ export class Stage {
       ctx.restore();
     }
 
-    // 4. Screen-locked HUD layer unified with Camera parallax=0 transform
-    const hudNodes = this.hud.children.slice().sort((a, b) => a.zIndex - b.zIndex);
-    for (const node of hudNodes) {
+    // 3.5. World-space overlay pass (e.g. ImpactFrameFX) sorted by zIndex — covers all world nodes before HUD
+    const worldOverlayNodes = this.root.children
+      .filter((n) => n.overlay === true)
+      .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
+    for (const node of worldOverlayNodes) {
       if (!node.visible || node.opacity <= 0.001) continue;
       ctx.save();
-      this.camera.applyTransform(ctx, W, H, t, 0);
+      this.camera.applyTransform(ctx, W, H, t, node.parallax ?? 1);
       node.render(ctx, t, this);
       ctx.restore();
     }
 
-    // 5. Subtle cinematic vignette
+    // 4. Subtle cinematic vignette (pre-HUD so TimelineRuler stays crisp)
     if (this.vignette > 0) {
       const vig = ctx.createRadialGradient(W * 0.5, H * 0.5, H * 0.35, W * 0.5, H * 0.5, W * 0.72);
       vig.addColorStop(0, 'rgba(0,0,0,0)');
@@ -396,8 +562,32 @@ export class Stage {
       ctx.fillRect(0, 0, W, H);
     }
 
+    // 5. Screen-locked HUD layer (non-overlay, e.g. TimelineRuler) unified with Camera parallax=0 transform
+    const hudNodes = this.hud.children
+      .filter((n) => !n.overlay)
+      .sort((a, b) => a.zIndex - b.zIndex);
+    for (const node of hudNodes) {
+      if (!node.visible || node.opacity <= 0.001) continue;
+      ctx.save();
+      this.camera.applyTransform(ctx, W, H, t, 0);
+      node.render(ctx, t, this);
+      ctx.restore();
+    }
+
+    // 5.5. HUD overlay pass (hud.children where overlay === true) sorted by zIndex
+    const hudOverlayNodes = this.hud.children
+      .filter((n) => n.overlay === true)
+      .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
+    for (const node of hudOverlayNodes) {
+      if (!node.visible || node.opacity <= 0.001) continue;
+      ctx.save();
+      this.camera.applyTransform(ctx, W, H, t, 0);
+      node.render(ctx, t, this);
+      ctx.restore();
+    }
+
     // 6. Deterministic seeded film grain + optional Studio composition grid
-    this._renderFilmGrain(ctx, W, H);
+    this._renderFilmGrain(ctx, W, H, t, frameArg);
 
     if (options.showGrid) {
       this._drawCompositionGrid(ctx, W, H);
@@ -406,7 +596,7 @@ export class Stage {
     ctx.restore();
 
     // Synchronize dual-layer DOM math overlay
-    this._syncMathLayer(t);
+    this._syncMathLayer(t, frameArg);
   }
 
   _drawCompositionGrid(ctx, W, H) {

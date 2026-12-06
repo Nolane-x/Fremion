@@ -296,12 +296,17 @@ function captureTransitionNodeState(node) {
 export class TransitionSeries extends Series {
   constructor({
     startFrame = 0,
+    endFrame = null,
     name = 'transition_series',
     timeline = null,
     width = LAYOUT.width,
     height = LAYOUT.height,
   } = {}) {
     super({ startFrame, name });
+    if (endFrame !== null && (typeof endFrame !== 'number' || !Number.isFinite(endFrame))) {
+      throw new RangeError(`TransitionSeries "endFrame" must be null or finite, got ${endFrame}`);
+    }
+    this.endFrame = endFrame !== null ? Math.round(endFrame) : null;
     this.timeline = timeline;
     this.width = Number.isFinite(width) && width > 0 ? width : LAYOUT.width;
     this.height = Number.isFinite(height) && height > 0 ? height : LAYOUT.height;
@@ -413,6 +418,15 @@ export class TransitionSeries extends Series {
     }
     this._lastApplied.clear();
 
+    if (this.endFrame !== null && frame >= this.endFrame) {
+      for (const seq of this.sequences) {
+        if (seq.node) {
+          seq.node.visible = true;
+        }
+      }
+      return;
+    }
+
     super.applyFrame(frame);
 
     const touchedBases = new Map();
@@ -510,6 +524,123 @@ export class TransitionSeries extends Series {
   }
 }
 
+function isPlainMetaObject(val) {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+function unwrapSceneModule(rawDef) {
+  if (
+    rawDef &&
+    typeof rawDef === 'object' &&
+    rawDef.default &&
+    typeof rawDef.default === 'object' &&
+    typeof rawDef.setup !== 'function' &&
+    typeof rawDef.calculateMetadata !== 'function' &&
+    rawDef.durationInFrames === undefined &&
+    typeof rawDef.id !== 'string'
+  ) {
+    return rawDef.default;
+  }
+  return rawDef;
+}
+
+export async function resolveSceneMetadata(rawDef, opts = {}) {
+  if (!rawDef || typeof rawDef !== 'object' || Array.isArray(rawDef)) {
+    throw new TypeError('resolveSceneMetadata requires a scene definition object');
+  }
+  const def = unwrapSceneModule(rawDef);
+  if (!def || typeof def !== 'object' || Array.isArray(def)) {
+    throw new TypeError('resolveSceneMetadata requires a scene definition object');
+  }
+
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  if (def.defaultProps !== undefined && def.defaultProps !== null && !isPlainMetaObject(def.defaultProps)) {
+    throw new TypeError('Scene "defaultProps" must be a plain object');
+  }
+  if (safeOpts.props !== undefined && safeOpts.props !== null && !isPlainMetaObject(safeOpts.props)) {
+    throw new TypeError('resolveSceneMetadata "props" option must be a plain object');
+  }
+
+  const defaultProps = def.defaultProps ? { ...def.defaultProps } : {};
+  const mergedProps = { ...defaultProps, ...(safeOpts.props ?? {}) };
+
+  let id = typeof def.id === 'string' && def.id.trim().length > 0 ? def.id.trim() : null;
+  let width = def.width ?? LAYOUT.width;
+  let height = def.height ?? LAYOUT.height;
+  let fps = def.fps ?? LAYOUT.fps;
+  let durationInFrames = def.durationInFrames;
+  let props = mergedProps;
+
+  const hasDynamicMetadata = typeof def.calculateMetadata === 'function';
+  if (def.calculateMetadata !== undefined && def.calculateMetadata !== null && !hasDynamicMetadata) {
+    throw new TypeError('Scene "calculateMetadata" must be a function');
+  }
+  if (hasDynamicMetadata) {
+    const meta = await def.calculateMetadata({
+      defaultProps,
+      props: { ...mergedProps },
+      width,
+      height,
+      fps,
+      durationInFrames,
+      ...(safeOpts.scenePath !== undefined ? { scenePath: safeOpts.scenePath } : {}),
+    });
+
+    if (!isPlainMetaObject(meta)) {
+      throw new TypeError(
+        `calculateMetadata must return a plain object, got ${meta === null ? 'null' : Array.isArray(meta) ? 'Array' : typeof meta}`
+      );
+    }
+
+    if (meta.id !== undefined) {
+      if (typeof meta.id !== 'string' || meta.id.trim().length === 0) {
+        throw new TypeError('calculateMetadata return field "id" must be a non-empty string');
+      }
+      id = meta.id.trim();
+    }
+    if (meta.width !== undefined) width = meta.width;
+    if (meta.height !== undefined) height = meta.height;
+    if (meta.fps !== undefined) fps = meta.fps;
+    if (meta.durationInFrames !== undefined) durationInFrames = meta.durationInFrames;
+    if (meta.props !== undefined) {
+      if (!isPlainMetaObject(meta.props)) {
+        throw new TypeError('calculateMetadata return field "props" must be a plain object');
+      }
+      props = { ...mergedProps, ...meta.props };
+    }
+  }
+
+  if (typeof width !== 'number' || !Number.isFinite(width) || width <= 0) {
+    throw new RangeError(`Scene width must be a positive finite number, got ${width}`);
+  }
+  if (typeof height !== 'number' || !Number.isFinite(height) || height <= 0) {
+    throw new RangeError(`Scene height must be a positive finite number, got ${height}`);
+  }
+  if (typeof fps !== 'number' || !Number.isFinite(fps) || fps <= 0) {
+    throw new RangeError(`Scene fps must be a positive finite number, got ${fps}`);
+  }
+  if (typeof durationInFrames !== 'number' || !Number.isInteger(durationInFrames) || durationInFrames < 1) {
+    throw new RangeError(`Scene durationInFrames must be an integer >= 1, got ${durationInFrames}`);
+  }
+
+  if (id === null && typeof safeOpts.fallbackId === 'string' && safeOpts.fallbackId.trim().length > 0) {
+    id = safeOpts.fallbackId.trim();
+  }
+
+  return {
+    id,
+    width,
+    height,
+    fps,
+    durationInFrames,
+    defaultProps,
+    props,
+    hasDynamicMetadata,
+  };
+}
+
 export class Composition {
   constructor(sceneDef = {}) {
     if (!sceneDef || typeof sceneDef.id !== 'string' || sceneDef.id.trim().length === 0) {
@@ -536,8 +667,32 @@ export class Composition {
     this.fps = fps;
     this.durationInFrames = durationInFrames;
     this.defaultProps = sceneDef.defaultProps ? { ...sceneDef.defaultProps } : {};
+    this._resolvedProps = sceneDef._resolvedProps ? { ...sceneDef._resolvedProps } : null;
+    this.hasDynamicMetadata = Boolean(sceneDef.hasDynamicMetadata);
     this._setup = typeof sceneDef.setup === 'function' ? sceneDef.setup : null;
     this._evaluate = typeof sceneDef.evaluate === 'function' ? sceneDef.evaluate : null;
+  }
+
+  static async fromScene(sceneDef, opts = {}) {
+    const def = unwrapSceneModule(sceneDef);
+    const meta = await resolveSceneMetadata(def, opts);
+    let resolvedId = meta.id;
+    if (!resolvedId && typeof opts?.scenePath === 'string' && opts.scenePath.trim()) {
+      const base = opts.scenePath.trim().split(/[/\\]/).pop() || '';
+      const stem = base.replace(/\.[^.]+$/, '');
+      if (stem) resolvedId = stem;
+    }
+    return new Composition({
+      ...def,
+      id: resolvedId,
+      width: meta.width,
+      height: meta.height,
+      fps: meta.fps,
+      durationInFrames: meta.durationInFrames,
+      defaultProps: meta.defaultProps,
+      _resolvedProps: meta.props,
+      hasDynamicMetadata: meta.hasDynamicMetadata,
+    });
   }
 
   async setup(inputProps = {}, services = {}) {
@@ -551,6 +706,7 @@ export class Composition {
       camera,
       mathLayer: services.mathLayer ?? null,
     });
+    stage._composition = this;
     const timeline = services.timeline ?? new Timeline({
       fps: this.fps,
       seed,
@@ -562,7 +718,8 @@ export class Composition {
     timeline.registerRoot(stage.hud);
     timeline.registerCamera(stage.camera);
 
-    const props = { ...this.defaultProps, ...(inputProps || {}) };
+    const baseProps = this._resolvedProps ?? this.defaultProps;
+    const props = { ...baseProps, ...(inputProps || {}) };
     const sequences = [];
     const seriesList = [];
 
@@ -611,8 +768,11 @@ export class Composition {
       await setupFn(ctx);
     }
 
-    timeline.bake();
     await renderGate.waitForReady(services.readyOptions);
+    if (typeof stage?.relayout === 'function') {
+      stage.relayout();
+    }
+    timeline.bake();
     return ctx;
   }
 

@@ -55,34 +55,34 @@ const SPATIAL_ZONES = [
 ];
 
 const VOICE_BEATS = [
-  { id: 'beat_01', chapter: 'ch_01', start: 0.15, end: 2.4, text: 'Khi cho h bằng không ngay lập tức, tỷ số biến thiên sụp đổ thành 0/0 vô định.'.normalize('NFC') },
-  { id: 'beat_02', chapter: 'ch_01', start: 2.4, end: 4.8, text: 'Đừng thay số vội: hãy khai triển tử số để tách nhân tử chung h ra ngoài.'.normalize('NFC') },
-  { id: 'beat_03', chapter: 'ch_01', start: 4.8, end: 7.2, text: 'Triệt tiêu h trước khi lấy giới hạn, biểu thức còn lại 2x cộng h rồi hội tụ về 2x.'.normalize('NFC') },
-  { id: 'beat_04', chapter: 'ch_01', start: 7.2, end: 9.4, text: 'Nét bút dạ quang vàng đánh dấu đạo hàm tức thời tại mọi hoành độ x.'.normalize('NFC') },
-  { id: 'beat_05', chapter: 'ch_01', start: 9.4, end: 11.5, text: 'Tia sáng lướt dọc parabol chuẩn bị chuyển cảnh sang hệ trục tọa độ.'.normalize('NFC') },
+  { id: 'beat_01', chapter: 'ch_01', start: 0.15, end: 2.4, text: 'Nếu h=0 ngay: 0/0 vô định.'.normalize('NFC') },
+  { id: 'beat_02', chapter: 'ch_01', start: 2.4, end: 4.8, text: 'Hãy khai triển tử số.'.normalize('NFC') },
+  { id: 'beat_03', chapter: 'ch_01', start: 4.8, end: 7.2, text: 'Triệt tiêu h, kết quả 2x.'.normalize('NFC') },
+  { id: 'beat_04', chapter: 'ch_01', start: 7.2, end: 9.4, text: 'Bút dạ quang đánh dấu 2x.'.normalize('NFC') },
+  { id: 'beat_05', chapter: 'ch_01', start: 9.4, end: 11.5, text: 'Tia sáng lướt sang trục.'.normalize('NFC') },
 
-  { id: 'beat_06', chapter: 'ch_02', start: 11.5, end: 14.0, text: 'Trên mặt phẳng tọa độ, đường cong y bằng x bình phương hiện ra cùng diện tích tích phân.'.normalize('NFC') },
-  { id: 'beat_07', chapter: 'ch_02', start: 14.0, end: 16.6, text: 'Cát tuyến nối hai điểm trên parabol khép dần khoảng cách h tiến sát về điểm tựa.'.normalize('NFC') },
-  { id: 'beat_08', chapter: 'ch_02', start: 16.6, end: 19.2, text: 'Kính lúp ZoomedLens phóng đại vùng lân cận tại hoành độ 1,2 để quan sát tuyến tính cục bộ.'.normalize('NFC') },
-  { id: 'beat_09', chapter: 'ch_02', start: 19.2, end: 21.6, text: 'Ở độ phóng đại cao, đường cong hòa làm một với tiếp tuyến có hệ số góc 2,4.'.normalize('NFC') },
-  { id: 'beat_10', chapter: 'ch_02', start: 21.6, end: 24.0, text: 'Khép lại phép vi phân một biến, ta trượt ngang sang trường lưu chất hai chiều.'.normalize('NFC') },
+  { id: 'beat_06', chapter: 'ch_02', start: 11.5, end: 14.0, text: 'Đồ thị y=x² hiện cùng diện tích.'.normalize('NFC') },
+  { id: 'beat_07', chapter: 'ch_02', start: 14.0, end: 16.6, text: 'Cát tuyến parabol khép dần khoảng h.'.normalize('NFC') },
+  { id: 'beat_08', chapter: 'ch_02', start: 16.6, end: 19.2, text: 'Kính lúp ZoomedLens phóng đại điểm 1,2.'.normalize('NFC') },
+  { id: 'beat_09', chapter: 'ch_02', start: 19.2, end: 21.6, text: 'Tiếp tuyến chốt độ dốc 2,4.'.normalize('NFC') },
+  { id: 'beat_10', chapter: 'ch_02', start: 21.6, end: 24.0, text: 'Rời vi phân, sang trường xoáy.'.normalize('NFC') },
 
-  { id: 'beat_11', chapter: 'ch_03', start: 24.0, end: 26.4, text: 'Tại vùng không gian thứ ba, trường véctơ xoáy phô bày mật độ xoáy đơn sắc chuẩn xác.'.normalize('NFC') },
-  { id: 'beat_12', chapter: 'ch_03', start: 26.4, end: 29.0, text: 'Bộ tích phân Runge-Kutta bậc bốn vẽ nên các đường sức khép kín quanh tâm xoáy.'.normalize('NFC') },
-  { id: 'beat_13', chapter: 'ch_03', start: 29.0, end: 31.4, text: 'Song song đó, đường tròn cơ sở biến hình liên tục thành rô-to bốn thùy cân đối.'.normalize('NFC') },
-  { id: 'beat_14', chapter: 'ch_03', start: 31.4, end: 33.8, text: 'Chu tuyến tiếp tục uốn lượn sang đường bao sóng tiếp tuyến khi pha dòng chảy dịch chuyển.'.normalize('NFC') },
-  { id: 'beat_15', chapter: 'ch_03', start: 33.8, end: 36.0, text: 'Toán tử xoáy nabla nhân có hướng kết nối trực tiếp tốc độ biến thiên theo hai trục.'.normalize('NFC') },
+  { id: 'beat_11', chapter: 'ch_03', start: 24.0, end: 26.4, text: 'Trường véctơ lộ mật độ xoáy.'.normalize('NFC') },
+  { id: 'beat_12', chapter: 'ch_03', start: 26.4, end: 29.0, text: 'Runge-Kutta vẽ đường sức quanh tâm xoáy.'.normalize('NFC') },
+  { id: 'beat_13', chapter: 'ch_03', start: 29.0, end: 31.4, text: 'Đường tròn hóa rô-to bốn thùy.'.normalize('NFC') },
+  { id: 'beat_14', chapter: 'ch_03', start: 31.4, end: 33.8, text: 'Dòng chảy xoay uốn biên sóng.'.normalize('NFC') },
+  { id: 'beat_15', chapter: 'ch_03', start: 33.8, end: 36.0, text: 'Toán tử xoáy nối hai trục.'.normalize('NFC') },
 
-  { id: 'beat_16', chapter: 'ch_04', start: 36.0, end: 38.6, text: 'Đưa giải tích vào máy tính, phép sai phân tiến ban đầu chỉ đạt độ chính xác bậc một.'.normalize('NFC') },
-  { id: 'beat_17', chapter: 'ch_04', start: 38.6, end: 41.2, text: 'Thuật toán Patience Diff đối chiếu mã nguồn, chuyển sang sai phân trung tâm đối xứng bậc hai.'.normalize('NFC') },
-  { id: 'beat_18', chapter: 'ch_04', start: 41.2, end: 43.6, text: 'Nhân vật diễn hoạt ở nhịp 12 khung hình trên giây nhún đà và bật nhảy parabol.'.normalize('NFC') },
-  { id: 'beat_19', chapter: 'ch_04', start: 43.6, end: 45.8, text: 'Cú tiếp đất nén giãn và đóng băng hai khung hình nhấn mạnh công thức sai số bình phương.'.normalize('NFC') },
-  { id: 'beat_20', chapter: 'ch_04', start: 45.8, end: 48.0, text: 'Khối mã ổn định cùng nhân vật dẫn đường tiến vào vùng hợp nhất cuối cùng.'.normalize('NFC') },
+  { id: 'beat_16', chapter: 'ch_04', start: 36.0, end: 38.6, text: 'Sai phân tiến chỉ đạt bậc một.'.normalize('NFC') },
+  { id: 'beat_17', chapter: 'ch_04', start: 38.6, end: 41.2, text: 'Patience Diff chuyển sang dạng bậc hai.'.normalize('NFC') },
+  { id: 'beat_18', chapter: 'ch_04', start: 41.2, end: 43.6, text: 'Nhân vật nhịp 12 bật nhảy.'.normalize('NFC') },
+  { id: 'beat_19', chapter: 'ch_04', start: 43.6, end: 45.8, text: 'Tiếp đất chốt sai số O(h²).'.normalize('NFC') },
+  { id: 'beat_20', chapter: 'ch_04', start: 45.8, end: 48.0, text: 'Khối mã xong, sang chặng cuối.'.normalize('NFC') },
 
-  { id: 'beat_21', chapter: 'ch_05', start: 48.0, end: 50.4, text: 'Từ nghịch lý 0/0 ban đầu, mọi khái niệm hội tụ tại trạm hợp nhất tri thức.'.normalize('NFC') },
-  { id: 'beat_22', chapter: 'ch_05', start: 50.4, end: 53.6, text: 'Đạo hàm giải tích, độ xoáy trường véctơ và sai phân số hòa thành một phương trình thống nhất.'.normalize('NFC') },
-  { id: 'beat_23', chapter: 'ch_05', start: 53.6, end: 56.8, text: 'Máy quay lùi ra toàn cảnh logarit, thu trọn năm vùng không gian hình chữ chi trên một mặt phẳng.'.normalize('NFC') },
-  { id: 'beat_24', chapter: 'ch_05', start: 56.8, end: 60.0, text: 'Một tấm bản đồ toán học liền mạch, xác định từng khung hình và đồng bộ trọn vẹn âm thanh.'.normalize('NFC') },
+  { id: 'beat_21', chapter: 'ch_05', start: 48.0, end: 50.4, text: 'Hợp nhất hội tụ từ 0/0.'.normalize('NFC') },
+  { id: 'beat_22', chapter: 'ch_05', start: 50.4, end: 53.6, text: 'Đạo hàm, độ xoáy và sai phân hợp nhất.'.normalize('NFC') },
+  { id: 'beat_23', chapter: 'ch_05', start: 53.6, end: 56.8, text: 'Máy quay lùi toàn cảnh, gom trọn năm vùng.'.normalize('NFC') },
+  { id: 'beat_24', chapter: 'ch_05', start: 56.8, end: 60.0, text: 'Bản đồ toán liền mạch, chính xác từng khung.'.normalize('NFC') },
 ];
 
 const CAMERA_WAYPOINTS = [
@@ -225,6 +225,7 @@ export async function setup(ctx) {
   timeline.loadBeats(VOICE_BEATS, CHAPTERS);
 
   // Initial camera parked cleanly on Zone 1 before baking
+  stage.grainOpacity = 0.014;
   stage.camera.x = -2560;
   stage.camera.y = -750;
   stage.camera.zoom = 1.0;
@@ -411,9 +412,20 @@ export async function setup(ctx) {
     y: -70,
     fontSize: 40,
     color: PALETTE.inkPure,
-    pathArc: 0.48,
+    pathArc: 0.34,
     source: '\\frac{(x+h)^2 - x^2}{h} \\longrightarrow \\frac{0}{0}',
     target: '\\frac{2xh + h^2}{h} = 2x + h \\longrightarrow 2x',
+    // Preserve algebraic identity across auto-tokenized parts (denominator h stays denominator h)
+    keyMap: {
+      auto_1: 'auto_1',
+      auto_2: 'auto_3',
+      auto_3: 'auto_4',
+      auto_5: 'auto_5',
+      auto_7: 'auto_9',
+      auto_8: 'auto_8',
+      auto_9: 'auto_6',
+      auto_10: 'auto_12',
+    },
     progress: 0,
     meta: { spatialZone: 'zone_01_paradox' },
   });
@@ -440,10 +452,10 @@ export async function setup(ctx) {
     drawProgress: 0,
     opacity: 0,
     points: [
-      { x: -490, y: 45, pressure: 0.35 },
-      { x: -340, y: 52, pressure: 0.72 },
-      { x: -180, y: 44, pressure: 0.9 },
-      { x: -30, y: 48, pressure: 0.45 },
+      { x: -535, y: 45, pressure: 0.35 },
+      { x: -350, y: 52, pressure: 0.72 },
+      { x: -155, y: 44, pressure: 0.9 },
+      { x: 42, y: 48, pressure: 0.45 },
     ],
     meta: { spatialZone: 'zone_01_paradox' },
   });
@@ -451,12 +463,12 @@ export async function setup(ctx) {
     id: 'z1_highlighter',
     mode: 'highlighter',
     color: PALETTE.accentAmber,
-    size: 28,
+    size: 38,
     opacity: 0,
     drawProgress: 0,
     points: [
-      { x: -145, y: -70 },
-      { x: -55, y: -70 },
+      { x: -42, y: -62 },
+      { x: 24, y: -62 },
     ],
     meta: { spatialZone: 'zone_01_paradox', allowOverlap: true },
   });
@@ -957,9 +969,24 @@ export async function setup(ctx) {
     y: -25,
     fontSize: 40,
     color: PALETTE.inkPure,
-    pathArc: 0.42,
+    pathArc: 0.25,
     source: '\\lim_{h \\to 0} \\frac{f(x+h)-f(x)}{h} \\;\\leftrightarrow\\; \\nabla \\times \\vec{F}',
     target: "f'(x) \\;=\\; \\frac{f(x+h)-f(x-h)}{2h} + \\mathcal{O}(h^2)",
+    // Keep the difference quotient f(x+h)-f(x)/h aligned with the central-difference quotient
+    keyMap: {
+      auto_3: 'auto_6',
+      auto_4: 'auto_7',
+      auto_5: 'auto_8',
+      auto_6: 'auto_9',
+      auto_7: 'auto_10',
+      auto_8: 'auto_11',
+      auto_9: 'auto_12',
+      auto_10: 'auto_13',
+      auto_11: 'auto_14',
+      auto_12: 'auto_15',
+      auto_13: 'auto_18',
+      auto_14: 'auto_20',
+    },
     progress: 0,
     meta: { spatialZone: 'zone_05_finale' },
   });

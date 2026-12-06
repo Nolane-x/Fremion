@@ -529,12 +529,13 @@ test('CodeBlock enforces monochrome-first palette (<= 2 accents), TYPOGRAPHY.mon
   const hb = new HighlightBox({ target: lb11 });
   assert.ok(hb.getLocalBounds().width >= lb11.width);
 
-  // morphTo timeline animation & seek invariance (0 -> 0.5 -> 1 -> 0.5)
+  // morphTo timeline animation & seek invariance (0 -> 0.5 -> 1 -> 0.5) with default diffMode: 'phased'
   const cbMorph = new CodeBlock({
     code: 'const x = 1;\nreturn x;',
     language: 'js',
     fontSize: 24,
   });
+  assert.equal(cbMorph.diffMode, 'phased');
   const tl = new Timeline({ fps: 60 });
   const returnedTl = cbMorph.morphTo(tl, 'const x = 1;\nconst y = 2;\nreturn x + y;', {
     duration: 1,
@@ -547,10 +548,27 @@ test('CodeBlock enforces monochrome-first palette (<= 2 accents), TYPOGRAPHY.mon
   tl.evaluateFrame(0);
   const b0 = cbMorph.getLocalBounds();
 
+  // Phase 1 (p = 0.25, frame 15): delete renders with accentCoral; insert does not render
+  tl.evaluateFrame(15);
+  const r15 = createRecordingCtx();
+  cbMorph.draw(r15.ctx);
+  assert.ok(r15.calls.some((c) => c.op === 'fillRect' && c.fillStyle === PALETTE.accentCoral));
+  assert.equal(r15.calls.some((c) => c.op === 'fillRect' && c.fillStyle === PALETTE.accentTeal), false);
+
+  // Mid-point (p = 0.5, frame 30): zero delete/insert overlap (only Phase 2 insert active)
   tl.evaluateFrame(30);
   const b30A = cbMorph.getLocalBounds();
   const r30A = createRecordingCtx();
   cbMorph.draw(r30A.ctx);
+  assert.equal(r30A.calls.some((c) => c.op === 'fillRect' && c.fillStyle === PALETTE.accentCoral), false);
+  assert.ok(r30A.calls.some((c) => c.op === 'fillRect' && c.fillStyle === PALETTE.accentTeal));
+
+  // Phase 2 (p = 0.75, frame 45): insert renders with accentTeal; delete is gone
+  tl.evaluateFrame(45);
+  const r45 = createRecordingCtx();
+  cbMorph.draw(r45.ctx);
+  assert.equal(r45.calls.some((c) => c.op === 'fillRect' && c.fillStyle === PALETTE.accentCoral), false);
+  assert.ok(r45.calls.some((c) => c.op === 'fillRect' && c.fillStyle === PALETTE.accentTeal));
 
   tl.evaluateFrame(60);
   const b60 = cbMorph.getLocalBounds();
@@ -567,9 +585,20 @@ test('CodeBlock enforces monochrome-first palette (<= 2 accents), TYPOGRAPHY.mon
     r30A.calls.filter((c) => c.op === 'fillText'),
     r30B.calls.filter((c) => c.op === 'fillText'),
   );
-  // At p = 0.5, deleted and inserted lines both render with diff accent bars
-  assert.ok(r30A.calls.some((c) => c.op === 'fillRect' && c.fillStyle === PALETTE.accentCoral));
-  assert.ok(r30A.calls.some((c) => c.op === 'fillRect' && c.fillStyle === PALETTE.accentTeal));
+
+  // Explicit diffMode: 'simultaneous' preserves legacy p = 0.5 dual-bar behavior
+  const cbSim = new CodeBlock({
+    code: 'const x = 1;\nreturn x;',
+    nextCode: 'const x = 1;\nconst y = 2;\nreturn x + y;',
+    diffMode: 'simultaneous',
+    diffProgress: 0.5,
+    language: 'js',
+    fontSize: 24,
+  });
+  const rSim = createRecordingCtx();
+  cbSim.draw(rSim.ctx);
+  assert.ok(rSim.calls.some((c) => c.op === 'fillRect' && c.fillStyle === PALETTE.accentCoral));
+  assert.ok(rSim.calls.some((c) => c.op === 'fillRect' && c.fillStyle === PALETTE.accentTeal));
 });
 
 // ============================================================================

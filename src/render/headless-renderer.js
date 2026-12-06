@@ -20,7 +20,7 @@ import { OfflineMixer, createTimelineAudioBridge } from '../audio/offline-mixer.
 import { REVERB_PRESETS } from '../audio/reverb.js';
 import { SampleBank } from '../audio/sample-bank.js';
 import { encodeWav } from '../audio/wav-encoder.js';
-import { Composition } from '../core/composition.js';
+import { Composition, resolveSceneMetadata } from '../core/composition.js';
 import { LAYOUT } from '../core/palette.js';
 import { Timeline } from '../core/timeline.js';
 import { launchCdpBrowser, CHROME_SLOT_PORTS } from './cdp-client.js';
@@ -186,23 +186,22 @@ export async function loadSceneDefinition(scenePath, opts = {}) {
   if (typeof def.setup !== 'function') {
     throw new TypeError(`Scene "${resolvedPath}" must export a setup(ctx) function`);
   }
-  if (!Number.isInteger(def.durationInFrames) || def.durationInFrames < 1) {
-    throw new RangeError(
-      `Scene "${resolvedPath}" durationInFrames must be an integer >= 1, got ${def.durationInFrames}`,
-    );
-  }
 
   const options = opts && typeof opts === 'object' ? opts : {};
-  const width = options.width !== undefined ? options.width : (def.width ?? LAYOUT.width);
-  const height = options.height !== undefined ? options.height : (def.height ?? LAYOUT.height);
-  const fps = options.fps !== undefined ? options.fps : (def.fps ?? LAYOUT.fps);
+  const fallbackId = path.basename(resolvedPath, path.extname(resolvedPath)) || 'fremion-scene';
+  const meta = await resolveSceneMetadata(def, {
+    props: options.props,
+    scenePath: resolvedPath,
+    fallbackId,
+  });
+
+  const width = options.width !== undefined ? options.width : meta.width;
+  const height = options.height !== undefined ? options.height : meta.height;
+  const fps = options.fps !== undefined ? options.fps : meta.fps;
 
   validateMuxVideoParams({ width, height, fps });
 
-  const fallbackId = path.basename(resolvedPath, path.extname(resolvedPath)) || 'fremion-scene';
-  const id = String(
-    typeof def.id === 'string' && def.id.trim().length > 0 ? def.id : fallbackId,
-  ).normalize('NFC');
+  const id = String(meta.id || fallbackId).normalize('NFC');
 
   return {
     ...def,
@@ -210,7 +209,11 @@ export async function loadSceneDefinition(scenePath, opts = {}) {
     width,
     height,
     fps,
-    durationInFrames: def.durationInFrames,
+    durationInFrames: meta.durationInFrames,
+    defaultProps: meta.defaultProps,
+    props: meta.props,
+    _resolvedProps: meta.props,
+    hasDynamicMetadata: meta.hasDynamicMetadata,
     scenePath: resolvedPath,
     sceneDir: path.dirname(resolvedPath),
   };
@@ -641,11 +644,12 @@ export async function startRenderHarnessServer({ sceneDef, rawSource, repoRoot =
 
 async function initializeHarnessInPage(cdp, { sceneDef, props }) {
   await cdp.evaluate(
-    async (inputProps, targetWidth, targetHeight, targetFps, fallbackId) => {
-      const [{ Composition }, { Timeline }, { createTimelineAudioBridge }, sceneMod] = await Promise.all([
+    async (inputProps, targetWidth, targetHeight, targetFps, targetDurationInFrames, resolvedDefaultProps, fallbackId) => {
+      const [{ Composition }, { Timeline }, { createTimelineAudioBridge }, { quantizeFrame }, sceneMod] = await Promise.all([
         import('/src/core/composition.js'),
         import('/src/core/timeline.js'),
         import('/src/audio/offline-mixer.js'),
+        import('/src/core/node.js'),
         import('/__render_scene.js'),
       ]);
 
@@ -659,6 +663,9 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
         width: targetWidth,
         height: targetHeight,
         fps: targetFps,
+        durationInFrames: targetDurationInFrames,
+        defaultProps: resolvedDefaultProps ?? rawDef.defaultProps ?? {},
+        _resolvedProps: inputProps ?? {},
       };
 
       const timeline = new Timeline({
@@ -801,13 +808,25 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
 
       const isDynamicNode = (node) => {
         if (!node) return false;
-        const ctorName = node.constructor?.name || '';
+        if (node.isTimeDependent === true) return true;
+        const ctorName = node.constructor?.name || node.type || '';
         if (
           ctorName === 'TimelineRuler' ||
           ctorName === 'Particles' ||
           ctorName === 'WaveOptics' ||
           ctorName === 'ImpactFrameFX' ||
-          ctorName === 'ShutterMotionBlur'
+          ctorName === 'ShutterMotionBlur' ||
+          ctorName === 'TracedPath' ||
+          ctorName === 'GridWarp' ||
+          ctorName === 'MathDerivation' ||
+          ctorName === 'ZoomedLens' ||
+          ctorName === 'LinearTransformGrid'
+        ) {
+          return true;
+        }
+        if (
+          (ctorName === 'DecimalNumber' || ctorName === 'Variable' || ctorName === 'Odometer') &&
+          (node._valueSignal != null || (node.value != null && typeof node.value === 'object' && typeof node.value.get === 'function'))
         ) {
           return true;
         }
@@ -841,7 +860,7 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
         return false;
       };
 
-      const computeStaticStateKey = (frame) => {
+      const computeStaticStateKey = (frame, dedupGrain = false) => {
         if (typeof comp._evaluate === 'function') return null;
         const cam = ctx.stage?.camera;
         if (!cam || cam.driftAmp > 0 || cam.shakeTrauma > 0) return null;
@@ -902,6 +921,13 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
           vignette: ctx.stage.vignette,
           grainOpacity: ctx.stage.grainOpacity,
           seed: ctx.stage.seed,
+          ...(dedupGrain
+            ? {
+                grainBucket: (ctx.stage.grainOpacity > 0 && ctx.stage.grainFps > 0)
+                  ? quantizeFrame(frame, targetFps, ctx.stage.grainFps, ctx.stage.grainPhase ?? 0)
+                  : 0,
+              }
+            : {}),
           cam: {
             x: cam.x,
             y: cam.y,
@@ -921,6 +947,7 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
 
       window.__fremionRenderFrame = async (frame, renderOpts = {}) => {
         const useDedup = Boolean(renderOpts && renderOpts.dedup);
+        const dedupGrain = Boolean(renderOpts && renderOpts.dedupGrain === true);
         const forceRender = Boolean(renderOpts && renderOpts.forceRender);
         if (forceRender) {
           lastStaticStateKey = null;
@@ -933,7 +960,7 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
 
         let stateKey = null;
         if (useDedup) {
-          stateKey = computeStaticStateKey(frame);
+          stateKey = computeStaticStateKey(frame, dedupGrain);
           if (
             !forceRender &&
             hasRenderedAtLeastOnce &&
@@ -987,7 +1014,7 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
           if (mathLayer && mathLayer.children.length > 0) void mathLayer.offsetHeight;
           await new Promise((resolve) => requestAnimationFrame(resolve));
           if (useDedup) {
-            stateKey = computeStaticStateKey(frame);
+            stateKey = computeStaticStateKey(frame, dedupGrain);
           }
         }
 
@@ -1000,6 +1027,8 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
     sceneDef.width,
     sceneDef.height,
     sceneDef.fps,
+    sceneDef.durationInFrames,
+    sceneDef.defaultProps ?? {},
     sceneDef.id,
   );
 }
@@ -1037,7 +1066,7 @@ async function withSceneCdpHarness(sceneDef, opts, fn) {
     });
 
     await cdp.navigate(`${harnessServer.baseUrl}/__render_harness.html`);
-    await initializeHarnessInPage(cdp, { sceneDef, props: opts.props });
+    await initializeHarnessInPage(cdp, { sceneDef, props: opts.props ?? sceneDef.props });
     assertNoPageExceptions(cdp, 'scene setup');
 
     return await fn(cdp);
@@ -1130,6 +1159,7 @@ export async function captureSceneFrames(scenePath, opts = {}) {
       width: options.width,
       height: options.height,
       fps: options.fps,
+      props: options.props,
     }));
 
   const frames = options.frames === undefined ? [0] : options.frames;
@@ -1169,6 +1199,7 @@ export async function renderSceneThumbnail(scenePath, opts = {}) {
     width: options.width,
     height: options.height,
     fps: options.fps,
+    props: options.props,
   });
 
   const frame = options.frame === undefined ? 0 : options.frame;
@@ -1241,6 +1272,11 @@ function validateRenderOptions(opts) {
   const dedupStaticFrames = options.dedupStaticFrames ?? true;
   if (typeof dedupStaticFrames !== 'boolean') {
     throw new TypeError(`Invalid dedupStaticFrames: expected boolean`);
+  }
+
+  const dedupGrain = options.dedupGrain ?? false;
+  if (typeof dedupGrain !== 'boolean') {
+    throw new TypeError(`Invalid dedupGrain: expected boolean`);
   }
 
   const chunks = options.chunks ?? false;
@@ -1332,6 +1368,7 @@ function validateRenderOptions(opts) {
     imageFormat,
     jpegQuality,
     dedupStaticFrames,
+    dedupGrain,
     chunks,
     chunkFrames,
     resume,
@@ -1361,11 +1398,111 @@ function parseRenderRange(rawRange, totalSceneFrames) {
   return { start, end };
 }
 
-async function computeSceneCacheKey(sceneDef, params, props) {
+const CACHE_ASSET_EXTS = new Set([
+  '.woff2', '.woff', '.ttf', '.otf', '.css',
+  '.svg', '.png', '.jpg', '.jpeg', '.webp', '.gif',
+  '.geojson', '.json', '.wav', '.mp3', '.ogg', '.m4a', '.aac', '.flac',
+]);
+
+function collectModuleAssetAndSrcRefs(source, fileDir, { repoRoot, sceneDir }) {
+  const raw = String(source ?? '');
+  const srcRoot = path.join(repoRoot, 'src');
+  const assetsRoot = path.join(repoRoot, 'assets');
+  const jsDeps = [];
+  const assetCandidates = [];
+
+  const handleStringVal = (val, nonCommentTail) => {
+    if (!val || typeof val !== 'string' || val.includes('\n') || val.includes('\r')) return;
+    const { base } = splitUrlSuffix(val.trim());
+    if (!base) return;
+    const ext = path.extname(base).toLowerCase();
+
+    if (/^\/src\//i.test(base) && isEsmSpecifierContext(nonCommentTail)) {
+      const candidate = resolveSafeChildPath(srcRoot, base.slice('/src/'.length));
+      if (candidate) jsDeps.push(candidate);
+      return;
+    }
+
+    if (/^file:\/\/\//i.test(base)) {
+      try {
+        const fsPath = fileURLToPath(base);
+        if (isPathInside(assetsRoot, fsPath) || (sceneDir && isPathInside(sceneDir, fsPath))) {
+          assetCandidates.push(fsPath);
+        }
+      } catch {
+        // ignore invalid file URL
+      }
+      return;
+    }
+
+    if (/^\/?assets\//i.test(base)) {
+      const relAsset = base.replace(/^\/?assets\//i, '');
+      const repoCandidate = resolveSafeChildPath(assetsRoot, relAsset);
+      if (repoCandidate) assetCandidates.push(repoCandidate);
+      if (sceneDir) {
+        const sceneAssetCandidate = resolveSafeChildPath(sceneDir, base.replace(/^\/+/, ''));
+        if (sceneAssetCandidate) assetCandidates.push(sceneAssetCandidate);
+      }
+      return;
+    }
+
+    if (base.startsWith('./') || base.startsWith('../')) {
+      const resolved = path.resolve(fileDir, base);
+      if (isPathInside(assetsRoot, resolved) || (sceneDir && isPathInside(sceneDir, resolved))) {
+        if (CACHE_ASSET_EXTS.has(ext) || isPathInside(assetsRoot, resolved)) {
+          assetCandidates.push(resolved);
+        }
+      }
+      return;
+    }
+
+    if (sceneDir && CACHE_ASSET_EXTS.has(ext) && !/^[a-zA-Z]+:\/\//.test(base) && !path.isAbsolute(base)) {
+      const candidate = resolveSafeChildPath(sceneDir, base);
+      if (candidate) assetCandidates.push(candidate);
+    }
+  };
+
+  let nonCommentTail = '';
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (ch === '/' && raw[i + 1] === '/') {
+      const nl = raw.indexOf('\n', i);
+      if (nl === -1) break;
+      i = nl + 1;
+      continue;
+    }
+    if (ch === '/' && raw[i + 1] === '*') {
+      const end = raw.indexOf('*/', i + 2);
+      if (end === -1) break;
+      i = end + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const tok = parseJsStringToken(raw, i);
+      if (tok.closed) {
+        handleStringVal(tok.value, nonCommentTail);
+      }
+      nonCommentTail = (nonCommentTail + raw.slice(i, tok.endIdx)).slice(-512);
+      i = tok.endIdx;
+      continue;
+    }
+    nonCommentTail = (nonCommentTail + ch).slice(-512);
+    i += 1;
+  }
+
+  return { jsDeps, assetCandidates };
+}
+
+export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
+  const repoRoot = opts?.repoRoot ? path.resolve(opts.repoRoot) : REPO_ROOT;
+  const assetsRoot = path.join(repoRoot, 'assets');
+  const sceneDir = sceneDef.sceneDir || path.dirname(path.resolve(sceneDef.scenePath));
+
   const hash = crypto.createHash('sha256');
   hash.update(
     JSON.stringify({
-      engineVersion: 'w4-m1',
+      engineVersion: 'w5-m1',
       scenePath: path.resolve(sceneDef.scenePath),
       id: sceneDef.id,
       width: sceneDef.width,
@@ -1377,6 +1514,7 @@ async function computeSceneCacheKey(sceneDef, params, props) {
       imageFormat: params.imageFormat,
       jpegQuality: params.imageFormat === 'jpeg' ? params.jpegQuality : null,
       dedupStaticFrames: params.dedupStaticFrames,
+      dedupGrain: Boolean(params.dedupGrain),
       mastering: params.mastering ?? false,
       reverb: params.reverb ?? null,
       props: props ?? null,
@@ -1385,7 +1523,7 @@ async function computeSceneCacheKey(sceneDef, params, props) {
 
   const visited = new Set();
   const queue = [path.resolve(sceneDef.scenePath)];
-  const repoRoot = REPO_ROOT;
+  const candidateAssets = new Set();
 
   while (queue.length > 0) {
     const filePath = queue.shift();
@@ -1405,19 +1543,81 @@ async function computeSceneCacheKey(sceneDef, params, props) {
 
     const ext = path.extname(resolved).toLowerCase();
     if (ext === '.js' || ext === '.mjs') {
+      const sourceStr = data.toString('utf8');
+      const fileDir = path.dirname(resolved);
       const whitelistedDeps = new Map();
-      rewriteSceneModuleSource(data.toString('utf8'), path.dirname(resolved), {
+      rewriteSceneModuleSource(sourceStr, fileDir, {
         repoRoot,
-        sceneDir: sceneDef.sceneDir,
+        sceneDir,
         whitelistedDeps,
         onFileResolved: (depPath) => {
           const depResolved = path.resolve(depPath);
-          if (!visited.has(depResolved) && !isPathInside(path.join(repoRoot, 'src'), depResolved)) {
+          if (!visited.has(depResolved)) {
             queue.push(depResolved);
           }
         },
       });
+      const { jsDeps, assetCandidates } = collectModuleAssetAndSrcRefs(sourceStr, fileDir, {
+        repoRoot,
+        sceneDir,
+      });
+      for (const jd of jsDeps) {
+        const depResolved = path.resolve(jd);
+        if (!visited.has(depResolved)) queue.push(depResolved);
+      }
+      for (const ac of assetCandidates) {
+        candidateAssets.add(path.resolve(ac));
+      }
     }
+  }
+
+  const realAssetsRoot = await fs.realpath(assetsRoot).catch(() => null);
+  const realSceneDir = sceneDir ? await fs.realpath(sceneDir).catch(() => null) : null;
+  const seenRealAssets = new Set();
+  const assetRecords = [];
+
+  for (const cand of candidateAssets) {
+    let realAsset = null;
+    let posixRelPath = null;
+    if (realAssetsRoot && isPathInside(assetsRoot, cand)) {
+      try {
+        realAsset = await assertRealContainment(cand, assetsRoot);
+        if (realAsset) {
+          posixRelPath = toPosix(path.relative(repoRoot, realAsset));
+        }
+      } catch {
+        realAsset = null;
+      }
+    } else if (realSceneDir && isPathInside(sceneDir, cand)) {
+      try {
+        realAsset = await assertRealContainment(cand, sceneDir);
+        if (realAsset) {
+          posixRelPath = `scene:${toPosix(path.relative(realSceneDir, realAsset))}`;
+        }
+      } catch {
+        realAsset = null;
+      }
+    }
+    if (!realAsset || !posixRelPath || seenRealAssets.has(realAsset)) continue;
+    seenRealAssets.add(realAsset);
+    try {
+      const [st, data] = await Promise.all([fs.stat(realAsset), fs.readFile(realAsset)]);
+      if (!st.isFile()) continue;
+      const contentHash = crypto.createHash('sha256').update(data).digest('hex');
+      assetRecords.push({
+        posixRelPath,
+        size: st.size,
+        mtimeMs: st.mtimeMs,
+        contentHash,
+      });
+    } catch {
+      // missing or unreadable asset fails at render/load time
+    }
+  }
+
+  assetRecords.sort((a, b) => (a.posixRelPath < b.posixRelPath ? -1 : a.posixRelPath > b.posixRelPath ? 1 : 0));
+  for (const rec of assetRecords) {
+    hash.update(`|ASSET:${JSON.stringify(rec)}|`);
   }
 
   return hash.digest('hex').slice(0, 24);
@@ -1431,6 +1631,7 @@ async function pumpRangeToMux({
   imageFormat,
   jpegQuality,
   dedupStaticFrames,
+  dedupGrain = false,
   onFrameAdvance,
 }) {
   const shotOpts = imageFormat === 'jpeg'
@@ -1445,9 +1646,14 @@ async function pumpRangeToMux({
   try {
     for (let frame = startFrame; frame <= endFrame; frame++) {
       const evalRes = await cdp.evaluate(
-        (f, dedup, forceRender) => window.__fremionRenderFrame(f, { dedup, forceRender }),
+        (f, dedup, dedupGrainFlag, forceRender) => window.__fremionRenderFrame(f, {
+          dedup,
+          dedupGrain: dedupGrainFlag,
+          forceRender,
+        }),
         frame,
         dedupStaticFrames,
+        dedupGrain,
         frame === startFrame,
       );
       assertNoPageExceptions(cdp, `frame ${frame}`);
@@ -1534,6 +1740,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     imageFormat,
     jpegQuality,
     dedupStaticFrames,
+    dedupGrain,
     chunks,
     chunkFrames,
     resume,
@@ -1547,7 +1754,9 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     width: options.width,
     height: options.height,
     fps: options.fps,
+    props: options.props,
   });
+  const effectiveProps = sceneDef.props ?? options.props;
 
   const range = parseRenderRange(options.range, sceneDef.durationInFrames);
   const renderFrameCount = range.end - range.start + 1;
@@ -1562,10 +1771,10 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
   let primaryError = null;
 
   try {
-    await mixSceneAudioToWav(sceneDef, options.props, mixWavPath, range, { mastering, reverb });
+    await mixSceneAudioToWav(sceneDef, effectiveProps, mixWavPath, range, { mastering, reverb });
 
     if (!chunks) {
-      return await withSceneCdpHarness(sceneDef, options, async (cdp) => {
+      return await withSceneCdpHarness(sceneDef, { ...options, props: effectiveProps }, async (cdp) => {
         const mux = await startFfmpegMux({
           outPath: resolvedOutPath,
           fps: sceneDef.fps,
@@ -1590,6 +1799,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
           imageFormat,
           jpegQuality,
           dedupStaticFrames,
+          dedupGrain,
           onFrameAdvance: (frame) => {
             completed++;
             if (typeof options.onProgress === 'function') {
@@ -1631,8 +1841,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     // Content-addressed chunked resumable rendering
     const sceneCacheKey = await computeSceneCacheKey(
       sceneDef,
-      { crf, preset, imageFormat, jpegQuality, dedupStaticFrames, mastering, reverb },
-      options.props,
+      { crf, preset, imageFormat, jpegQuality, dedupStaticFrames, dedupGrain, mastering, reverb },
+      effectiveProps,
     );
     const chunkDir = path.join(path.resolve(cacheDir), sceneCacheKey);
     await fs.mkdir(chunkDir, { recursive: true });
@@ -1697,7 +1907,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
       const workerCount = Math.min(concurrency, pendingJobs.length);
 
       const runWorker = async () => {
-        await withSceneCdpHarness(sceneDef, options, async (cdp) => {
+        await withSceneCdpHarness(sceneDef, { ...options, props: effectiveProps }, async (cdp) => {
           while (true) {
             const jobIdx = nextJobIdx++;
             if (jobIdx >= pendingJobs.length) break;
@@ -1725,6 +1935,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
                 imageFormat,
                 jpegQuality,
                 dedupStaticFrames,
+                dedupGrain,
                 onFrameAdvance: (frame) => {
                   completedFrames++;
                   if (typeof options.onProgress === 'function') {

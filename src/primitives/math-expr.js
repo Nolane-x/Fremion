@@ -1426,6 +1426,11 @@ export class MathExpr extends Node {
     return { ...nm.bounds };
   }
 
+  getAnalyticalBounds() {
+    const nm = this._ensureNodeMetrics();
+    return { ...nm.bounds };
+  }
+
   _getPartLocalBounds(tokenId) {
     const key = String(tokenId);
     const target = this._partRegistry.get(key);

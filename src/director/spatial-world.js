@@ -1947,23 +1947,91 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
     const requestedPreset = TRANSITION_PRESETS.includes(safeOpts.transitionPreset)
       ? safeOpts.transitionPreset
       : 'crossfade';
-    lines.push('  if (typeof ctx.createTransitionSeries === \'function\') {');
-    lines.push('    const transitionSeries = ctx.createTransitionSeries({ timeline });');
-    lines.push('    const overlayGroups = [];');
-    for (let i = 0; i < zoneGroupVars.length; i++) {
-      const { zone } = zoneGroupVars[i];
-      const beat = beatById.get(zone.beatIds[0]);
-      const durFrames = Math.max(12, Math.round(((beat?.end ?? 3) - (beat?.start ?? 0)) * fps));
-      lines.push(`    const trOverlay_${i} = new Group({ id: ${JSON.stringify(`tr_overlay_${zone.id}`)}, parallax: 0, meta: { isBackdrop: true, spatialZone: ${JSON.stringify(zone.id)} } });`);
-      lines.push('    stage.add(trOverlay_' + i + ');');
-      lines.push(`    overlayGroups.push(trOverlay_${i});`);
+    const zoneSchedule = zoneGroupVars.map(({ grpVar, zone }) => {
+      const firstB = beatById.get(zone.beatIds[0]);
+      const lastB = beatById.get(zone.beatIds[zone.beatIds.length - 1]);
+      const startSec = firstB?.start ?? 0;
+      const endSec = lastB?.end ?? (startSec + 3);
+      const startFrame = Math.max(0, Math.round(startSec * fps));
+      const endFrame = Math.max(startFrame + 12, Math.round(endSec * fps));
+      return {
+        grpVar,
+        startFrame,
+        endFrame,
+        rawDur: Math.max(12, endFrame - startFrame),
+      };
+    });
+
+    const seriesStartFrame = zoneSchedule[0].startFrame;
+    const overviewStartFrame = overviewWp
+      ? Math.max(seriesStartFrame + 1, Math.round(overviewWp.at * fps))
+      : null;
+
+    const tsItems = [];
+    let cumulativeEnd = seriesStartFrame;
+    for (let i = 0; i < zoneSchedule.length; i++) {
+      const item = zoneSchedule[i];
       if (i === 0) {
-        lines.push(`    transitionSeries.add({ durationInFrames: ${durFrames}, node: trOverlay_${i} });`);
+        cumulativeEnd = item.startFrame + item.rawDur;
+        tsItems.push({
+          grpVar: item.grpVar,
+          durationInFrames: item.rawDur,
+          transition: null,
+        });
       } else {
-        lines.push(`    transitionSeries.add({ durationInFrames: ${durFrames}, node: trOverlay_${i}, transition: { type: ${JSON.stringify(requestedPreset)}, durationInFrames: 18 } });`);
+        if (item.startFrame > cumulativeEnd) {
+          const gapFrames = item.startFrame - cumulativeEnd;
+          tsItems[i - 1].durationInFrames += gapFrames;
+          cumulativeEnd += gapFrames;
+        }
+        const prevDur = tsItems[i - 1].durationInFrames;
+        const transFrames = Math.min(18, prevDur, item.rawDur);
+        const nextStart = cumulativeEnd - transFrames;
+        const isLast = i === zoneSchedule.length - 1;
+        let durFrames = Math.max(item.rawDur + transFrames, item.endFrame - nextStart);
+        if (isLast) {
+          if (overviewStartFrame !== null && nextStart + durFrames < overviewStartFrame) {
+            durFrames = overviewStartFrame - nextStart;
+          } else if (!overviewWp && nextStart + durFrames < durationInFrames) {
+            durFrames = durationInFrames - nextStart;
+          }
+        }
+        cumulativeEnd = nextStart + durFrames;
+        tsItems.push({
+          grpVar: item.grpVar,
+          durationInFrames: durFrames,
+          transition: { type: requestedPreset, durationInFrames: transFrames },
+        });
+      }
+    }
+
+    const seriesOptsParts = ['timeline'];
+    if (seriesStartFrame > 0) {
+      seriesOptsParts.push(`startFrame: ${seriesStartFrame}`);
+    }
+    if (overviewStartFrame !== null) {
+      seriesOptsParts.push(`endFrame: ${overviewStartFrame}`);
+    }
+
+    lines.push('  if (typeof ctx.createTransitionSeries === \'function\') {');
+    lines.push(`    const transitionSeries = ctx.createTransitionSeries({ ${seriesOptsParts.join(', ')} });`);
+    for (const tsItem of tsItems) {
+      if (!tsItem.transition) {
+        lines.push(`    transitionSeries.add({ durationInFrames: ${tsItem.durationInFrames}, node: ${tsItem.grpVar} });`);
+      } else {
+        lines.push(
+          `    transitionSeries.add({ durationInFrames: ${tsItem.durationInFrames}, node: ${tsItem.grpVar}, transition: ${JSON.stringify(tsItem.transition)} });`,
+        );
       }
     }
     lines.push('  }');
+
+    if (overviewWp) {
+      const overviewRestoreAt = roundNum(overviewWp.at, 4);
+      for (const { grpVar } of zoneGroupVars) {
+        lines.push(`  timeline.set(${grpVar}, { visible: true }, { at: ${overviewRestoreAt} });`);
+      }
+    }
     lines.push('');
   }
 

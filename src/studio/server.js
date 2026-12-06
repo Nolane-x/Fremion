@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { LAYOUT } from '../core/palette.js';
-import { Composition } from '../core/composition.js';
+import { Composition, resolveSceneMetadata } from '../core/composition.js';
 import { Timeline } from '../core/timeline.js';
 import { createTimelineAudioBridge, OfflineMixer } from '../audio/offline-mixer.js';
 import { computeWaveformPeaks } from './ui/waveform.js';
@@ -169,57 +169,42 @@ async function readRequestBody(req, maxBytes = MAX_IMPORT_BYTES) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-function normalizeSceneModuleExports(mod, fallbackId) {
+async function normalizeSceneModuleExports(mod, fallbackId, opts = {}) {
   if (!mod || typeof mod !== 'object') {
     throw new Error('Invalid scene contract: module must export an object');
   }
-  const sceneDef = mod.default && typeof mod.default === 'object'
+  const rawDef = mod.default && typeof mod.default === 'object'
     ? { ...mod.default, ...mod }
     : { ...mod };
 
-  if (typeof sceneDef.setup !== 'function') {
+  if (typeof rawDef.setup !== 'function') {
     throw new Error('Invalid scene contract: missing setup(ctx) function');
   }
 
-  const durationInFrames = sceneDef.durationInFrames;
-  if (!Number.isInteger(durationInFrames) || durationInFrames < 1) {
-    throw new RangeError(`Invalid scene contract: durationInFrames must be an integer >= 1, got ${durationInFrames}`);
-  }
-
-  const width = sceneDef.width ?? LAYOUT.width;
-  const height = sceneDef.height ?? LAYOUT.height;
-  const fps = sceneDef.fps ?? LAYOUT.fps;
-
-  if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
-    throw new RangeError(`Invalid scene contract: width/height must be positive finite numbers, got ${width}x${height}`);
-  }
-  if (!Number.isFinite(fps) || fps <= 0) {
-    throw new RangeError(`Invalid scene contract: fps must be a positive finite number, got ${fps}`);
-  }
-
-  const id = typeof sceneDef.id === 'string' && sceneDef.id.trim().length > 0
-    ? nfc(sceneDef.id.trim())
-    : nfc(fallbackId || 'fremion_scene');
-
-  const defaultProps = sceneDef.defaultProps && typeof sceneDef.defaultProps === 'object'
-    ? { ...sceneDef.defaultProps }
-    : {};
+  const meta = await resolveSceneMetadata(rawDef, {
+    props: opts.props,
+    scenePath: opts.scenePath,
+    fallbackId: fallbackId || 'fremion_scene',
+  });
 
   return {
-    ...sceneDef,
-    id,
-    width,
-    height,
-    fps,
-    durationInFrames,
-    defaultProps,
+    ...rawDef,
+    id: nfc(meta.id || fallbackId || 'fremion_scene'),
+    width: meta.width,
+    height: meta.height,
+    fps: meta.fps,
+    durationInFrames: meta.durationInFrames,
+    defaultProps: meta.defaultProps,
+    props: meta.props,
+    _resolvedProps: meta.props,
+    hasDynamicMetadata: meta.hasDynamicMetadata,
   };
 }
 
 /**
  * Pre-bind scene validation: verifies file existence, ESM syntax/imports, and Composition contract.
  */
-export async function validateStudioScene(scenePath) {
+export async function validateStudioScene(scenePath, opts = {}) {
   if (typeof scenePath !== 'string' || !scenePath.trim()) {
     throw new TypeError('Scene path must be a non-empty string');
   }
@@ -239,7 +224,10 @@ export async function validateStudioScene(scenePath) {
   const fileUrl = `${pathToFileURL(absScenePath).href}?fm_validate=${bust}`;
   const mod = await import(fileUrl);
   const fallbackId = path.basename(absScenePath, path.extname(absScenePath));
-  const sceneDef = normalizeSceneModuleExports(mod, fallbackId);
+  const sceneDef = await normalizeSceneModuleExports(mod, fallbackId, {
+    scenePath: absScenePath,
+    props: opts?.props,
+  });
 
   return {
     absScenePath,
@@ -493,7 +481,7 @@ async function evaluateSceneInNode(sceneDef) {
     duration: comp.durationInFrames / comp.fps,
   });
   const audio = createTimelineAudioBridge(timeline);
-  const compCtx = await comp.setup(sceneDef.defaultProps ?? {}, {
+  const compCtx = await comp.setup(sceneDef.props ?? sceneDef.defaultProps ?? {}, {
     timeline,
     audio,
     readyOptions: { checkFonts: false, checkMedia: false },
@@ -514,7 +502,7 @@ export async function startStudioServer(scenePath, opts = {}) {
     throw new RangeError(`Studio port must be an integer between 0 and 65535, got ${port}`);
   }
 
-  const initial = await validateStudioScene(scenePath);
+  const initial = await validateStudioScene(scenePath, { props: options.props });
   const realAssetsDir = await fs.realpath(path.join(REPO_ROOT, 'assets')).catch(() => path.join(REPO_ROOT, 'assets'));
   const realSrcDir = await fs.realpath(path.join(REPO_ROOT, 'src')).catch(() => path.join(REPO_ROOT, 'src'));
   const sseClients = new Set();
@@ -570,7 +558,7 @@ export async function startStudioServer(scenePath, opts = {}) {
     );
     const dataUrl = `data:text/javascript;base64,${Buffer.from(nodeSource, 'utf8').toString('base64')}`;
     const mod = await import(dataUrl);
-    const sceneDef = normalizeSceneModuleExports(mod, spec.id);
+    const sceneDef = await normalizeSceneModuleExports(mod, spec.id);
     const evaluated = await evaluateSceneInNode(sceneDef);
 
     const allowedSceneDeps = new Map();
@@ -662,6 +650,8 @@ export async function startStudioServer(scenePath, opts = {}) {
       durationInFrames,
       durationSec,
       defaultProps: s.sceneDef.defaultProps ?? {},
+      props: s.sceneDef.props ?? s.sceneDef.defaultProps ?? {},
+      hasDynamicMetadata: Boolean(s.sceneDef.hasDynamicMetadata),
       chapters,
       beats,
       markers,
@@ -1336,7 +1326,7 @@ export async function startStudioServer(scenePath, opts = {}) {
   };
 
   const reload = async () => {
-    const validated = await validateStudioScene(initial.absScenePath);
+    const validated = await validateStudioScene(initial.absScenePath, { props: options.props });
     activeState = await buildStateFromFile(validated);
     broadcastSse('scene-updated', {
       version: activeState.version,

@@ -153,6 +153,10 @@ export class Node {
     this.parallax = opts.parallax ?? 1;
     this.zIndex = opts.zIndex ?? 0;
 
+    // Determinism & render-pass metadata
+    this.isTimeDependent = Boolean(opts.isTimeDependent ?? false);
+    this.overlay = Boolean(opts.overlay ?? false);
+
     // Optional stepped-framerate cadence (e.g. 12fps inside a 60fps composition)
     const rawFpsStep = opts.fpsStep ?? null;
     if (rawFpsStep !== null && (typeof rawFpsStep !== 'number' || !Number.isFinite(rawFpsStep) || rawFpsStep <= 0)) {
@@ -238,6 +242,7 @@ export class Node {
     this._initialState = {};
     for (const [k, v] of Object.entries(this)) {
       if (k.startsWith('_') || k === 'parent' || k === 'children' || k === 'meta') continue;
+      if (k === 'value' && this._valueSignal != null) continue;
       if (typeof v === 'function' || isDomNode(v)) continue;
       if (v === null || v === undefined || typeof v !== 'object') {
         this._initialState[k] = v;
@@ -255,6 +260,7 @@ export class Node {
   resetToInitialState() {
     if (this._initialState) {
       for (const [k, v] of Object.entries(this._initialState)) {
+        if (k === 'value' && this._valueSignal != null) continue;
         if (v === null || v === undefined || typeof v !== 'object') {
           this[k] = v;
         } else {
@@ -271,6 +277,32 @@ export class Node {
    */
   getLocalBounds() {
     return { x: 0, y: 0, width: 0, height: 0 };
+  }
+
+  getAnalyticalBounds() {
+    return this.getLocalBounds();
+  }
+
+  getEffectiveFpsStep() {
+    let curr = this;
+    while (curr) {
+      if (curr.fpsStep != null) {
+        return curr.fpsStep;
+      }
+      curr = curr.parent;
+    }
+    return null;
+  }
+
+  getEffectiveFpsPhase() {
+    let curr = this;
+    while (curr) {
+      if (curr.fpsStep != null) {
+        return curr.fpsPhase ?? 0;
+      }
+      curr = curr.parent;
+    }
+    return this.fpsPhase ?? 0;
   }
 
   /**
@@ -400,8 +432,10 @@ export class Node {
 
     // Isolate node-own blendMode & shadow glow from children
     const compFps = stage?.fps ?? LAYOUT.fps;
+    const effFpsStep = this.getEffectiveFpsStep();
+    const effFpsPhase = this.getEffectiveFpsPhase();
     const tEff = (typeof t === 'number' && Number.isFinite(t))
-      ? quantizeTime(t, compFps, this.fpsStep, this.fpsPhase)
+      ? quantizeTime(t, compFps, effFpsStep, effFpsPhase)
       : t;
 
     ctx.save();
@@ -432,5 +466,60 @@ export class Node {
 export class Group extends Node {
   constructor(opts = {}) {
     super({ idPrefix: 'group', ...opts });
+  }
+
+  getLocalBounds() {
+    if (!this.children || this.children.length === 0) {
+      return { x: 0, y: 0, width: 0, height: 0 };
+    }
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+
+    for (const child of this.children) {
+      if (!child || child.visible === false || typeof child.getLocalBounds !== 'function') {
+        continue;
+      }
+      const lb = child.getLocalBounds();
+      if (!lb) continue;
+      const lx = lb.x ?? 0;
+      const ly = lb.y ?? 0;
+      const lw = lb.width ?? 0;
+      const lh = lb.height ?? 0;
+      if (!Number.isFinite(lx) || !Number.isFinite(ly) || !Number.isFinite(lw) || !Number.isFinite(lh)) {
+        continue;
+      }
+      if (lw <= 0 && lh <= 0) {
+        continue;
+      }
+
+      const m = child.getLocalMatrix();
+      const corners = [
+        transformPoint(m, lx, ly),
+        transformPoint(m, lx + lw, ly),
+        transformPoint(m, lx + lw, ly + lh),
+        transformPoint(m, lx, ly + lh),
+      ];
+      for (const p of corners) {
+        if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
+    }
+
+    if (!Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)) {
+      return { x: 0, y: 0, width: 0, height: 0 };
+    }
+    const norm = (v) => (Object.is(v, -0) ? 0 : v);
+    return {
+      x: norm(minX),
+      y: norm(minY),
+      width: norm(Math.max(0, maxX - minX)),
+      height: norm(Math.max(0, maxY - minY)),
+    };
   }
 }

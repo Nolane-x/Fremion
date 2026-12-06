@@ -276,6 +276,7 @@ test('CLI global parsing: --help / -h / help exit 0; unknown command, unknown fl
       const res = await runCli(helpArgs);
       assert.equal(res.code, 0, `Expected exit 0 for ${JSON.stringify(helpArgs)}, got ${res.code}: ${res.stderr}`);
       assert.match(res.stdout, /Usage:/i);
+      assert.match(res.stdout, /--crf <0\.\.51>/);
     }
 
     const scenePath = path.join(dir, 'scene.js');

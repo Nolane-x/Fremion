@@ -9,14 +9,53 @@
  * - Exact enclosing `getLocalBounds()` parity across Browser DOM and Node headless
  */
 
+import katexEsm from '../../assets/katex/katex.mjs';
 import { Node } from '../core/node.js';
 import { PALETTE } from '../core/palette.js';
 import { clamp, lerp } from '../core/easing.js';
-import { MathExpr } from './math-expr.js';
+import { MathExpr, instrumentLatex } from './math-expr.js';
 
-const AUTO_GROUP_RE = /^fm_g\d+$/;
+const AUTO_GROUP_RE = /^(?:fm_g|auto_)\d+$/;
 const NUMERIC_ALIAS_RE = /^\d+$/;
 const PART_IDX_ALIAS_RE = /^part_\d+$/;
+
+const STRUCTURAL_2ARG_CMDS = new Set([
+  'frac', 'dfrac', 'tfrac', 'cfrac', 'binom', 'dbinom', 'tbinom', 'overset', 'underset', 'stackrel',
+]);
+const STRUCTURAL_1ARG_CMDS = new Set([
+  'sqrt', 'boxed', 'smash', 'cancel', 'bcancel', 'xcancel', 'phase', 'substack',
+  'mathord', 'mathbin', 'mathrel', 'mathop', 'mathopen', 'mathclose', 'mathpunct', 'mathinner',
+]);
+const VERBATIM_1ARG_CMDS = new Set(['phantom', 'hphantom', 'vphantom', 'hspace', 'vspace']);
+const COLOR_2ARG_CMDS = new Set(['textcolor', 'colorbox', 'htmlStyle', 'htmlClass', 'href']);
+const COLOR_3ARG_CMDS = new Set(['fcolorbox']);
+const COLOR_1ARG_CMDS = new Set(['color', 'pagecolor']);
+const ATOMIC_1ARG_CMDS = new Set([
+  'vec', 'hat', 'bar', 'tilde', 'dot', 'ddot', 'acute', 'grave', 'breve', 'check', 'mathring',
+  'widehat', 'widetilde', 'overline', 'underline', 'overbrace', 'underbrace',
+  'overrightarrow', 'overleftarrow', 'xrightarrow', 'xleftarrow',
+  'mathcal', 'mathbb', 'mathbf', 'mathrm', 'mathit', 'mathsf', 'mathtt', 'mathfrak', 'mathscr',
+  'boldsymbol', 'bm', 'pmb', 'text', 'textrm', 'textbf', 'textit', 'textsf', 'texttt',
+  'textnormal', 'textup', 'textmd', 'textsl', 'textsc', 'operatorname', 'operatornamewithlimits',
+]);
+const BIG_OP_CMDS = new Set([
+  'lim', 'limsup', 'liminf', 'sum', 'prod', 'coprod', 'int', 'iint', 'iiint', 'oint',
+  'max', 'min', 'sup', 'inf', 'arg', 'det', 'Pr', 'gcd',
+  'bigcup', 'bigcap', 'bigsqcup', 'bigvee', 'bigwedge', 'bigoplus', 'bigotimes', 'bigodot', 'biguplus',
+]);
+const DELIM_SIZING_CMDS = new Set([
+  'left', 'right', 'middle', 'big', 'Big', 'bigg', 'Bigg',
+  'bigl', 'Bigl', 'biggl', 'Biggl', 'bigr', 'Bigr', 'biggr', 'Biggr',
+  'bigm', 'Bigm', 'biggm', 'Biggm',
+]);
+const SPACING_VERBATIM_CMDS = new Set([
+  'quad', 'qquad', 'enspace', 'thickspace', 'medspace', 'thinspace',
+  'negthinspace', 'negmedspace', 'negthickspace', 'smallskip', 'medskip', 'bigskip',
+  'limits', 'nolimits', 'displaystyle', 'textstyle', 'scriptstyle', 'scriptscriptstyle',
+  'hline', 'hdashline',
+]);
+const ESCAPED_SPACING_CHARS = new Set([',', ':', ';', '!', ' ']);
+const AUTO_LEAF_CHAR_RE = /^[a-zA-Z0-9+\-=*/<>()[\]|,.:;!?'`\p{L}]$/u;
 
 function normZero(v) {
   return v === 0 ? 0 : v;
@@ -45,6 +84,363 @@ function findMatchingBrace(str, openIdx) {
     }
   }
   return -1;
+}
+
+function findMatchingBracket(str, openIdx) {
+  let braceDepth = 0;
+  for (let i = openIdx + 1; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    else if (ch === ']' && braceDepth === 0) return i;
+  }
+  return -1;
+}
+
+/**
+ * Deterministically instrument untagged LaTeX leaf tokens in `\htmlData{part=auto_k}{...}`
+ * while preserving structural LaTeX commands (`\frac`, `\sqrt`, `\left`/`\right`, `\begin`/`\end`, scripts).
+ * Returns NFC-normalized LaTeX unchanged if explicit `\htmlId`, `\htmlData`, or `{{...}}` tags already exist.
+ */
+export function autoInstrumentLatex(latex, exprId = 'math') {
+  if (latex == null) return '';
+  if (typeof latex !== 'string') {
+    throw new TypeError(`autoInstrumentLatex expects a string, got ${typeof latex}`);
+  }
+  const nfc = latex.normalize('NFC');
+  if (!nfc.trim()) return nfc;
+
+  // Preserve explicit user tags untouched
+  if (instrumentLatex(nfc, String(exprId || 'math')).orderedParts.length > 0) {
+    return nfc;
+  }
+
+  let autoIdx = 0;
+  const wrap = (tok) => `\\htmlData{part=auto_${autoIdx++}}{${tok}}`;
+
+  const readArg = (str, pos) => {
+    let j = pos;
+    while (j < str.length && /\s/.test(str[j])) j++;
+    if (j >= str.length) return null;
+    if (str[j] === '{') {
+      const close = findMatchingBrace(str, j);
+      if (close !== -1) {
+        return { braced: true, raw: str.slice(j, close + 1), inner: str.slice(j + 1, close), end: close + 1 };
+      }
+    }
+    if (str[j] === '\\') {
+      if (j + 1 < str.length && /[a-zA-Z]/.test(str[j + 1])) {
+        let k = j + 2;
+        while (k < str.length && /[a-zA-Z]/.test(str[k])) k++;
+        return { braced: false, raw: str.slice(j, k), inner: str.slice(j, k), end: k };
+      }
+      const end = Math.min(str.length, j + 2);
+      return { braced: false, raw: str.slice(j, end), inner: str.slice(j, end), end };
+    }
+    return { braced: false, raw: str[j], inner: str[j], end: j + 1 };
+  };
+
+  const process = (str) => {
+    let out = '';
+    let i = 0;
+    const n = str.length;
+    while (i < n) {
+      const ch = str[i];
+      if (/\s/.test(ch)) {
+        let j = i + 1;
+        while (j < n && /\s/.test(str[j])) j++;
+        out += str.slice(i, j);
+        i = j;
+        continue;
+      }
+      if (ch === '%') {
+        let j = i + 1;
+        while (j < n && str[j] !== '\n') j++;
+        if (j < n && str[j] === '\n') j++;
+        out += str.slice(i, j);
+        i = j;
+        continue;
+      }
+      if (ch === '&') {
+        out += ch;
+        i++;
+        continue;
+      }
+      if (ch === '^' || ch === '_') {
+        let j = i + 1;
+        while (j < n && /\s/.test(str[j])) j++;
+        const arg = readArg(str, j);
+        if (arg) {
+          out += `${ch}{${process(arg.inner)}}`;
+          i = arg.end;
+          continue;
+        }
+        out += ch;
+        i++;
+        continue;
+      }
+      if (ch === '{') {
+        const close = findMatchingBrace(str, i);
+        if (close !== -1) {
+          out += `{${process(str.slice(i + 1, close))}}`;
+          i = close + 1;
+          continue;
+        }
+        out += ch;
+        i++;
+        continue;
+      }
+      if (ch === '}') {
+        out += ch;
+        i++;
+        continue;
+      }
+      if (ch === '\\') {
+        if (i + 1 >= n) {
+          out += ch;
+          i++;
+          continue;
+        }
+        const nextCh = str[i + 1];
+        if (nextCh === '\\') {
+          let j = i + 2;
+          while (j < n && /\s/.test(str[j])) j++;
+          if (j < n && str[j] === '[') {
+            const cb = findMatchingBracket(str, j);
+            if (cb !== -1) {
+              out += str.slice(i, cb + 1);
+              i = cb + 1;
+              continue;
+            }
+          }
+          out += '\\\\';
+          i += 2;
+          continue;
+        }
+        if (!/[a-zA-Z]/.test(nextCh)) {
+          const esc = str.slice(i, i + 2);
+          out += ESCAPED_SPACING_CHARS.has(nextCh) ? esc : wrap(esc);
+          i += 2;
+          continue;
+        }
+
+        let cmdEnd = i + 2;
+        while (cmdEnd < n && /[a-zA-Z]/.test(str[cmdEnd])) cmdEnd++;
+        const cmdName = str.slice(i + 1, cmdEnd);
+        let j = cmdEnd;
+
+        if (cmdName === 'begin' || cmdName === 'end') {
+          const envArg = readArg(str, j);
+          if (envArg) {
+            let endPos = envArg.end;
+            const envName = envArg.inner.trim();
+            if (
+              cmdName === 'begin'
+              && (envName === 'array' || envName === 'subarray' || envName === 'darray'
+                || envName === 'alignedat' || envName === 'alignat' || envName === 'alignat*')
+            ) {
+              let k = endPos;
+              while (k < n && /\s/.test(str[k])) k++;
+              if (k < n && str[k] === '[') {
+                const cb = findMatchingBracket(str, k);
+                if (cb !== -1) {
+                  endPos = cb + 1;
+                  k = endPos;
+                  while (k < n && /\s/.test(str[k])) k++;
+                }
+              }
+              if (k < n && str[k] === '{') {
+                const cb2 = findMatchingBrace(str, k);
+                if (cb2 !== -1) endPos = cb2 + 1;
+              }
+            }
+            out += str.slice(i, endPos);
+            i = endPos;
+            continue;
+          }
+        }
+
+        if (DELIM_SIZING_CMDS.has(cmdName)) {
+          while (j < n && /\s/.test(str[j])) j++;
+          const dArg = readArg(str, j);
+          if (dArg) {
+            out += str.slice(i, dArg.end);
+            i = dArg.end;
+            continue;
+          }
+          out += str.slice(i, cmdEnd);
+          i = cmdEnd;
+          continue;
+        }
+
+        if (SPACING_VERBATIM_CMDS.has(cmdName)) {
+          out += str.slice(i, cmdEnd);
+          i = cmdEnd;
+          continue;
+        }
+
+        if (COLOR_1ARG_CMDS.has(cmdName)) {
+          const cArg = readArg(str, j);
+          if (cArg) {
+            out += str.slice(i, cArg.end);
+            i = cArg.end;
+            continue;
+          }
+        }
+        if (COLOR_2ARG_CMDS.has(cmdName)) {
+          const cArg = readArg(str, j);
+          const bodyArg = cArg ? readArg(str, cArg.end) : null;
+          if (cArg && bodyArg) {
+            out += `${str.slice(i, cArg.end)}{${process(bodyArg.inner)}}`;
+            i = bodyArg.end;
+            continue;
+          }
+        }
+        if (COLOR_3ARG_CMDS.has(cmdName)) {
+          const c1 = readArg(str, j);
+          const c2 = c1 ? readArg(str, c1.end) : null;
+          const body = c2 ? readArg(str, c2.end) : null;
+          if (c1 && c2 && body) {
+            out += `${str.slice(i, c2.end)}{${process(body.inner)}}`;
+            i = body.end;
+            continue;
+          }
+        }
+        if (VERBATIM_1ARG_CMDS.has(cmdName)) {
+          if (j < n && str[j] === '*') j++;
+          const a = readArg(str, j);
+          if (a) {
+            out += str.slice(i, a.end);
+            i = a.end;
+            continue;
+          }
+        }
+        if (cmdName === 'rule') {
+          let k = j;
+          while (k < n && /\s/.test(str[k])) k++;
+          if (k < n && str[k] === '[') {
+            const cb = findMatchingBracket(str, k);
+            if (cb !== -1) j = cb + 1;
+          }
+          const a1 = readArg(str, j);
+          const a2 = a1 ? readArg(str, a1.end) : null;
+          if (a1 && a2) {
+            out += str.slice(i, a2.end);
+            i = a2.end;
+            continue;
+          }
+        }
+        if (cmdName === 'raisebox') {
+          const a1 = readArg(str, j);
+          let k = a1 ? a1.end : j;
+          for (let optPass = 0; optPass < 2 && a1; optPass++) {
+            while (k < n && /\s/.test(str[k])) k++;
+            if (k < n && str[k] === '[') {
+              const cb = findMatchingBracket(str, k);
+              if (cb !== -1) k = cb + 1;
+              else break;
+            } else {
+              break;
+            }
+          }
+          const body = a1 ? readArg(str, k) : null;
+          if (a1 && body) {
+            out += `${str.slice(i, k)}{${process(body.inner)}}`;
+            i = body.end;
+            continue;
+          }
+        }
+        if (STRUCTURAL_2ARG_CMDS.has(cmdName)) {
+          const a1 = readArg(str, j);
+          const a2 = a1 ? readArg(str, a1.end) : null;
+          if (a1 && a2) {
+            out += `\\${cmdName}{${process(a1.inner)}}{${process(a2.inner)}}`;
+            i = a2.end;
+            continue;
+          }
+        }
+        if (STRUCTURAL_1ARG_CMDS.has(cmdName)) {
+          let optStr = '';
+          let k = j;
+          while (k < n && /\s/.test(str[k])) k++;
+          if (cmdName === 'sqrt' && k < n && str[k] === '[') {
+            const cb = findMatchingBracket(str, k);
+            if (cb !== -1) {
+              optStr = `[${process(str.slice(k + 1, cb))}]`;
+              j = cb + 1;
+            }
+          }
+          const a1 = readArg(str, j);
+          if (a1) {
+            out += `\\${cmdName}${optStr}{${process(a1.inner)}}`;
+            i = a1.end;
+            continue;
+          }
+        }
+        if (ATOMIC_1ARG_CMDS.has(cmdName)) {
+          const isStarred = j < n && str[j] === '*';
+          if (isStarred) j++;
+          let k = j;
+          while (k < n && /\s/.test(str[k])) k++;
+          if ((cmdName === 'xrightarrow' || cmdName === 'xleftarrow') && k < n && str[k] === '[') {
+            const cb = findMatchingBracket(str, k);
+            if (cb !== -1) j = cb + 1;
+          }
+          const a1 = readArg(str, j);
+          if (a1) {
+            const hasOpLimits = (cmdName === 'operatornamewithlimits' || (cmdName === 'operatorname' && isStarred));
+            if (hasOpLimits) {
+              let m = a1.end;
+              while (m < n && /\s/.test(str[m])) m++;
+              if (str[m] === '_' || str[m] === '^' || str.startsWith('\\limits', m) || str.startsWith('\\nolimits', m)) {
+                out += str.slice(i, a1.end);
+                i = a1.end;
+                continue;
+              }
+            }
+            out += wrap(str.slice(i, a1.end));
+            i = a1.end;
+            continue;
+          }
+        }
+        if (cmdName === 'not') {
+          const a1 = readArg(str, j);
+          if (a1) {
+            out += wrap(str.slice(i, a1.end));
+            i = a1.end;
+            continue;
+          }
+        }
+        if (BIG_OP_CMDS.has(cmdName)) {
+          let k = cmdEnd;
+          while (k < n && /\s/.test(str[k])) k++;
+          if (str[k] === '_' || str[k] === '^' || str.startsWith('\\limits', k) || str.startsWith('\\nolimits', k)) {
+            out += str.slice(i, cmdEnd);
+            i = cmdEnd;
+            continue;
+          }
+        }
+
+        out += wrap(str.slice(i, cmdEnd));
+        i = cmdEnd;
+        continue;
+      }
+
+      if (AUTO_LEAF_CHAR_RE.test(ch)) {
+        out += wrap(ch);
+      } else {
+        out += ch;
+      }
+      i++;
+    }
+    return out;
+  };
+
+  return process(nfc);
 }
 
 /**
@@ -394,6 +790,56 @@ function offsetBounds(bounds, dx, dy) {
   };
 }
 
+const KATEX_IGNORED_STRUCTURAL_CLS_RE = /\b(?:katex-display|katex|katex-html|katex-base|katex-strut|pstrut|vlist-s|nulldelimiter)\b/;
+
+function collectUntaggedStructuralElements(expr) {
+  const root = expr?._contentElement;
+  if (!root || !Array.isArray(root.children) || root.children.length === 0) return [];
+
+  const partSet = new Set();
+  if (typeof root.querySelectorAll === 'function') {
+    for (const el of root.querySelectorAll('[data-part]')) partSet.add(el);
+    for (const el of root.querySelectorAll('[id]')) partSet.add(el);
+  }
+  if (expr?._partElements instanceof Map) {
+    for (const el of expr._partElements.values()) {
+      if (el) partSet.add(el);
+    }
+  }
+
+  const structural = [];
+  const visit = (node, insideKatexHtml) => {
+    if (!node || typeof node !== 'object' || node.nodeType === 3) return false;
+    const isTagged = partSet.has(node)
+      || Boolean(node.attributes?.['data-part'] || node.dataset?.part || node.id);
+    if (isTagged) return true;
+
+    const cls = String(node.className || '');
+    const nextInHtml = insideKatexHtml || /\bkatex-html\b/.test(cls);
+    const children = Array.isArray(node.children) ? node.children : [];
+    let hasTaggedChild = false;
+    for (const ch of children) {
+      if (visit(ch, nextInHtml)) {
+        hasTaggedChild = true;
+      }
+    }
+    if (hasTaggedChild) return true;
+
+    if (nextInHtml && !KATEX_IGNORED_STRUCTURAL_CLS_RE.test(cls)) {
+      const isStructuralClass = /\b(?:frac-line|hide-tail|sqrt-sign|mop|delimsizing|overline-line|underline-line|accent-body|hline)\b/.test(cls);
+      const hasSvgOrText = Boolean(node.textContent && node.textContent.trim())
+        || children.some((c) => String(c?.tagName || '').toLowerCase() === 'svg');
+      if (isStructuralClass || hasSvgOrText) {
+        structural.push(node);
+      }
+    }
+    return false;
+  };
+
+  visit(root, false);
+  return structural;
+}
+
 function collectExprSpanElements(expr) {
   const els = new Set();
   const root = expr?._contentElement;
@@ -405,6 +851,9 @@ function collectExprSpanElements(expr) {
     for (const el of expr._partElements.values()) {
       if (el) els.add(el);
     }
+  }
+  for (const el of collectUntaggedStructuralElements(expr)) {
+    els.add(el);
   }
   return Array.from(els);
 }
@@ -463,6 +912,7 @@ export class TransformMatchingMath extends Node {
     this.fadeScale = Number(opts.fadeScale ?? 0.82);
     this.matchByText = opts.matchByText !== false;
     this.matchAutoGroupsById = opts.matchAutoGroupsById ?? false;
+    this.autoTokenize = opts.autoTokenize !== false;
     this.keyMap = opts.keyMap && typeof opts.keyMap === 'object' ? { ...opts.keyMap } : {};
 
     this.fontSize = opts.fontSize ?? (rawSource instanceof MathExpr ? rawSource.fontSize : 42);
@@ -491,16 +941,45 @@ export class TransformMatchingMath extends Node {
     this._matchResult = null;
   }
 
+  _maybeAutoInstrument(rawLatex, fallbackId, displayMode, throwOnError, macros) {
+    const nfc = String(rawLatex).normalize('NFC');
+    if (!this.autoTokenize) return nfc;
+    if (instrumentLatex(nfc, fallbackId).orderedParts.length > 0) return nfc;
+    const candidate = autoInstrumentLatex(nfc, fallbackId);
+    const katexLib = this._katex ?? globalThis.katex ?? katexEsm;
+    if (katexLib && typeof katexLib.__renderToHTMLTree === 'function') {
+      try {
+        katexLib.__renderToHTMLTree(candidate, {
+          displayMode,
+          trust: true,
+          strict: false,
+          throwOnError: true,
+          macros,
+        });
+      } catch {
+        return nfc;
+      }
+    }
+    return candidate;
+  }
+
   _buildInternalExpr(input, fallbackId, offsetX, offsetY) {
     if (input instanceof MathExpr) {
+      const dm = input.displayMode ?? this.displayMode;
+      const toe = input.throwOnError ?? this.throwOnError;
+      const mac = { ...this.macros, ...(input.macros || {}) };
+      const shouldAuto = this.autoTokenize && input.getPartIds().length === 0 && !input.parts;
+      const latex = shouldAuto
+        ? this._maybeAutoInstrument(input.latex, fallbackId, dm, toe, mac)
+        : input.latex;
       return new MathExpr({
         id: input._explicitId ? input.id : fallbackId,
-        latex: input.latex,
+        latex,
         fontSize: this.fontSize,
         color: this.color,
-        displayMode: input.displayMode ?? this.displayMode,
-        throwOnError: input.throwOnError ?? this.throwOnError,
-        macros: { ...this.macros, ...(input.macros || {}) },
+        displayMode: dm,
+        throwOnError: toe,
+        macros: mac,
         parts: input.parts,
         x: offsetX,
         y: offsetY,
@@ -508,9 +987,16 @@ export class TransformMatchingMath extends Node {
         renderGate: this._renderGate,
       });
     }
+    const latex = this._maybeAutoInstrument(
+      String(input),
+      fallbackId,
+      this.displayMode,
+      this.throwOnError,
+      this.macros,
+    );
     return new MathExpr({
       id: fallbackId,
-      latex: String(input).normalize('NFC'),
+      latex,
       fontSize: this.fontSize,
       color: this.color,
       displayMode: this.displayMode,
@@ -616,6 +1102,9 @@ export class TransformMatchingMath extends Node {
       if (y + h > maxY) maxY = y + h;
     };
 
+    const srcTexts = getExprTokenTextMap(this._sourceExpr, plan.matched.map((m) => m.srcId));
+    const dstTexts = getExprTokenTextMap(this._targetExpr, plan.matched.map((m) => m.dstId));
+
     const matchedPairs = [];
     for (const pair of plan.matched) {
       const sp = this._sourceExpr.getPart(pair.srcId);
@@ -642,6 +1131,8 @@ export class TransformMatchingMath extends Node {
         dstCx,
         dstCy,
         curCenter,
+        srcText: srcTexts.get(pair.srcId) ?? '',
+        dstText: dstTexts.get(pair.dstId) ?? '',
       });
     }
 
@@ -734,9 +1225,9 @@ export class TransformMatchingMath extends Node {
     el.style.height = `${Math.max(1, bounds.height)}px`;
 
     this._sourceHost.style.visibility = 'visible';
-    this._sourceHost.style.opacity = String(normZero(1 - p));
+    this._sourceHost.style.opacity = '1';
     this._targetHost.style.visibility = 'visible';
-    this._targetHost.style.opacity = String(normZero(p));
+    this._targetHost.style.opacity = '1';
 
     for (const m of matchedPairs) {
       const srcEl = m.sp.element;
@@ -745,6 +1236,13 @@ export class TransformMatchingMath extends Node {
       const targetSy = m.sb.height > 1e-6 ? m.db.height / m.sb.height : 1;
       const invSx = m.db.width > 1e-6 ? m.sb.width / m.db.width : 1;
       const invSy = m.db.height > 1e-6 ? m.sb.height / m.db.height : 1;
+      const isIdentical = m.srcText === m.dstText;
+      const srcOpacity = isIdentical
+        ? (p < 0.5 ? 1 : 0)
+        : clamp(Math.cos(p * Math.PI * 0.5) * 1.15, 0, 1);
+      const dstOpacity = isIdentical
+        ? (p < 0.5 ? 0 : 1)
+        : clamp(Math.sin(p * Math.PI * 0.5) * 1.15, 0, 1);
 
       if (srcEl?.style) {
         const dx = m.curCenter.x - m.srcCx;
@@ -754,6 +1252,7 @@ export class TransformMatchingMath extends Node {
         srcEl.style.display = 'inline-block';
         srcEl.style.transformOrigin = 'center center';
         srcEl.style.transform = `translate(${dx.toFixed(4)}px, ${dy.toFixed(4)}px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+        srcEl.style.opacity = String(normZero(srcOpacity));
       }
       if (dstEl?.style) {
         const dx = m.curCenter.x - m.dstCx;
@@ -763,26 +1262,42 @@ export class TransformMatchingMath extends Node {
         dstEl.style.display = 'inline-block';
         dstEl.style.transformOrigin = 'center center';
         dstEl.style.transform = `translate(${dx.toFixed(4)}px, ${dy.toFixed(4)}px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+        dstEl.style.opacity = String(normZero(dstOpacity));
       }
     }
 
     const exitScale = lerp(1, this.fadeScale, p);
+    const exitOpacity = normZero(1 - p);
     for (const item of exitItems) {
       const srcEl = item.el;
       if (srcEl?.style) {
         srcEl.style.display = 'inline-block';
         srcEl.style.transformOrigin = 'center center';
         srcEl.style.transform = `scale(${exitScale.toFixed(4)})`;
+        srcEl.style.opacity = String(exitOpacity);
       }
     }
 
     const enterScale = lerp(this.fadeScale, 1, p);
+    const enterOpacity = normZero(p);
     for (const item of enterItems) {
       const dstEl = item.el;
       if (dstEl?.style) {
         dstEl.style.display = 'inline-block';
         dstEl.style.transformOrigin = 'center center';
         dstEl.style.transform = `scale(${enterScale.toFixed(4)})`;
+        dstEl.style.opacity = String(enterOpacity);
+      }
+    }
+
+    for (const structEl of collectUntaggedStructuralElements(this._sourceExpr)) {
+      if (structEl?.style) {
+        structEl.style.opacity = String(exitOpacity);
+      }
+    }
+    for (const structEl of collectUntaggedStructuralElements(this._targetExpr)) {
+      if (structEl?.style) {
+        structEl.style.opacity = String(enterOpacity);
       }
     }
 
@@ -823,6 +1338,102 @@ export class TransformMatchingMath extends Node {
     return this._computeBoundsUnstyled(p).bounds;
   }
 
+  getAnalyticalBounds() {
+    const p = clamp(Number(this.progress ?? 0), 0, 1);
+    const srcMetrics = this._sourceExpr._ensureNodeMetrics();
+    const dstMetrics = this._targetExpr._ensureNodeMetrics();
+    if (p <= 1e-6) {
+      return offsetBounds(srcMetrics.bounds, this._sourceExpr.x, this._sourceExpr.y);
+    }
+    if (p >= 1 - 1e-6) {
+      return offsetBounds(dstMetrics.bounds, this._targetExpr.x, this._targetExpr.y);
+    }
+
+    const plan = this._getMatchPlan();
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const include = (x, y, w, h) => {
+      if (!(w > 0 || h > 0)) return;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x + w > maxX) maxX = x + w;
+      if (y + h > maxY) maxY = y + h;
+    };
+
+    const getAnalyticalPartBounds = (expr, metrics, tokenId) => {
+      const target = expr._partRegistry?.get?.(String(tokenId));
+      if (!target) return metrics.bounds;
+      const b = metrics.partBounds.get(`${target.type}:${target.attrVal}`);
+      return b ? { ...b } : { ...metrics.bounds };
+    };
+
+    for (const pair of plan.matched) {
+      const sb = offsetBounds(
+        getAnalyticalPartBounds(this._sourceExpr, srcMetrics, pair.srcId),
+        this._sourceExpr.x,
+        this._sourceExpr.y,
+      );
+      const db = offsetBounds(
+        getAnalyticalPartBounds(this._targetExpr, dstMetrics, pair.dstId),
+        this._targetExpr.x,
+        this._targetExpr.y,
+      );
+      const curCenter = evalPathArcPoint(
+        sb.x + sb.width * 0.5,
+        sb.y + sb.height * 0.5,
+        db.x + db.width * 0.5,
+        db.y + db.height * 0.5,
+        p,
+        this.pathArc,
+      );
+      const curW = lerp(sb.width, db.width, p);
+      const curH = lerp(sb.height, db.height, p);
+      include(curCenter.x - curW * 0.5, curCenter.y - curH * 0.5, curW, curH);
+    }
+
+    const exitScale = lerp(1, this.fadeScale, p);
+    for (const ex of plan.exit) {
+      const sb = offsetBounds(
+        getAnalyticalPartBounds(this._sourceExpr, srcMetrics, ex.srcId),
+        this._sourceExpr.x,
+        this._sourceExpr.y,
+      );
+      const w = sb.width * exitScale;
+      const h = sb.height * exitScale;
+      include(sb.x + sb.width * 0.5 - w * 0.5, sb.y + sb.height * 0.5 - h * 0.5, w, h);
+    }
+
+    const enterScale = lerp(this.fadeScale, 1, p);
+    for (const en of plan.enter) {
+      const db = offsetBounds(
+        getAnalyticalPartBounds(this._targetExpr, dstMetrics, en.dstId),
+        this._targetExpr.x,
+        this._targetExpr.y,
+      );
+      const w = db.width * enterScale;
+      const h = db.height * enterScale;
+      include(db.x + db.width * 0.5 - w * 0.5, db.y + db.height * 0.5 - h * 0.5, w, h);
+    }
+
+    if (!Number.isFinite(minX)) {
+      const sb = offsetBounds(srcMetrics.bounds, this._sourceExpr.x, this._sourceExpr.y);
+      const db = offsetBounds(dstMetrics.bounds, this._targetExpr.x, this._targetExpr.y);
+      include(sb.x, sb.y, sb.width, sb.height);
+      include(db.x, db.y, db.width, db.height);
+    }
+
+    return Number.isFinite(minX)
+      ? {
+          x: normZero(minX),
+          y: normZero(minY),
+          width: normZero(Math.max(0, maxX - minX)),
+          height: normZero(Math.max(0, maxY - minY)),
+        }
+      : { x: 0, y: 0, width: 0, height: 0 };
+  }
+
   draw(_ctx, _t, _stage) {
     if (typeof document !== 'undefined') {
       this._syncDomTransform(this.progress);
@@ -830,6 +1441,371 @@ export class TransformMatchingMath extends Node {
       this._sourceExpr._ensureNodeMetrics();
       this._targetExpr._ensureNodeMetrics();
     }
+  }
+}
+
+function normalizeDerivationStep(step, idx) {
+  if (typeof step === 'string') {
+    return {
+      latex: step.normalize('NFC'),
+      keyMap: null,
+      pathArc: undefined,
+      pauseSec: undefined,
+      morphDurationSec: undefined,
+      label: null,
+      expr: null,
+    };
+  }
+  if (step instanceof MathExpr) {
+    return {
+      latex: step.latex,
+      keyMap: null,
+      pathArc: undefined,
+      pauseSec: undefined,
+      morphDurationSec: undefined,
+      label: null,
+      expr: step,
+    };
+  }
+  if (step && typeof step === 'object' && typeof step.latex === 'string') {
+    if (step.pathArc !== undefined && !Number.isFinite(Number(step.pathArc))) {
+      throw new RangeError(`MathDerivation step[${idx}].pathArc must be finite, got ${step.pathArc}`);
+    }
+    if (step.pauseSec !== undefined && (!Number.isFinite(Number(step.pauseSec)) || Number(step.pauseSec) < 0)) {
+      throw new RangeError(`MathDerivation step[${idx}].pauseSec must be >= 0, got ${step.pauseSec}`);
+    }
+    if (
+      step.morphDurationSec !== undefined
+      && (!Number.isFinite(Number(step.morphDurationSec)) || Number(step.morphDurationSec) <= 0)
+    ) {
+      throw new RangeError(
+        `MathDerivation step[${idx}].morphDurationSec must be > 0, got ${step.morphDurationSec}`,
+      );
+    }
+    return {
+      latex: step.latex.normalize('NFC'),
+      keyMap: step.keyMap && typeof step.keyMap === 'object' ? { ...step.keyMap } : null,
+      pathArc: step.pathArc !== undefined ? Number(step.pathArc) : undefined,
+      pauseSec: step.pauseSec !== undefined ? Number(step.pauseSec) : undefined,
+      morphDurationSec: step.morphDurationSec !== undefined ? Number(step.morphDurationSec) : undefined,
+      label: step.label != null ? String(step.label) : null,
+      expr: null,
+    };
+  }
+  throw new TypeError(`MathDerivation step[${idx}] must be a LaTeX string, MathExpr, or { latex } object`);
+}
+
+export class MathDerivation extends Node {
+  constructor(opts = {}) {
+    if (!Array.isArray(opts.steps) || opts.steps.length === 0) {
+      throw new TypeError('MathDerivation requires a non-empty "steps" array');
+    }
+    super({ idPrefix: 'math_deriv', ...opts });
+
+    this.steps = opts.steps.map((s, idx) => normalizeDerivationStep(s, idx));
+
+    const pathArc = Number(opts.pathArc ?? 0);
+    if (!Number.isFinite(pathArc)) {
+      throw new RangeError(`MathDerivation pathArc must be finite, got ${opts.pathArc}`);
+    }
+    this.pathArc = pathArc;
+
+    this.fontSize = opts.fontSize ?? 42;
+    this.color = opts.color ?? PALETTE.inkPure;
+    this.displayMode = opts.displayMode ?? true;
+    this.throwOnError = opts.throwOnError ?? true;
+    this.macros = opts.macros ? { ...opts.macros } : {};
+    this.autoTokenize = opts.autoTokenize !== false;
+    this.transformMismatches = Boolean(opts.transformMismatches ?? false);
+    this.fadeScale = Number(opts.fadeScale ?? 0.82);
+    this.matchByText = opts.matchByText !== false;
+    this.matchAutoGroupsById = opts.matchAutoGroupsById ?? false;
+
+    this._renderGate = opts.renderGate ?? null;
+    this._katex = opts.katex ?? undefined;
+
+    const maxIdx = Math.max(0, this.steps.length - 1);
+    if (opts.stepIndex !== undefined && opts.progress === undefined) {
+      const si = Number(opts.stepIndex);
+      if (!Number.isFinite(si)) {
+        throw new RangeError(`MathDerivation stepIndex must be finite, got ${opts.stepIndex}`);
+      }
+      this.stepIndex = clamp(si, 0, maxIdx);
+      this.progress = maxIdx > 0 ? this.stepIndex / maxIdx : 0;
+    } else {
+      const p = Number(opts.progress ?? 0);
+      if (!Number.isFinite(p)) {
+        throw new RangeError(`MathDerivation progress must be finite, got ${opts.progress}`);
+      }
+      this.progress = clamp(p, 0, 1);
+      this.stepIndex = maxIdx > 0 ? this.progress * maxIdx : 0;
+    }
+    this._lastSyncedProgress = this.progress;
+    this._lastSyncedStepIndex = this.stepIndex;
+
+    this._transitions = [];
+    if (this.steps.length === 1) {
+      const s0 = this.steps[0];
+      this._transitions.push(
+        new TransformMatchingMath({
+          id: `${this.id}_t0`,
+          source: s0.expr ?? s0.latex,
+          target: s0.expr ?? s0.latex,
+          fontSize: this.fontSize,
+          color: this.color,
+          displayMode: this.displayMode,
+          throwOnError: this.throwOnError,
+          macros: this.macros,
+          autoTokenize: this.autoTokenize,
+          pathArc: s0.pathArc ?? this.pathArc,
+          transformMismatches: this.transformMismatches,
+          fadeScale: this.fadeScale,
+          matchByText: this.matchByText,
+          matchAutoGroupsById: this.matchAutoGroupsById,
+          renderGate: this._renderGate,
+          katex: this._katex,
+          progress: 0,
+        }),
+      );
+    } else {
+      for (let k = 0; k < this.steps.length - 1; k++) {
+        const cur = this.steps[k];
+        const nxt = this.steps[k + 1];
+        this._transitions.push(
+          new TransformMatchingMath({
+            id: `${this.id}_t${k}`,
+            source: cur.expr ?? cur.latex,
+            target: nxt.expr ?? nxt.latex,
+            keyMap: nxt.keyMap ?? cur.keyMap ?? {},
+            pathArc: nxt.pathArc ?? cur.pathArc ?? this.pathArc,
+            fontSize: this.fontSize,
+            color: this.color,
+            displayMode: this.displayMode,
+            throwOnError: this.throwOnError,
+            macros: this.macros,
+            autoTokenize: this.autoTokenize,
+            transformMismatches: this.transformMismatches,
+            fadeScale: this.fadeScale,
+            matchByText: this.matchByText,
+            matchAutoGroupsById: this.matchAutoGroupsById,
+            renderGate: this._renderGate,
+            katex: this._katex,
+            progress: 0,
+          }),
+        );
+      }
+    }
+
+    this._domElement = null;
+  }
+
+  resetToInitialState() {
+    super.resetToInitialState();
+    this._lastSyncedProgress = this.progress;
+    this._lastSyncedStepIndex = this.stepIndex;
+  }
+
+  _syncCursor() {
+    const maxIdx = Math.max(0, this.steps.length - 1);
+    if (this.stepIndex !== this._lastSyncedStepIndex) {
+      const clampedStep = clamp(Number(this.stepIndex ?? 0), 0, maxIdx);
+      this.stepIndex = clampedStep;
+      this.progress = maxIdx > 0 ? clampedStep / maxIdx : 0;
+      this._lastSyncedProgress = this.progress;
+      this._lastSyncedStepIndex = this.stepIndex;
+    } else if (this.progress !== this._lastSyncedProgress) {
+      const clampedP = clamp(Number(this.progress ?? 0), 0, 1);
+      this.progress = clampedP;
+      this.stepIndex = maxIdx > 0 ? clampedP * maxIdx : 0;
+      this._lastSyncedProgress = this.progress;
+      this._lastSyncedStepIndex = this.stepIndex;
+    }
+    return this.stepIndex;
+  }
+
+  getStepCount() {
+    return this.steps.length;
+  }
+
+  getStepProgress() {
+    const pos = this._syncCursor();
+    const n = this.steps.length;
+    if (n <= 1) {
+      return {
+        stepIndex: 0,
+        fromIndex: 0,
+        toIndex: 0,
+        transitionIndex: 0,
+        localProgress: 0,
+        progress: 0,
+      };
+    }
+    const maxIdx = n - 1;
+    const transitionIndex = pos >= maxIdx ? maxIdx - 1 : Math.floor(pos);
+    const localProgress = pos >= maxIdx ? 1 : clamp(pos - transitionIndex, 0, 1);
+    const activeStep = localProgress >= 1 - 1e-6 ? transitionIndex + 1 : transitionIndex;
+    return {
+      stepIndex: activeStep,
+      fromIndex: transitionIndex,
+      toIndex: transitionIndex + 1,
+      transitionIndex,
+      localProgress,
+      progress: this.progress,
+    };
+  }
+
+  _getActiveTransition() {
+    const info = this.getStepProgress();
+    const t = this._transitions[info.transitionIndex] ?? this._transitions[0];
+    if (t) t.progress = info.localProgress;
+    return { transition: t, info };
+  }
+
+  _ensureDomRendered() {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      return null;
+    }
+    if (!this._domElement) {
+      this._domElement = document.createElement('div');
+      this._domElement.className = 'fm-math-node fm-derivation-node';
+      if (this._domElement.dataset) {
+        this._domElement.dataset.nodeId = this.id;
+      }
+      this._domElement.style.position = 'relative';
+      this._domElement.style.display = 'inline-block';
+      this._domElement.style.pointerEvents = 'none';
+      this._domElement.style.lineHeight = 'normal';
+
+      for (const t of this._transitions) {
+        const childEl = t.getDomElement();
+        if (childEl) {
+          childEl.style.position = 'absolute';
+          childEl.style.left = '50%';
+          childEl.style.top = '50%';
+          childEl.style.transform = 'translate(-50%, -50%)';
+          childEl.style.visibility = 'hidden';
+          childEl.style.opacity = '0';
+          this._domElement.appendChild(childEl);
+        }
+      }
+    }
+
+    if (this._domElement.dataset) {
+      this._domElement.dataset.nodeId = this.id;
+    }
+
+    const { info } = this._getActiveTransition();
+    const activeIdx = info.transitionIndex;
+    for (let i = 0; i < this._transitions.length; i++) {
+      const tr = this._transitions[i];
+      const childEl = i === activeIdx ? tr.getDomElement() : (tr._domElement ?? tr.getDomElement());
+      if (!childEl || !childEl.style) continue;
+      if (i === activeIdx) {
+        childEl.style.visibility = 'visible';
+        childEl.style.opacity = '1';
+        this._domElement.style.width = childEl.style.width || '1px';
+        this._domElement.style.height = childEl.style.height || '1px';
+      } else {
+        childEl.style.visibility = 'hidden';
+        childEl.style.opacity = '0';
+      }
+    }
+    return this._domElement;
+  }
+
+  getDomElement() {
+    if (typeof document === 'undefined') return null;
+    return this._ensureDomRendered();
+  }
+
+  getLocalBounds() {
+    const { transition } = this._getActiveTransition();
+    return transition ? transition.getLocalBounds() : { x: 0, y: 0, width: 0, height: 0 };
+  }
+
+  getAnalyticalBounds() {
+    const { transition } = this._getActiveTransition();
+    return transition ? transition.getAnalyticalBounds() : { x: 0, y: 0, width: 0, height: 0 };
+  }
+
+  draw(ctx, t, stage) {
+    if (typeof document !== 'undefined') {
+      this.getDomElement();
+    } else {
+      const { transition } = this._getActiveTransition();
+      if (transition) {
+        transition.draw(ctx, t, stage);
+      }
+    }
+  }
+
+  schedule(timeline, opts = {}) {
+    if (!timeline || typeof timeline.to !== 'function') {
+      throw new TypeError('MathDerivation.schedule requires a Timeline instance');
+    }
+
+    const stepDuration = Number(opts.stepDuration ?? 0.85);
+    if (!Number.isFinite(stepDuration) || stepDuration <= 0) {
+      throw new RangeError(`MathDerivation.schedule stepDuration must be > 0, got ${opts.stepDuration}`);
+    }
+    const holdDuration = Number(opts.holdDuration ?? 0.35);
+    if (!Number.isFinite(holdDuration) || holdDuration < 0) {
+      throw new RangeError(`MathDerivation.schedule holdDuration must be >= 0, got ${opts.holdDuration}`);
+    }
+
+    const ease = opts.ease ?? 'power3.inOut';
+    const sfx = opts.sfx !== undefined ? opts.sfx : 'chime';
+    let cursor = opts.at !== undefined ? Math.max(0, Number(opts.at)) : timeline.cursor;
+
+    if (opts.stage && typeof opts.stage.add === 'function' && !this.parent) {
+      opts.stage.add(this);
+    }
+
+    timeline.registerTarget(this);
+    this.progress = 0;
+    this.stepIndex = 0;
+    this._lastSyncedProgress = 0;
+    this._lastSyncedStepIndex = 0;
+
+    const maxIdx = this.steps.length - 1;
+    if (maxIdx >= 1) {
+      const initialPause = this.steps[0].pauseSec ?? 0;
+      if (initialPause > 0) cursor += initialPause;
+
+      for (let k = 0; k < maxIdx; k++) {
+        const nextStep = this.steps[k + 1];
+        const dur = nextStep.morphDurationSec ?? stepDuration;
+        const fromP = k / maxIdx;
+        const toP = (k + 1) / maxIdx;
+        timeline.to(
+          this,
+          { progress: toP },
+          {
+            at: cursor,
+            duration: dur,
+            ease,
+            sfx,
+            from: { progress: fromP },
+            advance: false,
+            label: nextStep.label ?? `${this.id}_step_${k + 1}`,
+          },
+        );
+        cursor += dur;
+        if (k < maxIdx - 1) {
+          const pause = nextStep.pauseSec ?? holdDuration;
+          if (pause > 0) cursor += pause;
+        } else if (nextStep.pauseSec && nextStep.pauseSec > 0) {
+          cursor += nextStep.pauseSec;
+        }
+      }
+    }
+
+    const shouldAdvance = opts.advance !== undefined ? Boolean(opts.advance) : opts.at === undefined;
+    if (shouldAdvance) {
+      timeline.cursor = Math.max(timeline.cursor, cursor);
+    }
+
+    return timeline;
   }
 }
 

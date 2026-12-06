@@ -157,12 +157,10 @@ export function transformStereoBuffer(buffer, opts = {}) {
   };
 }
 
-async function decodeWithFfmpegNode(filePath, targetSampleRate, ffmpegBin) {
+async function decodeWithFfmpegNode(filePath, targetSampleRate, ffmpegBin, explicitFfmpegPath = null) {
   const { spawn } = await import('node:child_process');
-  const bin =
-    (typeof process !== 'undefined' && process.env?.FFMPEG_PATH) ||
-    ffmpegBin ||
-    'ffmpeg';
+  const envFfmpeg = typeof process !== 'undefined' ? process.env?.FFMPEG_PATH?.trim() : '';
+  const initialBin = explicitFfmpegPath || envFfmpeg || ffmpegBin || 'ffmpeg';
 
   const args = [
     '-v',
@@ -180,28 +178,46 @@ async function decodeWithFfmpegNode(filePath, targetSampleRate, ffmpegBin) {
     'pipe:1',
   ];
 
-  const stdoutBuf = await new Promise((resolve, reject) => {
-    const child = spawn(bin, args, {
-      shell: false,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+  const runSpawn = (bin) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(bin, args, {
+        shell: false,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const outChunks = [];
+      const errChunks = [];
+      child.stdout.on('data', (chunk) => outChunks.push(chunk));
+      child.stderr.on('data', (chunk) => errChunks.push(chunk));
+      child.on('error', (err) => {
+        const wrapped = new Error(`Failed to spawn ffmpeg (${bin}) for "${filePath}": ${err.message}`, {
+          cause: err,
+        });
+        wrapped.code = err.code;
+        reject(wrapped);
+      });
+      child.on('close', (code) => {
+        if (code !== 0) {
+          const stderrText = Buffer.concat(errChunks).toString('utf8').trim();
+          reject(new Error(`ffmpeg exited with code ${code} decoding "${filePath}": ${stderrText}`));
+          return;
+        }
+        resolve(Buffer.concat(outChunks));
+      });
     });
-    const outChunks = [];
-    const errChunks = [];
-    child.stdout.on('data', (chunk) => outChunks.push(chunk));
-    child.stderr.on('data', (chunk) => errChunks.push(chunk));
-    child.on('error', (err) => {
-      reject(new Error(`Failed to spawn ffmpeg (${bin}) for "${filePath}": ${err.message}`));
-    });
-    child.on('close', (code) => {
-      if (code !== 0) {
-        const stderrText = Buffer.concat(errChunks).toString('utf8').trim();
-        reject(new Error(`ffmpeg exited with code ${code} decoding "${filePath}": ${stderrText}`));
-        return;
-      }
-      resolve(Buffer.concat(outChunks));
-    });
-  });
+
+  let stdoutBuf;
+  try {
+    stdoutBuf = await runSpawn(initialBin);
+  } catch (err) {
+    if (err?.code === 'ENOENT' && !explicitFfmpegPath) {
+      const { discoverFfmpegBinary } = await import('../render/ffmpeg-muxer.js');
+      const discovered = await discoverFfmpegBinary();
+      stdoutBuf = await runSpawn(discovered);
+    } else {
+      throw err;
+    }
+  }
 
   // Use DataView over Uint8Array so byteOffset % 4 never throws RangeError
   const u8 = new Uint8Array(stdoutBuf.buffer, stdoutBuf.byteOffset, stdoutBuf.byteLength);
@@ -234,6 +250,9 @@ export class SampleBank {
     this.audioContext = opts.audioContext ?? null;
     this._hasCustomFetchFn = typeof opts.fetchFn === 'function';
     this.fetchFn = opts.fetchFn ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
+    this._explicitFfmpegPath = opts.ffmpegPath != null && String(opts.ffmpegPath).trim()
+      ? String(opts.ffmpegPath).trim()
+      : null;
     this.ffmpegPath = opts.ffmpegPath ?? 'ffmpeg';
 
     this._cache = new Map();     // canonical key -> buffer
@@ -353,10 +372,10 @@ export class SampleBank {
           };
         }
       } catch {
-        decoded = await decodeWithFfmpegNode(resolved, this.sampleRate, this.ffmpegPath);
+        decoded = await decodeWithFfmpegNode(resolved, this.sampleRate, this.ffmpegPath, this._explicitFfmpegPath);
       }
     } else {
-      decoded = await decodeWithFfmpegNode(resolved, this.sampleRate, this.ffmpegPath);
+      decoded = await decodeWithFfmpegNode(resolved, this.sampleRate, this.ffmpegPath, this._explicitFfmpegPath);
     }
 
     return {

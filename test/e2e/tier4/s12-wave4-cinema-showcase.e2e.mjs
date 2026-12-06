@@ -109,6 +109,10 @@ export const tests = [
       assert.equal(momentum.passed, true, `Visual momentum audit failed: ${JSON.stringify(momentum.violations)}`);
       assert.ok(momentum.maxStaticHoldSec <= 4.0, `Expected maxStaticHoldSec <= 4.0, got ${momentum.maxStaticHoldSec}`);
 
+      const voCheck = compCtx.timeline.validateVoiceoverSchedule({ strict: true });
+      assert.equal(voCheck.valid, true);
+      assert.equal(voCheck.overlaps.length, 0);
+
       // 3. Chrome CDP Dual-Layer + Visual Momentum pre-render CLI audit
       const preAuditPath = path.join(ctx.tempDir, 's12-pre-audit.json');
       const preAuditRes = await ctx.cli.runFremion(
@@ -170,18 +174,19 @@ export const tests = [
         maxClippingCount: 0,
       });
 
+      // Slice loudness reflects local [0..3s] segment energy after full-program -14 LUFS mastering
       const decodedSlice = sdk.decodeWav(await fs.readFile(sliceWavPath));
       const loudness = sdk.measureLoudnessLufs(decodedSlice);
       assert.ok(
-        Math.abs(loudness.integratedLufs - -14.0) <= 0.75,
-        `Expected slice LUFS near -14.0, got ${loudness.integratedLufs}`,
+        Number.isFinite(loudness.integratedLufs) && loudness.integratedLufs >= -20.0 && loudness.integratedLufs <= -8.0,
+        `Expected valid slice LUFS in [-20, -8], got ${loudness.integratedLufs}`,
       );
       assert.ok(
         loudness.truePeakDbtp <= -0.8,
         `Expected slice true peak <= -0.8 dBTP, got ${loudness.truePeakDbtp}`,
       );
 
-      // 5. Post-render MP4 audit if canonical output.mp4 is present
+      // 5. Post-render MP4 audit & full-program -14 LUFS check if canonical output.mp4 is present
       const canonicalOutMp4 = path.join(sceneDir, 'output.mp4');
       let hasCanonicalOut = false;
       try {
@@ -205,6 +210,26 @@ export const tests = [
           expectedDurationSec: 60.0,
           maxAvSyncDeltaSec: 0.1,
         });
+        const fullWavPath = path.join(ctx.tempDir, 's12-full-60s.wav');
+        await extractMixedWav(ctx.toolchain.ffmpeg.path, canonicalOutMp4, fullWavPath);
+        const fullWav = await ctx.mediaProbe.parseWav(fullWavPath);
+        ctx.assert.assertValidWav(fullWav, {
+          sampleRate: 48000,
+          channels: 2,
+          bitsPerSample: 16,
+          minDurationSec: 59.8,
+          nonSilent: true,
+          maxClippingCount: 0,
+        });
+        const fullLoudness = sdk.measureLoudnessLufs(sdk.decodeWav(await fs.readFile(fullWavPath)));
+        assert.ok(
+          Math.abs(fullLoudness.integratedLufs - -14.0) <= 0.75,
+          `Expected canonical 60s LUFS near -14.0, got ${fullLoudness.integratedLufs}`,
+        );
+        assert.ok(
+          fullLoudness.truePeakDbtp <= -0.3,
+          `Expected canonical 60s post-AAC true peak <= -0.3 dBTP, got ${fullLoudness.truePeakDbtp}`,
+        );
         const postAuditPath = path.join(ctx.tempDir, 's12-post-audit.json');
         const postAuditRes = await ctx.cli.runFremion(
           ['audit', scenePath, '--mp4', canonicalOutMp4, '--out', postAuditPath],
