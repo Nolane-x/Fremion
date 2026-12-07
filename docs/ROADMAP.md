@@ -1,21 +1,23 @@
-# Fremion Studio — Multi-Phase Development Roadmap (Wave 1 → Wave 4)
+# Fremion Studio — Multi-Phase Development Roadmap (Wave 1 → Wave 6)
 
-**Document Status:** Wave 1 (`M1`–`M7`), Wave 2, Wave 3, and Wave 4 (`W4-M1`–`W4-M5`) Shipped & Verified  
+**Document Status:** Wave 1 (`M1`–`M7`), Wave 2, Wave 3, Wave 4 (`W4-M1`–`W4-M5`), and Wave 5 (`W5-M1`–`W5-M6`) Shipped & Verified; **Wave 6 (`W6-M1`–`W6-M5`) Planned**  
 **Governance:** Controlled Scope Progression (R5) — Zero Hollow Shells, Contract-Locked Core, Anti-Bloat Entry Gates  
-**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`014`) for locked contracts covering Wave 2, Wave 3 & Wave 4.
+**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`020`) for locked contracts covering Wave 2 → Wave 5; Wave 6 (`ADR-021`–`ADR-025`) specified in [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md).
 
 ---
 
 ## 1. Roadmap Architecture & Contract Stability
 
-Fremion Studio scales across four sequential **Waves**:
+Fremion Studio scales across six sequential **Waves**:
 
 - **Wave 1 (`M1`–`M7`, Completed):** Establishes the immutable core contracts (`Composition`, `AudioEventGraph` & `VoiceoverAdapter`, `ExcalidrawCodec`, `VisualAuditReport`, `CLI & Studio`), bundles offline Vietnamese/KaTeX fonts, implements domain-native Math/Physics primitives, ships Studio + Headless 1080p60 MP4 export + 2-pass `VisualAuditor`, and proves the entire pipeline end-to-end with `scenes/wave1-physics-math/`.
 - **Wave 2 (Completed — Chemistry, Wave Optics, 3D Conics & Autonomous Self-Repair):** Adds specialized STEM visualization modules (`Molecule2D`, `VectorField2D`, `WaveOptics`, expanded `Iso3D`), closes the automated AI Director self-repair loop (`repairSceneBlueprint()` in `src/director/director-pipeline.js`) atop Wave 1 contracts, and ships `scenes/wave2-stem/`.
 - **Wave 3 (Completed — Controlled Multi-Domain Extension):** Extends into Finance/Economics (`DataSeries`), History/Documentary (`GeoMap2D` + offline GeoJSON/archival plates under `assets/maps/` & `assets/archival/`), Technology/CS (`SystemArchitecture`), and Storytelling (`StickCharacterRig`) strictly as thin domain modules composing Wave 1–2 primitives—satisfying all 6 mandatory R5 anti-bloat checks and shipping `scenes/wave3-multidomain/`.
 - **Wave 4 (Completed — Hyper-Cinema & Director v2, `W4-M1`–`W4-M5`):** Delivers the Hyper-Render chunked CDP/JPEG/resume engine (`ADR-010`), Cinema Optics, variable-width `InkStroke`, Patience Diff `CodeBlock`, Flubber contour morphing & `12fps` `fpsStep` (`ADR-011`), Broadcast Audio with 28 Foley presets, spatial panning, convolution reverb & ITU-R BS.1770-4 `-14 LUFS` mastering (`ADR-012`), Voice-Locked Generator Choreography DSL & Browser Studio v2 (`ADR-013`), and AI Director v2 Continuous 2D `SpatialWorld` + `CameraJourney` + `auditVisualMomentum` + 60-second showcase `scenes/wave4-cinema-showcase/` (`ADR-014`).
+- **Wave 5 (Completed — Cinema Polish, Pre-Baked Simulations, Offline Media & QA Suite v2, `W5-M1`–`W5-M6`):** Resolves Wave 4 runtime/optics defects and WinGet FFmpeg discovery (`ADR-015`), adds declarative `layout.js` + `resolveSceneMetadata()` + `SimWorld` pre-baked XPBD/Agent/Algo/NN engine (`ADR-016`), elevates `StickCharacterRig` pose layers / `SpringRibbon` & domain craft (`ADR-017`), adds `AssetRegistry` SHA-256 verification + offline fonts/cartography/`AmbientScore` (`ADR-018`), ships `AudioAuditor`/`SimAuditor`/`AssetAuditor` + Browser Studio v3 direct gizmos (`ADR-019`), and proves 90s production in `scenes/wave5-living-explainer/` (`ADR-020`). See [docs/WAVE5_DEEP_RESEARCH.md](WAVE5_DEEP_RESEARCH.md).
+- **Wave 6 (Planned — Lightweight Desktop Studio `.exe`, High-FPS Character Kinematics & Alan Becker Library, `W6-M1`–`W6-M5`):** Adds resilient chunk worker recycling (`--recycle-every`, `--cdp-timeout`) & `OfflineMixer` peak-safety alignment (`ADR-021`), a `< 200 KB` `csc.exe` Windows Desktop Studio launcher (`dist/fremion-studio.exe`) + cross-platform `--desktop` mode (`ADR-022`), selectable `12–60fps` character kinematics with Cubic Hermite/Catmull-Rom splines, anti-skate `footLock` IK & expression grammar (`ADR-023`), `>= 32` offline poses & `>= 18` Alan Becker actions under `assets/poses/` & `assets/actions/` (`ADR-024`), and Browser Studio v4 Character Director UI + 60fps showcase (`ADR-025`). See [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md).
 
-**Dependency DAG:** `M1 -> M2 -> { M3, M4 } -> M5 -> M6 -> M7 -> Wave 2 -> Wave 3 -> Wave 4`.
+**Dependency DAG:** `M1 -> M2 -> { M3, M4 } -> M5 -> M6 -> M7 -> Wave 2 -> Wave 3 -> Wave 4 -> Wave 5 -> Wave 6`.
 
 ---
 
@@ -67,9 +69,36 @@ Wave 3 extends Fremion Studio beyond STEM into four adjacent educational genres 
 
 ---
 
-## 5. R5 Anti-Bloat Entry Gates (Mandatory for All Wave 2 & Wave 3 Features)
+## 5. Wave 5 (Completed) — Cinema Polish, Simulations, Offline Media & QA v2 (`W5-M1` → `W5-M6`)
 
-Before any Wave 2 or Wave 3 module enters implementation, it must pass **all six** R5 architectural gates:
+| Milestone | ADR | Status | Core Deliverables | Exit Verification |
+|---|---|---|---|---|
+| **`W5-M1`** | [ADR-015](adr/015-cinema-polish-layout-metadata.md) | **Completed** | 6 cinema/audit defect fixes (`ZoomedLens`, `ShutterMotionBlur`, `TransformMatchingMath`, `ImpactFrameFX`, `CodeBlock`, VO overlap), WinGet FFmpeg discovery, `src/core/layout.js`, `resolveSceneMetadata()`, `numeric-readout.js`, `space-warp.js` | `npm test`, `wave4-cinema-showcase` audit & E2E pass. |
+| **`W5-M2`** | [ADR-016](adr/016-prebaked-simulation-engine.md) | **Completed** | `HeadlessExperimental.beginFrame`, `--proxy` scale capture, `SimWorld` pre-baked `PhysicsWorld2D` / `AgentSim2D` / `AlgoTrace` / `NeuralNetViz` / `LiveHistogram` | Bit-identical seek-invariance (`0 -> 1500 -> 120 -> 1500`) across all sim nodes. |
+| **`W5-M3`** | [ADR-017](adr/017-kinetic-acting-visual-craft.md) | **Completed** | `StickCharacterRig` pose layers & `SwingSmear`, `SpringRibbon`, `VectorField2D` LIC/eigenmodes, `Molecule2D` 2.5D shading, `Iso3D` slices, `MultiPlaneMedia` | VisualAuditor accent/contrast compliance & zero singularity NaNs. |
+| **`W5-M4`** | [ADR-018](adr/018-editorial-media-soundscapes.md) | **Completed** | `AssetRegistry` (`assets/manifest.json` SHA-256), offline Vietnamese serif/sketch fonts, 72 SVG icons, `GeoMap2D.fitBounds()`, `AmbientScore`, `EditorialKit`, `SubtitleTrack` | Zero network requests & `RenderGate` font/media verification. |
+| **`W5-M5`** | [ADR-019](adr/019-automated-qa-studio-v3.md) | **Completed** | `AudioAuditor`, `SimAuditor`, `AssetAuditor`, compound sub-bounds & spatial-pan window audit, Browser Studio v3 (`StageGizmo`, `DopeSheet`, `SpatialMinimap`) | Synthetic violation suites & Studio v3 E2E pass (`0` console errors). |
+| **`W5-M6`** | [ADR-020](adr/020-wave5-flagship-living-explainer.md) | **Completed** | 90-second (`5,400`-frame @ `1080p60`) flagship living explainer (`scenes/wave5-living-explainer/`), voice ducking regression fix | `ffprobe`, `VisualAuditor`, `AudioAuditor`, `SimAuditor`, `AssetAuditor`, and dual-render determinism pass. |
+
+---
+
+## 6. Wave 6 (Planned) — Desktop Studio `.exe`, High-FPS Character Kinematics & Alan Becker Library (`W6-M1` → `W6-M5`)
+
+Full research, tooling probe, and R5 gate analysis are specified in [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md):
+
+| Milestone | ADR | Status | Core Deliverables | Dependencies | Primary Exit Criteria |
+|---|---|---|---|---|---|
+| **`W6-M1`** | `ADR-021` | **Planned** | **Resilient Chunked Rendering & Audio Peak Safety:** `--recycle-every <N>` (default `8`) worker browser recycling in `src/render/headless-renderer.js`; `--cdp-timeout <ms>` wired to `launchCdpBrowser()`; `OfflineMixer` default true-peak `<= -1.0 dBTP` safety alignment across CLI & API. | `W5-M6` | Zero Chrome CDP timeout/heap stalls across 30+ chunk renders; zero temp/Chrome slot leaks; `<= -1.0 dBTP` peak safety verified across API & CLI. |
+| **`W6-M2`** | `ADR-022` | **Planned** | **Lightweight Windows Desktop Studio `.exe` & `--desktop` Mode:** `< 200 KB` `dist/fremion-studio.exe` (`desktop/FremionStudioLauncher.cs` + `scripts/build-studio-exe.mjs` via built-in `csc.exe` + custom Obsidian `.ico`); isolated Edge/Chrome `--app=` window; `GET /api/health` (plus optional `/api/desktop/health`), `POST /api/desktop/open-scene`, `POST /api/desktop/shutdown` with loopback + timing-safe `--desktop-token`; cross-platform `fremion studio [scenePath] --desktop`. | `W5-M6` | `.exe` `< 200 KB`, zero Electron/SEA bloat, `403` on missing/bad token, zero orphan Chrome/Edge/Node processes on window close. |
+| **`W6-M3`** | `ADR-023` | **Planned** | **High-FPS (`12–60fps`) Character Kinematics, Splines & Expressive Rig:** `characterFps: 12 \| 24 \| 30 \| 45 \| 60` cadence selector; Cubic Hermite & Centripetal Catmull-Rom spline evaluators; anti-skate `footLock` world pinning via `solveTwoBoneIK`; volume-preserving squash/stretch (`scaleX * scaleY === 1`); velocity-threshold `autoSwingSmear`; 7 Obsidian head expressions (`neutral`..`thinking`). | `W5-M6` | `12/24/30/45/60` seek invariance (`0 -> 500 -> 120 -> 500`), `0.00 px` foot drift inside `footLock` windows, zero IK NaNs, browser-safe `src/index.js`. |
+| **`W6-M4`** | `ADR-024` | **Planned** | **Offline Alan Becker Pose (`>= 32`) & Action (`>= 18`) Library:** `assets/poses/*.json` (`fremion.pose/v1`) & `assets/actions/*.json` (`fremion.action/v1`) registered in `assets/manifest.json` with SHA-256 digests; `ASSET_CATEGORIES` (`'pose'`, `'action'`), `manifest-verifier.js` & `AssetAuditor` updated; `src/primitives/stick-action-library.js` compiler + deterministic `FOLEY_PRESETS` cues. | `W6-M3` | `AssetRegistry.verifyAll()` passes 100% SHA-256 checks for all `>= 32` poses and `>= 18` actions; `AssetAuditor` + `AudioAuditor` clean. |
+| **`W6-M5`** | `ADR-025` | **Planned** | **Studio v4 Character Director UI & 60fps Showcase:** Live `characterFps` toggle (`12..60`), searchable Pose/Action Library drawer (`character-panel.js`), interactive `StageGizmo` IK handles (`handL/R`, `footL/R`, `headLookAt`), `DopeSheet` action clips row, Desktop `"Open Scene…"` button, and `scenes/wave6-character-showcase/`. | `W6-M1`, `W6-M2`, `W6-M4` | Studio v4 E2E passes with `0` console errors; 60fps showcase passes `--chunks --recycle-every 8` render, `ffprobe`, full QA suite, and dual-render determinism. |
+
+---
+
+## 7. R5 Anti-Bloat Entry Gates (Mandatory for All Wave 2 → Wave 6 Features)
+
+Before any Wave 2–6 module enters implementation, it must pass **all six** R5 architectural gates:
 
 | Gate | Requirement | Rejection Criterion |
 |---|---|---|
@@ -82,11 +111,13 @@ Before any Wave 2 or Wave 3 module enters implementation, it must pass **all six
 
 ---
 
-## 6. Hardware & Environment Risk Matrix
+## 8. Hardware & Environment Risk Matrix
 
 | Verified Host Risk | Empirical Constraint | Engine Mitigation Built Into Roadmap |
 |---|---|---|
 | **CPU & RAM Ceiling (`i3-7020U`, `7.9 GB RAM`, no NVIDIA GPU)** | `h264_nvenc` fails; `Page.captureScreenshot` runs at `122.9 ms/frame`; large in-flight buffers risk OOM. | Enforce **PNG `image2pipe` queue depth = 1** in `headless-renderer.js`; encode via `libx264 -preset fast -crf 18` (`37 fps`); accept offline render latency to preserve dual-layer compositing fidelity. |
+| **Long-Render Chrome CDP Fatigue (`90s–300s`, `30–100+` chunks)** | Single Chrome session processing `30+` chunks (`26+ min`) accumulates heap/GPU pressure and risks hitting the `45_000 ms` `commandTimeoutMs` limit. | Add `--recycle-every <N>` (default `8` chunks per Chrome session) and `--cdp-timeout <ms>` in `W6-M1`, releasing Chrome slots (`47911–47913`) cleanly between batches. |
+| **Desktop App Packaging Bloat on Windows** | Electron (`~150 MB+`) and Node SEA (`~90 MB` `node.exe`) violate R5 Gate `G2` and complicate dynamic scene ESM + `assets/katex/` loading. | Compile `< 200 KB` native C# launcher (`dist/fremion-studio.exe`) via built-in `csc.exe` (`W6-M2`), spawning `node bin/fremion.js studio --port 0 --desktop-token` + isolated Edge/Chrome `--app=` window with deterministic teardown. |
 | **Missing Host Fonts & Broken `Georgia` Diacritics** | `Inter`, `Be Vietnam Pro`, `JetBrains Mono`, `STIX Two Math` absent in `C:\Windows\Fonts`; `Georgia` misses 92 Vietnamese chars. | Remove `Georgia` in `M2`; bundle `@fontsource/be-vietnam-pro`, `@fontsource/inter`, `@fontsource/jetbrains-mono`, and `katex` locally under `assets/`; gate capture with `RenderGate` + `document.fonts.ready`. |
 | **KaTeX `<foreignObject>` Canvas Tainting** | `<svg><foreignObject>` taints `<canvas>` or drops `@font-face` WOFF2s. | Dual-Layer Stage (`#fm-stage` + `#fm-math-layer`) captured via CDP `Page.captureScreenshot({ format: 'png' })`. |
 | **Test Runner Glob Exclusion** | Prototype `package.json:16` (`node --test ./test/*.test.js`) skips `test/e2e/*.test.js`. | Expand test scripts in `M2`/`M7` (`node --test "./test/**/*.test.js"` or explicit `test:e2e`). |
