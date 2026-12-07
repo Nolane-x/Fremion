@@ -5,7 +5,7 @@
  * Subcommands:
  *   fremion new <name>
  *   fremion studio <scenePath> [--port 4173]
- *   fremion render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080] [--proxy <0.1..1.0>] [--format jpeg|png] [--quality 94] [--crf <0..51>] [--chunks] [--chunk-frames 180] [--resume] [--cache-dir .fremion-cache] [--concurrency 1] [--range start:end] [--no-dedup] [--lufs -14] [--true-peak -1] [--reverb room] [--mastering|--no-mastering] [--timings <path>] [--layout <path>]
+ *   fremion render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080] [--proxy <0.1..1.0>] [--format jpeg|png] [--quality 94] [--crf <0..51>] [--chunks] [--chunk-frames 180] [--recycle-every 8] [--cdp-timeout 45000] [--resume] [--cache-dir .fremion-cache] [--concurrency 1] [--range start:end] [--no-dedup] [--lufs -14] [--true-peak -1] [--reverb room] [--mastering|--no-mastering] [--timings <path>] [--layout <path>]
  *   fremion audit <scenePath> [--full] [--mp4 <rendered.mp4>] [--mastering|--no-mastering] [--out <report.json>] [--timings <path>] [--layout <path>]
  *   fremion storyboard <input> --out <output>
  *   fremion thumbnail <scenePath> --frame <N> --out <thumb.png>
@@ -40,7 +40,11 @@ import { auditAssets } from '../src/qa/asset-auditor.js';
 import { auditAudioGraph, auditAudioMix } from '../src/qa/audio-auditor.js';
 import { auditSimulations } from '../src/qa/sim-auditor.js';
 import { runVisualAudit } from '../src/qa/visual-auditor.js';
-import { CHROME_SLOT_PORTS } from '../src/render/cdp-client.js';
+import {
+  CHROME_SLOT_PORTS,
+  MAX_CDP_COMMAND_TIMEOUT_MS,
+  MIN_CDP_COMMAND_TIMEOUT_MS,
+} from '../src/render/cdp-client.js';
 import {
   discoverFfmpegBinary,
   probeMedia,
@@ -72,7 +76,8 @@ Commands:
   studio <scenePath> [--port 4173]                             Start local Browser Studio HTTP server
   render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080] [--proxy <0.1..1.0>]
                                      [--format jpeg|png] [--quality 94] [--crf <0..51>] [--chunks]
-                                     [--chunk-frames 180] [--resume] [--cache-dir .fremion-cache]
+                                     [--chunk-frames 180] [--recycle-every 8] [--cdp-timeout 45000]
+                                     [--resume] [--cache-dir .fremion-cache]
                                      [--concurrency 1..3] [--range <start>:<end>] [--no-dedup]
                                      [--lufs <dB>] [--true-peak <dB>] [--reverb <preset>]
                                      [--mastering] [--no-mastering] [--timings <path>]
@@ -601,6 +606,8 @@ async function cmdRender(args) {
       crf: { required: false },
       chunks: { required: false, type: 'boolean' },
       'chunk-frames': { required: false },
+      'recycle-every': { required: false },
+      'cdp-timeout': { required: false },
       resume: { required: false, type: 'boolean' },
       'cache-dir': { required: false },
       concurrency: { required: false },
@@ -678,6 +685,25 @@ async function cmdRender(args) {
     throw new CliUsageError(`Invalid --chunk-frames value "${chunkFrames}": expected positive integer`);
   }
 
+  const recycleEvery = parsed.options['recycle-every'] !== undefined
+    ? parseStrictInt(parsed.options['recycle-every'], '--recycle-every')
+    : undefined;
+  if (recycleEvery !== undefined && recycleEvery < 0) {
+    throw new CliUsageError(`Invalid --recycle-every value "${recycleEvery}": expected integer >= 0`);
+  }
+
+  const cdpTimeoutMs = parsed.options['cdp-timeout'] !== undefined
+    ? parseStrictInt(parsed.options['cdp-timeout'], '--cdp-timeout')
+    : undefined;
+  if (
+    cdpTimeoutMs !== undefined &&
+    (cdpTimeoutMs < MIN_CDP_COMMAND_TIMEOUT_MS || cdpTimeoutMs > MAX_CDP_COMMAND_TIMEOUT_MS)
+  ) {
+    throw new CliUsageError(
+      `Invalid --cdp-timeout value "${cdpTimeoutMs}": expected integer in [${MIN_CDP_COMMAND_TIMEOUT_MS}, ${MAX_CDP_COMMAND_TIMEOUT_MS}]`,
+    );
+  }
+
   const concurrency = parsed.options.concurrency !== undefined
     ? parseStrictInt(parsed.options.concurrency, '--concurrency')
     : undefined;
@@ -750,6 +776,8 @@ async function cmdRender(args) {
     crf,
     chunks,
     chunkFrames,
+    recycleEvery,
+    cdpTimeoutMs,
     resume,
     cacheDir,
     concurrency,
@@ -762,9 +790,12 @@ async function cmdRender(args) {
   });
 
   const proxyTag = res.proxy && res.proxy !== 1 ? `, proxy=${res.proxy}` : '';
+  const recycleTag = chunks
+    ? `, sessions=${res.stats.workerSessions}, recycled=${res.stats.chunksRecycled}`
+    : '';
   process.stdout.write(
     `Rendered ${res.outPath} (${res.width}x${res.height} @ ${res.fps}fps, ${res.durationInFrames} frames)\n` +
-    `  [format=${res.stats.imageFormat}${proxyTag}, captured=${res.stats.capturedFrames}, reused=${res.stats.reusedFrames}, chunks=${res.stats.chunksCached}/${res.stats.chunksTotal} cached, ${res.stats.elapsedMs}ms]\n`,
+    `  [format=${res.stats.imageFormat}${proxyTag}, captured=${res.stats.capturedFrames}, reused=${res.stats.reusedFrames}, chunks=${res.stats.chunksCached}/${res.stats.chunksTotal} cached${recycleTag}, ${res.stats.elapsedMs}ms]\n`,
   );
   return 0;
 }

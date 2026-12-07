@@ -29,7 +29,12 @@ import {
   validateLayoutSidecar,
   validateTimingsSidecar,
 } from '../studio/server.js';
-import { launchCdpBrowser, CHROME_SLOT_PORTS } from './cdp-client.js';
+import {
+  CHROME_SLOT_PORTS,
+  DEFAULT_CDP_COMMAND_TIMEOUT_MS,
+  launchCdpBrowser,
+  validateCdpTimeoutMs,
+} from './cdp-client.js';
 import {
   concatMp4Chunks,
   startFfmpegMux,
@@ -1372,6 +1377,38 @@ function assertNoPageExceptions(cdp, stageLabel) {
   }
 }
 
+export async function closeSceneHarnessResources(cdp, harnessServer, primaryError = null) {
+  let closeError = null;
+  try {
+    if (cdp) {
+      try {
+        await cdp.close();
+      } catch (closeErr) {
+        if (primaryError) {
+          console.warn(`[headless-renderer] Chrome close warning: ${closeErr.message}`);
+        } else {
+          closeError = closeErr;
+        }
+      }
+    }
+  } finally {
+    if (harnessServer) {
+      try {
+        await harnessServer.close();
+      } catch (serverCloseErr) {
+        if (primaryError || closeError) {
+          console.warn(`[headless-renderer] Harness server close warning: ${serverCloseErr.message}`);
+        } else {
+          closeError = serverCloseErr;
+        }
+      }
+    }
+  }
+  if (closeError) {
+    throw closeError;
+  }
+}
+
 async function withSceneCdpHarness(sceneDef, opts, fn) {
   let harnessServer = null;
   let cdp = null;
@@ -1384,6 +1421,7 @@ async function withSceneCdpHarness(sceneDef, opts, fn) {
       repoRoot: opts.repoRoot ?? REPO_ROOT,
     });
 
+    const commandTimeoutMs = opts.commandTimeoutMs ?? opts.cdpTimeoutMs ?? DEFAULT_CDP_COMMAND_TIMEOUT_MS;
     const proxyDims = computeProxyDimensions(sceneDef.width, sceneDef.height, opts.proxy ?? 1);
     cdp = await launchCdpBrowser({
       width: sceneDef.width,
@@ -1391,13 +1429,15 @@ async function withSceneCdpHarness(sceneDef, opts, fn) {
       deviceScaleFactor: proxyDims.deviceScaleFactor,
       chromePath: opts.chromePath ?? null,
       launchTimeoutMs: opts.launchTimeoutMs,
-      commandTimeoutMs: opts.commandTimeoutMs,
+      commandTimeoutMs,
       slotWaitTimeoutMs: opts.slotWaitTimeoutMs,
       disableGpu: opts.disableGpu,
       workspacePrefix: opts.workspacePrefix || 'fremion-render-',
     });
 
-    await cdp.navigate(`${harnessServer.baseUrl}/__render_harness.html`);
+    await cdp.navigate(`${harnessServer.baseUrl}/__render_harness.html`, {
+      timeoutMs: commandTimeoutMs,
+    });
     await initializeHarnessInPage(cdp, {
       sceneDef,
       props: opts.props ?? sceneDef.props,
@@ -1411,20 +1451,7 @@ async function withSceneCdpHarness(sceneDef, opts, fn) {
     primaryError = err;
     throw err;
   } finally {
-    if (cdp) {
-      try {
-        await cdp.close();
-      } catch (closeErr) {
-        if (primaryError) {
-          console.warn(`[headless-renderer] Chrome close warning: ${closeErr.message}`);
-        } else {
-          throw closeErr;
-        }
-      }
-    }
-    if (harnessServer) {
-      await harnessServer.close();
-    }
+    await closeSceneHarnessResources(cdp, harnessServer, primaryError);
   }
 }
 
@@ -1450,15 +1477,18 @@ async function mixSceneAudioToWav(sceneDef, props, mixWavPath, range = null, aud
     baseDir: sceneDef.sceneDir,
     fallbackDirs: [REPO_ROOT, path.join(REPO_ROOT, 'assets', 'sfx')],
   });
+  const peakSafe = audioOpts.peakSafe ?? true;
   const mixer = new OfflineMixer({
     sampleRate: 48000,
     sampleBank,
+    peakSafe,
   });
 
   const durationSec = sceneDef.durationInFrames / sceneDef.fps;
   const mixOpts = {
     durationSec,
     mastering: audioOpts.mastering ?? false,
+    peakSafe,
   };
   if (audioOpts.reverb !== null && audioOpts.reverb !== undefined) {
     mixOpts.reverb = audioOpts.reverb;
@@ -1527,10 +1557,16 @@ export async function captureSceneFrames(scenePath, opts = {}) {
         timingsPath: options.timingsPath,
       });
 
+  const rawCdpTimeoutMs = options.cdpTimeoutMs !== undefined
+    ? options.cdpTimeoutMs
+    : options.commandTimeoutMs;
+  const cdpTimeoutMs = validateCdpTimeoutMs(rawCdpTimeoutMs, 'cdpTimeoutMs');
+
   return withSceneCdpHarness(
     sceneDef,
     {
       ...options,
+      commandTimeoutMs: cdpTimeoutMs,
       layoutSidecar: sidecars.layout,
       timingsSidecar: sidecars.timings,
     },
@@ -1600,7 +1636,7 @@ export async function renderSceneThumbnail(scenePath, opts = {}) {
   };
 }
 
-function validateRenderOptions(opts) {
+export function validateRenderOptions(opts) {
   const options = opts && typeof opts === 'object' ? opts : {};
   if (!options.outPath || typeof options.outPath !== 'string' || !options.outPath.trim()) {
     throw new TypeError('renderSceneToMp4 requires a non-empty string outPath');
@@ -1729,6 +1765,23 @@ function validateRenderOptions(opts) {
   }
   const beginFrame = rawBeginFrame;
 
+  const rawRecycleEvery = options.recycleEvery;
+  const parsedRecycleEvery = rawRecycleEvery === undefined ? (chunks ? 8 : 0) : rawRecycleEvery;
+  if (typeof parsedRecycleEvery !== 'number' || !Number.isInteger(parsedRecycleEvery) || parsedRecycleEvery < 0) {
+    throw new RangeError(`Invalid recycleEvery=${parsedRecycleEvery}: expected non-negative integer`);
+  }
+  const recycleEvery = parsedRecycleEvery === 0 ? 0 : parsedRecycleEvery;
+
+  const rawCdpTimeoutMs = options.cdpTimeoutMs !== undefined
+    ? options.cdpTimeoutMs
+    : options.commandTimeoutMs;
+  const cdpTimeoutMs = validateCdpTimeoutMs(rawCdpTimeoutMs, 'cdpTimeoutMs');
+
+  const peakSafe = options.peakSafe === undefined ? true : options.peakSafe;
+  if (typeof peakSafe !== 'boolean') {
+    throw new TypeError(`Invalid peakSafe: expected boolean`);
+  }
+
   return {
     options,
     crf,
@@ -1746,8 +1799,13 @@ function validateRenderOptions(opts) {
     reverb,
     proxy,
     beginFrame,
+    recycleEvery,
+    cdpTimeoutMs,
+    peakSafe,
   };
 }
+
+export { validateRenderOptions as parseRenderOptions };
 
 function parseRenderRange(rawRange, totalSceneFrames) {
   if (rawRange === null || rawRange === undefined) {
@@ -1978,6 +2036,7 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
       dedupStaticFrames: params.dedupStaticFrames,
       dedupGrain: Boolean(params.dedupGrain),
       mastering: params.mastering ?? false,
+      ...(params?.peakSafe === false ? { peakSafe: false } : {}),
       reverb: params.reverb ?? null,
       props: props ?? null,
       layoutSidecarSha256: sidecars.layoutSha256 ?? null,
@@ -2285,6 +2344,9 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     reverb,
     proxy,
     beginFrame,
+    recycleEvery,
+    cdpTimeoutMs,
+    peakSafe,
   } = validateRenderOptions(opts);
 
   const sceneDef = await loadSceneDefinition(scenePath, {
@@ -2319,6 +2381,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
   try {
     await mixSceneAudioToWav(sceneDef, effectiveProps, mixWavPath, range, {
       mastering,
+      peakSafe,
       reverb,
       layout: sidecars.layout,
       timings: sidecars.timings,
@@ -2329,6 +2392,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
         sceneDef,
         {
           ...options,
+          commandTimeoutMs: cdpTimeoutMs,
           props: effectiveProps,
           proxy,
           layoutSidecar: sidecars.layout,
@@ -2400,6 +2464,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
             chunksTotal: 1,
             chunksCached: 0,
             chunksRendered: 1,
+            workerSessions: 1,
+            chunksRecycled: 0,
             range,
             beginFrame: bfStats,
             elapsedMs: Math.round(performance.now() - tStart),
@@ -2419,6 +2485,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
         dedupStaticFrames,
         dedupGrain,
         mastering,
+        peakSafe,
         reverb,
         proxy,
         layout: options.layout,
@@ -2489,113 +2556,146 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     let beginFrameSupported = false;
     let beginFrameFallbackReason = beginFrame === false ? 'disabled' : null;
     const beginFrameMode = beginFrame === true ? 'enabled' : (beginFrame === false ? 'disabled' : 'auto');
+    let workerSessions = 0;
+    let chunksRecycled = 0;
 
     if (pendingJobs.length > 0) {
       let nextJobIdx = 0;
+      let workerError = null;
       const workerCount = Math.min(concurrency, pendingJobs.length);
 
       const runWorker = async () => {
-        await withSceneCdpHarness(
-          sceneDef,
-          {
-            ...options,
-            props: effectiveProps,
-            proxy,
-            layoutSidecar: sidecars.layout,
-            timingsSidecar: sidecars.timings,
-          },
-          async (cdp) => {
-          while (true) {
-            const jobIdx = nextJobIdx++;
-            if (jobIdx >= pendingJobs.length) break;
-            const job = pendingJobs[jobIdx];
+        const batchLimit = recycleEvery > 0 ? recycleEvery : Infinity;
+        let hasCompletedSession = false;
 
-            const mux = await startFfmpegVideoOnlyMux({
-              outPath: job.chunkPath,
-              fps: sceneDef.fps,
-              width: outWidth,
-              height: outHeight,
-              crf,
-              preset,
-              imageFormat,
-              scaleToTarget: proxyDims.needsExactScaleFilter,
-              ffmpegPath: options.ffmpegPath ?? null,
-              ffprobePath: options.ffprobePath ?? null,
-            });
-            activeMuxes.add(mux);
-
-            try {
-              const pumpStats = await pumpRangeToMux({
-                cdp,
-                mux,
-                startFrame: job.start,
-                endFrame: job.end,
-                fps: sceneDef.fps,
-                imageFormat,
-                jpegQuality,
-                dedupStaticFrames,
-                dedupGrain,
-                beginFrame,
-                onFrameAdvance: (frame) => {
-                  completedFrames++;
-                  if (typeof options.onProgress === 'function') {
-                    options.onProgress({
-                      frame,
-                      totalFrames: renderFrameCount,
-                      progress: Math.min(1, completedFrames / renderFrameCount),
-                      chunkIndex: job.index,
-                      chunksTotal: chunkSpecs.length,
-                      cached: false,
-                    });
-                  }
-                },
-              });
-
-              capturedFrames += pumpStats.capturedFrames;
-              reusedFrames += pumpStats.reusedFrames;
-              if (pumpStats.beginFrame) {
-                framesViaBeginFrame += pumpStats.beginFrame.framesViaBeginFrame;
-                if (pumpStats.beginFrame.supported) beginFrameSupported = true;
-                if (!beginFrameFallbackReason && pumpStats.beginFrame.fallbackReason) {
-                  beginFrameFallbackReason = pumpStats.beginFrame.fallbackReason;
-                }
-              }
-
-              await mux.finish();
-              activeMuxes.delete(mux);
-
-              const metaTmp = `${job.metaPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-              const metaPayload = JSON.stringify({
-                cacheKey: sceneCacheKey,
-                start: job.start,
-                end: job.end,
-                frames: job.frames,
-                width: outWidth,
-                height: outHeight,
-                logicalWidth: sceneDef.width,
-                logicalHeight: sceneDef.height,
-                proxy,
-                fps: sceneDef.fps,
-                imageFormat,
-                crf,
-                preset,
-              });
-              await fs.writeFile(metaTmp, metaPayload, 'utf8');
-              await renameWithRetry(metaTmp, job.metaPath);
-            } catch (chunkErr) {
-              activeMuxes.delete(mux);
-              await mux.abort().catch(() => {});
-              throw chunkErr;
+        try {
+          while (!workerError) {
+            const firstJobIdx = nextJobIdx++;
+            if (firstJobIdx >= pendingJobs.length) {
+              break;
             }
+            if (hasCompletedSession) {
+              chunksRecycled++;
+            }
+            workerSessions++;
+            hasCompletedSession = true;
+
+            await withSceneCdpHarness(
+              sceneDef,
+              {
+                ...options,
+                commandTimeoutMs: cdpTimeoutMs,
+                props: effectiveProps,
+                proxy,
+                layoutSidecar: sidecars.layout,
+                timingsSidecar: sidecars.timings,
+              },
+              async (cdp) => {
+                let batchRendered = 0;
+                let jobIdx = firstJobIdx;
+                while (jobIdx < pendingJobs.length && !workerError) {
+                  const job = pendingJobs[jobIdx];
+
+                  const mux = await startFfmpegVideoOnlyMux({
+                    outPath: job.chunkPath,
+                    fps: sceneDef.fps,
+                    width: outWidth,
+                    height: outHeight,
+                    crf,
+                    preset,
+                    imageFormat,
+                    scaleToTarget: proxyDims.needsExactScaleFilter,
+                    ffmpegPath: options.ffmpegPath ?? null,
+                    ffprobePath: options.ffprobePath ?? null,
+                  });
+                  activeMuxes.add(mux);
+
+                  try {
+                    const pumpStats = await pumpRangeToMux({
+                      cdp,
+                      mux,
+                      startFrame: job.start,
+                      endFrame: job.end,
+                      fps: sceneDef.fps,
+                      imageFormat,
+                      jpegQuality,
+                      dedupStaticFrames,
+                      dedupGrain,
+                      beginFrame,
+                      onFrameAdvance: (frame) => {
+                        completedFrames++;
+                        if (typeof options.onProgress === 'function') {
+                          options.onProgress({
+                            frame,
+                            totalFrames: renderFrameCount,
+                            progress: Math.min(1, completedFrames / renderFrameCount),
+                            chunkIndex: job.index,
+                            chunksTotal: chunkSpecs.length,
+                            cached: false,
+                          });
+                        }
+                      },
+                    });
+
+                    capturedFrames += pumpStats.capturedFrames;
+                    reusedFrames += pumpStats.reusedFrames;
+                    if (pumpStats.beginFrame) {
+                      framesViaBeginFrame += pumpStats.beginFrame.framesViaBeginFrame;
+                      if (pumpStats.beginFrame.supported) beginFrameSupported = true;
+                      if (!beginFrameFallbackReason && pumpStats.beginFrame.fallbackReason) {
+                        beginFrameFallbackReason = pumpStats.beginFrame.fallbackReason;
+                      }
+                    }
+
+                    await mux.finish();
+                    activeMuxes.delete(mux);
+
+                    const metaTmp = `${job.metaPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+                    const metaPayload = JSON.stringify({
+                      cacheKey: sceneCacheKey,
+                      start: job.start,
+                      end: job.end,
+                      frames: job.frames,
+                      width: outWidth,
+                      height: outHeight,
+                      logicalWidth: sceneDef.width,
+                      logicalHeight: sceneDef.height,
+                      proxy,
+                      fps: sceneDef.fps,
+                      imageFormat,
+                      crf,
+                      preset,
+                    });
+                    await fs.writeFile(metaTmp, metaPayload, 'utf8');
+                    await renameWithRetry(metaTmp, job.metaPath);
+                  } catch (chunkErr) {
+                    activeMuxes.delete(mux);
+                    await mux.abort().catch(() => {});
+                    throw chunkErr;
+                  }
+
+                  batchRendered++;
+                  if (batchRendered >= batchLimit || workerError) {
+                    break;
+                  }
+                  jobIdx = nextJobIdx++;
+                }
+              },
+            );
           }
-        });
+        } catch (err) {
+          if (!workerError) workerError = err;
+        }
       };
 
       const workers = [];
       for (let w = 0; w < workerCount; w++) {
         workers.push(runWorker());
       }
-      await Promise.all(workers);
+      await Promise.allSettled(workers);
+      if (workerError) {
+        throw workerError;
+      }
     }
 
     const probe = await concatMp4Chunks({
@@ -2633,6 +2733,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
         chunksTotal: chunkSpecs.length,
         chunksCached,
         chunksRendered: pendingJobs.length,
+        workerSessions,
+        chunksRecycled,
         range,
         beginFrame: {
           mode: beginFrameMode,

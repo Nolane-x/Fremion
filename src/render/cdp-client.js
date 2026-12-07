@@ -8,6 +8,24 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 
 export const CHROME_SLOT_PORTS = Object.freeze([47911, 47912, 47913]);
+export const DEFAULT_CDP_COMMAND_TIMEOUT_MS = 45_000;
+export const MIN_CDP_COMMAND_TIMEOUT_MS = 5_000;
+export const MAX_CDP_COMMAND_TIMEOUT_MS = 2_147_483_647;
+
+export function validateCdpTimeoutMs(value, name = 'commandTimeoutMs') {
+  if (value === undefined) return DEFAULT_CDP_COMMAND_TIMEOUT_MS;
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < MIN_CDP_COMMAND_TIMEOUT_MS ||
+    value > MAX_CDP_COMMAND_TIMEOUT_MS
+  ) {
+    throw new RangeError(
+      `Invalid ${name}=${value}: expected finite integer in [${MIN_CDP_COMMAND_TIMEOUT_MS}, ${MAX_CDP_COMMAND_TIMEOUT_MS}]`,
+    );
+  }
+  return value;
+}
 
 const activeBrowserPids = new Set();
 let exitHookRegistered = false;
@@ -498,7 +516,13 @@ function attachCdpClient(ws, commandTimeoutMs = 45_000) {
         reject(new Error(`CDP ${method} timed out after ${commandTimeoutMs}ms`));
       }, commandTimeoutMs);
       pending.set(id, { resolve, reject, timer, method });
-      ws.send(JSON.stringify({ id, method, params }));
+      try {
+        ws.send(JSON.stringify({ id, method, params }));
+      } catch (err) {
+        clearTimeout(timer);
+        pending.delete(id);
+        reject(err);
+      }
     });
   };
 
@@ -641,7 +665,11 @@ export function createBeginFrameController(sendFn, fallbackCaptureFn, opts = {})
     }
 
     try {
-      await sendFn('HeadlessExperimental.enable', {}).catch(() => {});
+      await sendFn('HeadlessExperimental.enable', {}).catch((enableErr) => {
+        if (/timed out after/i.test(String(enableErr?.message ?? ''))) {
+          throw enableErr;
+        }
+      });
       await sendFn('HeadlessExperimental.beginFrame', {
         frameTimeTicks: probeTicks,
         interval: probeInterval,
@@ -654,6 +682,9 @@ export function createBeginFrameController(sendFn, fallbackCaptureFn, opts = {})
       reason = null;
       return { supported: true, reason: null };
     } catch (err) {
+      if (/timed out after/i.test(String(err?.message ?? ''))) {
+        throw err;
+      }
       probed = true;
       supported = false;
       reason = err?.message || String(err);
@@ -756,6 +787,9 @@ export function createBeginFrameController(sendFn, fallbackCaptureFn, opts = {})
           fallbackReason: 'HeadlessExperimental.beginFrame returned empty screenshotData',
         };
       } catch (err) {
+        if (/timed out after/i.test(String(err?.message ?? ''))) {
+          throw err;
+        }
         supported = false;
         reason = err?.message || String(err);
         if (!fallback) {
@@ -785,6 +819,59 @@ export function createBeginFrameController(sendFn, fallbackCaptureFn, opts = {})
   return { probe, beginFrame, getState };
 }
 
+export function createPageNavigator(cdp, defaultTimeoutMs = DEFAULT_CDP_COMMAND_TIMEOUT_MS) {
+  if (!cdp || typeof cdp.send !== 'function' || typeof cdp.on !== 'function') {
+    throw new TypeError('createPageNavigator requires a CDP client with send() and on()');
+  }
+  return async (url, navOpts = {}) => {
+    if (typeof url !== 'string' || !url.trim()) {
+      throw new TypeError('navigate(url) requires a non-empty URL string');
+    }
+    const opts = navOpts && typeof navOpts === 'object' ? navOpts : {};
+    const timeoutMs = opts.timeoutMs !== undefined ? opts.timeoutMs : (defaultTimeoutMs ?? 25_000);
+    if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      throw new RangeError(`navigate timeoutMs must be a positive finite number, got ${timeoutMs}`);
+    }
+    const targetIsBlank = url.trim().toLowerCase().startsWith('about:blank');
+    let frameCommitted = false;
+    let loadResolve;
+    let loadReject;
+    const loadPromise = new Promise((resolve, reject) => {
+      loadResolve = resolve;
+      loadReject = reject;
+    });
+    loadPromise.catch(() => {});
+
+    const offFrameNav = cdp.on('Page.frameNavigated', (params) => {
+      const f = params?.frame;
+      if (f && !f.parentId && (targetIsBlank || String(f.url || '') !== 'about:blank')) {
+        frameCommitted = true;
+      }
+    });
+    const offLoad = cdp.on('Page.loadEventFired', () => {
+      if (frameCommitted) {
+        loadResolve();
+      }
+    });
+
+    const timer = setTimeout(() => {
+      loadReject(new Error(`Navigation to "${url}" timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    try {
+      const navRes = await cdp.send('Page.navigate', { url });
+      if (navRes?.errorText) {
+        throw new Error(`Navigation to "${url}" failed: ${navRes.errorText}`);
+      }
+      await loadPromise;
+    } finally {
+      clearTimeout(timer);
+      offFrameNav();
+      offLoad();
+    }
+  };
+}
+
 /**
  * Launch an isolated Headless Chrome session over Node 24 native WebSocket CDP.
  * Coordinates concurrency via the shared 3-slot Chrome TCP semaphore [47911, 47912, 47913].
@@ -795,7 +882,7 @@ export async function launchCdpBrowser(opts = {}) {
   let viewportHeight = validateViewportDimension(options.height ?? 1080, 'height');
   let deviceScaleFactor = validateDeviceScaleFactor(options.deviceScaleFactor);
   const launchTimeoutMs = options.launchTimeoutMs ?? 20_000;
-  const commandTimeoutMs = options.commandTimeoutMs ?? 45_000;
+  const commandTimeoutMs = validateCdpTimeoutMs(options.commandTimeoutMs, 'commandTimeoutMs');
   const disableGpu = options.disableGpu ?? true;
   const workspacePrefix = options.workspacePrefix || 'fremion-cdp-';
 
@@ -1035,48 +1122,7 @@ export async function launchCdpBrowser(opts = {}) {
       mobile: false,
     });
 
-    const navigate = async (url, navOpts = {}) => {
-      if (typeof url !== 'string' || !url.trim()) {
-        throw new TypeError('navigate(url) requires a non-empty URL string');
-      }
-      const timeoutMs = navOpts.timeoutMs ?? 25_000;
-      const targetIsBlank = url.trim().toLowerCase().startsWith('about:blank');
-      let frameCommitted = false;
-      let loadResolve;
-      let loadReject;
-      const loadPromise = new Promise((resolve, reject) => {
-        loadResolve = resolve;
-        loadReject = reject;
-      });
-
-      const offFrameNav = cdp.on('Page.frameNavigated', (params) => {
-        const f = params?.frame;
-        if (f && !f.parentId && (targetIsBlank || String(f.url || '') !== 'about:blank')) {
-          frameCommitted = true;
-        }
-      });
-      const offLoad = cdp.on('Page.loadEventFired', () => {
-        if (frameCommitted) {
-          loadResolve();
-        }
-      });
-
-      const timer = setTimeout(() => {
-        loadReject(new Error(`Navigation to "${url}" timed out after ${timeoutMs}ms`));
-      }, timeoutMs);
-
-      try {
-        const navRes = await cdp.send('Page.navigate', { url });
-        if (navRes?.errorText) {
-          throw new Error(`Navigation to "${url}" failed: ${navRes.errorText}`);
-        }
-        await loadPromise;
-      } finally {
-        clearTimeout(timer);
-        offFrameNav();
-        offLoad();
-      }
-    };
+    const navigate = createPageNavigator(cdp, commandTimeoutMs);
 
     const evaluate = async (fnOrExpr, ...args) => {
       const expression = typeof fnOrExpr === 'function'
@@ -1171,6 +1217,7 @@ export async function launchCdpBrowser(opts = {}) {
       workspaceDir,
       userDataDir,
       browserWsUrl,
+      commandTimeoutMs,
       get deviceScaleFactor() {
         return deviceScaleFactor;
       },

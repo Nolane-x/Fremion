@@ -187,13 +187,22 @@ test('Timeline.addVoice without durationSec omits 0-duration metadata and Offlin
   }
 });
 
-test('OfflineMixer soft limiter prevents Int16 clipping under 10x concurrent impacts and createTimelineAudioBridge integrates with Composition', async () => {
+test('OfflineMixer enforces -1.0 dBTP true-peak safety by default and preserves legacy 0.985 soft limiter under peakSafe: false', async () => {
   const tl = new Timeline({ fps: 60, seed: 55, duration: 1.0 });
   for (let i = 0; i < 10; i++) {
     tl.sfx({ preset: 'impact', volume: 1.5, seed: 100 + i }, 0.1);
   }
-  const res = await mixAudioGraph(tl);
-  const probed = parseWavBuffer(res.wavBytes);
+  const safeRes = await mixAudioGraph(tl);
+  const safeProbed = parseWavBuffer(safeRes.wavBytes);
+  assert.equal(safeProbed.clippingCount, 0);
+  const safeTruePeak = measureLoudnessLufs(decodeWav(safeRes.wavBytes));
+  assert.ok(
+    safeTruePeak.truePeakDbtp <= -1.0 + 1e-3,
+    `Expected default peakSafe=true truePeakDbtp <= -1.0 dBTP, got ${safeTruePeak.truePeakDbtp}`,
+  );
+
+  const legacyRes = await mixAudioGraph(tl, { peakSafe: false });
+  const probed = parseWavBuffer(legacyRes.wavBytes);
   assert.equal(probed.clippingCount, 0);
   assert.ok(probed.peak <= 0.985);
   assert.ok(probed.peak > 0.9);
@@ -420,4 +429,17 @@ test('OfflineMixer mastering: true normalizes output WAV to -14.0 +- 0.15 LUFS a
     `Expected custom -16.0 LUFS, got ${measuredCustom.integratedLufs}`
   );
   assert.ok(measuredCustom.truePeakDbtp <= -1.5 + 1e-3);
+});
+
+test('OfflineMixer rejects invalid sampleRate (0, negative, NaN, Infinity) loudly while preserving 48000 default', async () => {
+  const defaultMixer = new OfflineMixer();
+  assert.equal(defaultMixer.sampleRate, 48000);
+
+  for (const badSr of [0, -1, Number.NaN, Infinity, -Infinity]) {
+    assert.throws(() => new OfflineMixer({ sampleRate: badSr }), RangeError);
+    await assert.rejects(
+      () => defaultMixer.mix({ durationSec: 0.1, sfxEvents: [], voiceTracks: [], bgmTracks: [] }, { sampleRate: badSr }),
+      RangeError
+    );
+  }
 });

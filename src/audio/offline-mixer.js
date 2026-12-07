@@ -8,7 +8,11 @@
 import { clamp } from '../core/easing.js';
 import { generateAmbientScoreSamples } from './ambient-score.js';
 import { generateFoleySamples, isFoleyPreset } from './foley.js';
-import { masterAudioBuffer } from './loudness.js';
+import {
+  DEFAULT_TRUE_PEAK_DB,
+  applyTruePeakLimiter,
+  masterAudioBuffer,
+} from './loudness.js';
 import {
   REVERB_PRESETS,
   REVERB_PRESET_CONFIGS,
@@ -108,6 +112,26 @@ function normalizeMasteringOption(mastering) {
   throw new TypeError(`OfflineMixer mastering option must be a boolean or options object, got ${typeof mastering}`);
 }
 
+function normalizePeakSafeOption(peakSafe, fallback = true) {
+  if (peakSafe === undefined) return fallback;
+  if (typeof peakSafe !== 'boolean') {
+    throw new TypeError(`OfflineMixer peakSafe option must be a boolean, got ${typeof peakSafe}`);
+  }
+  return peakSafe;
+}
+
+function normalizeSampleRate(rawSampleRate, fallback, label) {
+  const value = rawSampleRate === undefined ? fallback : rawSampleRate;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new RangeError(`${label} sampleRate must be a positive finite number, got ${value}`);
+  }
+  const rounded = Math.round(value);
+  if (!Number.isFinite(rounded) || rounded <= 0) {
+    throw new RangeError(`${label} sampleRate must be a positive finite number, got ${value}`);
+  }
+  return rounded;
+}
+
 function normalizeReverbConfig(rawReverb, hasEventSend) {
   if (rawReverb === undefined || rawReverb === null) {
     return hasEventSend ? { preset: 'room' } : null;
@@ -141,7 +165,7 @@ function hasPositiveSend(items) {
 
 export class OfflineMixer {
   constructor(opts = {}) {
-    this.sampleRate = Math.round(opts.sampleRate ?? 48000);
+    this.sampleRate = normalizeSampleRate(opts.sampleRate, 48000, 'OfflineMixer');
     this.sampleBank =
       opts.sampleBank instanceof SampleBank
         ? opts.sampleBank
@@ -149,6 +173,7 @@ export class OfflineMixer {
     this.limiterThreshold = opts.limiterThreshold ?? 0.85;
     this.ceiling = Math.min(DEFAULT_MIXER_CEILING, opts.ceiling ?? DEFAULT_MIXER_CEILING);
     this.mastering = normalizeMasteringOption(opts.mastering ?? false);
+    this.peakSafe = normalizePeakSafeOption(opts.peakSafe, true);
     this.reverb = opts.reverb !== undefined ? normalizeReverbConfig(opts.reverb, false) : null;
   }
 
@@ -173,7 +198,16 @@ export class OfflineMixer {
       throw new TypeError('OfflineMixer.mix requires an AudioEventGraph or Timeline');
     }
 
-    const sampleRate = Math.round(opts.sampleRate ?? graph.sampleRate ?? this.sampleRate);
+    const rawSampleRate = opts.sampleRate !== undefined
+      ? opts.sampleRate
+      : graph.sampleRate !== undefined
+        ? graph.sampleRate
+        : this.sampleRate;
+    const sampleRate = normalizeSampleRate(rawSampleRate, this.sampleRate, 'OfflineMixer.mix');
+    const masteringCfg =
+      opts.mastering !== undefined ? normalizeMasteringOption(opts.mastering) : this.mastering;
+    const peakSafe =
+      opts.peakSafe !== undefined ? normalizePeakSafeOption(opts.peakSafe, true) : this.peakSafe;
     const rawDuration = opts.durationSec ?? graph.durationSec ?? 1;
     if (!Number.isFinite(rawDuration) || rawDuration <= 0) {
       throw new RangeError(`OfflineMixer.mix requires positive durationSec, got ${rawDuration}`);
@@ -548,9 +582,7 @@ export class OfflineMixer {
       }
     }
 
-    // 4. Broadcast Loudness Mastering (if enabled) OR Master Soft Limiter (Wave 1-3 default)
-    const masteringCfg =
-      opts.mastering !== undefined ? normalizeMasteringOption(opts.mastering) : this.mastering;
+    // 4. Broadcast Loudness Mastering (if enabled), 4x True-Peak Safety (default), OR Legacy Sample Limiter (peakSafe: false)
     const threshold = opts.limiterThreshold ?? this.limiterThreshold;
     const ceiling = Math.min(DEFAULT_MIXER_CEILING, opts.ceiling ?? this.ceiling);
 
@@ -567,6 +599,21 @@ export class OfflineMixer {
         before: mastered.before,
         after: mastered.after,
       };
+      wavBytes = encodeWav(
+        { left: mixLeft, right: mixRight, sampleRate },
+        { sampleRate, applyLimiter: false }
+      );
+    } else if (peakSafe) {
+      if (ceiling < 0.89125) {
+        applyMasterLimiter(
+          { left: mixLeft, right: mixRight, sampleRate },
+          { threshold: Math.min(threshold, ceiling * 0.99), ceiling, inPlace: true }
+        );
+      }
+      applyTruePeakLimiter(
+        { left: mixLeft, right: mixRight, sampleRate },
+        { truePeakDb: DEFAULT_TRUE_PEAK_DB, inPlace: true }
+      );
       wavBytes = encodeWav(
         { left: mixLeft, right: mixRight, sampleRate },
         { sampleRate, applyLimiter: false }

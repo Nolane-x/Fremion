@@ -1,4 +1,4 @@
-# Fremion Architecture Decision Records (ADRs) — Wave 2 → Wave 5
+# Fremion Architecture Decision Records (ADRs) — Wave 2 → Wave 6
 
 **Status:** Authoritative Design Specifications (Milestone M1)  
 **Parent Research:** [`../RESEARCH_COMPARISON.md`](../RESEARCH_COMPARISON.md)  
@@ -32,6 +32,7 @@
 | [ADR-018](./018-editorial-media-soundscapes.md) | Editorial Media Pack, Offline Asset Registry, Cartography & Procedural Soundscapes (`W5-M4`) | Wave 5 (M4) | `src/core/{asset-registry,composition,palette,timeline}.js`, `src/assets/manifest-verifier.js`, `src/primitives/{editorial-kit,subtitle-track,geo-map-2d,text-node}.js`, `src/audio/{ambient-score,offline-mixer,webaudio-player,voiceover-adapter}.js`, `src/director/{director-pipeline,spatial-world}.js`, `src/bridge/excalidraw-codec.js`, `src/qa/visual-auditor.js`, `src/render/headless-renderer.js`, `src/studio/server.js`, `src/index.js`, `assets/` | Accepted |
 | [ADR-019](./019-automated-qa-studio-v3.md) | Full-Stack Automated QA Suite v2 & Browser Studio v3 (`W5-M5`) | Wave 5 (M5) | `src/qa/{audio-auditor,sim-auditor,asset-auditor,visual-auditor}.js`, `src/audio/webaudio-player.js`, `src/studio/server.js`, `src/studio/ui/{index.html,studio.js,studio.css,stage-gizmo.js,dope-sheet.js,spatial-minimap.js}`, `bin/fremion.js`, `src/render/headless-renderer.js`, `src/index.js` | Accepted |
 | [ADR-020](./020-wave5-flagship-living-explainer.md) | Wave 5 90-Second Flagship Living Explainer (`W5-M6`) | Wave 5 (M6) | `scenes/wave5-living-explainer/{scene.js,director-brief.json,captions.vtt,scene.timings.json,scene.layout.json}`, `test/w5m6.living-explainer.test.js`, `test/e2e/tier4/s13-wave5-living-explainer.e2e.mjs` | Accepted |
+| [ADR-021](./021-resilient-render-audio-peak.md) | Resilient Chunked Rendering & `OfflineMixer` True-Peak Safety (`W6-M1`) | Wave 6 (M1) | `src/render/{cdp-client,headless-renderer}.js`, `src/audio/offline-mixer.js`, `bin/fremion.js`, `test/w6m1.render-resilience.test.js` | Accepted |
 
 ---
 
