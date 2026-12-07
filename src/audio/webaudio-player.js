@@ -8,6 +8,11 @@ import { clamp } from '../core/easing.js';
 import { generateAmbientScoreSamples } from './ambient-score.js';
 import { generateFoleySamples, isFoleyPreset, resolveFoleyPreset } from './foley.js';
 import {
+  DEFAULT_TARGET_LUFS,
+  DEFAULT_TRUE_PEAK_DB,
+  measureLoudnessLufs,
+} from './loudness.js';
+import {
   REVERB_PRESETS,
   REVERB_PRESET_CONFIGS,
   convolveStereo,
@@ -94,8 +99,45 @@ function hasPositiveSend(items) {
   return false;
 }
 
+function normalizeLimiterOption(rawLimiter) {
+  if (rawLimiter === undefined || rawLimiter === null || rawLimiter === true) {
+    return { enabled: true, softKnee: false, knee: 0.0, ratio: 20, attack: 0.001, release: 0.05 };
+  }
+  if (rawLimiter === false) {
+    return { enabled: false, softKnee: false, knee: 0.0, ratio: 20, attack: 0.001, release: 0.05 };
+  }
+  if (typeof rawLimiter === 'object' && !Array.isArray(rawLimiter)) {
+    const checkFiniteOpt = (name, val) => {
+      if (val !== undefined && (typeof val !== 'number' || !Number.isFinite(val))) {
+        throw new RangeError(`WebAudioPlayer limiter.${name} must be a finite number, got ${val}`);
+      }
+    };
+    checkFiniteOpt('knee', rawLimiter.knee);
+    checkFiniteOpt('ratio', rawLimiter.ratio);
+    checkFiniteOpt('attack', rawLimiter.attack);
+    checkFiniteOpt('release', rawLimiter.release);
+    const softKnee = Boolean(rawLimiter.softKnee ?? false);
+    const knee = rawLimiter.knee !== undefined ? clamp(rawLimiter.knee, 0, 40) : (softKnee ? 3.0 : 0.0);
+    const ratio = rawLimiter.ratio !== undefined ? clamp(rawLimiter.ratio, 1, 20) : 20;
+    const attack = rawLimiter.attack !== undefined ? clamp(rawLimiter.attack, 0, 1) : 0.001;
+    const release = rawLimiter.release !== undefined ? clamp(rawLimiter.release, 0.005, 1) : 0.05;
+    const enabled = rawLimiter.enabled !== undefined ? Boolean(rawLimiter.enabled) : true;
+    return { enabled, softKnee, knee, ratio, attack, release };
+  }
+  throw new TypeError(`WebAudioPlayer limiter option must be a boolean or object, got ${typeof rawLimiter}`);
+}
+
 export class WebAudioPlayer {
   constructor(opts = {}) {
+    const targetLufs = opts.targetLufs !== undefined ? opts.targetLufs : DEFAULT_TARGET_LUFS;
+    if (typeof targetLufs !== 'number' || !Number.isFinite(targetLufs) || targetLufs < -60 || targetLufs > 0) {
+      throw new RangeError(`WebAudioPlayer targetLufs must be a finite number in [-60, 0], got ${targetLufs}`);
+    }
+    const truePeakDb = opts.truePeakDb !== undefined ? opts.truePeakDb : DEFAULT_TRUE_PEAK_DB;
+    if (typeof truePeakDb !== 'number' || !Number.isFinite(truePeakDb) || truePeakDb < -20 || truePeakDb > 0) {
+      throw new RangeError(`WebAudioPlayer truePeakDb must be a finite number in [-20, 0], got ${truePeakDb}`);
+    }
+
     this.ctx = opts.audioContext ?? null;
     this._ownsContext = false;
     this.sampleBank =
@@ -118,11 +160,23 @@ export class WebAudioPlayer {
     this.muted = Boolean(opts.muted ?? false);
     this.masterGain = null;
 
+    this.masteringPreview = opts.masteringPreview !== undefined ? Boolean(opts.masteringPreview) : true;
+    this.targetLufs = targetLufs;
+    this.truePeakDb = truePeakDb;
+    this._limiterConfig = normalizeLimiterOption(opts.limiter);
+    this._preMasterGain = null;
+    this._limiterNode = null;
+    this._ceilingGain = null;
+    this._measuredLufs = -Infinity;
+    this._makeupLinearGain = 1.0;
+    this._makeupGainDb = 0;
+
     this._reverbConfig = null;
     this._reverbIr = null;
     this._reverbDryGain = 1.0;
     this._reverbWetGain = 0;
     this._hasGraphReverb = false;
+    this._usedFallbackReverb = false;
     this._dryBus = null;
     this._sendBus = null;
     this._wetBus = null;
@@ -149,6 +203,199 @@ export class WebAudioPlayer {
     return this._isPlaying;
   }
 
+  _getOutputInputNode() {
+    return this._preMasterGain ?? this.masterGain;
+  }
+
+  _applyMasteringNodes() {
+    const linearGain = this.masteringPreview ? this._makeupLinearGain : 1.0;
+    if (this._preMasterGain && this._preMasterGain.gain) {
+      this._preMasterGain.gain.value = linearGain;
+    }
+    const active = Boolean(this.masteringPreview && this._limiterConfig.enabled);
+    if (this._limiterNode) {
+      const thresh = Math.max(-24, Math.min(-0.5, this.truePeakDb));
+      if (this._limiterNode.threshold) this._limiterNode.threshold.value = active ? thresh : 0;
+      if (this._limiterNode.knee) this._limiterNode.knee.value = active ? this._limiterConfig.knee : 0;
+      if (this._limiterNode.ratio) this._limiterNode.ratio.value = active ? this._limiterConfig.ratio : 1;
+      if (this._limiterNode.attack) this._limiterNode.attack.value = this._limiterConfig.attack;
+      if (this._limiterNode.release) this._limiterNode.release.value = this._limiterConfig.release;
+    }
+    if (this._ceilingGain && this._ceilingGain.gain) {
+      const ceil = active ? Math.pow(10, this.truePeakDb / 20) : 1.0;
+      this._ceilingGain.gain.value = clamp(ceil, 0.05, 1.0);
+    }
+  }
+
+  _recomputeMasteringGain() {
+    if (!Number.isFinite(this._measuredLufs) || this._measuredLufs <= -70) {
+      this._makeupLinearGain = 1.0;
+      this._makeupGainDb = 0;
+    } else {
+      const diffDb = this.targetLufs - this._measuredLufs;
+      const rawLinear = Math.pow(10, diffDb / 20);
+      this._makeupLinearGain = clamp(rawLinear, 0.1, 4.0);
+      this._makeupGainDb = 20 * Math.log10(this._makeupLinearGain);
+    }
+    this._applyMasteringNodes();
+  }
+
+  _estimateGraphLoudness() {
+    const hasTracks =
+      this._sfxSchedule.length > 0
+      || this._voiceSchedule.length > 0
+      || this._bgmSchedule.length > 0;
+    if (!hasTracks || !this.ctx) {
+      this._measuredLufs = -Infinity;
+      this._recomputeMasteringGain();
+      return;
+    }
+
+    const baseSr = this.ctx.sampleRate || 48000;
+    const durSec = Math.max(0.05, this.durationSec);
+    // Use full sample rate up to 30s; cap sample count deterministically for very long scenes
+    const estSr = durSec <= 30 ? baseSr : Math.max(12000, Math.min(baseSr, Math.floor((30 * baseSr) / durSec)));
+    const totalSamples = Math.max(1, Math.round(durSec * estSr));
+    const left = new Float32Array(totalSamples);
+    const right = new Float32Array(totalSamples);
+
+    const mixBufferAt = (buf, startSec, scale = 1.0) => {
+      if (!buf || typeof buf.getChannelData !== 'function') return;
+      const bufSr = buf.sampleRate || baseSr;
+      const chL = buf.getChannelData(0);
+      const chR = buf.numberOfChannels > 1 ? buf.getChannelData(1) : chL;
+      const startIdx = Math.max(0, Math.round(startSec * estSr));
+      if (startIdx >= totalSamples || chL.length === 0) return;
+
+      if (bufSr === estSr) {
+        const copyLen = Math.min(chL.length, totalSamples - startIdx);
+        for (let i = 0; i < copyLen; i++) {
+          const l = chL[i];
+          const r = chR[i];
+          left[startIdx + i] += Number.isFinite(l) ? l * scale : 0;
+          right[startIdx + i] += Number.isFinite(r) ? r * scale : 0;
+        }
+      } else {
+        const ratio = bufSr / estSr;
+        const estLen = Math.min(Math.floor(chL.length / ratio), totalSamples - startIdx);
+        for (let i = 0; i < estLen; i++) {
+          const srcIdx = Math.min(chL.length - 1, Math.floor(i * ratio));
+          const l = chL[srcIdx];
+          const r = chR[srcIdx];
+          left[startIdx + i] += Number.isFinite(l) ? l * scale : 0;
+          right[startIdx + i] += Number.isFinite(r) ? r * scale : 0;
+        }
+      }
+    };
+
+    const dryGain = (this._reverbConfig && !this._usedFallbackReverb) ? this._reverbDryGain : 1.0;
+    for (const sfx of this._sfxSchedule) {
+      mixBufferAt(sfx.buffer, sfx.time, dryGain);
+    }
+    for (const voice of this._voiceSchedule) {
+      mixBufferAt(voice.buffer, voice.time, dryGain);
+    }
+    for (const bgm of this._bgmSchedule) {
+      const chL = bgm.buffer?.getChannelData?.(0);
+      if (!chL || chL.length === 0) continue;
+      const chR = bgm.buffer.numberOfChannels > 1 ? bgm.buffer.getChannelData(1) : chL;
+      const bufSr = bgm.buffer.sampleRate || baseSr;
+      const startIdx = Math.max(0, Math.round(bgm.start * estSr));
+      const endIdx = Math.min(totalSamples, Math.round(bgm.end * estSr));
+      if (endIdx <= startIdx) continue;
+      const spanSec = Math.max(0.001, bgm.end - bgm.start);
+      let fadeIn = normalizeFadeSec(bgm.fadeIn, 1.5, spanSec);
+      let fadeOut = normalizeFadeSec(bgm.fadeOut, 2.0, spanSec);
+      if (fadeIn + fadeOut > spanSec && fadeIn + fadeOut > 0) {
+        const s = spanSec / (fadeIn + fadeOut);
+        fadeIn *= s;
+        fadeOut *= s;
+      }
+      const vol = clamp(finiteOr(bgm.volume, 0.14), 0, 2.0);
+      const duckTo = clamp(finiteOr(bgm.duckTo, 0.28), 0, 1.0);
+
+      for (let i = startIdx; i < endIdx; i++) {
+        const tSec = i / estSr;
+        const relSec = tSec - bgm.start;
+        const srcSample = Math.floor(relSec * bufSr);
+        const srcIdx = bgm.loop ? (srcSample % chL.length) : srcSample;
+        if (srcIdx < 0 || srcIdx >= chL.length) continue;
+
+        let g = vol * dryGain;
+        if (fadeIn > 0 && tSec < bgm.start + fadeIn) {
+          g *= clamp((tSec - bgm.start) / fadeIn, 0, 1);
+        }
+        if (fadeOut > 0 && tSec > bgm.end - fadeOut) {
+          g *= clamp((bgm.end - tSec) / fadeOut, 0, 1);
+        }
+        let duck = 1.0;
+        for (const span of this._duckSpans) {
+          if (tSec <= span.start - 0.12 || tSec >= span.end + 0.25) continue;
+          if (tSec < span.start) {
+            duck = Math.min(duck, 1 - (1 - duckTo) * clamp((tSec - (span.start - 0.12)) / 0.12, 0, 1));
+          } else if (tSec <= span.end) {
+            duck = Math.min(duck, duckTo);
+          } else {
+            duck = Math.min(duck, duckTo + (1 - duckTo) * clamp((tSec - span.end) / 0.25, 0, 1));
+          }
+        }
+        g *= duck;
+        if (g <= 0) continue;
+        const l = chL[srcIdx];
+        const r = chR[srcIdx];
+        left[i] += Number.isFinite(l) ? l * g : 0;
+        right[i] += Number.isFinite(r) ? r * g : 0;
+      }
+    }
+
+    const report = measureLoudnessLufs({ left, right, sampleRate: estSr });
+    this._measuredLufs = report.integratedLufs;
+    this._recomputeMasteringGain();
+  }
+
+  getMasteringState() {
+    return {
+      enabled: Boolean(this.masteringPreview),
+      targetLufs: this.targetLufs,
+      truePeakDb: this.truePeakDb,
+      measuredLufs: this._measuredLufs,
+      makeupGainDb: this.masteringPreview ? this._makeupGainDb : 0,
+      makeupGain: this.masteringPreview ? this._makeupLinearGain : 1.0,
+      limiterActive: Boolean(this.masteringPreview && this._limiterNode && this._limiterConfig.enabled),
+    };
+  }
+
+  setMasteringPreview(opts = {}) {
+    if (typeof opts === 'boolean') {
+      this.masteringPreview = opts;
+      this._applyMasteringNodes();
+      return this;
+    }
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('setMasteringPreview requires a boolean or options object');
+    }
+    if (opts.enabled !== undefined || opts.masteringPreview !== undefined) {
+      this.masteringPreview = Boolean(opts.enabled ?? opts.masteringPreview);
+    }
+    if (opts.targetLufs !== undefined) {
+      if (typeof opts.targetLufs !== 'number' || !Number.isFinite(opts.targetLufs) || opts.targetLufs < -60 || opts.targetLufs > 0) {
+        throw new RangeError(`WebAudioPlayer targetLufs must be a finite number in [-60, 0], got ${opts.targetLufs}`);
+      }
+      this.targetLufs = opts.targetLufs;
+    }
+    if (opts.truePeakDb !== undefined) {
+      if (typeof opts.truePeakDb !== 'number' || !Number.isFinite(opts.truePeakDb) || opts.truePeakDb < -20 || opts.truePeakDb > 0) {
+        throw new RangeError(`WebAudioPlayer truePeakDb must be a finite number in [-20, 0], got ${opts.truePeakDb}`);
+      }
+      this.truePeakDb = opts.truePeakDb;
+    }
+    if (opts.limiter !== undefined) {
+      this._limiterConfig = normalizeLimiterOption(opts.limiter);
+    }
+    this._recomputeMasteringGain();
+    return this;
+  }
+
   init() {
     if (!this.ctx) {
       const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
@@ -165,6 +412,17 @@ export class WebAudioPlayer {
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.muted ? 0 : this.masterVolume;
       this.masterGain.connect(this.ctx.destination);
+
+      if (typeof this.ctx.createDynamicsCompressor === 'function') {
+        this._preMasterGain = this.ctx.createGain();
+        this._ceilingGain = this.ctx.createGain();
+        this._limiterNode = this.ctx.createDynamicsCompressor();
+
+        this._preMasterGain.connect(this._limiterNode);
+        this._limiterNode.connect(this._ceilingGain);
+        this._ceilingGain.connect(this.masterGain);
+        this._applyMasteringNodes();
+      }
     }
     return this.ctx;
   }
@@ -209,6 +467,7 @@ export class WebAudioPlayer {
     this._reverbDryGain = 1.0;
     this._reverbWetGain = 0;
     this._hasGraphReverb = false;
+    this._usedFallbackReverb = false;
   }
 
   _convolveFallbackBuffer(buffer, cueTime, reverbSend, preserveTail = true) {
@@ -341,7 +600,7 @@ export class WebAudioPlayer {
 
       const dryBus = this.ctx.createGain();
       dryBus.gain.value = this._reverbDryGain;
-      dryBus.connect(this.masterGain);
+      dryBus.connect(this._getOutputInputNode());
 
       const sendBus = this.ctx.createGain();
       sendBus.gain.value = 1.0;
@@ -351,7 +610,7 @@ export class WebAudioPlayer {
 
       sendBus.connect(convolver);
       convolver.connect(wetBus);
-      wetBus.connect(this.masterGain);
+      wetBus.connect(this._getOutputInputNode());
 
       this._dryBus = dryBus;
       this._sendBus = sendBus;
@@ -360,6 +619,7 @@ export class WebAudioPlayer {
     }
 
     const useFallbackReverb = reverbActive && !this._reverbConvolver;
+    this._usedFallbackReverb = useFallbackReverb;
 
     // 1. Prepare SFX Events sorted deterministically by time
     const sortedSfx = rawSfx
@@ -583,6 +843,7 @@ export class WebAudioPlayer {
       });
     }
 
+    this._estimateGraphLoudness();
     return this;
   }
 
@@ -622,7 +883,7 @@ export class WebAudioPlayer {
       }
       return null;
     }
-    source.connect(this.masterGain);
+    source.connect(this._getOutputInputNode());
     return null;
   }
 
@@ -681,7 +942,7 @@ export class WebAudioPlayer {
         }
       }
     } else {
-      bgmGain.connect(this.masterGain);
+      bgmGain.connect(this._getOutputInputNode());
     }
 
     const spanSec = Math.max(0.001, bgm.end - bgm.start);
@@ -987,14 +1248,19 @@ export class WebAudioPlayer {
     this._voiceSchedule = [];
     this._bgmSchedule = [];
     this._duckSpans = [];
-    if (this.masterGain) {
-      try {
-        this.masterGain.disconnect();
-      } catch {
-        // ignore
+    for (const node of [this._preMasterGain, this._limiterNode, this._ceilingGain, this.masterGain]) {
+      if (node && typeof node.disconnect === 'function') {
+        try {
+          node.disconnect();
+        } catch {
+          // ignore
+        }
       }
-      this.masterGain = null;
     }
+    this._preMasterGain = null;
+    this._limiterNode = null;
+    this._ceilingGain = null;
+    this.masterGain = null;
     if (this._ownsContext && this.ctx && typeof this.ctx.close === 'function') {
       this.ctx.close();
       this.ctx = null;

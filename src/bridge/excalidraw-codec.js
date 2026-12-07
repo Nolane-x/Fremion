@@ -2909,6 +2909,8 @@ export function generateSceneModule(blueprint, options = {}) {
     if (hasSpatialJourney) {
       lines.push('  const cameraJourney = new CameraJourney();');
       lines.push('  for (const wp of spatialWorld.waypoints) cameraJourney.addWaypoint(wp);');
+      lines.push('  spatialWorld.waypoints = cameraJourney.waypoints;');
+      lines.push('  stage.meta = { ...(stage.meta || {}), cameraJourney, fremionSpatialWorld: spatialWorld };');
       lines.push('  cameraJourney.schedule(timeline, camera);');
     }
   }

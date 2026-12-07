@@ -32,6 +32,8 @@ import {
   checkEdgeBleed,
 } from '../src/qa/visual-auditor.js';
 import { MultiPlaneMedia } from '../src/primitives/multi-plane-media.js';
+import { EditorialCallout } from '../src/primitives/editorial-kit.js';
+import { applySidecarsToScene } from '../src/render/headless-renderer.js';
 import { SpringRibbon } from '../src/primitives/spring-ribbon.js';
 import { SmearWedge } from '../src/primitives/motion-fx.js';
 import { VectorField2D } from '../src/primitives/vector-field-2d.js';
@@ -1558,4 +1560,109 @@ test('LOW-5: visual-auditor exposes voiceover/ambient helpers in object wrapper 
     else process.env.TMP = prevTmp;
     await fs.rm(isolatedTmp, { recursive: true, force: true });
   }
+});
+
+test('HIGH-2: MultiPlaneMedia._planeNodes layout sidecar transform parity across applySidecarsToScene and auditSceneGeometry', () => {
+  const stage = new Stage({ grainOpacity: 0 });
+  const tl = new Timeline({ fps: 60, duration: 2.0 });
+
+  const planeText = new TextNode({
+    id: 'mpm_plane_label',
+    text: 'Nhãn lớp sâu'.normalize('NFC'),
+    x: 0,
+    y: 0,
+    fontSize: 30,
+    color: PALETTE.inkPure,
+  });
+  const mpm = new MultiPlaneMedia({
+    id: 'mpm_parity_host',
+    x: -360,
+    y: -120,
+    width: 360,
+    height: 220,
+    clipToBounds: false,
+    planes: [{ id: 'txt_plane', node: planeText, depth: 0 }],
+  });
+  stage.add(mpm);
+  tl.registerRoot(stage.root);
+  tl.bake();
+
+  const beforeGeo = auditSceneGeometry(stage, tl, [0]);
+  assert.equal(beforeGeo.passed, true, `Unexpected geometry errors before layout sidecar: ${JSON.stringify(beforeGeo.violations)}`);
+  const beforeRec = beforeGeo.geometryPerFrame[0].nodes.find((n) => n.id === 'mpm_plane_label');
+  assert.ok(beforeRec, 'auditSceneGeometry must include MultiPlaneMedia._planeNodes child');
+  const beforeCenterX = beforeRec.screenBounds.x + beforeRec.screenBounds.width * 0.5;
+  const beforeCenterY = beforeRec.screenBounds.y + beforeRec.screenBounds.height * 0.5;
+  // mpm is at (-360, -120) -> world (0,0) maps to (960 - 360, 540 - 120) = (600, 420)
+  assert.ok(Math.abs(beforeCenterX - 600) <= 2, `Expected hosted centerX ~600, got ${beforeCenterX}`);
+  assert.ok(Math.abs(beforeCenterY - 420) <= 2, `Expected hosted centerY ~420, got ${beforeCenterY}`);
+
+  // Apply layout sidecar moving mpm_plane_label by (+140, +80)
+  applySidecarsToScene(stage, tl, {
+    layout: {
+      version: 1,
+      nodes: {
+        mpm_plane_label: { x: 140, y: 80, scaleX: 1.1, scaleY: 1.1, rotation: 0 },
+      },
+      waypoints: {},
+    },
+  });
+  tl.evaluateFrame(0);
+  assert.equal(planeText.x, 140);
+  assert.equal(planeText.y, 80);
+
+  const afterGeo = auditSceneGeometry(stage, tl, [0]);
+  const afterRec = afterGeo.geometryPerFrame[0].nodes.find((n) => n.id === 'mpm_plane_label');
+  assert.ok(afterRec);
+  const afterCenterX = afterRec.screenBounds.x + afterRec.screenBounds.width * 0.5;
+  const afterCenterY = afterRec.screenBounds.y + afterRec.screenBounds.height * 0.5;
+  assert.ok(Math.abs(afterCenterX - 740) <= 2, `Expected updated hosted centerX ~740, got ${afterCenterX}`);
+  assert.ok(Math.abs(afterCenterY - 500) <= 2, `Expected updated hosted centerY ~500, got ${afterCenterY}`);
+
+  // Moving planeText offscreen triggers clipping violation in auditSceneGeometry
+  applySidecarsToScene(stage, tl, {
+    layout: {
+      version: 1,
+      nodes: { mpm_plane_label: { x: 1600, y: 0 } },
+      waypoints: {},
+    },
+  });
+  const clipGeo = auditSceneGeometry(stage, tl, [0]);
+  assert.equal(clipGeo.passed, false);
+  assert.ok(clipGeo.violations.some((v) => v.rule === 'clipping' && v.nodeIds.includes('mpm_plane_label')));
+
+  // Compound node (EditorialCallout) hosted inside MultiPlaneMedia._planeNodes maps auditSubBounds via hostMat
+  const compoundStage = new Stage({ grainOpacity: 0 });
+  const compoundTl = new Timeline({ fps: 60, duration: 2.0 });
+  const hostedCallout = new EditorialCallout({
+    id: 'hosted_callout',
+    kicker: 'ĐỊNH LÝ'.normalize('NFC'),
+    title: 'Độ dốc'.normalize('NFC'),
+    body: 'Kiểm tra tọa độ phẳng.'.normalize('NFC'),
+    x: 20,
+    y: 10,
+    width: 320,
+  });
+  const compoundMpm = new MultiPlaneMedia({
+    id: 'mpm_compound_host',
+    x: -300,
+    y: -150,
+    width: 440,
+    height: 260,
+    clipToBounds: false,
+    planes: [{ id: 'callout_plane', node: hostedCallout, x: 40, y: 20, depth: 0 }],
+  });
+  compoundStage.add(compoundMpm);
+  compoundTl.registerRoot(compoundStage.root);
+  compoundTl.bake();
+  const compoundGeo = auditSceneGeometry(compoundStage, compoundTl, [0]);
+  assert.equal(compoundGeo.passed, true, `Expected hosted EditorialCallout sub-bounds to pass inside safe area, got ${JSON.stringify(compoundGeo.violations)}`);
+  const hostedRec = compoundGeo.geometryPerFrame[0].nodes.find((n) => n.id === 'hosted_callout');
+  assert.ok(hostedRec && Array.isArray(hostedRec.auditSubBounds) && hostedRec.auditSubBounds.length > 0);
+  const subMinX = Math.min(...hostedRec.auditSubBounds.map((sb) => sb.x));
+  const subMaxX = Math.max(...hostedRec.auditSubBounds.map((sb) => sb.x + sb.width));
+  // host screenBounds x = 960 - 300 + 40 + 20 - 160 = 560; inner text sub-bounds sit inside [560, 880] around x = 599
+  assert.ok(Math.abs(hostedRec.screenBounds.x - 560) <= 2, `Expected hosted screenBounds.x ~560, got ${hostedRec.screenBounds.x}`);
+  assert.ok(subMinX >= hostedRec.screenBounds.x && subMaxX <= hostedRec.screenBounds.x + hostedRec.screenBounds.width);
+  assert.ok(Math.abs(subMinX - 599) <= 4, `Expected hosted auditSubBounds minX ~599, got ${subMinX}`);
 });

@@ -5,23 +5,29 @@
  * Subcommands:
  *   fremion new <name>
  *   fremion studio <scenePath> [--port 4173]
- *   fremion render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080] [--proxy <0.1..1.0>] [--format jpeg|png] [--quality 94] [--crf <0..51>] [--chunks] [--chunk-frames 180] [--resume] [--cache-dir .fremion-cache] [--concurrency 1] [--range start:end] [--no-dedup] [--lufs -14] [--true-peak -1] [--reverb room] [--mastering|--no-mastering]
- *   fremion audit <scenePath> [--mp4 <rendered.mp4>] [--out <report.json>]
+ *   fremion render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080] [--proxy <0.1..1.0>] [--format jpeg|png] [--quality 94] [--crf <0..51>] [--chunks] [--chunk-frames 180] [--resume] [--cache-dir .fremion-cache] [--concurrency 1] [--range start:end] [--no-dedup] [--lufs -14] [--true-peak -1] [--reverb room] [--mastering|--no-mastering] [--timings <path>] [--layout <path>]
+ *   fremion audit <scenePath> [--full] [--mp4 <rendered.mp4>] [--mastering|--no-mastering] [--out <report.json>] [--timings <path>] [--layout <path>]
  *   fremion storyboard <input> --out <output>
  *   fremion thumbnail <scenePath> --frame <N> --out <thumb.png>
  */
 
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 
-import { createTimelineAudioBridge } from '../src/audio/offline-mixer.js';
+import { OfflineMixer, createTimelineAudioBridge } from '../src/audio/offline-mixer.js';
 import { REVERB_PRESETS } from '../src/audio/reverb.js';
+import { SampleBank } from '../src/audio/sample-bank.js';
+import { decodeWav } from '../src/audio/wav-encoder.js';
 import {
   excalidrawToSceneSpec,
   generateSceneModule,
   sceneToExcalidraw,
 } from '../src/bridge/excalidraw-codec.js';
+import { createDefaultAssetRegistry } from '../src/core/asset-registry.js';
 import { Composition, resolveSceneMetadata } from '../src/core/composition.js';
 import { LAYOUT, PALETTE } from '../src/core/palette.js';
 import { Timeline } from '../src/core/timeline.js';
@@ -30,15 +36,27 @@ import {
   briefToSceneModule,
   validateDirectorBrief,
 } from '../src/director/director-pipeline.js';
+import { auditAssets } from '../src/qa/asset-auditor.js';
+import { auditAudioGraph, auditAudioMix } from '../src/qa/audio-auditor.js';
+import { auditSimulations } from '../src/qa/sim-auditor.js';
 import { runVisualAudit } from '../src/qa/visual-auditor.js';
 import { CHROME_SLOT_PORTS } from '../src/render/cdp-client.js';
-import { validateImageFormat, validateMuxVideoParams } from '../src/render/ffmpeg-muxer.js';
 import {
+  discoverFfmpegBinary,
+  probeMedia,
+  validateImageFormat,
+  validateMuxVideoParams,
+} from '../src/render/ffmpeg-muxer.js';
+import {
+  applySidecarsToScene,
   loadSceneDefinition,
   renderSceneThumbnail,
   renderSceneToMp4,
+  resolveSceneSidecars,
 } from '../src/render/headless-renderer.js';
 import { startStudioServer } from '../src/studio/server.js';
+
+const execFileAsync = promisify(execFile);
 
 const BIN_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(BIN_DIR, '..');
@@ -57,10 +75,11 @@ Commands:
                                      [--chunk-frames 180] [--resume] [--cache-dir .fremion-cache]
                                      [--concurrency 1..3] [--range <start>:<end>] [--no-dedup]
                                      [--lufs <dB>] [--true-peak <dB>] [--reverb <preset>]
-                                     [--mastering] [--no-mastering]
+                                     [--mastering] [--no-mastering] [--timings <path>]
+                                     [--layout <path>]
                                                                Render 1080p60 H.264/AAC MP4 via Headless Chrome + FFmpeg
-  audit <scenePath> [--mp4 <rendered.mp4>] [--out <report.json>]
-                                                               Run 2-pass VisualAuditor QA check
+  audit <scenePath> [--full] [--mp4 <rendered.mp4>] [--mastering] [--no-mastering] [--out <report.json>] [--timings <path>] [--layout <path>]
+                                                               Run VisualAuditor QA (or --full 4-auditor suite)
   storyboard <input> --out <output>                            Convert .excalidraw <-> .js/.mjs or DirectorBrief .json -> .excalidraw/.js
   thumbnail <scenePath> --frame <N> --out <thumb.png>          Capture deterministic PNG thumbnail at integer frame N
   help                                                         Show this usage message
@@ -592,6 +611,8 @@ async function cmdRender(args) {
       reverb: { required: false },
       mastering: { required: false, type: 'boolean' },
       'no-mastering': { required: false, type: 'boolean' },
+      timings: { required: false },
+      layout: { required: false },
     },
   });
   if (parsed.help) {
@@ -711,7 +732,7 @@ async function cmdRender(args) {
   }
 
   let mastering = false;
-  if (!noMastering && (masteringFlag || lufs !== undefined || truePeakDb !== undefined)) {
+  if (!noMastering) {
     mastering = {
       ...(lufs !== undefined ? { targetLufs: lufs } : {}),
       ...(truePeakDb !== undefined ? { truePeakDb } : {}),
@@ -736,6 +757,8 @@ async function cmdRender(args) {
     dedupStaticFrames,
     mastering,
     reverb,
+    timingsPath: parsed.options.timings,
+    layoutPath: parsed.options.layout,
   });
 
   const proxyTag = res.proxy && res.proxy !== 1 ? `, proxy=${res.proxy}` : '';
@@ -746,12 +769,87 @@ async function cmdRender(args) {
   return 0;
 }
 
+class CliSampleBank extends SampleBank {
+  constructor({ sampleRate = 48000, baseDir = null, fallbackDirs = [] } = {}) {
+    super({ sampleRate, baseDir });
+    this.fallbackDirs = Array.isArray(fallbackDirs) ? fallbackDirs.filter(Boolean) : [];
+  }
+
+  async _decodeNodeFile(filePath) {
+    try {
+      return await super._decodeNodeFile(filePath);
+    } catch (err) {
+      if (
+        typeof filePath === 'string'
+        && !path.isAbsolute(filePath)
+        && !/^file:/i.test(filePath)
+        && err?.code === 'ENOENT'
+      ) {
+        const origBase = this.baseDir;
+        try {
+          for (const candidateBase of this.fallbackDirs) {
+            if (!candidateBase || candidateBase === origBase) continue;
+            this.baseDir = candidateBase;
+            try {
+              return await super._decodeNodeFile(filePath);
+            } catch (innerErr) {
+              if (innerErr?.code !== 'ENOENT') throw innerErr;
+            }
+          }
+        } finally {
+          this.baseDir = origBase;
+        }
+      }
+      throw err;
+    }
+  }
+}
+
+async function extractMp4AudioBuffer(mp4Path, opts = {}) {
+  const ffmpegPath = await discoverFfmpegBinary(opts.ffmpegPath ?? null);
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fremion-audit-audio-'));
+  const wavPath = path.join(tmpDir, 'extracted.wav');
+  try {
+    await execFileAsync(
+      ffmpegPath,
+      [
+        '-y',
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-i',
+        mp4Path,
+        '-vn',
+        '-ac',
+        '2',
+        '-ar',
+        '48000',
+        '-f',
+        'wav',
+        '-acodec',
+        'pcm_f32le',
+        wavPath,
+      ],
+      { windowsHide: true, timeout: 60_000 },
+    );
+    const wavBytes = await fs.readFile(wavPath);
+    return decodeWav(wavBytes);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
 async function cmdAudit(args) {
   const parsed = parseSubcommandArgs('audit', args, {
     positionals: [{ name: 'scenePath', required: true }],
     options: {
+      full: { required: false, type: 'boolean' },
       mp4: { required: false },
+      mastering: { required: false, type: 'boolean' },
+      'no-mastering': { required: false, type: 'boolean' },
       out: { required: false },
+      timings: { required: false },
+      layout: { required: false },
     },
   });
   if (parsed.help) {
@@ -760,42 +858,279 @@ async function cmdAudit(args) {
   }
 
   const absScenePath = await assertRegularFile(parsed.positionals.scenePath, 'Scene file');
-  await loadSceneLoose(absScenePath);
+  const sceneDef = await loadSceneLoose(absScenePath);
+
+  const auditNoMastering = parsed.options['no-mastering'] === true;
+  const auditMasteringFlag = parsed.options.mastering === true;
+  if (auditNoMastering && auditMasteringFlag) {
+    throw new CliUsageError('Cannot combine --no-mastering with --mastering');
+  }
+  const auditMastering = !auditNoMastering;
 
   let absMp4Path = null;
   if (parsed.options.mp4 !== undefined) {
     absMp4Path = await assertRegularFile(parsed.options.mp4, 'MP4 file');
   }
 
-  const report = await runVisualAudit(
-    absScenePath,
-    absMp4Path ? { mp4Path: absMp4Path } : {},
-  );
+  const sidecars = await resolveSceneSidecars(absScenePath, {
+    timingsPath: parsed.options.timings,
+    layoutPath: parsed.options.layout,
+  });
+
+  if (!parsed.options.full) {
+    const report = await runVisualAudit(absScenePath, {
+      ...(absMp4Path ? { mp4Path: absMp4Path } : {}),
+      layoutSidecar: sidecars.layout,
+      timingsSidecar: sidecars.timings,
+    });
+
+    if (parsed.options.out !== undefined) {
+      const jsonText = `${JSON.stringify(report, null, 2).normalize('NFC')}\n`;
+      await writeFileAtomic(parsed.options.out, jsonText);
+    }
+
+    if (report.passed) {
+      process.stdout.write(
+        `Visual audit PASSED (${report.sampledFrames.length} frames, ` +
+          `minContrast=${report.metrics?.minContrast}, ` +
+          `minNegativeSpace=${report.metrics?.minNegativeSpaceRatio}, ` +
+          `maxOverlapPx=${report.metrics?.maxOverlapAreaPx})\n`,
+      );
+      return 0;
+    }
+
+    const errors = Array.isArray(report.violations)
+      ? report.violations.filter((v) => v.severity === 'error')
+      : [];
+    const rules = [...new Set(errors.map((v) => v.rule))].join(', ') || 'audit';
+    const summaryLines = errors.slice(0, 10).map(
+      (v) => `  - [frame ${v.frame}] rule=${v.rule} nodes=${JSON.stringify(v.nodeIds)} ${JSON.stringify(v.details || {})}`,
+    );
+    process.stderr.write(
+      `Visual audit FAILED (${errors.length} error violation(s): ${rules})\n${summaryLines.join('\n')}\n`,
+    );
+    return 1;
+  }
+
+  // Full 4-auditor QA Suite v2 (`--full`)
+  const expectedDurationSec = sceneDef.durationInFrames / sceneDef.fps;
+  const timeline = new Timeline({
+    fps: sceneDef.fps,
+    seed: 1337,
+    duration: expectedDurationSec,
+  });
+  const audioBridge = createTimelineAudioBridge(timeline);
+  let registry = null;
+  try {
+    registry = createDefaultAssetRegistry({ baseUrl: REPO_ROOT });
+    await registry.load();
+  } catch {
+    registry = null;
+  }
+
+  const comp = new Composition(sceneDef);
+  const compCtx = await comp.setup(sceneDef.props ?? sceneDef.defaultProps ?? {}, {
+    timeline,
+    audio: audioBridge,
+    assets: registry,
+    readyOptions: { checkFonts: false, checkMedia: false },
+  });
+  applySidecarsToScene(compCtx.stage, compCtx.timeline, {
+    layout: sidecars.layout,
+    timings: sidecars.timings,
+  });
+  comp.evaluate(0, compCtx);
+
+  let visual;
+  try {
+    const visualRaw = await runVisualAudit(absScenePath, {
+      ...(absMp4Path ? { mp4Path: absMp4Path } : {}),
+      layoutSidecar: sidecars.layout,
+      timingsSidecar: sidecars.timings,
+      includeSpatialPan: true,
+    });
+    visual = {
+      auditor: 'visual',
+      ...visualRaw,
+      errors: Array.isArray(visualRaw.violations)
+        ? visualRaw.violations.filter((v) => v.severity === 'error')
+        : [],
+      warnings: Array.isArray(visualRaw.violations)
+        ? visualRaw.violations.filter((v) => v.severity === 'warning')
+        : [],
+    };
+  } catch (visErr) {
+    const errItem = {
+      frame: 0,
+      severity: 'error',
+      rule: 'visual-runtime-error',
+      nodeIds: [],
+      message: nfc(`VisualAudit failed: ${visErr?.message || visErr}`),
+      details: { error: visErr?.message || String(visErr) },
+    };
+    visual = {
+      auditor: 'visual',
+      passed: false,
+      sampledFrames: [],
+      violations: [errItem],
+      errors: [errItem],
+      warnings: [],
+      metrics: {},
+    };
+  }
+
+  const sim = auditSimulations(compCtx.stage);
+
+  const asset = await auditAssets({
+    stage: compCtx.stage,
+    timeline: compCtx.timeline,
+    registry,
+    rootDir: REPO_ROOT,
+    sceneDir: sceneDef.sceneDir,
+    checkDisk: true,
+    checkFonts: true,
+  });
+
+  let audio;
+  if (absMp4Path) {
+    const probe = await probeMedia(absMp4Path);
+    if (!probe.hasAudio) {
+      const graphOnly = auditAudioGraph(compCtx.timeline);
+      const errEntry = {
+        rule: 'audio-silent-mix',
+        severity: 'error',
+        message: nfc(`MP4 "${absMp4Path}" contains no audio stream`),
+        details: { mp4Path: absMp4Path },
+      };
+      audio = {
+        ...graphOnly,
+        passed: false,
+        errors: [...graphOnly.errors, errEntry],
+        metrics: {
+          ...graphOnly.metrics,
+          audioSource: 'mp4',
+          probeAvSyncDeltaSec: probe.avSyncDelta ?? null,
+        },
+      };
+    } else {
+      const decodedMp4Audio = await extractMp4AudioBuffer(absMp4Path);
+      const targetDur = Number.isFinite(probe.videoDuration) && probe.videoDuration > 0
+        ? probe.videoDuration
+        : expectedDurationSec;
+      audio = auditAudioMix(decodedMp4Audio, compCtx.timeline, {
+        expectedDurationSec: targetDur,
+        strictLoudness: auditMastering,
+      });
+      if (
+        Number.isFinite(probe.avSyncDelta)
+        && probe.avSyncDelta > 0.10
+        && !audio.errors.some((e) => e.rule === 'audio-av-sync-drift')
+      ) {
+        const driftErr = {
+          rule: 'audio-av-sync-drift',
+          severity: 'error',
+          message: nfc(
+            `MP4 video/audio stream duration delta ${probe.avSyncDelta.toFixed(3)}s exceeds 0.100s`,
+          ),
+          details: {
+            videoDuration: probe.videoDuration,
+            audioDuration: probe.audioDuration,
+            avSyncDelta: probe.avSyncDelta,
+          },
+        };
+        audio = {
+          ...audio,
+          passed: false,
+          errors: [...audio.errors, driftErr],
+        };
+      }
+      audio.metrics = {
+        ...audio.metrics,
+        audioSource: 'mp4',
+        probeAvSyncDeltaSec: probe.avSyncDelta ?? null,
+      };
+    }
+  } else {
+    try {
+      const sampleBank = new CliSampleBank({
+        sampleRate: 48000,
+        baseDir: sceneDef.sceneDir,
+        fallbackDirs: [REPO_ROOT, path.join(REPO_ROOT, 'assets', 'sfx')],
+      });
+      const mixer = new OfflineMixer({
+        sampleRate: 48000,
+        sampleBank,
+      });
+      const mixed = await mixer.mix(compCtx.timeline, {
+        durationSec: expectedDurationSec,
+        mastering: auditMastering,
+      });
+      audio = auditAudioMix(mixed, compCtx.timeline, {
+        expectedDurationSec,
+        strictLoudness: auditMastering,
+      });
+      audio.metrics = {
+        ...audio.metrics,
+        audioSource: 'offline-mixer',
+      };
+    } catch (mixErr) {
+      const graphOnly = auditAudioGraph(compCtx.timeline);
+      const mixErrItem = {
+        rule: 'audio-mix-error',
+        severity: 'error',
+        message: nfc(`OfflineMixer failed: ${mixErr?.message || mixErr}`),
+        details: { error: mixErr?.message || String(mixErr) },
+      };
+      audio = {
+        ...graphOnly,
+        passed: false,
+        errors: [...graphOnly.errors, mixErrItem],
+        metrics: {
+          ...graphOnly.metrics,
+          audioSource: 'offline-mixer',
+        },
+      };
+    }
+  }
+
+  const fullReport = {
+    passed: Boolean(visual.passed && audio.passed && sim.passed && asset.passed),
+    scenePath: absScenePath,
+    mp4Path: absMp4Path,
+    sidecars: {
+      layoutApplied: Boolean(sidecars.layout),
+      timingsApplied: Boolean(sidecars.timings),
+    },
+    visual,
+    audio,
+    sim,
+    asset,
+  };
 
   if (parsed.options.out !== undefined) {
-    const jsonText = `${JSON.stringify(report, null, 2).normalize('NFC')}\n`;
+    const jsonText = `${JSON.stringify(fullReport, null, 2).normalize('NFC')}\n`;
     await writeFileAtomic(parsed.options.out, jsonText);
   }
 
-  if (report.passed) {
+  if (fullReport.passed) {
     process.stdout.write(
-      `Visual audit PASSED (${report.sampledFrames.length} frames, ` +
-        `minContrast=${report.metrics?.minContrast}, ` +
-        `minNegativeSpace=${report.metrics?.minNegativeSpaceRatio}, ` +
-        `maxOverlapPx=${report.metrics?.maxOverlapAreaPx})\n`,
+      `Full QA audit PASSED (` +
+        `visual=${visual.sampledFrames.length}f, ` +
+        `audio=${Number.isFinite(audio.metrics?.integratedLufs) ? audio.metrics.integratedLufs.toFixed(2) : audio.metrics?.integratedLufs} LUFS, ` +
+        `sim=${sim.metrics?.simNodeCount ?? 0} nodes, ` +
+        `asset=${asset.metrics?.assetRefsChecked ?? 0} refs)\n`,
     );
     return 0;
   }
 
-  const errors = Array.isArray(report.violations)
-    ? report.violations.filter((v) => v.severity === 'error')
-    : [];
-  const rules = [...new Set(errors.map((v) => v.rule))].join(', ') || 'audit';
-  const summaryLines = errors.slice(0, 10).map(
-    (v) => `  - [frame ${v.frame}] rule=${v.rule} nodes=${JSON.stringify(v.nodeIds)} ${JSON.stringify(v.details || {})}`,
-  );
+  const allErrs = [
+    ...visual.errors.map((e) => `[visual] ${e.rule}`),
+    ...audio.errors.map((e) => `[audio] ${e.rule}: ${e.message}`),
+    ...sim.errors.map((e) => `[sim] ${e.rule}: ${e.message}`),
+    ...asset.errors.map((e) => `[asset] ${e.rule}: ${e.message}`),
+  ];
   process.stderr.write(
-    `Visual audit FAILED (${errors.length} error violation(s): ${rules})\n${summaryLines.join('\n')}\n`,
+    `Full QA audit FAILED (${allErrs.length} error(s))\n${allErrs.slice(0, 15).map((l) => `  - ${l}`).join('\n')}\n`,
   );
   return 1;
 }

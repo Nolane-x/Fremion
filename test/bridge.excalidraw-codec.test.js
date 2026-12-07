@@ -14,7 +14,8 @@ import { TextNode } from '../src/primitives/text-node.js';
 import { MathExpr } from '../src/primitives/math-expr.js';
 import { VectorPath } from '../src/primitives/vector-path.js';
 import { HighlightBox, VectorArrow } from '../src/primitives/annotations.js';
-import { GeoMap2D, SvgIcon, SubtitleTrack } from '../src/index.js';
+import { GeoMap2D, SvgIcon, SubtitleTrack, CameraJourney } from '../src/index.js';
+import { applyLayoutSidecar } from '../src/studio/server.js';
 import {
   ExcalidrawCodecError,
   normalizeExcalidrawDocument,
@@ -1300,6 +1301,43 @@ test('LOW-3: W5-M4 SubtitleTrack.fps, SvgIcon parsed-paths fallback, and GeoMap2
     assert.deepEqual(rtGeo.layers, ['rivers', 'cities']);
     assert.equal(rtGeo.autoFitBounds, false);
     assert.deepEqual(rtGeo.bounds, { minLon: 100, maxLon: 112, minLat: 8, maxLat: 24 });
+
+    // HIGH-3: ExcalidrawCodec.generateSceneModule attaches stage.meta.cameraJourney & fremionSpatialWorld
+    // so waypoint overrides in layout sidecar steer live camera evaluation
+    const spatialSpec = {
+      id: 'excal_spatial_override',
+      width: 1920,
+      height: 1080,
+      fps: 60,
+      durationInFrames: 180,
+      nodes: [
+        { id: 'txt_a', nodeType: 'TextNode', props: { text: 'A'.normalize('NFC'), x: 0, y: 0, fontSize: 32 } },
+      ],
+      spatialWorld: {
+        zones: [{ id: 'z1', label: 'Z1', x: 0, y: 0, width: 1200, height: 800, zoom: 1 }],
+        waypoints: [
+          { id: 'wp_01', zoneId: 'z1', at: 0, flightDuration: 0, dwellDuration: 1.5, x: 0, y: 0, zoom: 1, driftAmp: 0 },
+          { id: 'wp_02', zoneId: 'z1', at: 1.5, flightDuration: 0.5, dwellDuration: 1.0, x: 400, y: 200, zoom: 1.2, driftAmp: 0 },
+        ],
+      },
+    };
+    const spSrc = generateSceneModule(spatialSpec, { id: 'excal_spatial_override', importFrom: pathToFileURL(path.resolve('src/index.js')).href });
+    const spPath = path.join(tmpDir, 'excal-spatial.mjs');
+    await fs.writeFile(spPath, spSrc, 'utf8');
+    const spMod = await import(`${pathToFileURL(spPath).href}?t=${Date.now()}`);
+    const spComp = new Composition(spMod.default ?? spMod);
+    const spTl = new Timeline({ fps: 60, duration: 3 });
+    const spCtx = await spComp.setup({}, { timeline: spTl });
+    assert.ok(spCtx.stage.meta?.cameraJourney instanceof CameraJourney);
+    assert.strictEqual(spCtx.stage.meta.fremionSpatialWorld.waypoints, spCtx.stage.meta.cameraJourney.waypoints);
+    applyLayoutSidecar(spCtx.stage, spCtx.timeline, {
+      version: 1,
+      nodes: {},
+      waypoints: { wp_02: { x: 980, y: -320, zoom: 1.4 } },
+    });
+    spComp.evaluate(150, spCtx);
+    assert.ok(Math.abs(spCtx.camera.x - 980) < 1e-6);
+    assert.ok(Math.abs(spCtx.camera.y - (-320)) < 1e-6);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

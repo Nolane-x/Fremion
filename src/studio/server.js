@@ -7,12 +7,14 @@
  */
 
 import http from 'node:http';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { LAYOUT } from '../core/palette.js';
+import { mulMatrix, transformPoint } from '../core/node.js';
 import { Composition, resolveSceneMetadata } from '../core/composition.js';
 import { Timeline } from '../core/timeline.js';
 import { createTimelineAudioBridge, OfflineMixer } from '../audio/offline-mixer.js';
@@ -29,10 +31,13 @@ const UI_DIR = path.join(STUDIO_DIR, 'ui');
 const REPO_ROOT = path.resolve(STUDIO_DIR, '..', '..');
 
 const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
+const SIDECAR_DEBOUNCE_MS = 80;
 const AUDIO_EXTS = new Set(['.wav', '.mp3', '.ogg', '.m4a', '.aac', '.flac']);
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif']);
 const DATA_EXTS = new Set(['.json', '.geojson', '.srt', '.vtt']);
 const JS_EXTS = new Set(['.js', '.mjs']);
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -136,6 +141,468 @@ async function assertRealContainment(filePath, baseDir, cachedRealBase = null) {
   return realFile;
 }
 
+function makeHttpError(statusCode, message) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+function isPlainObject(val) {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Canonical same-directory sidecar resolver for `<scene>.layout.json` & `<scene>.timings.json`.
+ * Rejects null bytes, `..` traversal, untrusted paths outside `sceneDir`, and escaping symlinks.
+ */
+export function resolveSidecarPath(scenePath, kind, customPath = null) {
+  if (typeof scenePath !== 'string' || !scenePath.trim() || scenePath.includes('\0')) {
+    throw makeHttpError(400, 'Invalid scenePath for sidecar resolution');
+  }
+  if (kind !== 'layout' && kind !== 'timings') {
+    throw new RangeError(`Sidecar kind must be "layout" or "timings", got ${String(kind)}`);
+  }
+
+  const absScenePath = path.resolve(scenePath);
+  const rawSceneDir = path.dirname(absScenePath);
+  let realSceneDir;
+  try {
+    realSceneDir = fsSync.realpathSync(rawSceneDir);
+  } catch (err) {
+    throw makeHttpError(404, `Scene directory not found: ${err?.message || rawSceneDir}`);
+  }
+
+  const ext = path.extname(absScenePath);
+  const stem = path.basename(absScenePath, ext);
+  const defaultPath = path.join(realSceneDir, `${stem}.${kind}.json`);
+
+  let candidate = defaultPath;
+  if (customPath !== undefined && customPath !== null && customPath !== '') {
+    if (typeof customPath !== 'string' || customPath.includes('\0') || /%00/i.test(customPath)) {
+      throw makeHttpError(403, 'Invalid sidecar path');
+    }
+    let decoded = customPath;
+    try {
+      decoded = decodeURIComponent(customPath);
+    } catch {
+      throw makeHttpError(400, 'Malformed sidecar path encoding');
+    }
+    if (decoded.includes('\0') || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(decoded) || /%2e%2e/i.test(customPath)) {
+      throw makeHttpError(403, 'Forbidden path traversal in sidecar path');
+    }
+
+    const resolvedCustom = path.isAbsolute(decoded)
+      ? path.resolve(decoded)
+      : path.resolve(realSceneDir, decoded);
+    if (!isUnderDir(resolvedCustom, realSceneDir)) {
+      throw makeHttpError(403, 'Sidecar path must reside inside active scene directory');
+    }
+    if (path.extname(resolvedCustom).toLowerCase() !== '.json') {
+      throw makeHttpError(400, 'Sidecar path must have .json extension');
+    }
+    candidate = resolvedCustom;
+  }
+
+  if (!isUnderDir(candidate, realSceneDir)) {
+    throw makeHttpError(403, 'Sidecar path escapes scene directory');
+  }
+
+  // Verify nearest existing ancestor does not escape realSceneDir via symlink
+  let probe = path.dirname(candidate);
+  const realSceneCmp = process.platform === 'win32' ? realSceneDir.toLowerCase() : realSceneDir;
+  while (true) {
+    if (fsSync.existsSync(probe)) {
+      const realProbe = fsSync.realpathSync(probe);
+      const realProbeCmp = process.platform === 'win32' ? realProbe.toLowerCase() : realProbe;
+      if (realProbeCmp !== realSceneCmp && !isUnderDir(realProbe, realSceneDir)) {
+        throw makeHttpError(403, 'Sidecar directory symlink escapes scene directory');
+      }
+      break;
+    }
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+
+  // Check lstatSync so dangling symlinks cannot escape either
+  try {
+    const lst = fsSync.lstatSync(candidate);
+    if (lst.isSymbolicLink()) {
+      let realCandidate;
+      try {
+        realCandidate = fsSync.realpathSync(candidate);
+      } catch {
+        throw makeHttpError(403, 'Forbidden dangling symlink for sidecar path');
+      }
+      if (!isUnderDir(realCandidate, realSceneDir)) {
+        throw makeHttpError(403, 'Sidecar symlink escapes scene directory');
+      }
+      return realCandidate;
+    }
+  } catch (err) {
+    if (err?.statusCode) throw err;
+  }
+
+  if (fsSync.existsSync(candidate)) {
+    const realCandidate = fsSync.realpathSync(candidate);
+    if (!isUnderDir(realCandidate, realSceneDir)) {
+      throw makeHttpError(403, 'Sidecar symlink escapes scene directory');
+    }
+    return realCandidate;
+  }
+
+  return candidate;
+}
+
+export function validateLayoutSidecar(payload) {
+  if (!isPlainObject(payload)) {
+    throw makeHttpError(400, 'Layout sidecar must be a JSON object');
+  }
+  const allowedTop = new Set(['version', 'nodes', 'waypoints']);
+  for (const key of Object.keys(payload)) {
+    if (!allowedTop.has(key)) {
+      throw makeHttpError(400, `Unknown top-level field in layout sidecar: "${key}"`);
+    }
+  }
+  if (payload.version !== undefined && payload.version !== 1) {
+    throw makeHttpError(400, `Layout sidecar version must be 1, got ${payload.version}`);
+  }
+
+  const outNodes = {};
+  if (payload.nodes !== undefined) {
+    if (!isPlainObject(payload.nodes)) {
+      throw makeHttpError(400, 'Layout sidecar "nodes" must be an object');
+    }
+    const allowedNodeProps = new Set(['x', 'y', 'scaleX', 'scaleY', 'rotation']);
+    for (const [rawId, val] of Object.entries(payload.nodes)) {
+      const id = nfc(rawId).trim();
+      if (!id || !isPlainObject(val)) {
+        throw makeHttpError(400, `Invalid node transform entry "${rawId}"`);
+      }
+      const clean = {};
+      for (const [prop, num] of Object.entries(val)) {
+        if (!allowedNodeProps.has(prop)) {
+          throw makeHttpError(400, `Unknown node transform property "${prop}" on "${id}"`);
+        }
+        if (typeof num !== 'number' || !Number.isFinite(num)) {
+          throw makeHttpError(400, `Node "${id}".${prop} must be a finite number`);
+        }
+        clean[prop] = num;
+      }
+      outNodes[id] = clean;
+    }
+  }
+
+  const outWaypoints = {};
+  if (payload.waypoints !== undefined) {
+    if (!isPlainObject(payload.waypoints)) {
+      throw makeHttpError(400, 'Layout sidecar "waypoints" must be an object');
+    }
+    const allowedWpProps = new Set(['x', 'y', 'zoom', 'rotation']);
+    for (const [rawId, val] of Object.entries(payload.waypoints)) {
+      const id = nfc(rawId).trim();
+      if (!id || !isPlainObject(val)) {
+        throw makeHttpError(400, `Invalid waypoint entry "${rawId}"`);
+      }
+      const clean = {};
+      for (const [prop, num] of Object.entries(val)) {
+        if (!allowedWpProps.has(prop)) {
+          throw makeHttpError(400, `Unknown waypoint property "${prop}" on "${id}"`);
+        }
+        if (typeof num !== 'number' || !Number.isFinite(num)) {
+          throw makeHttpError(400, `Waypoint "${id}".${prop} must be a finite number`);
+        }
+        if (prop === 'zoom' && (num <= 0.05 || num > 10)) {
+          throw makeHttpError(400, `Waypoint "${id}".zoom must be in (0.05, 10], got ${num}`);
+        }
+        clean[prop] = num;
+      }
+      outWaypoints[id] = clean;
+    }
+  }
+
+  return {
+    version: 1,
+    nodes: outNodes,
+    waypoints: outWaypoints,
+  };
+}
+
+export function validateTimingsSidecar(payload) {
+  if (!isPlainObject(payload)) {
+    throw makeHttpError(400, 'Timings sidecar must be a JSON object');
+  }
+  const allowedTop = new Set(['version', 'fps', 'markers', 'beats', 'chapters', 'tweens', 'voiceTracks']);
+  for (const key of Object.keys(payload)) {
+    if (!allowedTop.has(key)) {
+      throw makeHttpError(400, `Unknown top-level field in timings sidecar: "${key}"`);
+    }
+  }
+  if (payload.version !== undefined && payload.version !== 1) {
+    throw makeHttpError(400, `Timings sidecar version must be 1, got ${payload.version}`);
+  }
+  if (payload.fps !== undefined && (typeof payload.fps !== 'number' || !Number.isFinite(payload.fps) || payload.fps <= 0)) {
+    throw makeHttpError(400, `Timings sidecar fps must be a positive finite number, got ${payload.fps}`);
+  }
+
+  if (payload.markers !== undefined) {
+    if (Array.isArray(payload.markers)) {
+      for (const m of payload.markers) {
+        if (!isPlainObject(m) || typeof m.name !== 'string' || !m.name.trim() || typeof m.time !== 'number' || !Number.isFinite(m.time) || m.time < 0) {
+          throw makeHttpError(400, 'Invalid marker entry in timings sidecar');
+        }
+      }
+    } else if (isPlainObject(payload.markers)) {
+      for (const [k, v] of Object.entries(payload.markers)) {
+        const t = typeof v === 'number' ? v : v?.time;
+        if (!k.trim() || typeof t !== 'number' || !Number.isFinite(t) || t < 0) {
+          throw makeHttpError(400, `Invalid marker entry "${k}" in timings sidecar`);
+        }
+      }
+    } else {
+      throw makeHttpError(400, 'Timings sidecar "markers" must be an array or object');
+    }
+  }
+
+  if (payload.beats !== undefined) {
+    if (!Array.isArray(payload.beats)) {
+      throw makeHttpError(400, 'Timings sidecar "beats" must be an array');
+    }
+    for (const b of payload.beats) {
+      if (!isPlainObject(b) || b.id == null) {
+        throw makeHttpError(400, 'Invalid beat entry in timings sidecar');
+      }
+      if (b.start !== undefined && (typeof b.start !== 'number' || !Number.isFinite(b.start) || b.start < 0)) {
+        throw makeHttpError(400, `Invalid beat start on "${b.id}"`);
+      }
+      if (b.end !== undefined && (typeof b.end !== 'number' || !Number.isFinite(b.end) || b.end < 0)) {
+        throw makeHttpError(400, `Invalid beat end on "${b.id}"`);
+      }
+      if (b.start !== undefined && b.end !== undefined && b.end < b.start) {
+        throw makeHttpError(400, `Beat "${b.id}" end (${b.end}) must be >= start (${b.start})`);
+      }
+    }
+  }
+
+  if (payload.chapters !== undefined) {
+    if (!Array.isArray(payload.chapters)) {
+      throw makeHttpError(400, 'Timings sidecar "chapters" must be an array');
+    }
+    for (const ch of payload.chapters) {
+      if (!isPlainObject(ch) || typeof ch.title !== 'string' || typeof ch.time !== 'number' || !Number.isFinite(ch.time) || ch.time < 0) {
+        throw makeHttpError(400, 'Invalid chapter entry in timings sidecar');
+      }
+    }
+  }
+
+  if (payload.tweens !== undefined) {
+    if (!Array.isArray(payload.tweens)) {
+      throw makeHttpError(400, 'Timings sidecar "tweens" must be an array');
+    }
+    for (const tw of payload.tweens) {
+      if (!isPlainObject(tw)) {
+        throw makeHttpError(400, 'Invalid tween entry in timings sidecar');
+      }
+    }
+  }
+
+  if (payload.voiceTracks !== undefined) {
+    if (!Array.isArray(payload.voiceTracks)) {
+      throw makeHttpError(400, 'Timings sidecar "voiceTracks" must be an array');
+    }
+    for (const vt of payload.voiceTracks) {
+      if (!isPlainObject(vt)) {
+        throw makeHttpError(400, 'Invalid voiceTrack entry in timings sidecar');
+      }
+      if (vt.time !== undefined && (typeof vt.time !== 'number' || !Number.isFinite(vt.time) || vt.time < 0)) {
+        throw makeHttpError(400, 'Invalid voiceTrack time in timings sidecar');
+      }
+      if (vt.start !== undefined && (typeof vt.start !== 'number' || !Number.isFinite(vt.start) || vt.start < 0)) {
+        throw makeHttpError(400, 'Invalid voiceTrack start in timings sidecar');
+      }
+      if (vt.durationSec !== undefined && (typeof vt.durationSec !== 'number' || !Number.isFinite(vt.durationSec) || vt.durationSec < 0)) {
+        throw makeHttpError(400, 'Invalid voiceTrack durationSec in timings sidecar');
+      }
+      if (vt.volume !== undefined && (typeof vt.volume !== 'number' || !Number.isFinite(vt.volume) || vt.volume < 0)) {
+        throw makeHttpError(400, 'Invalid voiceTrack volume in timings sidecar');
+      }
+      if (vt.index !== undefined && (!Number.isInteger(vt.index) || vt.index < 0)) {
+        throw makeHttpError(400, 'Invalid voiceTrack index in timings sidecar');
+      }
+    }
+  }
+
+  return {
+    ...payload,
+    version: 1,
+  };
+}
+
+export function extractSpatialContext(stage, timeline, sceneDef = null) {
+  const swMeta = stage?.meta?.fremionSpatialWorld ?? stage?.meta?.spatialWorld ?? sceneDef?.spatialWorld ?? null;
+  const zones = [];
+  if (Array.isArray(swMeta?.zones) && swMeta.zones.length > 0) {
+    for (const z of swMeta.zones) {
+      if (!z) continue;
+      zones.push({
+        id: nfc(z.id || 'zone'),
+        label: nfc(z.label || z.id || 'zone'),
+        x: Number.isFinite(z.x) ? z.x : 0,
+        y: Number.isFinite(z.y) ? z.y : 0,
+        width: Number.isFinite(z.width) && z.width > 0 ? z.width : LAYOUT.width,
+        height: Number.isFinite(z.height) && z.height > 0 ? z.height : LAYOUT.height,
+        zoom: Number.isFinite(z.zoom) && z.zoom > 0 ? z.zoom : 1,
+        accentColor: z.accentColor ?? null,
+      });
+    }
+  } else if (stage?.root?.children) {
+    for (const child of stage.root.children) {
+      if (!child?.meta?.spatialZone && !child?.meta?.worldFrame) continue;
+      zones.push({
+        id: nfc(child.id),
+        label: nfc(child.meta?.label || child.id),
+        x: Number.isFinite(child.x) ? child.x : 0,
+        y: Number.isFinite(child.y) ? child.y : 0,
+        width: Number.isFinite(child.meta?.width) && child.meta.width > 0 ? child.meta.width : LAYOUT.width,
+        height: Number.isFinite(child.meta?.height) && child.meta.height > 0 ? child.meta.height : LAYOUT.height,
+        zoom: Number.isFinite(child.meta?.zoom) && child.meta.zoom > 0 ? child.meta.zoom : 1,
+        accentColor: child.meta?.accentColor ?? null,
+      });
+    }
+  }
+
+  let waypoints = [];
+  const rawWps = stage?.meta?.cameraJourney?.waypoints
+    ?? swMeta?.waypoints
+    ?? sceneDef?.waypoints
+    ?? null;
+  if (Array.isArray(rawWps) && rawWps.length > 0) {
+    waypoints = rawWps.map((wp, idx) => ({
+      id: nfc(wp.id || `wp_${String(idx + 1).padStart(2, '0')}`),
+      zoneId: wp.zoneId != null ? nfc(wp.zoneId) : null,
+      at: Number.isFinite(wp.at) ? wp.at : 0,
+      flightDuration: Number.isFinite(wp.flightDuration) ? wp.flightDuration : 0,
+      dwellDuration: Number.isFinite(wp.dwellDuration) ? wp.dwellDuration : 0,
+      x: Number.isFinite(wp.x) ? wp.x : 0,
+      y: Number.isFinite(wp.y) ? wp.y : 0,
+      zoom: Number.isFinite(wp.zoom) && wp.zoom > 0 ? wp.zoom : 1,
+      rotation: Number.isFinite(wp.rotation) ? wp.rotation : 0,
+      pathArc: Number.isFinite(wp.pathArc) ? wp.pathArc : 0,
+    }));
+  } else if (timeline && stage?.camera && Array.isArray(timeline.tweens)) {
+    const camTweens = timeline.tweens.filter((tw) => tw.target === stage.camera && (
+      tw.props?.x !== undefined || tw.props?.y !== undefined || tw.props?.zoom !== undefined
+    ));
+    camTweens.forEach((tw, idx) => {
+      waypoints.push({
+        id: nfc(tw.label || `wp_${String(idx + 1).padStart(2, '0')}`),
+        zoneId: null,
+        at: Number.isFinite(tw.start) ? tw.start : 0,
+        flightDuration: Number.isFinite(tw.duration) ? tw.duration : 0,
+        dwellDuration: 0,
+        x: Number.isFinite(tw.props?.x) ? tw.props.x : stage.camera.x,
+        y: Number.isFinite(tw.props?.y) ? tw.props.y : stage.camera.y,
+        zoom: Number.isFinite(tw.props?.zoom) ? tw.props.zoom : stage.camera.zoom,
+        rotation: Number.isFinite(tw.props?.rotation) ? tw.props.rotation : stage.camera.rotation,
+        pathArc: 0,
+      });
+    });
+  }
+
+  return {
+    zones,
+    waypoints,
+    overviewCamera: swMeta?.overviewCamera ?? null,
+  };
+}
+
+export function applyLayoutSidecar(stage, timeline, layout) {
+  if (!layout || typeof layout !== 'object') return;
+
+  const nodesMap = layout.nodes && typeof layout.nodes === 'object' ? layout.nodes : {};
+  const visited = new WeakSet();
+  const walkAndApply = (node) => {
+    if (!node || visited.has(node)) return;
+    visited.add(node);
+    const candidates = [nfc(node.id), nfc(node.meta?.fremion?.nodeId)].filter(Boolean);
+    let patch = null;
+    for (const key of candidates) {
+      if (Object.hasOwn(nodesMap, key)) {
+        patch = nodesMap[key];
+        break;
+      }
+    }
+    if (patch && typeof patch === 'object') {
+      for (const prop of ['x', 'y', 'scaleX', 'scaleY', 'rotation']) {
+        if (Number.isFinite(patch[prop])) {
+          node[prop] = patch[prop];
+          if (node._initialState && typeof node._initialState === 'object') {
+            node._initialState[prop] = patch[prop];
+          }
+        }
+      }
+      if (typeof node.invalidateBounds === 'function') {
+        node.invalidateBounds();
+      }
+    }
+    if (node._planeNodes instanceof Map) {
+      for (const pNode of node._planeNodes.values()) {
+        walkAndApply(pNode);
+      }
+    }
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) {
+        walkAndApply(child);
+      }
+    }
+  };
+
+  if (stage) {
+    walkAndApply(stage.root);
+    walkAndApply(stage.hud);
+  }
+
+  const wpMap = layout.waypoints && typeof layout.waypoints === 'object' ? layout.waypoints : {};
+  const wpLists = [
+    stage?.meta?.cameraJourney?.waypoints,
+    stage?.meta?.fremionSpatialWorld?.waypoints,
+    stage?.meta?.spatialWorld?.waypoints,
+  ];
+  for (const list of wpLists) {
+    if (!Array.isArray(list)) continue;
+    for (const wp of list) {
+      if (!wp || !wp.id) continue;
+      const wpKey = nfc(wp.id);
+      if (!Object.hasOwn(wpMap, wpKey)) continue;
+      const patch = wpMap[wpKey];
+      if (!patch || typeof patch !== 'object') continue;
+      if (Number.isFinite(patch.x)) wp.x = patch.x;
+      if (Number.isFinite(patch.y)) wp.y = patch.y;
+      if (Number.isFinite(patch.zoom) && patch.zoom > 0.05 && patch.zoom <= 10) wp.zoom = patch.zoom;
+      if (Number.isFinite(patch.rotation)) wp.rotation = patch.rotation;
+    }
+  }
+
+  if (timeline && stage?.camera && Array.isArray(timeline.tweens)) {
+    const camTweens = timeline.tweens.filter((tw) => tw.target === stage.camera);
+    camTweens.forEach((tw, idx) => {
+      const key = nfc(tw.label || `wp_${String(idx + 1).padStart(2, '0')}`);
+      const patch = Object.hasOwn(wpMap, key) ? wpMap[key] : null;
+      if (!patch) return;
+      if (Number.isFinite(patch.x) && tw.props.x !== undefined) tw.props.x = patch.x;
+      if (Number.isFinite(patch.y) && tw.props.y !== undefined) tw.props.y = patch.y;
+      if (Number.isFinite(patch.zoom) && tw.props.zoom !== undefined) tw.props.zoom = patch.zoom;
+      if (Number.isFinite(patch.rotation) && tw.props.rotation !== undefined) tw.props.rotation = patch.rotation;
+    });
+  }
+
+  if (timeline && typeof timeline.bake === 'function') {
+    timeline.bake();
+  }
+}
+
 function sendJson(res, status, payload, extraHeaders = {}) {
   const body = Buffer.from(JSON.stringify(payload), 'utf8');
   res.writeHead(status, {
@@ -223,7 +690,7 @@ export async function validateStudioScene(scenePath, opts = {}) {
     throw new Error(`Scene path is not a file: "${absScenePath}"`);
   }
 
-  const bust = `${Date.now()}_${process.hrtime.bigint()}`;
+  const bust = `${process.hrtime.bigint()}`;
   const fileUrl = `${pathToFileURL(absScenePath).href}?fm_validate=${bust}`;
   const mod = await import(fileUrl);
   const fallbackId = path.basename(absScenePath, path.extname(absScenePath));
@@ -433,15 +900,47 @@ function collectAudioWhitelistFromTimeline(timeline, allowedLocalAudio) {
 function serializeStageNodes(stage, camera, width, height, t) {
   const nodes = [];
   if (!stage) return nodes;
+  const visited = new WeakSet();
 
-  const walk = (node, layer) => {
-    if (!node) return;
+  const computeHostedBounds = (node, hostMat, hostParallax) => {
+    if (!hostMat) {
+      return typeof node.getScreenBounds === 'function'
+        ? node.getScreenBounds(camera, width, height, t)
+        : { x: 0, y: 0, width: 0, height: 0 };
+    }
+    const effParallax = hostParallax ?? (typeof node.getEffectiveParallax === 'function' ? node.getEffectiveParallax() : 1);
+    const camMat = camera
+      ? camera.getTransformMatrix(width, height, t, effParallax)
+      : [1, 0, 0, 1, width * 0.5, height * 0.5];
+    const worldMat = typeof node.getWorldMatrix === 'function'
+      ? mulMatrix(hostMat, node.getWorldMatrix())
+      : hostMat;
+    const screenMat = mulMatrix(camMat, worldMat);
+    const lb = typeof node.getLocalBounds === 'function'
+      ? node.getLocalBounds(t, camera ? { camera } : stage)
+      : { x: 0, y: 0, width: 0, height: 0 };
+    const lx = lb?.x ?? 0;
+    const ly = lb?.y ?? 0;
+    const lw = lb?.width ?? 0;
+    const lh = lb?.height ?? 0;
+    const p1 = transformPoint(screenMat, lx, ly);
+    const p2 = transformPoint(screenMat, lx + lw, ly);
+    const p3 = transformPoint(screenMat, lx + lw, ly + lh);
+    const p4 = transformPoint(screenMat, lx, ly + lh);
+    const minX = Math.min(p1.x, p2.x, p3.x, p4.x);
+    const minY = Math.min(p1.y, p2.y, p3.y, p4.y);
+    const maxX = Math.max(p1.x, p2.x, p3.x, p4.x);
+    const maxY = Math.max(p1.y, p2.y, p3.y, p4.y);
+    return { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) };
+  };
+
+  const walk = (node, layer, hostMat = null, hostParallax = null) => {
+    if (!node || visited.has(node)) return;
+    visited.add(node);
     if (node.id !== 'stage_root' && node.id !== 'stage_hud') {
       let bounds = { x: 0, y: 0, width: 0, height: 0 };
       try {
-        if (typeof node.getScreenBounds === 'function') {
-          bounds = node.getScreenBounds(camera, width, height, t);
-        }
+        bounds = computeHostedBounds(node, hostMat, hostParallax);
       } catch {
         bounds = { x: 0, y: 0, width: 0, height: 0 };
       }
@@ -464,9 +963,31 @@ function serializeStageNodes(stage, camera, width, height, t) {
         },
       });
     }
+    if (node._planeNodes instanceof Map) {
+      const planeMap = Array.isArray(node.planes) ? new Map(node.planes.map((p) => [p?.id, p])) : null;
+      const mpmMat = typeof node.getWorldMatrix === 'function'
+        ? node.getWorldMatrix()
+        : [1, 0, 0, 1, node.x ?? 0, node.y ?? 0];
+      const baseHostMat = hostMat ? mulMatrix(hostMat, mpmMat) : mpmMat;
+      const effParallax = hostParallax ?? (typeof node.getEffectiveParallax === 'function' ? node.getEffectiveParallax() : 1);
+      for (const [pId, pNode] of node._planeNodes.entries()) {
+        const planeSpec = planeMap?.get(pId);
+        let dx = 0;
+        let dy = 0;
+        if (planeSpec && typeof node._computePlaneParallaxOffset === 'function') {
+          const off = node._computePlaneParallaxOffset(planeSpec, stage, t);
+          dx = Number.isFinite(off?.dx) ? off.dx : 0;
+          dy = Number.isFinite(off?.dy) ? off.dy : 0;
+        }
+        const px = (Number.isFinite(planeSpec?.x) ? planeSpec.x : 0) + dx;
+        const py = (Number.isFinite(planeSpec?.y) ? planeSpec.y : 0) + dy;
+        const nextHostMat = mulMatrix(baseHostMat, [1, 0, 0, 1, px, py]);
+        walk(pNode, layer, nextHostMat, effParallax);
+      }
+    }
     if (Array.isArray(node.children)) {
       for (const child of node.children) {
-        walk(child, layer);
+        walk(child, layer, hostMat, hostParallax);
       }
     }
   };
@@ -474,6 +995,105 @@ function serializeStageNodes(stage, camera, width, height, t) {
   walk(stage.root, 'world');
   walk(stage.hud, 'hud');
   return nodes;
+}
+
+function captureStageLayoutSnapshot(stage, timeline) {
+  const nodes = [];
+  const visited = new WeakSet();
+  const walk = (node) => {
+    if (!node || visited.has(node)) return;
+    visited.add(node);
+    nodes.push({
+      node,
+      x: node.x,
+      y: node.y,
+      scaleX: node.scaleX,
+      scaleY: node.scaleY,
+      rotation: node.rotation,
+      initialState: node._initialState && typeof node._initialState === 'object'
+        ? {
+            x: node._initialState.x,
+            y: node._initialState.y,
+            scaleX: node._initialState.scaleX,
+            scaleY: node._initialState.scaleY,
+            rotation: node._initialState.rotation,
+          }
+        : null,
+    });
+    if (node._planeNodes instanceof Map) {
+      for (const pNode of node._planeNodes.values()) walk(pNode);
+    }
+    if (Array.isArray(node.children)) {
+      for (const ch of node.children) walk(ch);
+    }
+  };
+  if (stage) {
+    walk(stage.root);
+    walk(stage.hud);
+  }
+  const wpLists = [
+    stage?.meta?.cameraJourney?.waypoints,
+    stage?.meta?.fremionSpatialWorld?.waypoints,
+    stage?.meta?.spatialWorld?.waypoints,
+  ].filter(Array.isArray);
+  const waypoints = [];
+  for (const list of wpLists) {
+    for (const wp of list) {
+      if (wp && typeof wp === 'object') {
+        waypoints.push({ wp, x: wp.x, y: wp.y, zoom: wp.zoom, rotation: wp.rotation });
+      }
+    }
+  }
+  const camTweens = [];
+  if (timeline && stage?.camera && Array.isArray(timeline.tweens)) {
+    for (const tw of timeline.tweens) {
+      if (tw && tw.target === stage.camera && tw.props) {
+        camTweens.push({
+          props: tw.props,
+          x: tw.props.x,
+          y: tw.props.y,
+          zoom: tw.props.zoom,
+          rotation: tw.props.rotation,
+        });
+      }
+    }
+  }
+  return { nodes, waypoints, camTweens };
+}
+
+function restoreStageLayoutSnapshot(snap, timeline) {
+  if (!snap) return;
+  for (const item of snap.nodes) {
+    const { node, initialState } = item;
+    node.x = item.x;
+    node.y = item.y;
+    node.scaleX = item.scaleX;
+    node.scaleY = item.scaleY;
+    node.rotation = item.rotation;
+    if (initialState && node._initialState && typeof node._initialState === 'object') {
+      node._initialState.x = initialState.x;
+      node._initialState.y = initialState.y;
+      node._initialState.scaleX = initialState.scaleX;
+      node._initialState.scaleY = initialState.scaleY;
+      node._initialState.rotation = initialState.rotation;
+    }
+    if (typeof node.invalidateBounds === 'function') {
+      node.invalidateBounds();
+    }
+  }
+  for (const item of snap.waypoints) {
+    item.wp.x = item.x;
+    item.wp.y = item.y;
+    item.wp.zoom = item.zoom;
+    item.wp.rotation = item.rotation;
+  }
+  for (const item of snap.camTweens) {
+    item.props.x = item.x;
+    item.props.y = item.y;
+    item.props.zoom = item.zoom;
+    item.props.rotation = item.rotation;
+  }
+  timeline?.bake?.();
 }
 
 async function evaluateSceneInNode(sceneDef) {
@@ -509,9 +1129,87 @@ export async function startStudioServer(scenePath, opts = {}) {
   const realAssetsDir = await fs.realpath(path.join(REPO_ROOT, 'assets')).catch(() => path.join(REPO_ROOT, 'assets'));
   const realSrcDir = await fs.realpath(path.join(REPO_ROOT, 'src')).catch(() => path.join(REPO_ROOT, 'src'));
   const sseClients = new Set();
+  const csrfToken = randomBytes(24).toString('hex');
+  const suppressedSidecarWrites = new Map();
+  const sidecarWriteQueues = new Map();
+  const suppressionTimers = new Set();
+  const watchers = new Set();
+  let watchDebounceTimer = null;
+  let reloadGeneration = 0;
+  let isClosed = false;
+  let writeSeq = 0;
 
   let stateVersion = 1;
   let activeState = null;
+
+  async function readSidecarIfExists(absScenePath, kind) {
+    const filePath = resolveSidecarPath(absScenePath, kind);
+    let raw;
+    try {
+      raw = await fs.readFile(filePath, 'utf8');
+    } catch (err) {
+      if (err?.code === 'ENOENT') return null;
+      throw err;
+    }
+    const parsed = JSON.parse(raw);
+    return kind === 'layout' ? validateLayoutSidecar(parsed) : validateTimingsSidecar(parsed);
+  }
+
+  async function writeSidecarAtomic(filePath, dataObj) {
+    const key = normalizePathKey(filePath);
+    const prevQueue = sidecarWriteQueues.get(key) ?? Promise.resolve();
+    const run = prevQueue
+      .catch(() => {})
+      .then(async () => {
+        const dir = path.dirname(filePath);
+        suppressedSidecarWrites.set(key, (suppressedSidecarWrites.get(key) ?? 0) + 1);
+        const tmpPath = path.join(dir, `.${path.basename(filePath)}.tmp.${process.pid}.${++writeSeq}`);
+        const json = `${JSON.stringify(dataObj, null, 2)}\n`;
+        try {
+          await fs.writeFile(tmpPath, json, 'utf8');
+          const maxAttempts = 8;
+          for (let attempt = 0; attempt < maxAttempts; attempt++) {
+            try {
+              await fs.rename(tmpPath, filePath);
+              break;
+            } catch (err) {
+              const transient = err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES';
+              if (!transient || attempt === maxAttempts - 1 || isClosed) {
+                throw err;
+              }
+              await new Promise((resolve) => {
+                const rt = setTimeout(resolve, 15 * (attempt + 1));
+                rt.unref?.();
+              });
+            }
+          }
+        } catch (err) {
+          await fs.unlink(tmpPath).catch(() => {});
+          const cur = suppressedSidecarWrites.get(key) ?? 0;
+          if (cur <= 1) suppressedSidecarWrites.delete(key);
+          else suppressedSidecarWrites.set(key, cur - 1);
+          throw err;
+        }
+
+        const t = setTimeout(() => {
+          suppressionTimers.delete(t);
+          const cur = suppressedSidecarWrites.get(key) ?? 0;
+          if (cur <= 1) suppressedSidecarWrites.delete(key);
+          else suppressedSidecarWrites.set(key, cur - 1);
+        }, 300);
+        t.unref?.();
+        suppressionTimers.add(t);
+      });
+
+    sidecarWriteQueues.set(key, run);
+    try {
+      await run;
+    } finally {
+      if (sidecarWriteQueues.get(key) === run) {
+        sidecarWriteQueues.delete(key);
+      }
+    }
+  }
 
   async function buildStateFromFile(validated) {
     const rawSource = await fs.readFile(validated.absScenePath, 'utf8');
@@ -524,6 +1222,9 @@ export async function startStudioServer(scenePath, opts = {}) {
       allowedLocalAudio,
     });
 
+    const layoutSidecar = await readSidecarIfExists(validated.absScenePath, 'layout');
+    const timingsSidecar = await readSidecarIfExists(validated.absScenePath, 'timings');
+
     let comp = null;
     let compCtx = null;
     let nodeEvalError = null;
@@ -531,6 +1232,15 @@ export async function startStudioServer(scenePath, opts = {}) {
       const evaluated = await evaluateSceneInNode(validated.sceneDef);
       comp = evaluated.comp;
       compCtx = evaluated.compCtx;
+      if (timingsSidecar && compCtx?.timeline) {
+        compCtx.timeline.loadTimings(timingsSidecar);
+      }
+      if (layoutSidecar && compCtx?.stage) {
+        applyLayoutSidecar(compCtx.stage, compCtx.timeline, layoutSidecar);
+      }
+      if (comp && compCtx) {
+        comp.evaluate(0, compCtx);
+      }
       collectAudioWhitelistFromTimeline(compCtx.timeline, allowedLocalAudio);
     } catch (err) {
       nodeEvalError = err;
@@ -549,6 +1259,8 @@ export async function startStudioServer(scenePath, opts = {}) {
       nodeEvalError,
       allowedSceneDeps,
       allowedLocalAudio,
+      layoutSidecar,
+      timingsSidecar,
       peakCache: new Map(),
     };
   }
@@ -644,6 +1356,7 @@ export async function startStudioServer(scenePath, opts = {}) {
     const nodes = s.compCtx
       ? serializeStageNodes(s.compCtx.stage, s.compCtx.camera, s.sceneDef.width, s.sceneDef.height, 0)
       : [];
+    const spatialWorld = extractSpatialContext(s.compCtx?.stage, tl, s.sceneDef);
 
     return {
       id: nfc(s.sceneDef.id),
@@ -665,6 +1378,10 @@ export async function startStudioServer(scenePath, opts = {}) {
       bgmTracks: tl?.bgmTracks ?? [],
       ambientScores: tl?.ambientScores ?? [],
       nodes,
+      spatialWorld,
+      layoutSidecar: s.layoutSidecar ?? null,
+      timingsSidecar: s.timingsSidecar ?? null,
+      csrfToken,
       moduleUrl: `/api/scene-module?v=${s.version}`,
       version: s.version,
       source: s.rawSource,
@@ -778,6 +1495,56 @@ export async function startStudioServer(scenePath, opts = {}) {
     res.end(data);
   }
 
+  let actualPort = port;
+
+  function _verifyMutationRequest(req, { requireCsrf = false } = {}) {
+    const rawHost = req.headers?.host;
+    if (!rawHost || typeof rawHost !== 'string') {
+      return { ok: false, status: 403, error: 'Missing Host header' };
+    }
+    try {
+      const parsedHost = new URL(`http://${rawHost}`);
+      const hName = parsedHost.hostname.toLowerCase();
+      if (!LOOPBACK_HOSTS.has(hName)) {
+        return { ok: false, status: 403, error: 'Forbidden non-loopback Host header' };
+      }
+      if (parsedHost.port && Number(parsedHost.port) !== actualPort) {
+        return { ok: false, status: 403, error: 'Host port mismatch' };
+      }
+    } catch {
+      return { ok: false, status: 403, error: 'Invalid Host header' };
+    }
+
+    const rawOrigin = req.headers?.origin;
+    if (rawOrigin !== undefined) {
+      try {
+        const parsedOrigin = new URL(String(rawOrigin));
+        const oHost = parsedOrigin.hostname.toLowerCase();
+        const oPort = parsedOrigin.port ? Number(parsedOrigin.port) : (parsedOrigin.protocol === 'http:' ? 80 : -1);
+        if (parsedOrigin.protocol !== 'http:' || !LOOPBACK_HOSTS.has(oHost) || oPort !== actualPort) {
+          return { ok: false, status: 403, error: 'Cross-origin request rejected' };
+        }
+      } catch {
+        return { ok: false, status: 403, error: 'Invalid Origin header' };
+      }
+    }
+
+    const providedRaw = req.headers?.['x-fremion-token'];
+    const mustCheckToken = requireCsrf || rawOrigin !== undefined || providedRaw !== undefined;
+    if (mustCheckToken) {
+      if (typeof providedRaw !== 'string' || !providedRaw) {
+        return { ok: false, status: 403, error: 'Invalid or missing CSRF token' };
+      }
+      const a = Buffer.from(providedRaw, 'utf8');
+      const b = Buffer.from(csrfToken, 'utf8');
+      if (a.length !== b.length || !timingSafeEqual(a, b)) {
+        return { ok: false, status: 403, error: 'Invalid or missing CSRF token' };
+      }
+    }
+
+    return { ok: true };
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       const rawUrl = req.url || '/';
@@ -797,7 +1564,12 @@ export async function startStudioServer(scenePath, opts = {}) {
       }
 
       if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
-        await serveStaticFile(res, path.join(UI_DIR, 'index.html'), 'no-store');
+        const rawHtml = await fs.readFile(path.join(UI_DIR, 'index.html'), 'utf8');
+        const metaTag = `<meta name="fremion-csrf-token" content="${csrfToken}">`;
+        const injectedHtml = rawHtml.includes('</head>')
+          ? rawHtml.replace('</head>', `  ${metaTag}\n</head>`)
+          : `${metaTag}\n${rawHtml}`;
+        sendText(res, 200, injectedHtml, 'text/html; charset=utf-8', { 'Cache-Control': 'no-store' });
         return;
       }
 
@@ -807,6 +1579,9 @@ export async function startStudioServer(scenePath, opts = {}) {
         || pathname === '/waveform.js'
         || pathname === '/curve-editor.js'
         || pathname === '/qa-overlay.js'
+        || pathname === '/stage-gizmo.js'
+        || pathname === '/dope-sheet.js'
+        || pathname === '/spatial-minimap.js'
       )) {
         await serveStaticFile(res, path.join(UI_DIR, pathname.slice(1)), 'no-store');
         return;
@@ -1014,6 +1789,11 @@ export async function startStudioServer(scenePath, opts = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/timeline/markers') {
+        const authCheck = _verifyMutationRequest(req, { requireCsrf: false });
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
         const tl = activeState?.compCtx?.timeline;
         if (!tl) {
           sendJson(res, 404, { error: 'Active scene timeline is unavailable' });
@@ -1094,8 +1874,9 @@ export async function startStudioServer(scenePath, opts = {}) {
         activeState.peakCache?.clear();
         activeState.version = stateVersion++;
         const patch = tl.exportTimings();
-        const nextDurationSec = Math.max(1 / activeState.sceneDef.fps, tl.getDuration());
-        const nextDurationInFrames = Math.max(1, Math.round(nextDurationSec * activeState.sceneDef.fps));
+        const effFps = tl.fps > 0 ? tl.fps : activeState.sceneDef.fps;
+        const nextDurationSec = Math.max(1 / effFps, tl.getDuration());
+        const nextDurationInFrames = Math.max(1, Math.round(nextDurationSec * effFps));
 
         const markerOp = !body.markers
           ? { markerName: body.markerName, time: body.time, ripple: Boolean(body.ripple) }
@@ -1104,6 +1885,7 @@ export async function startStudioServer(scenePath, opts = {}) {
         broadcastSse('timeline-updated', {
           version: activeState.version,
           reason: 'markers',
+          fps: patch.fps,
           durationSec: nextDurationSec,
           durationInFrames: nextDurationInFrames,
           markerOp,
@@ -1111,23 +1893,31 @@ export async function startStudioServer(scenePath, opts = {}) {
           beats: patch.beats,
           chapters: patch.chapters,
           tweens: patch.tweens,
+          voiceTracks: patch.voiceTracks,
         });
 
         sendJson(res, 200, {
           ok: true,
           version: activeState.version,
+          fps: patch.fps,
           durationSec: nextDurationSec,
           durationInFrames: nextDurationInFrames,
           markers: patch.markers,
           beats: patch.beats,
           chapters: patch.chapters,
           tweens: patch.tweens,
+          voiceTracks: patch.voiceTracks,
           patch,
         });
         return;
       }
 
       if (method === 'POST' && pathname === '/api/timeline/easing') {
+        const authCheck = _verifyMutationRequest(req, { requireCsrf: false });
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
         const tl = activeState?.compCtx?.timeline;
         if (!tl) {
           sendJson(res, 404, { error: 'Active scene timeline is unavailable' });
@@ -1219,6 +2009,11 @@ export async function startStudioServer(scenePath, opts = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/excalidraw/import') {
+        const authCheck = _verifyMutationRequest(req, { requireCsrf: false });
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
         let rawBody;
         try {
           rawBody = await readRequestBody(req, MAX_IMPORT_BYTES);
@@ -1272,6 +2067,255 @@ export async function startStudioServer(scenePath, opts = {}) {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/layout') {
+        const customPath = parsedUrl.searchParams.get('path');
+        let sidecarPath;
+        try {
+          sidecarPath = resolveSidecarPath(activeState.scenePath, 'layout', customPath);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let layout = activeState.layoutSidecar ?? { version: 1, nodes: {}, waypoints: {} };
+        try {
+          const raw = await fs.readFile(sidecarPath, 'utf8');
+          layout = validateLayoutSidecar(JSON.parse(raw));
+        } catch (err) {
+          if (err?.code !== 'ENOENT') {
+            sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+            return;
+          }
+        }
+        sendJson(res, 200, { ok: true, path: path.basename(sidecarPath), layout });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/layout') {
+        const authCheck = _verifyMutationRequest(req, { requireCsrf: true });
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        const queryPath = parsedUrl.searchParams.get('path');
+        let rawBody;
+        try {
+          rawBody = await readRequestBody(req, MAX_IMPORT_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let parsedBody;
+        try {
+          parsedBody = JSON.parse(rawBody);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+          return;
+        }
+        if (!isPlainObject(parsedBody)) {
+          sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+          return;
+        }
+
+        let bodyPath = null;
+        if (parsedBody.path !== undefined && parsedBody.path !== null) {
+          if (typeof parsedBody.path !== 'string') {
+            sendJson(res, 400, { ok: false, error: 'Sidecar path must be a string' });
+            return;
+          }
+          bodyPath = parsedBody.path;
+        }
+        if (parsedBody.path !== undefined) {
+          delete parsedBody.path;
+        }
+
+        let sidecarPath;
+        let validatedLayout;
+        try {
+          sidecarPath = resolveSidecarPath(
+            activeState.scenePath,
+            'layout',
+            queryPath && queryPath.length > 0 ? queryPath : bodyPath,
+          );
+          validatedLayout = validateLayoutSidecar(parsedBody);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+
+        const layoutSnapshot = captureStageLayoutSnapshot(activeState.compCtx?.stage, activeState.compCtx?.timeline);
+        const prevLayoutSidecar = activeState.layoutSidecar;
+        try {
+          if (activeState.compCtx?.stage) {
+            applyLayoutSidecar(activeState.compCtx.stage, activeState.compCtx.timeline, validatedLayout);
+            activeState.comp?.evaluate(0, activeState.compCtx);
+          }
+          await writeSidecarAtomic(sidecarPath, validatedLayout);
+          activeState.layoutSidecar = validatedLayout;
+          activeState.version = stateVersion++;
+        } catch (err) {
+          restoreStageLayoutSnapshot(layoutSnapshot, activeState.compCtx?.timeline);
+          activeState.layoutSidecar = prevLayoutSidecar;
+          if (activeState.compCtx) {
+            try { activeState.comp?.evaluate(0, activeState.compCtx); } catch { /* ignore */ }
+          }
+          sendJson(res, err.statusCode || 500, { ok: false, error: err?.message || 'Failed to persist layout sidecar' });
+          return;
+        }
+
+        const spatialWorld = extractSpatialContext(
+          activeState.compCtx?.stage,
+          activeState.compCtx?.timeline,
+          activeState.sceneDef,
+        );
+        broadcastSse('sidecar-updated', {
+          kind: 'layout',
+          version: activeState.version,
+          layout: validatedLayout,
+          spatialWorld,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          version: activeState.version,
+          path: path.basename(sidecarPath),
+          layout: validatedLayout,
+          spatialWorld,
+        });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/timings') {
+        const customPath = parsedUrl.searchParams.get('path');
+        let sidecarPath;
+        try {
+          sidecarPath = resolveSidecarPath(activeState.scenePath, 'timings', customPath);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let timings = activeState.timingsSidecar
+          ?? (activeState.compCtx?.timeline ? activeState.compCtx.timeline.exportTimings() : { version: 1 });
+        try {
+          const raw = await fs.readFile(sidecarPath, 'utf8');
+          timings = validateTimingsSidecar(JSON.parse(raw));
+        } catch (err) {
+          if (err?.code !== 'ENOENT') {
+            sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+            return;
+          }
+        }
+        sendJson(res, 200, { ok: true, path: path.basename(sidecarPath), timings });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/timings') {
+        const authCheck = _verifyMutationRequest(req, { requireCsrf: true });
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        const tl = activeState?.compCtx?.timeline;
+        if (!tl) {
+          sendJson(res, 404, { ok: false, error: 'Active scene timeline is unavailable' });
+          return;
+        }
+        const queryPath = parsedUrl.searchParams.get('path');
+        let rawBody;
+        try {
+          rawBody = await readRequestBody(req, MAX_IMPORT_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let parsedBody;
+        try {
+          parsedBody = JSON.parse(rawBody);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+          return;
+        }
+        if (!isPlainObject(parsedBody)) {
+          sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+          return;
+        }
+
+        let bodyPath = null;
+        if (parsedBody.path !== undefined && parsedBody.path !== null) {
+          if (typeof parsedBody.path !== 'string') {
+            sendJson(res, 400, { ok: false, error: 'Sidecar path must be a string' });
+            return;
+          }
+          bodyPath = parsedBody.path;
+        }
+        if (parsedBody.path !== undefined) {
+          delete parsedBody.path;
+        }
+
+        let sidecarPath;
+        let validatedTimings;
+        try {
+          sidecarPath = resolveSidecarPath(
+            activeState.scenePath,
+            'timings',
+            queryPath && queryPath.length > 0 ? queryPath : bodyPath,
+          );
+          validatedTimings = validateTimingsSidecar(parsedBody);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+
+        const snapshot = tl.captureTimingSnapshot();
+        try {
+          tl.loadTimings(validatedTimings);
+          activeState.comp?.evaluate(0, activeState.compCtx);
+          await writeSidecarAtomic(sidecarPath, validatedTimings);
+        } catch (err) {
+          tl.restoreTimingSnapshot(snapshot);
+          tl.bake();
+          activeState.comp?.evaluate(0, activeState.compCtx);
+          sendJson(res, err?.statusCode || 400, { ok: false, error: err?.message || 'Invalid timings payload' });
+          return;
+        }
+        activeState.timingsSidecar = validatedTimings;
+        activeState.peakCache?.clear();
+        activeState.version = stateVersion++;
+        const patch = tl.exportTimings();
+        const effFps = tl.fps > 0 ? tl.fps : activeState.sceneDef.fps;
+        const nextDurationSec = Math.max(1 / effFps, tl.getDuration());
+        const nextDurationInFrames = Math.max(1, Math.round(nextDurationSec * effFps));
+
+        broadcastSse('sidecar-updated', {
+          kind: 'timings',
+          version: activeState.version,
+          fps: patch.fps,
+          timings: validatedTimings,
+          durationSec: nextDurationSec,
+          durationInFrames: nextDurationInFrames,
+          markers: patch.markers,
+          beats: patch.beats,
+          chapters: patch.chapters,
+          tweens: patch.tweens,
+          voiceTracks: patch.voiceTracks,
+        });
+
+        sendJson(res, 200, {
+          ok: true,
+          version: activeState.version,
+          path: path.basename(sidecarPath),
+          fps: patch.fps,
+          timings: validatedTimings,
+          durationSec: nextDurationSec,
+          durationInFrames: nextDurationInFrames,
+          markers: patch.markers,
+          beats: patch.beats,
+          chapters: patch.chapters,
+          tweens: patch.tweens,
+          voiceTracks: patch.voiceTracks,
+          patch,
+        });
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/events') {
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
@@ -1309,12 +2353,102 @@ export async function startStudioServer(scenePath, opts = {}) {
   });
 
   const addr = server.address();
-  const actualPort = typeof addr === 'object' && addr ? addr.port : port;
+  actualPort = typeof addr === 'object' && addr ? addr.port : port;
   const url = `http://${host}:${actualPort}`;
+
+  const reload = async ({ emitEvent = 'scene-updated', reason = 'manual', file = null, generation = null } = {}) => {
+    const validated = await validateStudioScene(initial.absScenePath, { props: options.props });
+    activeState = await buildStateFromFile(validated);
+    const eventData = {
+      version: activeState.version,
+      id: activeState.sceneDef.id,
+      durationInFrames: activeState.sceneDef.durationInFrames,
+      ...(emitEvent === 'scene-reloaded' ? { reason, file, timestamp: null, generation } : {}),
+    };
+    broadcastSse(emitEvent, eventData);
+    return buildScenePayload();
+  };
+
+  if (options.watch !== false) {
+    try {
+      const watchDir = fsSync.realpathSync(initial.sceneDir);
+      const sceneBase = path.basename(initial.absScenePath);
+      const layoutBase = path.basename(resolveSidecarPath(initial.absScenePath, 'layout'));
+      const timingsBase = path.basename(resolveSidecarPath(initial.absScenePath, 'timings'));
+      const watchNames = new Set(
+        [sceneBase, layoutBase, timingsBase].map((n) => (process.platform === 'win32' ? n.toLowerCase() : n)),
+      );
+
+      const watcher = fsSync.watch(watchDir, { persistent: false }, (_eventType, rawFilename) => {
+        if (isClosed) return;
+        const fname = rawFilename ? String(rawFilename) : '';
+        const cmpName = process.platform === 'win32' ? fname.toLowerCase() : fname;
+        if (fname && !watchNames.has(cmpName)) return;
+
+        if (fname) {
+          const fullChangedPath = path.join(watchDir, fname);
+          if ((suppressedSidecarWrites.get(normalizePathKey(fullChangedPath)) ?? 0) > 0) {
+            return;
+          }
+        }
+
+        if (watchDebounceTimer !== null) {
+          clearTimeout(watchDebounceTimer);
+          watchDebounceTimer = null;
+        }
+        watchDebounceTimer = setTimeout(() => {
+          watchDebounceTimer = null;
+          if (isClosed) return;
+          reloadGeneration += 1;
+          const gen = reloadGeneration;
+          reload({
+            emitEvent: 'scene-reloaded',
+            reason: 'fs-watch',
+            file: nfc(fname || sceneBase),
+            generation: gen,
+          }).catch((err) => {
+            if (!isClosed) {
+              broadcastSse('scene-reload-error', {
+                reason: 'fs-watch',
+                file: nfc(fname || sceneBase),
+                generation: gen,
+                error: nfc(err?.message || 'Reload failed'),
+              });
+            }
+          });
+        }, SIDECAR_DEBOUNCE_MS);
+        watchDebounceTimer.unref?.();
+      });
+      watcher.on?.('error', () => {
+        // ignore transient watcher errors during shutdown/dir removal
+      });
+      watchers.add(watcher);
+    } catch {
+      // ignore if directory watch unavailable
+    }
+  }
 
   let closePromise = null;
   const close = () => {
     if (closePromise) return closePromise;
+    isClosed = true;
+    if (watchDebounceTimer !== null) {
+      clearTimeout(watchDebounceTimer);
+      watchDebounceTimer = null;
+    }
+    for (const t of suppressionTimers) {
+      clearTimeout(t);
+    }
+    suppressionTimers.clear();
+    suppressedSidecarWrites.clear();
+    for (const w of watchers) {
+      try {
+        w.close();
+      } catch {
+        // ignore
+      }
+    }
+    watchers.clear();
     closePromise = new Promise((resolve) => {
       for (const client of sseClients) {
         try {
@@ -1330,21 +2464,11 @@ export async function startStudioServer(scenePath, opts = {}) {
     return closePromise;
   };
 
-  const reload = async () => {
-    const validated = await validateStudioScene(initial.absScenePath, { props: options.props });
-    activeState = await buildStateFromFile(validated);
-    broadcastSse('scene-updated', {
-      version: activeState.version,
-      id: activeState.sceneDef.id,
-      durationInFrames: activeState.sceneDef.durationInFrames,
-    });
-    return buildScenePayload();
-  };
-
   return {
     server,
     port: actualPort,
     url,
+    csrfToken,
     close,
     reload,
   };

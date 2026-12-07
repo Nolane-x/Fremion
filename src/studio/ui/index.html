@@ -24,6 +24,15 @@
         <button id="ripple-mode-btn" data-action="toggle-ripple" type="button" class="fm-btn" aria-label="Toggle Ripple Edit Mode" aria-pressed="false">Ripple</button>
         <button id="curve-editor-btn" data-action="toggle-curve-editor" type="button" class="fm-btn" aria-label="Toggle Curve Editor" aria-pressed="false">Curve Editor</button>
         <button id="qa-overlay-btn" data-action="toggle-qa-overlay" type="button" class="fm-btn" aria-label="Toggle Visual QA Overlay" aria-pressed="false">QA Audit</button>
+        <label class="fm-proxy-wrap" for="proxy-scale-select" title="Proxy Live Scrubbing Resolution">
+          <span class="fm-proxy-label">Proxy</span>
+          <select id="proxy-scale-select" class="fm-select fm-proxy-select" aria-label="Proxy Scale">
+            <option value="1" selected>1.0x</option>
+            <option value="0.5">0.5x</option>
+            <option value="0.25">0.25x</option>
+          </select>
+        </label>
+        <button id="dope-sheet-toggle-btn" data-action="toggle-dope-sheet" type="button" class="fm-btn" aria-label="Toggle DopeSheet" aria-expanded="true">DopeSheet −</button>
         <button id="export-timings-btn" data-action="export-timings" type="button" class="fm-btn" aria-label="Export Timings">Export Timings</button>
         <button id="export-excalidraw-btn" data-action="export-excalidraw" type="button" class="fm-btn" aria-label="Export Excalidraw">Export Excalidraw</button>
         <button id="import-excalidraw-btn" data-action="import-excalidraw" type="button" class="fm-btn" aria-label="Import Excalidraw">Import Excalidraw</button>
@@ -37,6 +46,7 @@
           <canvas id="fm-stage" width="1920" height="1080"></canvas>
           <div id="fm-math-layer"></div>
           <canvas id="qa-overlay" class="fm-qa-overlay" width="1920" height="1080" aria-hidden="true" hidden></canvas>
+          <svg id="stage-gizmo-overlay" class="fm-stage-gizmo" viewBox="0 0 1920 1080" aria-label="Stage Gizmo Overlay"></svg>
         </div>
       </section>
 
@@ -44,7 +54,24 @@
         <div class="fm-panel-section">
           <div class="fm-panel-heading">Timeline</div>
           <div id="frame-readout" class="fm-readout">Frame 0 / 0 · 0.00s</div>
+          <div id="mastering-readout" class="fm-mastering-readout">Preview: -14.0 LUFS / -1.0 dBTP</div>
           <div id="status-banner" class="fm-status" role="status" aria-live="polite"></div>
+        </div>
+
+        <div id="gizmo-section" class="fm-panel-section">
+          <div class="fm-panel-heading-row">
+            <span class="fm-panel-heading">Stage Gizmo</span>
+            <button id="gizmo-snap-btn" type="button" class="fm-btn fm-btn-xs" aria-pressed="false">Snap 10px</button>
+          </div>
+          <div id="gizmo-readout" class="fm-gizmo-readout">Click a stage node or waypoint</div>
+        </div>
+
+        <div id="spatial-minimap-section" class="fm-panel-section">
+          <div class="fm-panel-heading-row">
+            <span class="fm-panel-heading">Spatial World</span>
+            <button id="spatial-minimap-toggle-btn" type="button" class="fm-btn fm-btn-xs" aria-expanded="true">Hide</button>
+          </div>
+          <canvas id="spatial-minimap-canvas" class="fm-minimap-canvas" width="260" height="148" aria-label="Spatial World Minimap"></canvas>
         </div>
 
         <div class="fm-panel-section">
@@ -68,6 +95,9 @@
       <div class="fm-waveform-wrap">
         <canvas id="waveform-canvas" class="fm-waveform-canvas" aria-label="Audio waveform"></canvas>
         <div id="waveform-marker-track" class="fm-waveform-marker-track" aria-label="Draggable timeline markers"></div>
+      </div>
+      <div id="dope-sheet-panel" class="fm-dope-sheet">
+        <div id="dope-sheet-tracks" class="fm-ds-tracks"></div>
       </div>
       <div class="fm-scrubber-row">
         <input

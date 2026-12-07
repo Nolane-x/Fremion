@@ -74,8 +74,11 @@ export * from './audio/webaudio-player.js';
 export * from './audio/voiceover-adapter.js';
 export * from './audio/ambient-score.js';
 
-// Bidirectional Excalidraw v2 Bridge, AI Director & 2-Pass Visual QA (M5 + Wave 4)
+// Bidirectional Excalidraw v2 Bridge, AI Director & Full-Stack QA Suite v2 (M5 + Wave 4-5)
 export * from './bridge/excalidraw-codec.js';
 export * from './director/director-pipeline.js';
 export * from './director/spatial-world.js';
 export * from './qa/visual-auditor.js';
+export * from './qa/audio-auditor.js';
+export * from './qa/sim-auditor.js';
+export * from './qa/asset-auditor.js';

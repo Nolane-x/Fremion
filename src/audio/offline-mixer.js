@@ -270,7 +270,7 @@ export class OfflineMixer {
           volume,
           pan,
           seed,
-          duration: ev.duration,
+          duration: ev.sfxDuration ?? ev.duration,
         });
       } else if (ev.preset && this.sampleBank.has(ev.preset)) {
         const rawSample = await this.sampleBank.loadSample(ev.preset);

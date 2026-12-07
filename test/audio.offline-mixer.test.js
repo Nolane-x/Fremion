@@ -83,7 +83,7 @@ test('OfflineMixer mixes Timeline AudioEventGraph (Foley, SampleBank .mp3/.wav, 
   }
 });
 
-test('OfflineMixer applies smooth sidechain ducking around active voiceTracks (even when durationSec is stripped by toAudioEventGraph)', async () => {
+test('OfflineMixer applies smooth sidechain ducking around active voiceTracks (even when durationSec is omitted from voiceTracks)', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fm-duck-'));
   try {
     // Silent 2.0s voice track so we measure pure BGM attenuation inside [vStart, vEnd]
@@ -106,9 +106,10 @@ test('OfflineMixer applies smooth sidechain ducking around active voiceTracks (e
       fadeOut: 0.05,
     });
 
-    // Note: tl.toAudioEventGraph() strips voiceTracks[0].durationSec!
+    // toAudioEventGraph() preserves voiceTracks[0].durationSec for W5-M5 QA; strip it locally to exercise PCM-derived duration fallback
     const graph = tl.toAudioEventGraph();
-    assert.equal(graph.voiceTracks[0].durationSec, undefined);
+    assert.equal(graph.voiceTracks[0].durationSec, 2.0);
+    delete graph.voiceTracks[0].durationSec;
 
     const mixed = await mixAudioGraph(graph, { sampleBank: bank });
     const unduckedRms = rmsSlice(mixed.left, Math.round(0.3 * 48000), Math.round(1.1 * 48000));

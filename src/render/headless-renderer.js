@@ -23,6 +23,12 @@ import { encodeWav } from '../audio/wav-encoder.js';
 import { Composition, resolveSceneMetadata } from '../core/composition.js';
 import { LAYOUT } from '../core/palette.js';
 import { Timeline } from '../core/timeline.js';
+import {
+  applyLayoutSidecar,
+  resolveSidecarPath,
+  validateLayoutSidecar,
+  validateTimingsSidecar,
+} from '../studio/server.js';
 import { launchCdpBrowser, CHROME_SLOT_PORTS } from './cdp-client.js';
 import {
   concatMp4Chunks,
@@ -688,9 +694,160 @@ export async function startRenderHarnessServer({ sceneDef, rawSource, repoRoot =
   return { server, port: addr.port, baseUrl, close };
 }
 
-async function initializeHarnessInPage(cdp, { sceneDef, props }) {
+async function readAndValidateSidecarFile(filePath, kind, label = `${kind} sidecar`) {
+  const rawBytes = await fs.readFile(filePath);
+  const rawText = rawBytes.toString('utf8');
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    throw new SyntaxError(`Malformed JSON in ${label} "${filePath}": ${err?.message || err}`);
+  }
+  const validated = kind === 'layout'
+    ? validateLayoutSidecar(parsed)
+    : validateTimingsSidecar(parsed);
+  const sha256 = crypto.createHash('sha256').update(rawBytes).digest('hex');
+  return { path: filePath, data: validated, sha256 };
+}
+
+/**
+ * Resolve explicit or auto-discovered `<stem>.layout.json` and `<stem>.timings.json` sidecars.
+ * Auto-discovery enforces canonical containment inside `sceneDir` via `resolveSidecarPath()`.
+ */
+export async function resolveSceneSidecars(scenePath, opts = {}) {
+  if (typeof scenePath !== 'string' || !scenePath.trim() || scenePath.includes('\0')) {
+    throw new TypeError('resolveSceneSidecars requires a valid non-empty scenePath string');
+  }
+  if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+    throw new TypeError('resolveSceneSidecars options must be a plain object');
+  }
+  const options = opts ?? {};
+  const absScenePath = path.resolve(scenePath);
+
+  const resolveSingle = async (kind) => {
+    const explicitOpt = options[kind];
+    const explicitPathOpt = options[`${kind}Path`];
+
+    if (explicitOpt === false) {
+      return { path: null, data: null, sha256: null, source: 'disabled' };
+    }
+
+    if (
+      explicitOpt !== undefined
+      && explicitOpt !== null
+      && typeof explicitOpt !== 'string'
+      && (typeof explicitOpt !== 'object' || Array.isArray(explicitOpt))
+    ) {
+      throw new TypeError(`resolveSceneSidecars option "${kind}" must be an object, path string, or false`);
+    }
+
+    if (explicitOpt !== undefined && explicitOpt !== null && typeof explicitOpt === 'object') {
+      const validated = kind === 'layout'
+        ? validateLayoutSidecar(explicitOpt)
+        : validateTimingsSidecar(explicitOpt);
+      const sha256 = crypto.createHash('sha256').update(JSON.stringify(validated)).digest('hex');
+      return { path: null, data: validated, sha256, source: 'inline' };
+    }
+
+    const rawPath = explicitPathOpt !== undefined && explicitPathOpt !== null
+      ? explicitPathOpt
+      : (typeof explicitOpt === 'string' ? explicitOpt : null);
+
+    if (rawPath !== null) {
+      if (typeof rawPath !== 'string' || !rawPath.trim()) {
+        throw new TypeError(`Explicit ${kind} sidecar path must be a non-empty string`);
+      }
+      if (rawPath.includes('\0') || /%00/i.test(rawPath)) {
+        throw new Error(`Invalid ${kind} sidecar path: null byte is forbidden`);
+      }
+      if (/%2e%2e/i.test(rawPath)) {
+        throw new Error(`Invalid ${kind} sidecar path: encoded traversal is forbidden`);
+      }
+      const absExplicit = path.resolve(rawPath);
+      let st;
+      try {
+        st = await fs.stat(absExplicit);
+      } catch (err) {
+        throw new Error(
+          `${kind === 'layout' ? 'Layout' : 'Timings'} sidecar not found (${err?.code || 'ENOENT'}): "${absExplicit}"`,
+          { cause: err },
+        );
+      }
+      if (!st.isFile()) {
+        throw new Error(`${kind === 'layout' ? 'Layout' : 'Timings'} sidecar "${absExplicit}" is not a regular file`);
+      }
+      const loaded = await readAndValidateSidecarFile(absExplicit, kind, `explicit ${kind} sidecar`);
+      return { ...loaded, source: 'explicit' };
+    }
+
+    const autoPath = resolveSidecarPath(absScenePath, kind);
+    try {
+      await fs.access(autoPath);
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        return { path: null, data: null, sha256: null, source: 'none' };
+      }
+      throw err;
+    }
+    const loaded = await readAndValidateSidecarFile(autoPath, kind, `auto-discovered ${kind} sidecar`);
+    return { ...loaded, source: 'auto' };
+  };
+
+  const [layoutRes, timingsRes] = await Promise.all([
+    resolveSingle('layout'),
+    resolveSingle('timings'),
+  ]);
+
+  return {
+    layout: layoutRes.data,
+    layoutPath: layoutRes.path,
+    layoutSha256: layoutRes.sha256,
+    layoutSource: layoutRes.source,
+    timings: timingsRes.data,
+    timingsPath: timingsRes.path,
+    timingsSha256: timingsRes.sha256,
+    timingsSource: timingsRes.source,
+  };
+}
+
+/**
+ * Apply validated timings and layout sidecar overrides to an evaluated Stage & Timeline.
+ */
+export function applySidecarsToScene(stage, timeline, sidecars = {}) {
+  const opts = sidecars && typeof sidecars === 'object' ? sidecars : {};
+  const rawTimings = opts.timingsSidecar ?? opts.timings ?? null;
+  const rawLayout = opts.layoutSidecar ?? opts.layout ?? null;
+
+  let appliedTimings = null;
+  if (rawTimings && typeof rawTimings === 'object') {
+    appliedTimings = validateTimingsSidecar(rawTimings);
+    if (timeline && typeof timeline.loadTimings === 'function') {
+      timeline.loadTimings(appliedTimings);
+    }
+  }
+
+  let appliedLayout = null;
+  if (rawLayout && typeof rawLayout === 'object') {
+    appliedLayout = validateLayoutSidecar(rawLayout);
+    applyLayoutSidecar(stage, timeline, appliedLayout);
+  }
+
+  return { layout: appliedLayout, timings: appliedTimings };
+}
+
+async function initializeHarnessInPage(cdp, { sceneDef, props, layoutSidecar = null, timingsSidecar = null }) {
   await cdp.evaluate(
-    async (inputProps, targetWidth, targetHeight, targetFps, targetDurationInFrames, resolvedDefaultProps, fallbackId) => {
+    async (
+      inputProps,
+      targetWidth,
+      targetHeight,
+      targetFps,
+      targetDurationInFrames,
+      resolvedDefaultProps,
+      fallbackId,
+      activeLayout,
+      activeTimings,
+    ) => {
       const [{ Composition }, { Timeline }, { createTimelineAudioBridge }, { quantizeFrame }, sceneMod] = await Promise.all([
         import('/src/core/composition.js'),
         import('/src/core/timeline.js'),
@@ -728,6 +885,80 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
         audio,
         readyOptions: { checkFonts: true, checkMedia: true },
       });
+
+      if (activeTimings && ctx.timeline && typeof ctx.timeline.loadTimings === 'function') {
+        ctx.timeline.loadTimings(activeTimings);
+      }
+      if (activeLayout && ctx.stage) {
+        const nfcStr = (v) => (v === undefined || v === null ? '' : String(v).normalize('NFC'));
+        const nodesMap = activeLayout.nodes && typeof activeLayout.nodes === 'object' ? activeLayout.nodes : {};
+        const walkAndApply = (node) => {
+          if (!node) return;
+          const candidates = [nfcStr(node.id), nfcStr(node.meta?.fremion?.nodeId)].filter(Boolean);
+          let patch = null;
+          for (const key of candidates) {
+            if (Object.hasOwn(nodesMap, key)) {
+              patch = nodesMap[key];
+              break;
+            }
+          }
+          if (patch && typeof patch === 'object') {
+            for (const prop of ['x', 'y', 'scaleX', 'scaleY', 'rotation']) {
+              if (Number.isFinite(patch[prop])) {
+                node[prop] = patch[prop];
+                if (node._initialState && typeof node._initialState === 'object') {
+                  node._initialState[prop] = patch[prop];
+                }
+              }
+            }
+            if (typeof node.invalidateBounds === 'function') {
+              node.invalidateBounds();
+            }
+          }
+          if (node._planeNodes instanceof Map) {
+            for (const pNode of node._planeNodes.values()) walkAndApply(pNode);
+          }
+          if (Array.isArray(node.children)) {
+            for (const ch of node.children) walkAndApply(ch);
+          }
+        };
+        walkAndApply(ctx.stage.root);
+        walkAndApply(ctx.stage.hud);
+
+        const wpMap = activeLayout.waypoints && typeof activeLayout.waypoints === 'object' ? activeLayout.waypoints : {};
+        const wpLists = [
+          ctx.stage?.meta?.cameraJourney?.waypoints,
+          ctx.stage?.meta?.fremionSpatialWorld?.waypoints,
+          ctx.stage?.meta?.spatialWorld?.waypoints,
+        ];
+        for (const list of wpLists) {
+          if (!Array.isArray(list)) continue;
+          for (const wp of list) {
+            if (!wp || !wp.id) continue;
+            const wpKey = nfcStr(wp.id);
+            if (!Object.hasOwn(wpMap, wpKey)) continue;
+            const patch = wpMap[wpKey];
+            if (!patch || typeof patch !== 'object') continue;
+            if (Number.isFinite(patch.x)) wp.x = patch.x;
+            if (Number.isFinite(patch.y)) wp.y = patch.y;
+            if (Number.isFinite(patch.zoom) && patch.zoom > 0.05 && patch.zoom <= 10) wp.zoom = patch.zoom;
+            if (Number.isFinite(patch.rotation)) wp.rotation = patch.rotation;
+          }
+        }
+        if (ctx.timeline && ctx.stage?.camera && Array.isArray(ctx.timeline.tweens)) {
+          const camTweens = ctx.timeline.tweens.filter((tw) => tw.target === ctx.stage.camera);
+          camTweens.forEach((tw, idx) => {
+            const key = nfcStr(tw.label || `wp_${String(idx + 1).padStart(2, '0')}`);
+            const patch = Object.hasOwn(wpMap, key) ? wpMap[key] : null;
+            if (!patch) return;
+            if (Number.isFinite(patch.x) && tw.props.x !== undefined) tw.props.x = patch.x;
+            if (Number.isFinite(patch.y) && tw.props.y !== undefined) tw.props.y = patch.y;
+            if (Number.isFinite(patch.zoom) && tw.props.zoom !== undefined) tw.props.zoom = patch.zoom;
+            if (Number.isFinite(patch.rotation) && tw.props.rotation !== undefined) tw.props.rotation = patch.rotation;
+          });
+        }
+        ctx.timeline?.bake?.();
+      }
 
       if (typeof document !== 'undefined' && document.fonts) {
         const preloadTasks = [];
@@ -768,10 +999,15 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
       );
 
       const invalidateStageFontBounds = (stage) => {
+        const visited = new WeakSet();
         const walk = (node) => {
-          if (!node) return;
+          if (!node || visited.has(node)) return;
+          visited.add(node);
           if (typeof node.invalidateBounds === 'function') {
             node.invalidateBounds();
+          }
+          if (node._planeNodes instanceof Map) {
+            for (const pNode of node._planeNodes.values()) walk(pNode);
           }
           if (Array.isArray(node.children)) {
             for (const ch of node.children) walk(ch);
@@ -1122,6 +1358,8 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
     sceneDef.durationInFrames,
     sceneDef.defaultProps ?? {},
     sceneDef.id,
+    layoutSidecar ?? null,
+    timingsSidecar ?? null,
   );
 }
 
@@ -1160,7 +1398,12 @@ async function withSceneCdpHarness(sceneDef, opts, fn) {
     });
 
     await cdp.navigate(`${harnessServer.baseUrl}/__render_harness.html`);
-    await initializeHarnessInPage(cdp, { sceneDef, props: opts.props ?? sceneDef.props });
+    await initializeHarnessInPage(cdp, {
+      sceneDef,
+      props: opts.props ?? sceneDef.props,
+      layoutSidecar: opts.layoutSidecar ?? null,
+      timingsSidecar: opts.timingsSidecar ?? null,
+    });
     assertNoPageExceptions(cdp, 'scene setup');
 
     return await fn(cdp);
@@ -1195,6 +1438,10 @@ async function mixSceneAudioToWav(sceneDef, props, mixWavPath, range = null, aud
   const ctx = await comp.setup(props || {}, {
     timeline,
     audio: audioBridge,
+  });
+  applySidecarsToScene(ctx.stage, ctx.timeline, {
+    layout: audioOpts.layout ?? null,
+    timings: audioOpts.timings ?? null,
   });
   comp.evaluate(0, ctx);
 
@@ -1268,7 +1515,26 @@ export async function captureSceneFrames(scenePath, opts = {}) {
     }
   }
 
-  return withSceneCdpHarness(sceneDef, options, async (cdp) => {
+  const sidecars = (options.layoutSidecar !== undefined || options.timingsSidecar !== undefined)
+    ? {
+        layout: options.layoutSidecar ?? null,
+        timings: options.timingsSidecar ?? null,
+      }
+    : await resolveSceneSidecars(sceneDef.scenePath, {
+        layout: options.layout,
+        layoutPath: options.layoutPath,
+        timings: options.timings,
+        timingsPath: options.timingsPath,
+      });
+
+  return withSceneCdpHarness(
+    sceneDef,
+    {
+      ...options,
+      layoutSidecar: sidecars.layout,
+      timingsSidecar: sidecars.timings,
+    },
+    async (cdp) => {
     const captured = [];
     for (const frame of frames) {
       await cdp.evaluate((f) => window.__fremionRenderFrame(f), frame);
@@ -1685,10 +1951,17 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
   const proxy = validateProxyScale(params?.proxy);
   const proxyDims = computeProxyDimensions(sceneDef.width, sceneDef.height, proxy);
 
+  const sidecars = await resolveSceneSidecars(sceneDef.scenePath, {
+    layout: params?.layout ?? opts?.layout,
+    layoutPath: params?.layoutPath ?? opts?.layoutPath,
+    timings: params?.timings ?? opts?.timings,
+    timingsPath: params?.timingsPath ?? opts?.timingsPath,
+  });
+
   const hash = crypto.createHash('sha256');
   hash.update(
     JSON.stringify({
-      engineVersion: 'w5-m4',
+      engineVersion: 'w5-m5',
       scenePath: path.resolve(sceneDef.scenePath),
       id: sceneDef.id,
       width: sceneDef.width,
@@ -1707,6 +1980,8 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
       mastering: params.mastering ?? false,
       reverb: params.reverb ?? null,
       props: props ?? null,
+      layoutSidecarSha256: sidecars.layoutSha256 ?? null,
+      timingsSidecarSha256: sidecars.timingsSha256 ?? null,
     }),
   );
 
@@ -2019,6 +2294,12 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     props: options.props,
   });
   const effectiveProps = sceneDef.props ?? options.props;
+  const sidecars = await resolveSceneSidecars(sceneDef.scenePath, {
+    layout: options.layout,
+    layoutPath: options.layoutPath,
+    timings: options.timings,
+    timingsPath: options.timingsPath,
+  });
   const proxyDims = computeProxyDimensions(sceneDef.width, sceneDef.height, proxy);
   const outWidth = proxyDims.width;
   const outHeight = proxyDims.height;
@@ -2036,10 +2317,24 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
   let primaryError = null;
 
   try {
-    await mixSceneAudioToWav(sceneDef, effectiveProps, mixWavPath, range, { mastering, reverb });
+    await mixSceneAudioToWav(sceneDef, effectiveProps, mixWavPath, range, {
+      mastering,
+      reverb,
+      layout: sidecars.layout,
+      timings: sidecars.timings,
+    });
 
     if (!chunks) {
-      return await withSceneCdpHarness(sceneDef, { ...options, props: effectiveProps, proxy }, async (cdp) => {
+      return await withSceneCdpHarness(
+        sceneDef,
+        {
+          ...options,
+          props: effectiveProps,
+          proxy,
+          layoutSidecar: sidecars.layout,
+          timingsSidecar: sidecars.timings,
+        },
+        async (cdp) => {
         const mux = await startFfmpegMux({
           outPath: resolvedOutPath,
           fps: sceneDef.fps,
@@ -2116,7 +2411,21 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     // Content-addressed chunked resumable rendering
     const sceneCacheKey = await computeSceneCacheKey(
       sceneDef,
-      { crf, preset, imageFormat, jpegQuality, dedupStaticFrames, dedupGrain, mastering, reverb, proxy },
+      {
+        crf,
+        preset,
+        imageFormat,
+        jpegQuality,
+        dedupStaticFrames,
+        dedupGrain,
+        mastering,
+        reverb,
+        proxy,
+        layout: options.layout,
+        layoutPath: options.layoutPath,
+        timings: options.timings,
+        timingsPath: options.timingsPath,
+      },
       effectiveProps,
     );
     const chunkDir = path.join(path.resolve(cacheDir), sceneCacheKey);
@@ -2186,7 +2495,16 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
       const workerCount = Math.min(concurrency, pendingJobs.length);
 
       const runWorker = async () => {
-        await withSceneCdpHarness(sceneDef, { ...options, props: effectiveProps, proxy }, async (cdp) => {
+        await withSceneCdpHarness(
+          sceneDef,
+          {
+            ...options,
+            props: effectiveProps,
+            proxy,
+            layoutSidecar: sidecars.layout,
+            timingsSidecar: sidecars.timings,
+          },
+          async (cdp) => {
           while (true) {
             const jobIdx = nextJobIdx++;
             if (jobIdx >= pendingJobs.length) break;

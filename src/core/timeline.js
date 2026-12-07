@@ -524,6 +524,7 @@ function normalizeSfx(sfx, startTime, duration, label = '', fallbackSeed = 1, sp
       reverb: undefined,
       seed: fallbackSeed,
       duration,
+      sfxDuration: undefined,
       label,
     };
   }
@@ -537,6 +538,9 @@ function normalizeSfx(sfx, startTime, duration, label = '', fallbackSeed = 1, sp
   const autoPan = sfx.autoPan !== undefined ? Boolean(sfx.autoPan) : true;
   const panAt = sfx.panAt === 'mid' || sfx.panAt === 'end' ? sfx.panAt : 'event';
   const reverb = Number.isFinite(sfx.reverb) ? clamp(sfx.reverb, 0, 1) : undefined;
+  const explicitSfxDuration = Number.isFinite(sfx.sfxDuration) && sfx.sfxDuration > 0
+    ? sfx.sfxDuration
+    : (Number.isFinite(sfx.duration) && sfx.duration > 0 ? sfx.duration : undefined);
   return {
     preset,
     id: sfx.id ?? preset,
@@ -556,6 +560,7 @@ function normalizeSfx(sfx, startTime, duration, label = '', fallbackSeed = 1, sp
     reverb,
     seed: sfx.seed ?? fallbackSeed,
     duration: sfx.duration ?? duration,
+    sfxDuration: explicitSfxDuration,
     label: sfx.label || label,
   };
 }
@@ -874,7 +879,10 @@ export class Timeline {
     const seq = this._sfxSeq++;
     const seed = deriveSeed(this.seed, `sfx_${seq}`);
     const spatialTarget = sfxOpts.autoPan === false ? null : (sfxOpts.target ?? null);
-    const ev = normalizeSfx(cue, time, 0.25, 'explicit', seed, spatialTarget);
+    const cueSpec = typeof cue === 'string'
+      ? { ...sfxOpts, preset: cue, id: sfxOpts.id ?? cue }
+      : (cue && typeof cue === 'object' ? { ...sfxOpts, ...cue } : cue);
+    const ev = normalizeSfx(cueSpec, time, 0.25, 'explicit', seed, spatialTarget);
     if (ev) {
       const target = ev._spatialTarget;
       delete ev._spatialTarget;
@@ -1249,6 +1257,7 @@ export class Timeline {
       duration,
       easeFn,
       persist: opts.persist ?? true,
+      ...(typeof opts.label === 'string' ? { label: opts.label.normalize('NFC') } : {}),
       meta: clonedMeta,
     };
     this._tagChoreoOp(act);
@@ -1643,15 +1652,58 @@ export class Timeline {
         easeName: tw.easeName,
         easeSpec: describeEasing(tw.easeFn, tw.easeName),
       })),
+      voiceTracks: this.voiceTracks.map((v, index) => {
+        const out = {
+          index,
+          time: Number.isFinite(v.time) ? v.time : 0,
+          durationSec: Number.isFinite(v.durationSec) ? v.durationSec : 0,
+        };
+        if (v.beatId != null) out.beatId = v.beatId;
+        if (v.audioPath !== undefined) out.audioPath = v.audioPath;
+        if (Number.isFinite(v.volume)) out.volume = v.volume;
+        if (v.text) out.text = v.text;
+        return out;
+      }),
     };
   }
 
   /**
-   * Deterministically apply a timings patch (markers, beats, chapters, tween easings), recompile & bake.
+   * Deterministically apply a timings patch (fps, markers, beats, chapters, tween easings, voiceTracks), recompile & bake.
    */
   loadTimings(patch) {
     if (!patch || typeof patch !== 'object') {
       throw new TypeError('Timeline.loadTimings requires a timings patch object');
+    }
+
+    if (patch.fps !== undefined) {
+      if (typeof patch.fps !== 'number' || !Number.isFinite(patch.fps) || patch.fps <= 0) {
+        throw new RangeError(`Timeline.loadTimings fps must be a positive finite number, got ${patch.fps}`);
+      }
+      this.fps = patch.fps;
+    }
+
+    if (patch.voiceTracks !== undefined) {
+      if (!Array.isArray(patch.voiceTracks)) {
+        throw new TypeError('Timeline.loadTimings voiceTracks must be an array');
+      }
+      for (let i = 0; i < patch.voiceTracks.length; i++) {
+        const vt = patch.voiceTracks[i];
+        if (!vt || typeof vt !== 'object' || Array.isArray(vt)) {
+          throw new TypeError(`Timeline.loadTimings voiceTracks[${i}] must be an object`);
+        }
+        if (vt.time !== undefined && (typeof vt.time !== 'number' || !Number.isFinite(vt.time) || vt.time < 0)) {
+          throw new RangeError(`Timeline.loadTimings voiceTracks[${i}].time must be a finite number >= 0, got ${vt.time}`);
+        }
+        if (vt.start !== undefined && (typeof vt.start !== 'number' || !Number.isFinite(vt.start) || vt.start < 0)) {
+          throw new RangeError(`Timeline.loadTimings voiceTracks[${i}].start must be a finite number >= 0, got ${vt.start}`);
+        }
+        if (vt.durationSec !== undefined && (typeof vt.durationSec !== 'number' || !Number.isFinite(vt.durationSec) || vt.durationSec < 0)) {
+          throw new RangeError(`Timeline.loadTimings voiceTracks[${i}].durationSec must be a finite number >= 0, got ${vt.durationSec}`);
+        }
+        if (vt.volume !== undefined && (typeof vt.volume !== 'number' || !Number.isFinite(vt.volume) || vt.volume < 0)) {
+          throw new RangeError(`Timeline.loadTimings voiceTracks[${i}].volume must be a finite number >= 0, got ${vt.volume}`);
+        }
+      }
     }
 
     if (Array.isArray(patch.markers)) {
@@ -1723,6 +1775,43 @@ export class Timeline {
             tw.easeFn = easeFn;
             tw.easeName = easeName;
           }
+        }
+      }
+    }
+
+    if (Array.isArray(patch.voiceTracks)) {
+      for (let i = 0; i < patch.voiceTracks.length; i++) {
+        const vt = patch.voiceTracks[i];
+        const normBeatId = vt.beatId != null ? String(vt.beatId).normalize('NFC') : null;
+        const targetIdx = Number.isInteger(vt.index) ? vt.index : i;
+        let existing = null;
+        if (normBeatId !== null) {
+          existing = this.voiceTracks.find((tr) => tr.beatId != null && String(tr.beatId).normalize('NFC') === normBeatId) ?? null;
+        }
+        if (!existing && typeof vt.audioPath === 'string' && vt.audioPath.length > 0) {
+          existing = this.voiceTracks.find((tr) => tr.audioPath === vt.audioPath || tr.src === vt.audioPath) ?? null;
+        }
+        if (!existing && targetIdx >= 0 && targetIdx < this.voiceTracks.length) {
+          existing = this.voiceTracks[targetIdx];
+        }
+        if (existing) {
+          const nextTime = vt.time !== undefined ? vt.time : vt.start;
+          if (nextTime !== undefined) {
+            existing.time = nextTime;
+            existing.start = nextTime;
+          }
+          if (vt.durationSec !== undefined) {
+            existing.durationSec = vt.durationSec;
+            if (existing.adapterResult && typeof existing.adapterResult === 'object') {
+              existing.adapterResult = { ...existing.adapterResult, durationSec: vt.durationSec };
+            }
+          }
+          if (vt.volume !== undefined) {
+            existing.volume = vt.volume;
+            existing.gain = vt.volume;
+          }
+          if (normBeatId !== null) existing.beatId = normBeatId;
+          if (typeof vt.text === 'string') existing.text = vt.text.normalize('NFC');
         }
       }
     }
@@ -2060,6 +2149,7 @@ export class Timeline {
     }));
 
     return {
+      fps: this.fps,
       cursor: this.cursor,
       durationOverride: this.durationOverride,
       opSeq: this._opSeq,
@@ -2100,6 +2190,9 @@ export class Timeline {
   restoreTimingSnapshot(snap) {
     if (!snap || typeof snap !== 'object') {
       throw new TypeError('restoreTimingSnapshot requires a snapshot object');
+    }
+    if (typeof snap.fps === 'number' && Number.isFinite(snap.fps) && snap.fps > 0) {
+      this.fps = snap.fps;
     }
     this.cursor = snap.cursor;
     this.durationOverride = snap.durationOverride;
@@ -2189,6 +2282,7 @@ export class Timeline {
         };
         if (ev.sampleId !== undefined) out.sampleId = ev.sampleId;
         if (ev.reverb !== undefined) out.reverb = ev.reverb;
+        if (ev.sfxDuration !== undefined) out.sfxDuration = ev.sfxDuration;
         return out;
       }),
       voiceTracks: this.voiceTracks.map((v) => {
@@ -2196,6 +2290,8 @@ export class Timeline {
           time: v.time,
           volume: v.volume,
         };
+        if (v.durationSec !== undefined) out.durationSec = v.durationSec;
+        if (v.beatId !== undefined) out.beatId = v.beatId;
         if (v.audioPath !== undefined) out.audioPath = v.audioPath;
         if (v.adapterResult !== undefined) out.adapterResult = v.adapterResult;
         if (v.pcm !== undefined) out.pcm = v.pcm;

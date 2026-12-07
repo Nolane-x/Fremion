@@ -273,3 +273,51 @@ test('Timeline.action supports 4-arg overload (start, duration, fn, opts) alongs
   assert.throws(() => tl2.action(0, 1, 'not-a-fn'), TypeError);
   assert.throws(() => tl2.action('bad'), TypeError);
 });
+
+test('Timeline exportTimings/loadTimings support fps & voiceTracks, preserve action.label, and honor sfx opts', () => {
+  const tl = new Timeline({ fps: 60, duration: 4.0 });
+  tl.loadBeats([
+    { id: 'b1', start: 0, end: 1.5, text: 'Nhịp một'.normalize('NFC') },
+    { id: 'b2', start: 2.0, end: 3.5, text: 'Nhịp hai'.normalize('NFC') },
+  ]);
+  tl.addVoice({ beatId: 'b1', time: 0.1, durationSec: 1.1, volume: 0.9, audioPath: 'vo1.wav' });
+  tl.addVoice({ beatId: 'b2', time: 2.1, durationSec: 1.0, volume: 0.85, audioPath: 'vo2.wav' });
+
+  const target = new Node({ id: 'vo_synced', x: 0 });
+  tl.action(0, 1.0, () => {}, { label: 'wp_01_dwell', target });
+  assert.equal(tl.actions[0].label, 'wp_01_dwell');
+
+  tl.sfx('chime', 0.5, { offset: 0.25, volume: 0.42, duration: 0.6 });
+  const graph = tl.toAudioEventGraph();
+  assert.equal(graph.sfxEvents[0].time, 0.75);
+  assert.equal(graph.sfxEvents[0].volume, 0.42);
+  assert.equal(graph.sfxEvents[0].sfxDuration, 0.6);
+  assert.equal(graph.voiceTracks[0].durationSec, 1.1);
+  assert.equal(graph.voiceTracks[0].beatId, 'b1');
+
+  const exported = tl.exportTimings();
+  assert.equal(exported.fps, 60);
+  assert.equal(exported.voiceTracks.length, 2);
+  assert.equal(exported.voiceTracks[0].beatId, 'b1');
+  assert.equal(exported.voiceTracks[0].time, 0.1);
+
+  assert.throws(() => tl.loadTimings({ fps: 0 }), RangeError);
+  assert.throws(() => tl.loadTimings({ voiceTracks: 'bad' }), TypeError);
+  assert.throws(() => tl.loadTimings({ voiceTracks: [{ time: -1 }] }), RangeError);
+
+  const snap = tl.captureTimingSnapshot();
+  tl.loadTimings({
+    fps: 30,
+    voiceTracks: [
+      { beatId: 'b1', time: 0.35, durationSec: 1.25, volume: 0.8 },
+    ],
+  });
+  assert.equal(tl.fps, 30);
+  assert.equal(tl.voiceTracks[0].time, 0.35);
+  assert.equal(tl.voiceTracks[0].durationSec, 1.25);
+  assert.equal(tl.voiceTracks[0].volume, 0.8);
+
+  tl.restoreTimingSnapshot(snap);
+  assert.equal(tl.fps, 60);
+  assert.equal(tl.voiceTracks[0].time, 0.1);
+});

@@ -13,6 +13,7 @@
  */
 
 import { PALETTE, LAYOUT } from '../core/palette.js';
+import { mulMatrix, transformPoint } from '../core/node.js';
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -1502,6 +1503,1058 @@ export function auditVisualMomentum(stage, timeline, options = {}) {
   };
 }
 
+const COMPOUND_OVERLAP_EXEMPT_TYPES = new Set([
+  'AgentSim2D',
+  'PhysicsWorld2D',
+  'SpringRibbon',
+  'LiveHistogram',
+  'KdePlot',
+  'StackedAreaSeries',
+  'AlgoTrace',
+  'MultiPlaneMedia',
+]);
+
+const STRUCTURAL_SUBBOUND_KINDS = new Set([
+  'ribbon-segment',
+  'body',
+  'collider',
+  'media-plane',
+  'atom-charge',
+  'curved-arrow',
+  'resonance-bracket',
+  'resonance-arrow',
+  'domain',
+  'smear-wedge',
+  'halo',
+  'container',
+  'frame',
+  'border',
+]);
+
+const OVERLAP_CHECKED_SUBBOUND_KINDS = new Set([
+  'text',
+  'label',
+  'icon',
+  'panel',
+  'card',
+  'atom-label',
+  'eigen-label',
+]);
+
+const OUTER_CONTAINMENT_SUBBOUND_KINDS = new Set([
+  'domain',
+  'panel',
+  'card',
+  'container',
+  'frame',
+  'border',
+  'backdrop',
+]);
+
+const SAFE_MARGIN_SUBBOUND_KINDS = new Set([
+  'text',
+  'label',
+  'card',
+  'panel',
+  'atom-label',
+  'eigen-label',
+]);
+
+const NEURAL_NET_PANEL_IDS = new Set([
+  'heatmap',
+  'topology',
+  'loss-curve',
+]);
+
+function mapWorldSubBoundToScreen(sb, camMat) {
+  const sx = sb.x;
+  const sy = sb.y;
+  const sw = sb.width;
+  const sh = sb.height;
+  const p1x = camMat[0] * sx + camMat[2] * sy + camMat[4];
+  const p1y = camMat[1] * sx + camMat[3] * sy + camMat[5];
+  const p2x = camMat[0] * (sx + sw) + camMat[2] * sy + camMat[4];
+  const p2y = camMat[1] * (sx + sw) + camMat[3] * sy + camMat[5];
+  const p3x = camMat[0] * (sx + sw) + camMat[2] * (sy + sh) + camMat[4];
+  const p3y = camMat[1] * (sx + sw) + camMat[3] * (sy + sh) + camMat[5];
+  const p4x = camMat[0] * sx + camMat[2] * (sy + sh) + camMat[4];
+  const p4y = camMat[1] * sx + camMat[3] * (sy + sh) + camMat[5];
+  const minX = Math.min(p1x, p2x, p3x, p4x);
+  const minY = Math.min(p1y, p2y, p3y, p4y);
+  const maxX = Math.max(p1x, p2x, p3x, p4x);
+  const maxY = Math.max(p1y, p2y, p3y, p4y);
+  return {
+    id: sb.id,
+    ...(sb.kind !== undefined ? { kind: sb.kind } : {}),
+    ...(sb.label !== undefined ? { label: sb.label } : {}),
+    ...(sb.text !== undefined ? { text: sb.text } : {}),
+    ...(sb.allowOverlap !== undefined ? { allowOverlap: sb.allowOverlap } : {}),
+    ...(sb.clipExempt !== undefined ? { clipExempt: sb.clipExempt } : {}),
+    ...(sb.allowSafeMargin !== undefined ? { allowSafeMargin: sb.allowSafeMargin } : {}),
+    x: minX,
+    y: minY,
+    width: maxX - minX,
+    height: maxY - minY,
+  };
+}
+
+function isValidSubBoundBox(sb) {
+  return Boolean(
+    sb
+    && typeof sb === 'object'
+    && Number.isFinite(sb.x)
+    && Number.isFinite(sb.y)
+    && Number.isFinite(sb.width)
+    && Number.isFinite(sb.height)
+    && sb.width >= 0
+    && sb.height >= 0,
+  );
+}
+
+function boxContainsWithEps(outer, inner, eps = 1) {
+  return (
+    outer.x <= inner.x + eps
+    && outer.y <= inner.y + eps
+    && outer.x + outer.width >= inner.x + inner.width - eps
+    && outer.y + outer.height >= inner.y + inner.height - eps
+  );
+}
+
+/**
+ * Audit compound primitive/sim sub-bounds (`getAuditSubBounds(frame, options)`)
+ * for geometry validity, clipping, safe margins, and non-intentional intra-component collisions.
+ */
+export function auditCompoundSubBounds(nodesAtFrame, frame = 0, options = {}) {
+  if (!Array.isArray(nodesAtFrame)) {
+    throw new TypeError('auditCompoundSubBounds requires an array of nodes or node entries');
+  }
+  if (!Number.isInteger(frame) || frame < 0) {
+    throw new RangeError(`auditCompoundSubBounds frame must be a non-negative integer, got ${frame}`);
+  }
+  if (options !== undefined && options !== null && (typeof options !== 'object' || Array.isArray(options))) {
+    throw new TypeError('auditCompoundSubBounds options must be a plain object');
+  }
+  const opts = options ?? {};
+
+  const W = opts.width ?? LAYOUT.width;
+  const H = opts.height ?? LAYOUT.height;
+  const safeX = opts.safeX ?? LAYOUT.safeX;
+  const safeY = opts.safeY ?? LAYOUT.safeY;
+  const rulerHeight = opts.rulerHeight ?? LAYOUT.rulerHeight;
+  const fps = opts.fps ?? LAYOUT.fps;
+
+  if (typeof W !== 'number' || !Number.isFinite(W) || W <= 0 || typeof H !== 'number' || !Number.isFinite(H) || H <= 0) {
+    throw new RangeError(`auditCompoundSubBounds dimensions must be finite positive numbers, got ${W}x${H}`);
+  }
+  if (typeof safeX !== 'number' || !Number.isFinite(safeX) || safeX < 0 || typeof safeY !== 'number' || !Number.isFinite(safeY) || safeY < 0) {
+    throw new RangeError('auditCompoundSubBounds safeX and safeY must be finite >= 0');
+  }
+  if (typeof rulerHeight !== 'number' || !Number.isFinite(rulerHeight) || rulerHeight < 0) {
+    throw new RangeError(`auditCompoundSubBounds rulerHeight must be finite >= 0, got ${rulerHeight}`);
+  }
+  if (typeof fps !== 'number' || !Number.isFinite(fps) || fps <= 0) {
+    throw new RangeError(`auditCompoundSubBounds fps must be finite > 0, got ${fps}`);
+  }
+
+  const hasVisibleRuler = Boolean(opts.hasTimelineRuler);
+  const maxBottom = hasVisibleRuler ? H - rulerHeight : H - safeY;
+  const t = Number.isFinite(opts.t) ? opts.t : frame / fps;
+  const camera = opts.camera ?? null;
+  const inFlightWindow = Boolean(opts.inFlightWindow);
+
+  const violations = [];
+  let nodesWithSubBounds = 0;
+  let totalSubBoundsChecked = 0;
+  let intraOverlapCount = 0;
+
+  for (let idx = 0; idx < nodesAtFrame.length; idx++) {
+    const entry = nodesAtFrame[idx];
+    if (!entry || typeof entry !== 'object') continue;
+    const node = entry.node ?? entry;
+    const nodeId = String(entry.id ?? node.id ?? `node_${idx}`).normalize('NFC');
+    const nodeType = entry.type ?? node.type ?? node.constructor?.name ?? 'Node';
+    const effectiveVisible = entry.visible !== false && node.visible !== false;
+    const effectiveOpacity = clamp(entry.opacity ?? node.opacity ?? 1, 0, 1);
+    if (!effectiveVisible || effectiveOpacity <= 0.15) continue;
+
+    let rawSubs = null;
+    let alreadyScreenSpace = false;
+
+    if (Array.isArray(entry.rawAuditSubBounds)) {
+      rawSubs = entry.rawAuditSubBounds;
+      if (Array.isArray(entry.auditSubBounds) && opts.coordinateSpace === 'screen') {
+        alreadyScreenSpace = true;
+      }
+    } else if (Array.isArray(entry.auditSubBounds)) {
+      rawSubs = entry.auditSubBounds;
+      alreadyScreenSpace = opts.coordinateSpace !== 'world';
+    } else if (typeof node.getAuditSubBounds === 'function') {
+      rawSubs = node.getAuditSubBounds(frame, opts);
+      alreadyScreenSpace = opts.coordinateSpace === 'screen';
+    }
+
+    if (!Array.isArray(rawSubs) || rawSubs.length === 0) continue;
+    nodesWithSubBounds += 1;
+
+    const effectiveParallax = entry.isHud
+      ? 0
+      : (typeof node.getEffectiveParallax === 'function' ? node.getEffectiveParallax() : 1);
+    const camMat = camera && typeof camera.getTransformMatrix === 'function'
+      ? camera.getTransformMatrix(W, H, t, effectiveParallax)
+      : [1, 0, 0, 1, W * 0.5, H * 0.5];
+
+    const screenSubs = [];
+    if (alreadyScreenSpace && Array.isArray(entry.auditSubBounds) && Array.isArray(entry.rawAuditSubBounds)) {
+      // Validate raw sub-bounds first so NaN/negative dims are never silently dropped
+      for (let s = 0; s < entry.rawAuditSubBounds.length; s++) {
+        const rawSb = entry.rawAuditSubBounds[s];
+        if (!isValidSubBoundBox(rawSb)) {
+          violations.push({
+            frame,
+            severity: 'error',
+            rule: 'subbound-invalid-geometry',
+            nodeIds: [nodeId],
+            details: {
+              nodeType,
+              subBoundId: String(rawSb?.id ?? `${nodeId}_sub_${s}`).normalize('NFC'),
+              bounds: rawSb ?? null,
+            },
+          });
+        }
+      }
+      for (const sb of entry.auditSubBounds) {
+        if (isValidSubBoundBox(sb)) screenSubs.push(sb);
+      }
+    } else {
+      for (let s = 0; s < rawSubs.length; s++) {
+        const rawSb = rawSubs[s];
+        if (!isValidSubBoundBox(rawSb)) {
+          violations.push({
+            frame,
+            severity: 'error',
+            rule: 'subbound-invalid-geometry',
+            nodeIds: [nodeId],
+            details: {
+              nodeType,
+              subBoundId: String(rawSb?.id ?? `${nodeId}_sub_${s}`).normalize('NFC'),
+              bounds: rawSb ?? null,
+            },
+          });
+          continue;
+        }
+        const mapped = alreadyScreenSpace
+          ? {
+            ...rawSb,
+            id: rawSb.id ?? `${nodeId}_sub_${s}`,
+          }
+          : mapWorldSubBoundToScreen(
+            { ...rawSb, id: rawSb.id ?? `${nodeId}_sub_${s}` },
+            camMat,
+          );
+        screenSubs.push(mapped);
+      }
+    }
+
+    totalSubBoundsChecked += screenSubs.length;
+    if (screenSubs.length === 0) continue;
+
+    const nodeMeta = entry.meta ?? node.meta ?? {};
+    const skipClip = Boolean(opts.skipClippingCheck || nodeMeta.clipExempt === true || inFlightWindow);
+    const skipSafe = Boolean(
+      opts.skipSafeMarginCheck
+      || nodeType === 'TimelineRuler'
+      || nodeMeta.allowSafeMargin === true
+      || inFlightWindow,
+    );
+
+    // 2. Viewport clipping & 3. Safe-margin containment on sub-bounds
+    for (const sb of screenSubs) {
+      if (sb.width <= 0 && sb.height <= 0) continue;
+      const sbR = sb.x + sb.width;
+      const sbB = sb.y + sb.height;
+
+      if (!skipClip && sb.clipExempt !== true) {
+        if (sb.x < -0.5 || sb.y < -0.5 || sbR > W + 0.5 || sbB > H + 0.5) {
+          violations.push({
+            frame,
+            severity: 'error',
+            rule: 'clipping',
+            nodeIds: [nodeId],
+            details: {
+              nodeType,
+              subBoundId: sb.id,
+              kind: sb.kind ?? null,
+              bounds: sb,
+              stageWidth: W,
+              stageHeight: H,
+              edges: {
+                left: sb.x < -0.5,
+                top: sb.y < -0.5,
+                right: sbR > W + 0.5,
+                bottom: sbB > H + 0.5,
+              },
+            },
+          });
+        }
+      }
+
+      if (!skipSafe && sb.allowSafeMargin !== true) {
+        const appliesSafeMargin = (
+          SAFE_MARGIN_SUBBOUND_KINDS.has(sb.kind)
+          || SAFE_MARGIN_ERROR_TYPES.has(nodeType)
+        );
+        if (appliesSafeMargin) {
+          if (sb.x < safeX - 0.5 || sbR > W - safeX + 0.5 || sb.y < safeY - 0.5 || sbB > maxBottom + 0.5) {
+            const isErr = SAFE_MARGIN_ERROR_TYPES.has(nodeType) || SAFE_MARGIN_SUBBOUND_KINDS.has(sb.kind);
+            violations.push({
+              frame,
+              severity: isErr ? 'error' : 'warning',
+              rule: 'safe-margin',
+              nodeIds: [nodeId],
+              details: {
+                nodeType,
+                subBoundId: sb.id,
+                kind: sb.kind ?? null,
+                bounds: sb,
+                safeBox: { left: safeX, top: safeY, right: W - safeX, bottom: maxBottom },
+                hasTimelineRuler: hasVisibleRuler,
+              },
+            });
+          }
+        }
+      }
+    }
+
+    // 4. Intentional Intra-Component Overlap Whitelist + Collision Detection
+    const nodeOverlapExempt = (
+      COMPOUND_OVERLAP_EXEMPT_TYPES.has(nodeType)
+      || entry.allowOverlap === true
+      || nodeMeta.allowOverlap === true
+    );
+    if (nodeOverlapExempt || screenSubs.length < 2) continue;
+
+    for (let i = 0; i < screenSubs.length; i++) {
+      const a = screenSubs[i];
+      if (a.width <= 0 || a.height <= 0 || a.allowOverlap === true) continue;
+      if (STRUCTURAL_SUBBOUND_KINDS.has(a.kind)) continue;
+
+      for (let j = i + 1; j < screenSubs.length; j++) {
+        const b = screenSubs[j];
+        if (b.width <= 0 || b.height <= 0 || b.allowOverlap === true) continue;
+        if (STRUCTURAL_SUBBOUND_KINDS.has(b.kind)) continue;
+
+        const aIsCheckedKind = (
+          OVERLAP_CHECKED_SUBBOUND_KINDS.has(a.kind)
+          || (nodeType === 'NeuralNetViz' && NEURAL_NET_PANEL_IDS.has(a.id))
+          || (!a.kind && !b.kind)
+        );
+        const bIsCheckedKind = (
+          OVERLAP_CHECKED_SUBBOUND_KINDS.has(b.kind)
+          || (nodeType === 'NeuralNetViz' && NEURAL_NET_PANEL_IDS.has(b.id))
+          || (!a.kind && !b.kind)
+        );
+        if (!aIsCheckedKind || !bIsCheckedKind) continue;
+
+        if (
+          (OUTER_CONTAINMENT_SUBBOUND_KINDS.has(a.kind) && boxContainsWithEps(a, b))
+          || (OUTER_CONTAINMENT_SUBBOUND_KINDS.has(b.kind) && boxContainsWithEps(b, a))
+        ) {
+          continue;
+        }
+
+        const ox1 = Math.max(a.x, b.x);
+        const oy1 = Math.max(a.y, b.y);
+        const ox2 = Math.min(a.x + a.width, b.x + b.width);
+        const oy2 = Math.min(a.y + a.height, b.y + b.height);
+        const overlapW = ox2 - ox1;
+        const overlapH = oy2 - oy1;
+        const area = overlapW > 0 && overlapH > 0 ? overlapW * overlapH : 0;
+
+        if (area > 4 && Math.min(overlapW, overlapH) > 2) {
+          intraOverlapCount += 1;
+          violations.push({
+            frame,
+            severity: 'error',
+            rule: 'compound-subbound-overlap',
+            nodeIds: [nodeId],
+            details: {
+              nodeType,
+              subBoundIds: [a.id, b.id],
+              kinds: [a.kind ?? null, b.kind ?? null],
+              areaPx: Number(area.toFixed(2)),
+              overlapW: Number(overlapW.toFixed(2)),
+              overlapH: Number(overlapH.toFixed(2)),
+              boxA: a,
+              boxB: b,
+            },
+          });
+        }
+      }
+    }
+  }
+
+  const errors = violations.filter((v) => v.severity === 'error');
+  const warnings = violations.filter((v) => v.severity === 'warning');
+
+  return {
+    auditor: 'visual',
+    passed: errors.length === 0,
+    frame,
+    errors,
+    warnings,
+    violations,
+    metrics: {
+      nodesWithSubBounds,
+      totalSubBoundsChecked,
+      intraOverlapCount,
+    },
+  };
+}
+
+function buildWindowsFromWaypoints(waypoints) {
+  const sorted = waypoints
+    .filter((wp) => wp && typeof wp === 'object' && Number.isFinite(wp.at))
+    .slice()
+    .sort((a, b) => a.at - b.at);
+  const windows = [];
+
+  for (let i = 0; i < sorted.length; i++) {
+    const wp = sorted[i];
+    const next = sorted[i + 1] ?? null;
+    const wpId = String(wp.id ?? `wp_${String(i + 1).padStart(2, '0')}`).normalize('NFC');
+    const zoneId = wp.zoneId != null ? String(wp.zoneId).normalize('NFC') : null;
+    const at = Math.max(0, Number(wp.at));
+    const flightDuration = Math.max(0, Number(wp.flightDuration ?? 0));
+    const flightEnd = at + flightDuration;
+    const dwellEnd = next
+      ? Math.max(flightEnd, Number(next.at))
+      : flightEnd + Math.max(0, Number(wp.dwellDuration ?? 0));
+
+    if (flightDuration > 1e-4) {
+      windows.push({
+        kind: 'flight',
+        waypointId: wpId,
+        zoneId,
+        startSec: at,
+        endSec: flightEnd,
+        x: Number(wp.x ?? 0),
+        y: Number(wp.y ?? 0),
+        zoom: Number(wp.zoom ?? 1),
+      });
+    }
+
+    if (dwellEnd >= flightEnd - 1e-6) {
+      windows.push({
+        kind: 'dwell',
+        waypointId: wpId,
+        zoneId,
+        startSec: flightEnd,
+        endSec: dwellEnd,
+        landingSec: flightEnd,
+        x: Number(wp.x ?? 0),
+        y: Number(wp.y ?? 0),
+        zoom: Number(wp.zoom ?? 1),
+      });
+    }
+  }
+  return windows;
+}
+
+function discoverSpatialPanWindows(stage, journeyOrTimeline = null, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const journeyObj = (
+    opts.journey && Array.isArray(opts.journey.waypoints) ? opts.journey
+      : (journeyOrTimeline && Array.isArray(journeyOrTimeline.waypoints) ? journeyOrTimeline
+        : (stage?.meta?.cameraJourney && Array.isArray(stage.meta.cameraJourney.waypoints) ? stage.meta.cameraJourney
+          : (stage?.meta?.fremionSpatialWorld?.journey && Array.isArray(stage.meta.fremionSpatialWorld.journey.waypoints)
+            ? stage.meta.fremionSpatialWorld.journey
+            : null)))
+  );
+
+  let rawWaypoints = journeyObj?.waypoints ?? null;
+  if (!rawWaypoints && Array.isArray(stage?.meta?.fremionSpatialWorld?.waypoints)) {
+    rawWaypoints = stage.meta.fremionSpatialWorld.waypoints;
+  }
+
+  if (Array.isArray(rawWaypoints) && rawWaypoints.length > 0) {
+    const windows = buildWindowsFromWaypoints(rawWaypoints);
+    return {
+      active: windows.length > 0,
+      source: journeyObj ? 'journey' : 'stage.meta',
+      journey: journeyObj,
+      windows,
+    };
+  }
+
+  const timeline = (
+    opts.timeline && Array.isArray(opts.timeline.actions) ? opts.timeline
+      : (journeyOrTimeline && Array.isArray(journeyOrTimeline.actions) ? journeyOrTimeline : null)
+  );
+  if (timeline && Array.isArray(timeline.actions)) {
+    const isCameraTarget = (target) => Boolean(
+      target
+      && typeof target === 'object'
+      && (
+        (stage?.camera && target === stage.camera)
+        || target.type === 'Camera'
+        || target.constructor?.name === 'Camera'
+      ),
+    );
+
+    const sfxLabelByStart = new Map();
+    if (Array.isArray(timeline.sfxEvents)) {
+      for (const sfx of timeline.sfxEvents) {
+        if (!sfx || typeof sfx.label !== 'string') continue;
+        const m = sfx.label.match(/^(.*)_(flight|dwell)$/);
+        if (m && Number.isFinite(sfx.time)) {
+          sfxLabelByStart.set(Math.round(sfx.time * 1000), { wpId: m[1].normalize('NFC'), kind: m[2] });
+        }
+      }
+    }
+
+    const windows = [];
+    const camRef = stage?.camera ?? timeline._cameras?.values().next().value ?? null;
+    const savedCam = camRef ? {
+      x: camRef.x,
+      y: camRef.y,
+      zoom: camRef.zoom,
+      rotation: camRef.rotation,
+      driftAmp: camRef.driftAmp,
+      driftSpeed: camRef.driftSpeed,
+    } : null;
+
+    let hasFlight = false;
+    let hasLabeledJourneyWindow = false;
+    try {
+      let wpSeq = 0;
+      for (const act of timeline.actions) {
+        if (!act || !isCameraTarget(act.target)) continue;
+        const startSec = Number(act.start ?? 0);
+        const duration = Number(act.duration ?? 0);
+        const endSec = Number.isFinite(act.end) ? act.end : startSec + Math.max(0, duration);
+        if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec < startSec) continue;
+
+        const rawLabel = typeof act.label === 'string'
+          ? act.label
+          : (typeof act.meta?.label === 'string' ? act.meta.label : null);
+        const labelMatch = rawLabel ? rawLabel.match(/^(.*)_(flight|dwell)$/) : null;
+        const sfxMatch = sfxLabelByStart.get(Math.round(startSec * 1000)) ?? null;
+
+        let kind = labelMatch?.[2] ?? sfxMatch?.kind ?? null;
+        let wpId = labelMatch?.[1]?.normalize('NFC') ?? sfxMatch?.wpId ?? null;
+        if (labelMatch || sfxMatch) {
+          hasLabeledJourneyWindow = true;
+        }
+
+        if (!kind && typeof act.fn === 'function' && camRef && endSec - startSec > 1e-4) {
+          act.fn(0.01, startSec + (endSec - startSec) * 0.01);
+          const x0 = Number(camRef.x ?? 0);
+          const y0 = Number(camRef.y ?? 0);
+          const z0 = Math.max(0.05, Number(camRef.zoom ?? 1));
+          const r0 = Number(camRef.rotation ?? 0);
+          act.fn(0.99, startSec + (endSec - startSec) * 0.99);
+          const x1 = Number(camRef.x ?? 0);
+          const y1 = Number(camRef.y ?? 0);
+          const z1 = Math.max(0.05, Number(camRef.zoom ?? 1));
+          const r1 = Number(camRef.rotation ?? 0);
+          const moved = (
+            Math.hypot(x1 - x0, y1 - y0) > 10
+            || Math.abs(Math.log(z1 / z0)) > 0.05
+            || Math.abs(r1 - r0) > 0.02
+          );
+          kind = moved ? 'flight' : 'dwell';
+        }
+
+        if (!kind) continue;
+        if (kind === 'flight') {
+          if (endSec - startSec <= 1e-4) continue;
+          hasFlight = true;
+        }
+        if (!wpId) {
+          wpSeq += 1;
+          wpId = `wp_${String(wpSeq).padStart(2, '0')}`;
+        }
+        windows.push({
+          kind,
+          waypointId: wpId,
+          zoneId: null,
+          startSec,
+          endSec,
+          ...(kind === 'dwell' ? { landingSec: startSec } : {}),
+        });
+      }
+    } finally {
+      if (savedCam && camRef) {
+        camRef.x = savedCam.x;
+        camRef.y = savedCam.y;
+        camRef.zoom = savedCam.zoom;
+        camRef.rotation = savedCam.rotation;
+        camRef.driftAmp = savedCam.driftAmp;
+        camRef.driftSpeed = savedCam.driftSpeed;
+      }
+    }
+
+    if (Array.isArray(timeline.tweens)) {
+      const camTweens = timeline.tweens.filter(
+        (tw) => tw && isCameraTarget(tw.target) && tw.props && (
+          'x' in tw.props || 'y' in tw.props || 'zoom' in tw.props || 'rotation' in tw.props
+        ),
+      );
+      for (let i = 0; i < camTweens.length; i++) {
+        const tw = camTweens[i];
+        const startSec = Number(tw.start ?? 0);
+        const endSec = Number(tw.end ?? startSec + Number(tw.duration ?? 0));
+        if (endSec - startSec > 1e-4) {
+          hasFlight = true;
+          windows.push({
+            kind: 'flight',
+            waypointId: `cam_tween_${i + 1}`,
+            zoneId: null,
+            startSec,
+            endSec,
+          });
+        }
+      }
+    }
+
+    windows.sort((a, b) => (a.startSec - b.startSec) || (a.kind === 'flight' ? -1 : 1));
+    if ((hasFlight || hasLabeledJourneyWindow) && windows.length > 0) {
+      return {
+        active: true,
+        source: 'timeline.actions',
+        journey: null,
+        windows,
+      };
+    }
+  }
+
+  return {
+    active: false,
+    source: null,
+    journey: null,
+    windows: [],
+  };
+}
+
+function classifyTimeAgainstWindows(t, windows) {
+  let activeFlight = null;
+  let activeDwell = null;
+  for (const w of windows) {
+    if (w.kind === 'flight' && t > w.startSec + 1e-4 && t < w.endSec - 1e-4) {
+      activeFlight = w;
+      break;
+    }
+  }
+  if (!activeFlight) {
+    for (const w of windows) {
+      if (w.kind === 'dwell' && t >= w.startSec - 1e-4 && t <= w.endSec + 1e-4) {
+        activeDwell = w;
+        break;
+      }
+    }
+  }
+  return { activeFlight, activeDwell };
+}
+
+/**
+ * Audit `CameraJourney` spatial pan & dwell/landing windows across a Stage.
+ * Distinguishes transient mid-flight edge crossings from stationary landing/dangling label violations.
+ */
+export function auditSpatialPanWindows(stage, journeyOrTimeline = null, frames = null, options = {}) {
+  if (!stage || typeof stage !== 'object' || !stage.root || !Number.isFinite(stage.width) || !Number.isFinite(stage.height)) {
+    throw new TypeError('auditSpatialPanWindows requires a valid Stage instance');
+  }
+  if (
+    journeyOrTimeline !== null
+    && journeyOrTimeline !== undefined
+    && (typeof journeyOrTimeline !== 'object' || Array.isArray(journeyOrTimeline))
+  ) {
+    throw new TypeError('auditSpatialPanWindows journeyOrTimeline must be a CameraJourney, Timeline, or null');
+  }
+  if (options !== undefined && options !== null && (typeof options !== 'object' || Array.isArray(options))) {
+    throw new TypeError('auditSpatialPanWindows options must be a plain object');
+  }
+  const opts = options ?? {};
+
+  const timeline = (
+    opts.timeline && typeof opts.timeline.evaluateFrame === 'function' ? opts.timeline
+      : (journeyOrTimeline && typeof journeyOrTimeline.evaluateFrame === 'function' ? journeyOrTimeline : null)
+  );
+
+  const panInfo = discoverSpatialPanWindows(stage, journeyOrTimeline, opts);
+  if (!panInfo.active) {
+    return {
+      auditor: 'visual',
+      passed: true,
+      active: false,
+      windows: [],
+      errors: [],
+      warnings: [],
+      violations: [],
+      sampledFrames: [],
+      metrics: {
+        windowCount: 0,
+        flightCount: 0,
+        dwellCount: 0,
+        suppressedFlightCrossings: 0,
+      },
+    };
+  }
+
+  const fps = stage.fps || timeline?.fps || LAYOUT.fps || 60;
+  const W = stage.width;
+  const H = stage.height;
+  const safeX = opts.safeX ?? LAYOUT.safeX;
+  const safeY = opts.safeY ?? LAYOUT.safeY;
+  const rulerHeight = opts.rulerHeight ?? LAYOUT.rulerHeight;
+
+  let sampledFrames;
+  if (frames !== null && frames !== undefined) {
+    sampledFrames = normalizeFramesInput(frames);
+  } else {
+    const resolvedDurationInFrames = Number.isInteger(opts.durationInFrames) && opts.durationInFrames > 0
+      ? opts.durationInFrames
+      : (Number.isInteger(stage.durationInFrames) && stage.durationInFrames > 0
+        ? stage.durationInFrames
+        : (timeline && typeof timeline.getDuration === 'function' && Number.isFinite(timeline.getDuration()) && timeline.getDuration() > 0
+          ? Math.max(1, Math.round(timeline.getDuration() * fps))
+          : null));
+    const maxSampleFrame = resolvedDurationInFrames !== null ? Math.max(0, resolvedDurationInFrames - 1) : Infinity;
+    const clampSampleFrame = (fr) => Math.min(maxSampleFrame, Math.max(0, fr));
+    const auto = new Set();
+    for (const w of panInfo.windows) {
+      if (w.kind === 'flight') {
+        auto.add(clampSampleFrame(Math.round(((w.startSec + w.endSec) * 0.5) * fps)));
+      } else {
+        auto.add(clampSampleFrame(Math.round(w.startSec * fps)));
+        auto.add(clampSampleFrame(Math.round(((w.startSec + w.endSec) * 0.5) * fps)));
+        auto.add(clampSampleFrame(Math.round(w.endSec * fps)));
+      }
+    }
+    sampledFrames = [...auto].sort((a, b) => a - b);
+    if (sampledFrames.length === 0) sampledFrames = [0];
+  }
+
+  const violations = [];
+  let suppressedFlightCrossings = 0;
+
+  const savedCamera = stage.camera ? {
+    x: stage.camera.x,
+    y: stage.camera.y,
+    zoom: stage.camera.zoom,
+    rotation: stage.camera.rotation,
+    driftAmp: stage.camera.driftAmp,
+    driftSpeed: stage.camera.driftSpeed,
+  } : null;
+
+  try {
+    for (const frame of sampledFrames) {
+      const t = frame / fps;
+      if (timeline) {
+        if (!timeline._baked && typeof timeline.bake === 'function') timeline.bake();
+        timeline.evaluateFrame(frame);
+      } else if (panInfo.journey && typeof panInfo.journey.evaluateAt === 'function' && stage.camera) {
+        const camState = panInfo.journey.evaluateAt(t);
+        stage.camera.x = camState.x;
+        stage.camera.y = camState.y;
+        stage.camera.zoom = camState.zoom;
+        stage.camera.rotation = camState.rotation;
+        stage.camera.driftAmp = camState.driftAmp;
+        stage.camera.driftSpeed = camState.driftSpeed;
+      }
+      if (typeof opts.evaluateFrame === 'function') {
+        opts.evaluateFrame(frame);
+      }
+      if (typeof stage._syncMathLayer === 'function') {
+        stage._syncMathLayer(t);
+      }
+      syncPreRenderTree(stage.root, t, stage);
+      syncPreRenderTree(stage.hud, t, stage);
+
+      let hasVisibleRuler = Boolean(opts.hasTimelineRuler);
+      if (!hasVisibleRuler && stage.hud) {
+        const seenHud = new WeakSet();
+        const scanHud = (n) => {
+          if (!n || seenHud.has(n)) return;
+          seenHud.add(n);
+          const nt = n.type || n.constructor?.name;
+          if (nt === 'TimelineRuler' && n.visible !== false && (n.opacity ?? 1) > 0.15) {
+            hasVisibleRuler = true;
+          }
+          if (n._planeNodes instanceof Map) {
+            for (const pNode of n._planeNodes.values()) scanHud(pNode);
+          }
+          if (Array.isArray(n.children)) {
+            for (const c of n.children) scanHud(c);
+          }
+        };
+        scanHud(stage.hud);
+      }
+      const maxBottom = hasVisibleRuler ? H - rulerHeight : H - safeY;
+
+      const { activeFlight, activeDwell } = classifyTimeAgainstWindows(t, panInfo.windows);
+
+      const computeHostedScreenBounds = (node, hostMat, hostParallax, hostClipBounds = null) => {
+        let bounds;
+        if (!hostMat) {
+          bounds = typeof node.getScreenBounds === 'function'
+            ? node.getScreenBounds(stage.camera, W, H, t)
+            : null;
+        } else {
+          const effParallax = hostParallax ?? (typeof node.getEffectiveParallax === 'function' ? node.getEffectiveParallax() : 1);
+          const camMat = stage.camera
+            ? stage.camera.getTransformMatrix(W, H, t, effParallax)
+            : [1, 0, 0, 1, W * 0.5, H * 0.5];
+          const worldMat = typeof node.getWorldMatrix === 'function'
+            ? mulMatrix(hostMat, node.getWorldMatrix())
+            : hostMat;
+          const screenMat = mulMatrix(camMat, worldMat);
+          const lb = typeof node.getLocalBounds === 'function'
+            ? node.getLocalBounds(t, stage)
+            : { x: 0, y: 0, width: 0, height: 0 };
+          const lx = lb?.x ?? 0;
+          const ly = lb?.y ?? 0;
+          const lw = lb?.width ?? 0;
+          const lh = lb?.height ?? 0;
+          const p1 = transformPoint(screenMat, lx, ly);
+          const p2 = transformPoint(screenMat, lx + lw, ly);
+          const p3 = transformPoint(screenMat, lx + lw, ly + lh);
+          const p4 = transformPoint(screenMat, lx, ly + lh);
+          const minX = Math.min(p1.x, p2.x, p3.x, p4.x);
+          const minY = Math.min(p1.y, p2.y, p3.y, p4.y);
+          const maxX = Math.max(p1.x, p2.x, p3.x, p4.x);
+          const maxY = Math.max(p1.y, p2.y, p3.y, p4.y);
+          bounds = { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) };
+        }
+        if (bounds && hostClipBounds) {
+          const x0 = Math.max(bounds.x, hostClipBounds.x);
+          const y0 = Math.max(bounds.y, hostClipBounds.y);
+          const x1 = Math.min(bounds.x + bounds.width, hostClipBounds.x + hostClipBounds.width);
+          const y1 = Math.min(bounds.y + bounds.height, hostClipBounds.y + hostClipBounds.height);
+          bounds = { x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) };
+        }
+        return bounds;
+      };
+
+      const worldNodes = [];
+      const visitedWorld = new WeakSet();
+      const collectWorld = (
+        node,
+        parentVisible,
+        parentOpacity,
+        parentZone = null,
+        hostMat = null,
+        hostParallax = null,
+        mpmHost = null,
+        hostClipBounds = null,
+      ) => {
+        if (!node || visitedWorld.has(node)) return;
+        visitedWorld.add(node);
+        const effectiveVisible = parentVisible && node.visible !== false;
+        const effectiveOpacity = parentOpacity * clamp(node.opacity ?? 1, 0, 1);
+        if (!effectiveVisible || effectiveOpacity <= 0.15) return;
+
+        const nodeType = node.type || node.constructor?.name || 'Node';
+        const isContainerOnly = CONTAINER_ONLY_TYPES.has(nodeType) || node.id === 'stage_root' || node.id === 'stage_hud';
+        const isBackdrop = Boolean(node.meta?.isBackdrop);
+        const zone = node.meta?.spatialZone ?? parentZone;
+
+        let nodeBounds = null;
+        if (!isContainerOnly && !isBackdrop && nodeType !== 'TimelineRuler') {
+          nodeBounds = computeHostedScreenBounds(node, hostMat, hostParallax, hostClipBounds);
+          if (nodeBounds && Number.isFinite(nodeBounds.x) && Number.isFinite(nodeBounds.y) && (nodeBounds.width > 0 || nodeBounds.height > 0)) {
+            if (!isCompletelyOffscreen(nodeBounds, W, H)) {
+              worldNodes.push({
+                node,
+                id: node.id,
+                type: nodeType,
+                bounds: nodeBounds,
+                allowOverlap: Boolean(node.meta?.allowOverlap),
+                allowSafeMargin: Boolean(node.meta?.allowSafeMargin),
+                axesAncestor: findAxesAncestor(node),
+                spatialZone: zone,
+                mpmHost,
+              });
+            }
+          }
+        }
+        if (node._planeNodes instanceof Map) {
+          const planeMap = Array.isArray(node.planes) ? new Map(node.planes.map((p) => [p?.id, p])) : null;
+          const mpmMat = typeof node.getWorldMatrix === 'function'
+            ? node.getWorldMatrix()
+            : [1, 0, 0, 1, node.x ?? 0, node.y ?? 0];
+          const baseHostMat = hostMat ? mulMatrix(hostMat, mpmMat) : mpmMat;
+          const effParallax = hostParallax ?? (typeof node.getEffectiveParallax === 'function' ? node.getEffectiveParallax() : 1);
+          const nextClip = node.clipToBounds ? (nodeBounds ?? hostClipBounds) : hostClipBounds;
+          const sortedEntries = [...node._planeNodes.entries()].sort((ea, eb) => {
+            const pa = planeMap?.get(ea[0]);
+            const pb = planeMap?.get(eb[0]);
+            return ((pb?.depth ?? 0) - (pa?.depth ?? 0)) || ((pa?.order ?? 0) - (pb?.order ?? 0));
+          });
+          for (const [pId, pNode] of sortedEntries) {
+            const planeSpec = planeMap?.get(pId);
+            if (planeSpec && (planeSpec.visible === false || (planeSpec.opacity ?? 1) <= 0.15)) continue;
+            let dx = 0;
+            let dy = 0;
+            if (planeSpec && typeof node._computePlaneParallaxOffset === 'function') {
+              const off = node._computePlaneParallaxOffset(planeSpec, stage, t);
+              dx = Number.isFinite(off?.dx) ? off.dx : 0;
+              dy = Number.isFinite(off?.dy) ? off.dy : 0;
+            }
+            const px = (Number.isFinite(planeSpec?.x) ? planeSpec.x : 0) + dx;
+            const py = (Number.isFinite(planeSpec?.y) ? planeSpec.y : 0) + dy;
+            const nextHostMat = mulMatrix(baseHostMat, [1, 0, 0, 1, px, py]);
+            const planeOpacity = effectiveOpacity * clamp(planeSpec?.opacity ?? 1, 0, 1);
+            collectWorld(pNode, effectiveVisible, planeOpacity, zone, nextHostMat, effParallax, mpmHost ?? node, nextClip);
+          }
+        }
+        if (Array.isArray(node.children)) {
+          const isRoot = node === stage.root;
+          const ordered = isRoot
+            ? node.children.slice().sort((ca, cb) => {
+                const oa = ca?.overlay === true ? 1 : 0;
+                const ob = cb?.overlay === true ? 1 : 0;
+                if (oa !== ob) return oa - ob;
+                if (oa === 0) {
+                  const pa = typeof ca?.getEffectiveParallax === 'function' ? ca.getEffectiveParallax() : (ca?.parallax ?? 1);
+                  const pb = typeof cb?.getEffectiveParallax === 'function' ? cb.getEffectiveParallax() : (cb?.parallax ?? 1);
+                  if (pa !== pb) return pa - pb;
+                }
+                return (ca?.zIndex ?? 0) - (cb?.zIndex ?? 0);
+              })
+            : node.children.slice().sort((ca, cb) => (ca?.zIndex ?? 0) - (cb?.zIndex ?? 0));
+          for (const ch of ordered) {
+            collectWorld(ch, effectiveVisible, effectiveOpacity, zone, hostMat, hostParallax, mpmHost, hostClipBounds);
+          }
+        }
+      };
+      collectWorld(stage.root, true, 1, null);
+
+      if (activeFlight) {
+        for (let i = 0; i < worldNodes.length; i++) {
+          const a = worldNodes[i];
+          const b = a.bounds;
+          const crossesBorder = (
+            b.x < safeX - 0.5
+            || b.x + b.width > W - safeX + 0.5
+            || b.y < safeY - 0.5
+            || b.y + b.height > maxBottom + 0.5
+          );
+          if (crossesBorder) {
+            suppressedFlightCrossings += 1;
+          }
+
+          // Text occluded mid-canvas behind an unintended foreground box during flight is still flagged
+          if (TEXT_CONTRAST_TYPES.has(a.type) && !a.allowOverlap) {
+            const insideSafe = (
+              b.x >= safeX - 0.5
+              && b.x + b.width <= W - safeX + 0.5
+              && b.y >= safeY - 0.5
+              && b.y + b.height <= maxBottom + 0.5
+            );
+            if (!insideSafe) continue;
+
+            for (let j = i + 1; j < worldNodes.length; j++) {
+              const other = worldNodes[j];
+              if (other.allowOverlap || isAncestor(a.node, other.node) || isAncestor(other.node, a.node)) continue;
+              if (a.mpmHost && (a.mpmHost === other.node || a.mpmHost === other.mpmHost)) continue;
+              if (other.mpmHost && other.mpmHost === a.node) continue;
+              if (a.axesAncestor && a.axesAncestor === other.axesAncestor) continue;
+              const area = intersectionArea(b, other.bounds);
+              if (area > 4) {
+                violations.push({
+                  frame,
+                  severity: 'error',
+                  rule: 'spatial-pan-midflight-occlusion',
+                  nodeIds: [a.id, other.id],
+                  details: {
+                    waypointId: activeFlight.waypointId,
+                    areaPx: Number(area.toFixed(2)),
+                    textBounds: b,
+                    occluderBounds: other.bounds,
+                  },
+                });
+              }
+            }
+          }
+        }
+      } else {
+        // Stationary dwell / landing frame
+        const wpId = activeDwell?.waypointId ?? null;
+        for (const entry of worldNodes) {
+          if (entry.allowSafeMargin) continue;
+          if (!SAFE_MARGIN_ERROR_TYPES.has(entry.type) && !TEXT_CONTRAST_TYPES.has(entry.type)) continue;
+          const b = entry.bounds;
+          const right = b.x + b.width;
+          const bottom = b.y + b.height;
+
+          if (b.x < -0.5 || b.y < -0.5 || right > W + 0.5 || bottom > H + 0.5) {
+            violations.push({
+              frame,
+              severity: 'error',
+              rule: 'spatial-pan-landing-clip',
+              nodeIds: [entry.id],
+              details: {
+                waypointId: wpId,
+                nodeType: entry.type,
+                spatialZone: entry.spatialZone,
+                bounds: b,
+                stageWidth: W,
+                stageHeight: H,
+              },
+            });
+          } else if (b.x < safeX - 0.5 || right > W - safeX + 0.5 || b.y < safeY - 0.5 || bottom > maxBottom + 0.5) {
+            violations.push({
+              frame,
+              severity: 'error',
+              rule: 'spatial-pan-dangling-label',
+              nodeIds: [entry.id],
+              details: {
+                waypointId: wpId,
+                nodeType: entry.type,
+                spatialZone: entry.spatialZone,
+                bounds: b,
+                safeBox: { left: safeX, top: safeY, right: W - safeX, bottom: maxBottom },
+              },
+            });
+          }
+        }
+      }
+    }
+  } finally {
+    if (savedCamera && stage.camera) {
+      stage.camera.x = savedCamera.x;
+      stage.camera.y = savedCamera.y;
+      stage.camera.zoom = savedCamera.zoom;
+      stage.camera.rotation = savedCamera.rotation;
+      stage.camera.driftAmp = savedCamera.driftAmp;
+      stage.camera.driftSpeed = savedCamera.driftSpeed;
+    }
+  }
+
+  const errors = violations.filter((v) => v.severity === 'error');
+  const warnings = violations.filter((v) => v.severity === 'warning');
+  const flightCount = panInfo.windows.filter((w) => w.kind === 'flight').length;
+  const dwellCount = panInfo.windows.filter((w) => w.kind === 'dwell').length;
+
+  return {
+    auditor: 'visual',
+    passed: errors.length === 0,
+    active: true,
+    windows: panInfo.windows,
+    errors,
+    warnings,
+    violations,
+    sampledFrames,
+    metrics: {
+      windowCount: panInfo.windows.length,
+      flightCount,
+      dwellCount,
+      suppressedFlightCrossings,
+    },
+  };
+}
+
 /**
  * Pass 1 — Geometry Audit (World + Screen + #fm-math-layer Bounds).
  */
@@ -1568,6 +2621,10 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
   let minNegativeSpaceRatio = 1;
   let maxOverlapAreaPx = 0;
 
+  const panInfo = opts.checkSpatialPan !== false
+    ? discoverSpatialPanWindows(stage, timeline, opts)
+    : { active: false, windows: [] };
+
   for (const frame of sampledFrames) {
     if (timeline) {
       timeline.evaluateFrame(frame);
@@ -1582,11 +2639,71 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
     syncPreRenderTree(stage.root, t, stage);
     syncPreRenderTree(stage.hud, t, stage);
 
+    const { activeFlight } = panInfo.active
+      ? classifyTimeAgainstWindows(t, panInfo.windows)
+      : { activeFlight: null };
+    const inFlightWindow = Boolean(activeFlight);
+
     const activeNodes = [];
     let hasVisibleRuler = Boolean(opts.hasTimelineRuler);
+    const visitedGeoNodes = new WeakSet();
 
-    const visit = (node, parentVisible, parentOpacity, isHud, parentSpatialZone = null, parentAllowOffscreen = true) => {
-      if (!node) return;
+    const computeGeoScreenBounds = (node, hostMat, hostParallax, hostClipBounds = null) => {
+      let bounds;
+      if (!hostMat) {
+        bounds = typeof node.getScreenBounds === 'function'
+          ? node.getScreenBounds(stage.camera, W, H, t)
+          : { x: 0, y: 0, width: 0, height: 0 };
+      } else {
+        const effParallax = hostParallax ?? (typeof node.getEffectiveParallax === 'function' ? node.getEffectiveParallax() : 1);
+        const camMat = stage.camera
+          ? stage.camera.getTransformMatrix(W, H, t, effParallax)
+          : [1, 0, 0, 1, W * 0.5, H * 0.5];
+        const worldMat = typeof node.getWorldMatrix === 'function'
+          ? mulMatrix(hostMat, node.getWorldMatrix())
+          : hostMat;
+        const screenMat = mulMatrix(camMat, worldMat);
+        const lb = typeof node.getLocalBounds === 'function'
+          ? node.getLocalBounds(t, stage)
+          : { x: 0, y: 0, width: 0, height: 0 };
+        const lx = lb?.x ?? 0;
+        const ly = lb?.y ?? 0;
+        const lw = lb?.width ?? 0;
+        const lh = lb?.height ?? 0;
+        const p1 = transformPoint(screenMat, lx, ly);
+        const p2 = transformPoint(screenMat, lx + lw, ly);
+        const p3 = transformPoint(screenMat, lx + lw, ly + lh);
+        const p4 = transformPoint(screenMat, lx, ly + lh);
+        const minX = Math.min(p1.x, p2.x, p3.x, p4.x);
+        const minY = Math.min(p1.y, p2.y, p3.y, p4.y);
+        const maxX = Math.max(p1.x, p2.x, p3.x, p4.x);
+        const maxY = Math.max(p1.y, p2.y, p3.y, p4.y);
+        bounds = { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) };
+      }
+      if (bounds && hostClipBounds) {
+        const x0 = Math.max(bounds.x, hostClipBounds.x);
+        const y0 = Math.max(bounds.y, hostClipBounds.y);
+        const x1 = Math.min(bounds.x + bounds.width, hostClipBounds.x + hostClipBounds.width);
+        const y1 = Math.min(bounds.y + bounds.height, hostClipBounds.y + hostClipBounds.height);
+        bounds = { x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) };
+      }
+      return bounds;
+    };
+
+    const visit = (
+      node,
+      parentVisible,
+      parentOpacity,
+      isHud,
+      parentSpatialZone = null,
+      parentAllowOffscreen = true,
+      hostMat = null,
+      hostParallax = null,
+      mpmHost = null,
+      hostClipBounds = null,
+    ) => {
+      if (!node || visitedGeoNodes.has(node)) return;
+      visitedGeoNodes.add(node);
       const effectiveVisible = parentVisible && node.visible !== false;
       const effectiveOpacity = parentOpacity * clamp(node.opacity ?? 1, 0, 1);
       const nodeType = node.type || node.constructor?.name || 'Node';
@@ -1599,13 +2716,14 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
         hasVisibleRuler = true;
       }
 
+      let nodeScreenBounds = null;
       if (!isContainerOnly && !isBackdrop && effectiveVisible && effectiveOpacity > 0.15) {
-        const screenBounds = typeof node.getScreenBounds === 'function'
-          ? node.getScreenBounds(stage.camera, W, H, t)
-          : { x: 0, y: 0, width: 0, height: 0 };
+        const screenBounds = computeGeoScreenBounds(node, hostMat, hostParallax, hostClipBounds);
+        nodeScreenBounds = screenBounds;
 
         const spatialOffscreenEligible = (resolvedSpatialZone != null && resolvedAllowOffscreen !== false)
-          || opts.spatialWorld === true;
+          || opts.spatialWorld === true
+          || panInfo.active;
         if (!(spatialOffscreenEligible && isCompletelyOffscreen(screenBounds, W, H))) {
           const entryMeta = node.meta ? { ...node.meta } : {};
           if (resolvedSpatialZone != null && entryMeta.spatialZone == null) {
@@ -1615,51 +2733,41 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
             entryMeta.allowOffscreen = false;
           }
           let auditSubBounds = null;
+          let rawAuditSubBounds = null;
           if (typeof node.getAuditSubBounds === 'function') {
-            const rawSubs = node.getAuditSubBounds(frame);
+            const rawSubs = node.getAuditSubBounds(frame, opts);
             if (Array.isArray(rawSubs) && rawSubs.length > 0) {
-              const effectiveParallax = typeof node.getEffectiveParallax === 'function'
+              rawAuditSubBounds = rawSubs;
+              const effectiveParallax = hostParallax ?? (typeof node.getEffectiveParallax === 'function'
                 ? node.getEffectiveParallax()
-                : 1;
+                : 1);
               const camMat = stage.camera
                 ? stage.camera.getTransformMatrix(W, H, t, effectiveParallax)
                 : [1, 0, 0, 1, W * 0.5, H * 0.5];
+              const subScreenMat = hostMat ? mulMatrix(camMat, hostMat) : camMat;
               const mapped = [];
               for (const sb of rawSubs) {
-                if (
-                  !sb
-                  || !Number.isFinite(sb.x)
-                  || !Number.isFinite(sb.y)
-                  || !Number.isFinite(sb.width)
-                  || !Number.isFinite(sb.height)
-                ) {
+                if (!isValidSubBoundBox(sb)) {
                   continue;
                 }
-                const sx = sb.x;
-                const sy = sb.y;
-                const sw = sb.width;
-                const sh = sb.height;
-                const p1x = camMat[0] * sx + camMat[2] * sy + camMat[4];
-                const p1y = camMat[1] * sx + camMat[3] * sy + camMat[5];
-                const p2x = camMat[0] * (sx + sw) + camMat[2] * sy + camMat[4];
-                const p2y = camMat[1] * (sx + sw) + camMat[3] * sy + camMat[5];
-                const p3x = camMat[0] * (sx + sw) + camMat[2] * (sy + sh) + camMat[4];
-                const p3y = camMat[1] * (sx + sw) + camMat[3] * (sy + sh) + camMat[5];
-                const p4x = camMat[0] * sx + camMat[2] * (sy + sh) + camMat[4];
-                const p4y = camMat[1] * sx + camMat[3] * (sy + sh) + camMat[5];
-                const minX = Math.min(p1x, p2x, p3x, p4x);
-                const minY = Math.min(p1y, p2y, p3y, p4y);
-                const maxX = Math.max(p1x, p2x, p3x, p4x);
-                const maxY = Math.max(p1y, p2y, p3y, p4y);
-                mapped.push({
-                  id: sb.id ?? `${node.id}_sub`,
-                  ...(sb.kind !== undefined ? { kind: sb.kind } : {}),
-                  ...(sb.label !== undefined ? { label: sb.label } : {}),
-                  x: minX,
-                  y: minY,
-                  width: maxX - minX,
-                  height: maxY - minY,
-                });
+                let mappedSb = mapWorldSubBoundToScreen(
+                  { ...sb, id: sb.id ?? `${node.id}_sub` },
+                  subScreenMat,
+                );
+                if (hostClipBounds) {
+                  const x0 = Math.max(mappedSb.x, hostClipBounds.x);
+                  const y0 = Math.max(mappedSb.y, hostClipBounds.y);
+                  const x1 = Math.min(mappedSb.x + mappedSb.width, hostClipBounds.x + hostClipBounds.width);
+                  const y1 = Math.min(mappedSb.y + mappedSb.height, hostClipBounds.y + hostClipBounds.height);
+                  mappedSb = {
+                    ...mappedSb,
+                    x: x0,
+                    y: y0,
+                    width: Math.max(0, x1 - x0),
+                    height: Math.max(0, y1 - y0),
+                  };
+                }
+                mapped.push(mappedSb);
               }
               if (mapped.length > 0) {
                 auditSubBounds = mapped;
@@ -1677,7 +2785,9 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
             opacity: effectiveOpacity,
             screenBounds,
             auditSubBounds,
+            rawAuditSubBounds,
             axesAncestor: findAxesAncestor(node),
+            mpmHost,
             chromaticColors: collectNodeChromaticColors(node),
             color: node.color ?? node.stroke ?? node.axisColor ?? null,
             strokeColor: node.strokeColor ?? node.stroke ?? null,
@@ -1687,9 +2797,57 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
         }
       }
 
+      if (node._planeNodes instanceof Map) {
+        const planeMap = Array.isArray(node.planes) ? new Map(node.planes.map((p) => [p?.id, p])) : null;
+        const mpmMat = typeof node.getWorldMatrix === 'function'
+          ? node.getWorldMatrix()
+          : [1, 0, 0, 1, node.x ?? 0, node.y ?? 0];
+        const baseHostMat = hostMat ? mulMatrix(hostMat, mpmMat) : mpmMat;
+        const effParallax = hostParallax ?? (typeof node.getEffectiveParallax === 'function' ? node.getEffectiveParallax() : 1);
+        const nextClip = node.clipToBounds ? (nodeScreenBounds ?? hostClipBounds) : hostClipBounds;
+        for (const [pId, pNode] of node._planeNodes.entries()) {
+          const planeSpec = planeMap?.get(pId);
+          if (planeSpec && (planeSpec.visible === false || (planeSpec.opacity ?? 1) <= 0.15)) continue;
+          let dx = 0;
+          let dy = 0;
+          if (planeSpec && typeof node._computePlaneParallaxOffset === 'function') {
+            const off = node._computePlaneParallaxOffset(planeSpec, stage, t);
+            dx = Number.isFinite(off?.dx) ? off.dx : 0;
+            dy = Number.isFinite(off?.dy) ? off.dy : 0;
+          }
+          const px = (Number.isFinite(planeSpec?.x) ? planeSpec.x : 0) + dx;
+          const py = (Number.isFinite(planeSpec?.y) ? planeSpec.y : 0) + dy;
+          const nextHostMat = mulMatrix(baseHostMat, [1, 0, 0, 1, px, py]);
+          const planeOpacity = effectiveOpacity * clamp(planeSpec?.opacity ?? 1, 0, 1);
+          visit(
+            pNode,
+            effectiveVisible,
+            planeOpacity,
+            isHud,
+            resolvedSpatialZone,
+            resolvedAllowOffscreen,
+            nextHostMat,
+            effParallax,
+            mpmHost ?? node,
+            nextClip,
+          );
+        }
+      }
+
       if (Array.isArray(node.children)) {
         for (const child of node.children) {
-          visit(child, effectiveVisible, effectiveOpacity, isHud, resolvedSpatialZone, resolvedAllowOffscreen);
+          visit(
+            child,
+            effectiveVisible,
+            effectiveOpacity,
+            isHud,
+            resolvedSpatialZone,
+            resolvedAllowOffscreen,
+            hostMat,
+            hostParallax,
+            mpmHost,
+            hostClipBounds,
+          );
         }
       }
     };
@@ -1709,11 +2867,12 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
       }
       if (b.width <= 0 && b.height <= 0) continue;
 
+      const suppressFlightMargins = inFlightWindow && !entry.isHud && entry.meta?.allowOffscreen !== false;
       const right = b.x + b.width;
       const bottom = b.y + b.height;
       let emittedClip = false;
 
-      if (b.x < -0.5 || b.y < -0.5 || right > W + 0.5 || bottom > H + 0.5) {
+      if (!suppressFlightMargins && (b.x < -0.5 || b.y < -0.5 || right > W + 0.5 || bottom > H + 0.5)) {
         emittedClip = true;
         violations.push({
           frame,
@@ -1732,7 +2891,7 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
             },
           },
         });
-      } else if (Array.isArray(entry.auditSubBounds) && entry.auditSubBounds.length > 0) {
+      } else if (!suppressFlightMargins && Array.isArray(entry.auditSubBounds) && entry.auditSubBounds.length > 0) {
         let firstClipped = null;
         let clippedCount = 0;
         for (const sb of entry.auditSubBounds) {
@@ -1774,7 +2933,7 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
         }
       }
 
-      if (entry.type === 'TimelineRuler' || entry.meta?.allowSafeMargin) continue;
+      if (entry.type === 'TimelineRuler' || entry.meta?.allowSafeMargin || suppressFlightMargins) continue;
 
       const violatesSafeX = b.x < safeX - 0.5 || right > W - safeX + 0.5;
       const violatesSafeTop = b.y < safeY - 0.5;
@@ -1825,6 +2984,28 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
       }
     }
 
+    // 2.5 Compound Sub-Bounds Validity & Intra-Component Overlap
+    if (opts.checkCompoundSubBounds !== false) {
+      const subRes = auditCompoundSubBounds(activeNodes, frame, {
+        width: W,
+        height: H,
+        safeX,
+        safeY,
+        rulerHeight,
+        hasTimelineRuler: hasVisibleRuler,
+        fps,
+        t,
+        camera: stage.camera,
+        coordinateSpace: 'screen',
+        inFlightWindow,
+        skipClippingCheck: true,
+        skipSafeMarginCheck: true,
+      });
+      if (subRes.violations.length > 0) {
+        violations.push(...subRes.violations);
+      }
+    }
+
     // 3. Pairwise Overlap
     let frameMaxOverlap = 0;
     for (let i = 0; i < activeNodes.length; i++) {
@@ -1841,8 +3022,14 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
         if ((a.type === 'TimelineRuler' && !b.isHud) || (b.type === 'TimelineRuler' && !a.isHud)) {
           continue;
         }
-        // Exempt ancestor / descendant pairs
+        // Exempt ancestor / descendant pairs and MultiPlaneMedia host <-> plane pairs
         if (isAncestor(a.node, b.node) || isAncestor(b.node, a.node)) {
+          continue;
+        }
+        if (a.mpmHost && (a.mpmHost === b.node || a.mpmHost === b.mpmHost)) {
+          continue;
+        }
+        if (b.mpmHost && b.mpmHost === a.node) {
           continue;
         }
         // Exempt geometric curves/plots sharing the same Axes/NumberPlane coordinate plane
@@ -2666,6 +3853,9 @@ export async function auditRenderedFrames(framePngPathsOrBuffers, geometryPerFra
     sampledFrames: dedupSampledFrames,
     violations,
     metrics: {
+      ...(isPass1Result && geometryPerFrame.metrics && typeof geometryPerFrame.metrics === 'object'
+        ? geometryPerFrame.metrics
+        : {}),
       minContrast: normalizedMinContrast,
       minNegativeSpaceRatio: Number(minNegativeSpaceRatio.toFixed(6)),
       maxOverlapAreaPx: Number(maxOverlapAreaPx.toFixed(4)),
@@ -3694,6 +4884,50 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
   const stageH = Number.isFinite(sceneMeta.height) && sceneMeta.height > 0 ? sceneMeta.height : LAYOUT.height;
   const sampledFrames = selectSampledFrames(sceneMeta.durationInFrames, opts.frames, opts.sampleCount ?? 5);
 
+  let layoutSidecar = opts.layoutSidecar !== undefined
+    ? opts.layoutSidecar
+    : (opts.layout !== undefined ? opts.layout : undefined);
+  let timingsSidecar = opts.timingsSidecar !== undefined
+    ? opts.timingsSidecar
+    : (opts.timings !== undefined ? opts.timings : undefined);
+
+  if (
+    scenePath
+    && (
+      layoutSidecar === undefined
+      || timingsSidecar === undefined
+      || typeof layoutSidecar === 'string'
+      || typeof timingsSidecar === 'string'
+      || (layoutSidecar && typeof layoutSidecar === 'object')
+      || (timingsSidecar && typeof timingsSidecar === 'object')
+      || opts.layoutPath
+      || opts.timingsPath
+    )
+  ) {
+    const { resolveSceneSidecars } = await import('../render/headless-renderer.js');
+    const resolvedSidecars = await resolveSceneSidecars(scenePath, {
+      layout: layoutSidecar,
+      layoutPath: opts.layoutPath,
+      timings: timingsSidecar,
+      timingsPath: opts.timingsPath,
+    });
+    layoutSidecar = resolvedSidecars.layout;
+    timingsSidecar = resolvedSidecars.timings;
+  } else {
+    if (layoutSidecar && typeof layoutSidecar === 'object') {
+      const { validateLayoutSidecar } = await import('../studio/server.js');
+      layoutSidecar = validateLayoutSidecar(layoutSidecar);
+    } else if (layoutSidecar === false) {
+      layoutSidecar = null;
+    }
+    if (timingsSidecar && typeof timingsSidecar === 'object') {
+      const { validateTimingsSidecar } = await import('../studio/server.js');
+      timingsSidecar = validateTimingsSidecar(timingsSidecar);
+    } else if (timingsSidecar === false) {
+      timingsSidecar = null;
+    }
+  }
+
   const MIME = {
     '.html': 'text/html; charset=utf-8',
     '.js': 'application/javascript; charset=utf-8',
@@ -3961,8 +5195,8 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
     };
 
     // Setup Composition inside real Chrome DOM + preload scene-relevant fonts
-    await evalInPage(async (inputProps, resolvedMeta) => {
-      const [{ Composition }, { auditSceneGeometry, auditVisualMomentum }, sceneMod] = await Promise.all([
+    await evalInPage(async (inputProps, resolvedMeta, activeLayout, activeTimings) => {
+      const [{ Composition }, { auditSceneGeometry, auditVisualMomentum, auditSpatialPanWindows }, sceneMod] = await Promise.all([
         import('/src/core/composition.js'),
         import('/src/qa/visual-auditor.js'),
         import('/__audit_scene.js'),
@@ -3992,6 +5226,80 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         },
         readyOptions: { checkFonts: true, checkMedia: true },
       });
+
+      if (activeTimings && ctx.timeline && typeof ctx.timeline.loadTimings === 'function') {
+        ctx.timeline.loadTimings(activeTimings);
+      }
+      if (activeLayout && ctx.stage) {
+        const nfcStr = (v) => (v === undefined || v === null ? '' : String(v).normalize('NFC'));
+        const nodesMap = activeLayout.nodes && typeof activeLayout.nodes === 'object' ? activeLayout.nodes : {};
+        const walkAndApply = (node) => {
+          if (!node) return;
+          const candidates = [nfcStr(node.id), nfcStr(node.meta?.fremion?.nodeId)].filter(Boolean);
+          let patch = null;
+          for (const key of candidates) {
+            if (Object.hasOwn(nodesMap, key)) {
+              patch = nodesMap[key];
+              break;
+            }
+          }
+          if (patch && typeof patch === 'object') {
+            for (const prop of ['x', 'y', 'scaleX', 'scaleY', 'rotation']) {
+              if (Number.isFinite(patch[prop])) {
+                node[prop] = patch[prop];
+                if (node._initialState && typeof node._initialState === 'object') {
+                  node._initialState[prop] = patch[prop];
+                }
+              }
+            }
+            if (typeof node.invalidateBounds === 'function') {
+              node.invalidateBounds();
+            }
+          }
+          if (node._planeNodes instanceof Map) {
+            for (const pNode of node._planeNodes.values()) walkAndApply(pNode);
+          }
+          if (Array.isArray(node.children)) {
+            for (const ch of node.children) walkAndApply(ch);
+          }
+        };
+        walkAndApply(ctx.stage.root);
+        walkAndApply(ctx.stage.hud);
+
+        const wpMap = activeLayout.waypoints && typeof activeLayout.waypoints === 'object' ? activeLayout.waypoints : {};
+        const wpLists = [
+          ctx.stage?.meta?.cameraJourney?.waypoints,
+          ctx.stage?.meta?.fremionSpatialWorld?.waypoints,
+          ctx.stage?.meta?.spatialWorld?.waypoints,
+        ];
+        for (const list of wpLists) {
+          if (!Array.isArray(list)) continue;
+          for (const wp of list) {
+            if (!wp || !wp.id) continue;
+            const wpKey = nfcStr(wp.id);
+            if (!Object.hasOwn(wpMap, wpKey)) continue;
+            const patch = wpMap[wpKey];
+            if (!patch || typeof patch !== 'object') continue;
+            if (Number.isFinite(patch.x)) wp.x = patch.x;
+            if (Number.isFinite(patch.y)) wp.y = patch.y;
+            if (Number.isFinite(patch.zoom) && patch.zoom > 0.05 && patch.zoom <= 10) wp.zoom = patch.zoom;
+            if (Number.isFinite(patch.rotation)) wp.rotation = patch.rotation;
+          }
+        }
+        if (ctx.timeline && ctx.stage?.camera && Array.isArray(ctx.timeline.tweens)) {
+          const camTweens = ctx.timeline.tweens.filter((tw) => tw.target === ctx.stage.camera);
+          camTweens.forEach((tw, idx) => {
+            const key = nfcStr(tw.label || `wp_${String(idx + 1).padStart(2, '0')}`);
+            const patch = Object.hasOwn(wpMap, key) ? wpMap[key] : null;
+            if (!patch) return;
+            if (Number.isFinite(patch.x) && tw.props.x !== undefined) tw.props.x = patch.x;
+            if (Number.isFinite(patch.y) && tw.props.y !== undefined) tw.props.y = patch.y;
+            if (Number.isFinite(patch.zoom) && tw.props.zoom !== undefined) tw.props.zoom = patch.zoom;
+            if (Number.isFinite(patch.rotation) && tw.props.rotation !== undefined) tw.props.rotation = patch.rotation;
+          });
+        }
+        ctx.timeline?.bake?.();
+      }
 
       const CANVAS_TEXT_TYPES = new Set([
         'TextNode',
@@ -4070,8 +5378,8 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       const canvas = document.getElementById('fm-stage');
       const canvasCtx = canvas.getContext('2d');
 
-      window.__cwAudit = { comp, ctx, canvasCtx, auditSceneGeometry, auditVisualMomentum };
-    }, opts.inputProps || opts.props || {}, sceneMeta);
+      window.__cwAudit = { comp, ctx, canvasCtx, auditSceneGeometry, auditVisualMomentum, auditSpatialPanWindows };
+    }, opts.inputProps || opts.props || {}, sceneMeta, layoutSidecar ?? null, timingsSidecar ?? null);
 
     const pass1Combined = {
       passed: true,
@@ -4097,10 +5405,15 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
           document.getElementById('fm-math-layer')?.children.length ?? 0
         );
         const invalidateStageFontBounds = (stage) => {
+          const visited = new WeakSet();
           const walk = (node) => {
-            if (!node) return;
+            if (!node || visited.has(node)) return;
+            visited.add(node);
             if (typeof node.invalidateBounds === 'function') {
               node.invalidateBounds();
+            }
+            if (node._planeNodes instanceof Map) {
+              for (const pNode of node._planeNodes.values()) walk(pNode);
             }
             if (Array.isArray(node.children)) {
               for (const ch of node.children) walk(ch);
@@ -4213,6 +5526,33 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         }
         if (Array.isArray(momentumRes.violations) && momentumRes.violations.length > 0) {
           pass1Combined.violations.push(...momentumRes.violations);
+        }
+      }
+    }
+
+    if (opts.includeSpatialPan === true) {
+      const panRes = await evalInPage((framesToAudit, panOpts) => {
+        const { comp, ctx, auditSpatialPanWindows } = window.__cwAudit;
+        if (!ctx?.stage || typeof auditSpatialPanWindows !== 'function') {
+          return { active: false, passed: true, violations: [], metrics: { windowCount: 0 } };
+        }
+        return auditSpatialPanWindows(ctx.stage, ctx.timeline, framesToAudit, {
+          ...panOpts,
+          durationInFrames: comp.durationInFrames,
+          evaluateFrame: (fr) => comp.evaluate(fr, ctx),
+        });
+      }, sampledFrames, {
+        safeX: opts.safeX,
+        safeY: opts.safeY,
+        rulerHeight: opts.rulerHeight,
+        hasTimelineRuler: opts.hasTimelineRuler,
+      });
+      if (panRes) {
+        pass1Combined.metrics.spatialPanActive = Boolean(panRes.active);
+        pass1Combined.metrics.spatialPanWindows = panRes.metrics?.windowCount ?? 0;
+        pass1Combined.metrics.suppressedFlightCrossings = panRes.metrics?.suppressedFlightCrossings ?? 0;
+        if (Array.isArray(panRes.violations) && panRes.violations.length > 0) {
+          pass1Combined.violations.push(...panRes.violations);
         }
       }
     }
@@ -4366,6 +5706,8 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
 
 export default {
   DEFAULT_MOMENTUM_OPTIONS,
+  auditCompoundSubBounds,
+  auditSpatialPanWindows,
   auditVisualMomentum,
   auditSceneGeometry,
   auditCanvasPixels,

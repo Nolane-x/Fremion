@@ -13,6 +13,8 @@ import {
   Timeline,
   createTimelineAudioBridge,
   WebAudioPlayer,
+  mulMatrix,
+  transformPoint,
 } from '/src/index.js';
 import { WaveformStripController } from '/waveform.js';
 import { CurveEditorPopover } from '/curve-editor.js';
@@ -21,6 +23,9 @@ import {
   drawVisualAuditOverlay,
   renderQaSummary,
 } from '/qa-overlay.js';
+import { StageGizmoController } from '/stage-gizmo.js';
+import { DopeSheetController } from '/dope-sheet.js';
+import { SpatialMinimapController } from '/spatial-minimap.js';
 
 function nfc(val) {
   if (val === undefined || val === null) return '';
@@ -50,6 +55,8 @@ const dom = {
   rippleModeBtn: document.getElementById('ripple-mode-btn'),
   curveEditorBtn: document.getElementById('curve-editor-btn'),
   qaOverlayBtn: document.getElementById('qa-overlay-btn'),
+  proxyScaleSelect: document.getElementById('proxy-scale-select'),
+  dopeSheetToggleBtn: document.getElementById('dope-sheet-toggle-btn'),
   exportTimingsBtn: document.getElementById('export-timings-btn'),
   exportBtn: document.getElementById('export-excalidraw-btn'),
   importBtn: document.getElementById('import-excalidraw-btn'),
@@ -59,6 +66,14 @@ const dom = {
   canvas: document.getElementById('fm-stage'),
   mathLayer: document.getElementById('fm-math-layer'),
   qaOverlay: document.getElementById('qa-overlay'),
+  gizmoSvg: document.getElementById('stage-gizmo-overlay'),
+  gizmoSnapBtn: document.getElementById('gizmo-snap-btn'),
+  gizmoReadout: document.getElementById('gizmo-readout'),
+  spatialMinimapSection: document.getElementById('spatial-minimap-section'),
+  spatialMinimapToggleBtn: document.getElementById('spatial-minimap-toggle-btn'),
+  spatialMinimapCanvas: document.getElementById('spatial-minimap-canvas'),
+  dopeSheetPanel: document.getElementById('dope-sheet-panel'),
+  dopeSheetTracks: document.getElementById('dope-sheet-tracks'),
   qaSummary: document.getElementById('qa-summary'),
   waveformCanvas: document.getElementById('waveform-canvas'),
   waveformMarkerTrack: document.getElementById('waveform-marker-track'),
@@ -66,6 +81,7 @@ const dom = {
   scrubber: document.getElementById('frame-scrubber'),
   scrubberCounter: document.getElementById('scrubber-counter'),
   frameReadout: document.getElementById('frame-readout'),
+  masteringReadout: document.getElementById('mastering-readout'),
   statusBanner: document.getElementById('status-banner'),
   markersList: document.getElementById('markers-list'),
   timelineMarkers: document.getElementById('timeline-markers'),
@@ -73,6 +89,12 @@ const dom = {
 };
 
 const canvasCtx = dom.canvas.getContext('2d');
+
+function getCsrfToken() {
+  const metaEl = document.querySelector('meta[name="fremion-csrf-token"]');
+  const domToken = metaEl?.getAttribute('content') || '';
+  return domToken || state.sceneMeta?.csrfToken || '';
+}
 
 const state = {
   sceneMeta: null,
@@ -83,6 +105,8 @@ const state = {
   fps: 60,
   durationInFrames: 1,
   currentFrame: 0,
+  proxyScale: 1.0,
+  qaFullCanvas: null,
   showGrid: false,
   rippleMode: false,
   showQaOverlay: false,
@@ -95,6 +119,12 @@ const state = {
   player: null,
   waveform: null,
   curveEditor: null,
+  gizmo: null,
+  dopeSheet: null,
+  minimap: null,
+  dopeDragSnapshot: null,
+  layoutSidecar: { version: 1, nodes: {}, waypoints: {} },
+  spatialWorld: { zones: [], waypoints: [], overviewCamera: null },
   audioPreparedVersion: null,
   audioPreparingVersion: 0,
   audioPreparePromise: null,
@@ -129,14 +159,20 @@ function updateStageScale() {
   dom.mathLayer.style.transform = `scale(${exactScale})`;
 }
 
-function invalidateTreeBounds(node) {
-  if (!node) return;
+function invalidateTreeBounds(node, visited = new WeakSet()) {
+  if (!node || visited.has(node)) return;
+  visited.add(node);
   if (typeof node.invalidateBounds === 'function') {
     node.invalidateBounds();
   }
+  if (node._planeNodes instanceof Map) {
+    for (const pNode of node._planeNodes.values()) {
+      invalidateTreeBounds(pNode, visited);
+    }
+  }
   if (Array.isArray(node.children)) {
     for (const child of node.children) {
-      invalidateTreeBounds(child);
+      invalidateTreeBounds(child, visited);
     }
   }
 }
@@ -144,15 +180,47 @@ function invalidateTreeBounds(node) {
 function collectNodes(stage, camera, width, height, t) {
   const rows = [];
   if (!stage) return rows;
+  const visited = new WeakSet();
 
-  const visit = (node, layer) => {
-    if (!node) return;
+  const computeHostedBounds = (node, hostMat, hostParallax) => {
+    if (!hostMat) {
+      return typeof node.getScreenBounds === 'function'
+        ? node.getScreenBounds(camera, width, height, t)
+        : { x: 0, y: 0, width: 0, height: 0 };
+    }
+    const effParallax = hostParallax ?? (typeof node.getEffectiveParallax === 'function' ? node.getEffectiveParallax() : 1);
+    const camMat = camera
+      ? camera.getTransformMatrix(width, height, t, effParallax)
+      : [1, 0, 0, 1, width * 0.5, height * 0.5];
+    const worldMat = typeof node.getWorldMatrix === 'function'
+      ? mulMatrix(hostMat, node.getWorldMatrix())
+      : hostMat;
+    const screenMat = mulMatrix(camMat, worldMat);
+    const lb = typeof node.getLocalBounds === 'function'
+      ? node.getLocalBounds(t, stage)
+      : { x: 0, y: 0, width: 0, height: 0 };
+    const lx = lb?.x ?? 0;
+    const ly = lb?.y ?? 0;
+    const lw = lb?.width ?? 0;
+    const lh = lb?.height ?? 0;
+    const p1 = transformPoint(screenMat, lx, ly);
+    const p2 = transformPoint(screenMat, lx + lw, ly);
+    const p3 = transformPoint(screenMat, lx + lw, ly + lh);
+    const p4 = transformPoint(screenMat, lx, ly + lh);
+    const minX = Math.min(p1.x, p2.x, p3.x, p4.x);
+    const minY = Math.min(p1.y, p2.y, p3.y, p4.y);
+    const maxX = Math.max(p1.x, p2.x, p3.x, p4.x);
+    const maxY = Math.max(p1.y, p2.y, p3.y, p4.y);
+    return { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) };
+  };
+
+  const visit = (node, layer, hostMat = null, hostParallax = null) => {
+    if (!node || visited.has(node)) return;
+    visited.add(node);
     if (node.id !== 'stage_root' && node.id !== 'stage_hud') {
       let bounds = { x: 0, y: 0, width: 0, height: 0 };
       try {
-        if (typeof node.getScreenBounds === 'function') {
-          bounds = node.getScreenBounds(camera, width, height, t);
-        }
+        bounds = computeHostedBounds(node, hostMat, hostParallax);
       } catch {
         bounds = { x: 0, y: 0, width: 0, height: 0 };
       }
@@ -170,9 +238,31 @@ function collectNodes(stage, camera, width, height, t) {
         },
       });
     }
+    if (node._planeNodes instanceof Map) {
+      const planeMap = Array.isArray(node.planes) ? new Map(node.planes.map((p) => [p?.id, p])) : null;
+      const mpmMat = typeof node.getWorldMatrix === 'function'
+        ? node.getWorldMatrix()
+        : [1, 0, 0, 1, node.x ?? 0, node.y ?? 0];
+      const baseHostMat = hostMat ? mulMatrix(hostMat, mpmMat) : mpmMat;
+      const effParallax = hostParallax ?? (typeof node.getEffectiveParallax === 'function' ? node.getEffectiveParallax() : 1);
+      for (const [pId, pNode] of node._planeNodes.entries()) {
+        const planeSpec = planeMap?.get(pId);
+        let dx = 0;
+        let dy = 0;
+        if (planeSpec && typeof node._computePlaneParallaxOffset === 'function') {
+          const off = node._computePlaneParallaxOffset(planeSpec, stage, t);
+          dx = Number.isFinite(off?.dx) ? off.dx : 0;
+          dy = Number.isFinite(off?.dy) ? off.dy : 0;
+        }
+        const px = (Number.isFinite(planeSpec?.x) ? planeSpec.x : 0) + dx;
+        const py = (Number.isFinite(planeSpec?.y) ? planeSpec.y : 0) + dy;
+        const nextHostMat = mulMatrix(baseHostMat, [1, 0, 0, 1, px, py]);
+        visit(pNode, layer, nextHostMat, effParallax);
+      }
+    }
     if (Array.isArray(node.children)) {
       for (const child of node.children) {
-        visit(child, layer);
+        visit(child, layer, hostMat, hostParallax);
       }
     }
   };
@@ -232,6 +322,9 @@ function renderInspector() {
       const row = document.createElement('div');
       row.className = 'fm-bound-row';
       row.dataset.nodeId = item.id;
+      row.addEventListener('click', () => {
+        state.gizmo?.selectNode(item.id);
+      });
 
       const title = document.createElement('div');
       title.className = 'fm-bound-id';
@@ -248,6 +341,7 @@ function renderInspector() {
     }
     dom.boundsInspector.appendChild(frag);
   }
+  state.dopeSheet?.updatePlayhead(frame, state.durationInFrames);
   updateMarkerActiveStates(t);
 }
 
@@ -397,6 +491,15 @@ function renderMarkers() {
   dom.markersList.appendChild(listFrag);
   dom.timelineMarkers.appendChild(chipFrag);
   state.waveform?.setMarkers({ markers, beats, chapters });
+  const tweens = tl && typeof tl.exportTimings === 'function'
+    ? tl.exportTimings().tweens
+    : (state.sceneMeta?.tweens ?? []);
+  state.dopeSheet?.setData({
+    tweens,
+    beats,
+    markers,
+    waypoints: state.spatialWorld?.waypoints ?? [],
+  });
 }
 
 function syncSceneDurationFromTimeline() {
@@ -435,12 +538,36 @@ function renderQaPass(frame) {
   if (dom.qaOverlay.width !== state.width) dom.qaOverlay.width = state.width;
   if (dom.qaOverlay.height !== state.height) dom.qaOverlay.height = state.height;
   try {
-    const qaResult = runLiveQaAudit(state.compCtx.stage, dom.canvas, frame);
+    let auditCanvas = dom.canvas;
+    if (state.proxyScale !== 1) {
+      if (!state.qaFullCanvas) {
+        state.qaFullCanvas = document.createElement('canvas');
+      }
+      if (state.qaFullCanvas.width !== state.width) state.qaFullCanvas.width = state.width;
+      if (state.qaFullCanvas.height !== state.height) state.qaFullCanvas.height = state.height;
+      const fullCtx = state.qaFullCanvas.getContext('2d');
+      const t = frame / (state.fps > 0 ? state.fps : 60);
+      fullCtx.setTransform(1, 0, 0, 1, 0, 0);
+      state.compCtx.stage.renderFrame(fullCtx, t, {
+        frame,
+        showGrid: state.showGrid,
+      });
+      auditCanvas = state.qaFullCanvas;
+    }
+    const qaResult = runLiveQaAudit(state.compCtx.stage, auditCanvas, frame);
     drawVisualAuditOverlay(dom.qaOverlay, qaResult);
     renderQaSummary(dom.qaSummary, qaResult, true);
   } catch (err) {
     setStatus(`QA Audit error: ${err?.message || 'error'}`, true);
   }
+}
+
+function applyProxyCanvasDimensions() {
+  const scale = state.proxyScale > 0 ? state.proxyScale : 1;
+  const targetW = Math.max(1, Math.round(state.width * scale));
+  const targetH = Math.max(1, Math.round(state.height * scale));
+  if (dom.canvas.width !== targetW) dom.canvas.width = targetW;
+  if (dom.canvas.height !== targetH) dom.canvas.height = targetH;
 }
 
 function renderCurrentFrame() {
@@ -453,13 +580,19 @@ function renderCurrentFrame() {
   const t = frame / fps;
 
   state.comp.evaluate(frame, state.compCtx);
+  applyProxyCanvasDimensions();
+  canvasCtx.save();
+  canvasCtx.setTransform(state.proxyScale, 0, 0, state.proxyScale, 0, 0);
   state.compCtx.stage.renderFrame(canvasCtx, t, {
     frame,
     showGrid: state.showGrid,
   });
+  canvasCtx.restore();
 
   renderInspector();
   state.waveform?.draw();
+  state.gizmo?.render();
+  state.minimap?.draw();
   renderQaPass(frame);
 }
 
@@ -490,6 +623,26 @@ function ensurePlayerInGesture() {
   return state.player;
 }
 
+function updateMasteringReadout() {
+  if (!dom.masteringReadout) return;
+  if (!state.player) {
+    dom.masteringReadout.textContent = 'Preview: -14.0 LUFS / -1.0 dBTP';
+    dom.masteringReadout.dataset.masteringActive = 'false';
+    return;
+  }
+  const ms = state.player.getMasteringState();
+  const meas = Number.isFinite(ms.measuredLufs) ? `${safeNum(ms.measuredLufs, 1)}` : 'silent';
+  const gain = safeNum(ms.makeupGainDb, 1);
+  const tLufs = Number.isFinite(ms.targetLufs) ? ms.targetLufs.toFixed(1) : '-14.0';
+  const tpDb = Number.isFinite(ms.truePeakDb) ? ms.truePeakDb.toFixed(1) : '-1.0';
+  dom.masteringReadout.textContent = `Preview: ${tLufs} LUFS / ${tpDb} dBTP`;
+  dom.masteringReadout.dataset.masteringActive = String(Boolean(ms.enabled));
+  dom.masteringReadout.dataset.measuredLufs = meas;
+  dom.masteringReadout.dataset.makeupGainDb = gain;
+  dom.masteringReadout.dataset.limiterActive = String(Boolean(ms.limiterActive));
+  dom.masteringReadout.title = `Input: ${meas} LUFS · Makeup: ${Number(gain) >= 0 ? '+' : ''}${gain} dB · Limiter: ${ms.limiterActive ? 'on' : 'off'}`;
+}
+
 function ensureAudioGraphPrepared() {
   if (!state.compCtx || !state.player) return Promise.resolve(false);
   const targetVersion = state.sceneVersion;
@@ -514,6 +667,7 @@ function ensureAudioGraphPrepared() {
       if (state.sceneVersion === targetVersion && state.audioPreparePromise === p && state.player === player) {
         state.audioPreparedVersion = targetVersion;
         state.audioPreparingVersion = 0;
+        updateMasteringReadout();
         return true;
       }
       return false;
@@ -641,12 +795,18 @@ function startPlayback() {
   state.rafId = requestAnimationFrame(tick);
 }
 
-function hasNodeType(node, typeName) {
-  if (!node) return false;
+function hasNodeType(node, typeName, visited = new WeakSet()) {
+  if (!node || visited.has(node)) return false;
+  visited.add(node);
   const t = node.constructor?.name || node.type || '';
   if (t === typeName) return true;
+  if (node._planeNodes instanceof Map) {
+    for (const pNode of node._planeNodes.values()) {
+      if (hasNodeType(pNode, typeName, visited)) return true;
+    }
+  }
   if (Array.isArray(node.children)) {
-    return node.children.some((c) => hasNodeType(c, typeName));
+    return node.children.some((c) => hasNodeType(c, typeName, visited));
   }
   return false;
 }
@@ -678,6 +838,107 @@ async function preloadFontsForScene(stage) {
   } catch {
     // ignore font preload error
   }
+}
+
+function extractClientSpatialWorld(stage, timeline, metaSpatial) {
+  const zones = Array.isArray(metaSpatial?.zones) && metaSpatial.zones.length > 0
+    ? metaSpatial.zones.map((z) => ({ ...z }))
+    : [];
+  if (zones.length === 0 && stage?.root?.children) {
+    for (const ch of stage.root.children) {
+      if (ch?.meta?.spatialZone || ch?.meta?.worldFrame) {
+        zones.push({
+          id: nfc(ch.id),
+          label: nfc(ch.meta?.label || ch.id),
+          x: Number.isFinite(ch.x) ? ch.x : 0,
+          y: Number.isFinite(ch.y) ? ch.y : 0,
+          width: Number.isFinite(ch.meta?.width) ? ch.meta.width : state.width,
+          height: Number.isFinite(ch.meta?.height) ? ch.meta.height : state.height,
+          zoom: Number.isFinite(ch.meta?.zoom) ? ch.meta.zoom : 1,
+          accentColor: ch.meta?.accentColor ?? null,
+        });
+      }
+    }
+  }
+  const rawWps = stage?.meta?.cameraJourney?.waypoints
+    ?? stage?.meta?.fremionSpatialWorld?.waypoints
+    ?? metaSpatial?.waypoints
+    ?? [];
+  const waypoints = Array.isArray(rawWps) ? rawWps.map((w) => ({ ...w })) : [];
+  return {
+    zones,
+    waypoints,
+    overviewCamera: metaSpatial?.overviewCamera ?? null,
+  };
+}
+
+function applyLayoutToStage(stage, timeline, layout) {
+  if (!stage || !layout || typeof layout !== 'object') return;
+  const nodesMap = layout.nodes && typeof layout.nodes === 'object' ? layout.nodes : {};
+  const visited = new WeakSet();
+  const walk = (node) => {
+    if (!node || visited.has(node)) return;
+    visited.add(node);
+    const keys = [nfc(node.id), nfc(node.meta?.fremion?.nodeId)].filter(Boolean);
+    for (const k of keys) {
+      if (Object.hasOwn(nodesMap, k)) {
+        const patch = nodesMap[k];
+        if (patch && typeof patch === 'object') {
+          for (const prop of ['x', 'y', 'scaleX', 'scaleY', 'rotation']) {
+            if (Number.isFinite(patch[prop])) {
+              node[prop] = patch[prop];
+              if (node._initialState && typeof node._initialState === 'object') {
+                node._initialState[prop] = patch[prop];
+              }
+            }
+          }
+          node.invalidateBounds?.();
+        }
+        break;
+      }
+    }
+    if (node._planeNodes instanceof Map) {
+      for (const pNode of node._planeNodes.values()) walk(pNode);
+    }
+    if (Array.isArray(node.children)) {
+      for (const ch of node.children) walk(ch);
+    }
+  };
+  walk(stage.root);
+  walk(stage.hud);
+
+  const wpMap = layout.waypoints && typeof layout.waypoints === 'object' ? layout.waypoints : {};
+  const wpLists = [
+    stage?.meta?.cameraJourney?.waypoints,
+    stage?.meta?.fremionSpatialWorld?.waypoints,
+    stage?.meta?.spatialWorld?.waypoints,
+    state.spatialWorld?.waypoints,
+  ];
+  for (const list of wpLists) {
+    if (!Array.isArray(list)) continue;
+    for (const wp of list) {
+      if (!wp || !wp.id) continue;
+      const patch = Object.hasOwn(wpMap, nfc(wp.id)) ? wpMap[nfc(wp.id)] : null;
+      if (!patch) continue;
+      if (Number.isFinite(patch.x)) wp.x = patch.x;
+      if (Number.isFinite(patch.y)) wp.y = patch.y;
+      if (Number.isFinite(patch.zoom) && patch.zoom > 0.05 && patch.zoom <= 10) wp.zoom = patch.zoom;
+      if (Number.isFinite(patch.rotation)) wp.rotation = patch.rotation;
+    }
+  }
+  if (timeline && stage?.camera && Array.isArray(timeline.tweens)) {
+    const camTweens = timeline.tweens.filter((tw) => tw.target === stage.camera);
+    camTweens.forEach((tw, idx) => {
+      const key = nfc(tw.label || `wp_${String(idx + 1).padStart(2, '0')}`);
+      const patch = Object.hasOwn(wpMap, key) ? wpMap[key] : null;
+      if (!patch) return;
+      if (Number.isFinite(patch.x) && tw.props.x !== undefined) tw.props.x = patch.x;
+      if (Number.isFinite(patch.y) && tw.props.y !== undefined) tw.props.y = patch.y;
+      if (Number.isFinite(patch.zoom) && tw.props.zoom !== undefined) tw.props.zoom = patch.zoom;
+      if (Number.isFinite(patch.rotation) && tw.props.rotation !== undefined) tw.props.rotation = patch.rotation;
+    });
+  }
+  timeline?.bake?.();
 }
 
 async function loadActiveScene({ preserveFrame = true } = {}) {
@@ -722,9 +983,15 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
   state.audioPreparedVersion = null;
   state.audioPreparingVersion = 0;
   state.audioPreparePromise = null;
+  state.layoutSidecar = meta.layoutSidecar
+    ? {
+        version: 1,
+        nodes: { ...(meta.layoutSidecar.nodes || {}) },
+        waypoints: { ...(meta.layoutSidecar.waypoints || {}) },
+      }
+    : { version: 1, nodes: {}, waypoints: {} };
 
-  dom.canvas.width = width;
-  dom.canvas.height = height;
+  applyProxyCanvasDimensions();
   dom.sceneTitle.textContent = id;
   dom.sceneMeta.textContent = `${width}×${height} · ${fps}fps · ${durationInFrames}f`;
   updateStageScale();
@@ -754,8 +1021,18 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
   });
   if (loadSeq !== state.loadSeq) return;
 
+  if (meta.timingsSidecar) {
+    try {
+      timeline.loadTimings(meta.timingsSidecar);
+    } catch {
+      // ignore invalid remote timings patch
+    }
+  }
+
   state.comp = comp;
   state.compCtx = compCtx;
+  state.spatialWorld = extractClientSpatialWorld(compCtx.stage, timeline, meta.spatialWorld);
+  applyLayoutToStage(compCtx.stage, timeline, state.layoutSidecar);
 
   const maxFrame = Math.max(0, durationInFrames - 1);
   state.currentFrame = preserveFrame ? clampInt(state.currentFrame, 0, maxFrame) : 0;
@@ -771,6 +1048,11 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
   syncSceneDurationFromTimeline();
   renderMarkers();
   state.curveEditor?.refreshTweens();
+  state.minimap?.resize();
+  if (state.player) {
+    ensureAudioGraphPrepared().catch(() => {});
+  }
+  updateMasteringReadout();
   renderCurrentFrame();
   await refreshWaveformPeaks();
   if (loadSeq !== state.loadSeq) return;
@@ -783,9 +1065,14 @@ function applyTimelineMetaUpdate(meta) {
   if (!meta || typeof meta !== 'object') return;
   const tl = state.compCtx?.timeline;
   const prevVersion = state.sceneVersion;
-  state.sceneMeta = meta;
+  state.sceneMeta = state.sceneMeta && typeof state.sceneMeta === 'object'
+    ? { ...state.sceneMeta, ...meta }
+    : { ...meta };
   if (typeof meta.version === 'number') {
     state.sceneVersion = meta.version;
+  }
+  if (Number.isFinite(meta.fps) && meta.fps > 0) {
+    state.fps = meta.fps;
   }
 
   if (tl && typeof meta.version === 'number' && meta.version > prevVersion) {
@@ -801,10 +1088,12 @@ function applyTimelineMetaUpdate(meta) {
         tl.durationOverride = Math.max(tl.durationOverride ?? 0, meta.durationSec);
       }
       tl.loadTimings({
+        ...(Number.isFinite(meta.fps) && meta.fps > 0 ? { fps: meta.fps } : {}),
         markers: meta.markers ?? [],
         beats: meta.beats ?? [],
         chapters: meta.chapters ?? [],
         tweens: meta.tweens ?? [],
+        ...(Array.isArray(meta.voiceTracks) ? { voiceTracks: meta.voiceTracks } : {}),
       });
     }
     syncSceneDurationFromTimeline();
@@ -879,7 +1168,10 @@ function initStudioControllers() {
 
           const res = await fetch('/api/timeline/markers', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Fremion-Token': getCsrfToken(),
+            },
             body: JSON.stringify({ markerName: name, time: snappedTime, ripple: effectiveRipple }),
           });
           if (!res.ok) {
@@ -961,7 +1253,10 @@ function initStudioControllers() {
 
           const res = await fetch('/api/timeline/easing', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Fremion-Token': getCsrfToken(),
+            },
             body: JSON.stringify({ order, choreoKey, ease }),
           });
           if (!res.ok) {
@@ -983,6 +1278,216 @@ function initStudioControllers() {
         }
       },
       onStatus: (msg) => setStatus(msg),
+    });
+  }
+
+  if (dom.gizmoSvg && !state.gizmo) {
+    state.gizmo = new StageGizmoController({
+      svg: dom.gizmoSvg,
+      readoutEl: dom.gizmoReadout,
+      snapBtn: dom.gizmoSnapBtn,
+      getStageContext: () => ({
+        stage: state.compCtx?.stage ?? null,
+        camera: state.compCtx?.camera ?? null,
+        width: state.width,
+        height: state.height,
+        currentFrame: state.currentFrame,
+        fps: state.fps,
+        waypoints: state.spatialWorld?.waypoints ?? [],
+      }),
+      onSelectTarget: (sel) => {
+        if (sel?.kind === 'waypoint') {
+          state.minimap?.setSelectedWaypoint(sel.id);
+        }
+      },
+      onPreviewTransform: ({ kind, id, patch }) => {
+        if (!state.compCtx?.stage || !patch) return;
+        const previewLayout = {
+          version: 1,
+          nodes: kind === 'node' ? { [id]: patch } : {},
+          waypoints: kind === 'waypoint' ? { [id]: patch } : {},
+        };
+        applyLayoutToStage(state.compCtx.stage, state.compCtx.timeline, previewLayout);
+        renderCurrentFrame();
+      },
+      onCommitTransform: async ({ kind, id, patch }) => {
+        if (!patch) return;
+        const nextLayout = {
+          version: 1,
+          nodes: { ...(state.layoutSidecar?.nodes || {}) },
+          waypoints: { ...(state.layoutSidecar?.waypoints || {}) },
+        };
+        if (kind === 'node') {
+          nextLayout.nodes[id] = {
+            ...(nextLayout.nodes[id] || {}),
+            ...patch,
+          };
+        } else if (kind === 'waypoint') {
+          nextLayout.waypoints[id] = {
+            ...(nextLayout.waypoints[id] || {}),
+            ...patch,
+          };
+        }
+        try {
+          const res = await fetch('/api/layout', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Fremion-Token': getCsrfToken(),
+            },
+            body: JSON.stringify(nextLayout),
+          });
+          if (!res.ok) {
+            const errJson = await res.json().catch(() => ({}));
+            setStatus(`Layout save failed: ${errJson.error || res.status}`, true);
+            return;
+          }
+          const data = await res.json();
+          state.lastLocalCommitVersion = data.version;
+          state.sceneVersion = data.version;
+          state.layoutSidecar = data.layout;
+          applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, data.layout);
+          if (data.spatialWorld) {
+            state.spatialWorld = extractClientSpatialWorld(
+              state.compCtx?.stage,
+              state.compCtx?.timeline,
+              data.spatialWorld,
+            );
+          }
+          renderMarkers();
+          renderCurrentFrame();
+          setStatus(`Saved layout (${kind}:${id})`);
+        } catch (err) {
+          setStatus(`Layout commit error: ${err?.message || 'error'}`, true);
+        }
+      },
+    });
+  }
+
+  if (dom.dopeSheetPanel && dom.dopeSheetTracks && !state.dopeSheet) {
+    state.dopeSheet = new DopeSheetController({
+      container: dom.dopeSheetPanel,
+      tracksEl: dom.dopeSheetTracks,
+      toggleBtn: dom.dopeSheetToggleBtn,
+      getDurationSec: () => Math.max(1e-6, state.compCtx?.timeline?.getDuration?.() ?? (state.durationInFrames / Math.max(1, state.fps))),
+      getFps: () => state.fps,
+      getCurrentFrame: () => state.currentFrame,
+      getDurationInFrames: () => state.durationInFrames,
+      onSeek: (targetFrame) => {
+        if (state.isPlaying) pausePlayback();
+        seekToFrame(targetFrame);
+      },
+      onSelectWaypoint: (wp) => {
+        if (wp?.id) {
+          state.gizmo?.selectWaypoint(wp.id);
+          state.minimap?.setSelectedWaypoint(wp.id);
+        }
+      },
+      onNudgeStart: () => {
+        const tl = state.compCtx?.timeline;
+        state.dopeDragSnapshot = tl ? tl.captureTimingSnapshot() : null;
+      },
+      onNudgePreview: (nudge) => {
+        const tl = state.compCtx?.timeline;
+        if (!tl || !nudge) return;
+        if (nudge.kind === 'marker') {
+          tl.updateMarker(nudge.id, nudge.time, { upsert: true, ripple: false });
+        } else if (nudge.kind === 'beat') {
+          const b = tl.beats.get(nfc(nudge.id));
+          if (b) {
+            b.start = nudge.start;
+            b.end = nudge.end;
+            b.duration = Math.max(0.05, b.end - b.start);
+          }
+        }
+        tl.bake();
+        renderCurrentFrame();
+      },
+      onNudgeCommit: async (nudge) => {
+        const tl = state.compCtx?.timeline;
+        if (!tl || !nudge) return;
+        const preDrag = state.dopeDragSnapshot;
+        state.dopeDragSnapshot = null;
+        if (nudge.kind === 'marker') {
+          tl.updateMarker(nudge.id, nudge.time, { upsert: true, ripple: false });
+        } else if (nudge.kind === 'beat') {
+          const b = tl.beats.get(nfc(nudge.id));
+          if (b) {
+            b.start = nudge.start;
+            b.end = nudge.end;
+            b.duration = Math.max(0.05, b.end - b.start);
+          }
+        }
+        tl.bake();
+        const timingsPayload = tl.exportTimings();
+        try {
+          const res = await fetch('/api/timings', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Fremion-Token': getCsrfToken(),
+            },
+            body: JSON.stringify(timingsPayload),
+          });
+          if (!res.ok) {
+            const errJson = await res.json().catch(() => ({}));
+            if (preDrag) {
+              tl.restoreTimingSnapshot(preDrag);
+              tl.bake();
+              syncSceneDurationFromTimeline();
+              renderMarkers();
+              renderCurrentFrame();
+            }
+            setStatus(`Timings save failed: ${errJson.error || res.status}`, true);
+            return;
+          }
+          const data = await res.json();
+          state.lastLocalCommitVersion = data.version;
+          state.sceneVersion = data.version;
+          syncSceneDurationFromTimeline();
+          renderMarkers();
+          state.curveEditor?.refreshTweens();
+          renderCurrentFrame();
+          await refreshWaveformPeaks();
+          setStatus(`Saved timings (${nudge.kind}:${nudge.id})`);
+        } catch (err) {
+          if (preDrag) {
+            tl.restoreTimingSnapshot(preDrag);
+            tl.bake();
+            syncSceneDurationFromTimeline();
+            renderMarkers();
+            renderCurrentFrame();
+          }
+          setStatus(`Timings commit error: ${err?.message || 'error'}`, true);
+        }
+      },
+    });
+  }
+
+  if (dom.spatialMinimapCanvas && !state.minimap) {
+    state.minimap = new SpatialMinimapController({
+      canvas: dom.spatialMinimapCanvas,
+      sectionEl: dom.spatialMinimapSection,
+      toggleBtn: dom.spatialMinimapToggleBtn,
+      getSpatialData: () => ({
+        zones: state.spatialWorld?.zones ?? [],
+        waypoints: state.spatialWorld?.waypoints ?? [],
+        camera: state.compCtx?.camera ?? null,
+        width: state.width,
+        height: state.height,
+        fps: state.fps,
+        durationInFrames: state.durationInFrames,
+        currentFrame: state.currentFrame,
+      }),
+      onSeek: (targetFrame) => {
+        if (state.isPlaying) pausePlayback();
+        seekToFrame(targetFrame);
+      },
+      onSelectWaypoint: (wp) => {
+        if (wp?.id) {
+          state.gizmo?.selectWaypoint(wp.id);
+        }
+      },
     });
   }
 }
@@ -1045,6 +1550,15 @@ function bindEvents() {
     state.showQaOverlay = !state.showQaOverlay;
     dom.qaOverlayBtn.setAttribute('aria-pressed', String(state.showQaOverlay));
     renderCurrentFrame();
+  });
+
+  dom.proxyScaleSelect?.addEventListener('change', () => {
+    const raw = Number(dom.proxyScaleSelect.value);
+    const allowed = raw === 0.25 || raw === 0.5 || raw === 1 ? raw : 1;
+    state.proxyScale = allowed;
+    applyProxyCanvasDimensions();
+    renderCurrentFrame();
+    setStatus(`Proxy scrub: ${allowed}x`);
   });
 
   dom.exportTimingsBtn?.addEventListener('click', async () => {
@@ -1111,7 +1625,10 @@ function bindEvents() {
       const text = await file.text();
       const res = await fetch('/api/excalidraw/import', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Fremion-Token': getCsrfToken(),
+        },
         body: text,
       });
       if (!res.ok) {
@@ -1140,6 +1657,62 @@ function bindEvents() {
       setStatus(`Reload failed: ${err?.message || 'error'}`, true);
     });
   });
+  es.addEventListener('scene-reloaded', (ev) => {
+    let info = null;
+    try {
+      info = JSON.parse(ev.data || '{}');
+    } catch {
+      info = null;
+    }
+    loadActiveScene({ preserveFrame: true })
+      .then(() => {
+        if (info?.file) {
+          setStatus(`Hot-reloaded ${info.file}`);
+        }
+      })
+      .catch((err) => {
+        setStatus(`Hot-reload failed: ${err?.message || 'error'}`, true);
+      });
+  });
+  es.addEventListener('scene-reload-error', (ev) => {
+    let info = null;
+    try {
+      info = JSON.parse(ev.data || '{}');
+    } catch {
+      info = null;
+    }
+    const detail = info?.error || 'Scene reload error';
+    const prefix = info?.file ? `Reload failed (${info.file}): ` : 'Reload failed: ';
+    setStatus(`${prefix}${detail}`, true);
+  });
+  es.addEventListener('sidecar-updated', (ev) => {
+    let data = null;
+    try {
+      data = JSON.parse(ev.data || '{}');
+    } catch {
+      return;
+    }
+    if (!data || typeof data !== 'object') return;
+    if (data.version === state.lastLocalCommitVersion) return;
+
+    if (data.kind === 'layout' && data.layout) {
+      state.layoutSidecar = data.layout;
+      applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, data.layout);
+      if (data.spatialWorld) {
+        state.spatialWorld = extractClientSpatialWorld(
+          state.compCtx?.stage,
+          state.compCtx?.timeline,
+          data.spatialWorld,
+        );
+      }
+      renderMarkers();
+      renderCurrentFrame();
+      setStatus('Applied layout sidecar');
+    } else if (data.kind === 'timings') {
+      applyTimelineMetaUpdate(data);
+      setStatus('Applied timings sidecar');
+    }
+  });
   es.addEventListener('timeline-updated', async () => {
     try {
       const res = await fetch('/api/scene', { cache: 'no-store' });
@@ -1164,6 +1737,18 @@ function bindEvents() {
     if (state.waveform) {
       state.waveform.dispose();
       state.waveform = null;
+    }
+    if (state.gizmo) {
+      state.gizmo.dispose();
+      state.gizmo = null;
+    }
+    if (state.dopeSheet) {
+      state.dopeSheet.dispose();
+      state.dopeSheet = null;
+    }
+    if (state.minimap) {
+      state.minimap.dispose();
+      state.minimap = null;
     }
     if (state.player) {
       try {

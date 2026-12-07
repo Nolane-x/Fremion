@@ -2481,6 +2481,11 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
   lines.push('  for (const wp of waypointsData) {');
   lines.push('    journey.addWaypoint(wp);');
   lines.push('  }');
+  lines.push('  stage.meta = {');
+  lines.push('    ...(stage.meta || {}),');
+  lines.push('    cameraJourney: journey,');
+  lines.push('    fremionSpatialWorld: { ...spatialWorld.toJSON(), waypoints: journey.waypoints },');
+  lines.push('  };');
   lines.push('  journey.schedule(timeline, camera);');
   lines.push('');
 

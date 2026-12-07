@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 61 M2-M5 + Wave 2-5 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 64 M2-M5 + Wave 2-5 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,7 +53,7 @@ test('src/index.js re-exports every public named symbol from all 61 M2-M5 + Wave
     }
   }
 
-  assert.equal(moduleCount, 61, `Expected 61 modules across M2-M5 and Wave 2-5, found ${moduleCount}`);
+  assert.equal(moduleCount, 64, `Expected 64 modules across M2-M5 and Wave 2-5, found ${moduleCount}`);
   assert.ok(expectedExports.size >= 200, `Expected >= 200 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
@@ -103,6 +103,10 @@ test('src/index.js re-exports every public named symbol from all 61 M2-M5 + Wave
     'briefToSpatialWorld', 'briefToSpatialExcalidraw', 'directorV2SceneModule', 'runDirectorV2Pipeline',
     'DEFAULT_REPAIR_OPTIONS', 'repairSceneBlueprint',
     'DEFAULT_MOMENTUM_OPTIONS', 'auditSceneGeometry', 'auditVisualMomentum', 'auditRenderedFrames', 'runVisualAudit',
+    'auditCompoundSubBounds', 'auditSpatialPanWindows',
+    'AudioAuditor', 'auditAudioMix', 'auditAudioGraph',
+    'SimAuditor', 'auditSimulations',
+    'AssetAuditor', 'auditAssets',
     'AssetRegistry', 'loadAssetManifest', 'createDefaultAssetRegistry', 'validateAssetManifest',
     'AMBIENT_SCORE_PRESETS', 'AMBIENT_SCORE_SCALES', 'AmbientScore', 'generateAmbientScoreSamples',
     'EditorialKit', 'EditorialCallout', 'LowerThird', 'CitationBadge', 'SourceWatermark', 'SvgIcon', 'parseSvgIcon', 'loadSvgIcon',
@@ -158,7 +162,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 62, `Expected >= 62 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 65, `Expected >= 65 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {

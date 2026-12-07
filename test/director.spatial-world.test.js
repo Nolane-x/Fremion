@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Camera } from '../src/core/camera.js';
 import { Timeline } from '../src/core/timeline.js';
 import { Composition } from '../src/core/composition.js';
+import { applyLayoutSidecar } from '../src/studio/server.js';
 import { excalidrawToSceneSpec } from '../src/bridge/excalidraw-codec.js';
 import {
   SPATIAL_LAYOUT_PRESETS,
@@ -647,6 +648,24 @@ test('directorV2SceneModule with useTransitionSeries avoids blackout before dela
     for (const z of zones) {
       assert.equal(z.visible, true);
     }
+
+    // HIGH-3: directorV2SceneModule attaches stage.meta.cameraJourney + fremionSpatialWorld,
+    // and layout waypoint overrides steer live camera evaluation.
+    assert.ok(ctx.stage.meta?.cameraJourney instanceof CameraJourney);
+    assert.ok(Array.isArray(ctx.stage.meta?.fremionSpatialWorld?.waypoints));
+    const targetWp = ctx.stage.meta.cameraJourney.waypoints[2] ?? ctx.stage.meta.cameraJourney.waypoints[1];
+    assert.ok(targetWp?.id);
+    const overrideX = 4321;
+    const overrideY = -765;
+    applyLayoutSidecar(ctx.stage, ctx.timeline, {
+      version: 1,
+      nodes: {},
+      waypoints: { [targetWp.id]: { x: overrideX, y: overrideY, zoom: 1.35 } },
+    });
+    const wpSampleFrame = Math.round((targetWp.at + targetWp.flightDuration + 0.2) * comp.fps);
+    comp.evaluate(wpSampleFrame, ctx);
+    assert.ok(Math.abs(ctx.camera.x - overrideX) < 1e-6, `Expected camera.x=${overrideX} after waypoint override, got ${ctx.camera.x}`);
+    assert.ok(Math.abs(ctx.camera.y - overrideY) < 1e-6, `Expected camera.y=${overrideY} after waypoint override, got ${ctx.camera.y}`);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
