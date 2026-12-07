@@ -692,11 +692,12 @@ export class WebAudioPlayer {
       );
 
       const reverbSend = reverbActive ? clamp(finiteOr(track.reverb, 0.0), 0, 1) : 0;
-      const rawDur = Number.isFinite(track.durationSec)
-        ? track.durationSec
-        : Number.isFinite(track.adapterResult?.durationSec)
-          ? track.adapterResult.durationSec
-          : buffer.duration;
+      const rawDur =
+        Number.isFinite(track.durationSec) && track.durationSec > 0
+          ? track.durationSec
+          : Number.isFinite(track.adapterResult?.durationSec) && track.adapterResult.durationSec > 0
+            ? track.adapterResult.durationSec
+            : buffer.duration;
       const dur = Number.isFinite(rawDur) ? Math.max(0, rawDur) : 0;
 
       if (useFallbackReverb) {

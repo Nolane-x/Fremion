@@ -1,0 +1,626 @@
+{
+  "id": "wave5-living-explainer-vi",
+  "title": "Từ Dao Động Đến Trí Tuệ",
+  "language": "vi",
+  "domain": "mathematics",
+  "fps": 60,
+  "width": 1920,
+  "height": 1080,
+  "durationSec": 90,
+  "totalDurationSec": 90,
+  "hookParadox": "Một viên bi chạm nhẹ, năng lượng truyền xuyên hàng thép không mất nhịp — từ dao động cơ học đến mạng nơ-ron, tất cả là một hệ toán tử tất định.",
+  "accentBudget": [
+    "#EAB308",
+    "#60A5FA"
+  ],
+  "chapters": [
+    {
+      "id": "ch_01",
+      "title": "I. Dao Động",
+      "startSec": 0
+    },
+    {
+      "id": "ch_02",
+      "title": "II. Trường Dòng",
+      "startSec": 15
+    },
+    {
+      "id": "ch_03",
+      "title": "III. Phản Ứng",
+      "startSec": 30
+    },
+    {
+      "id": "ch_04",
+      "title": "IV. Lan Truyền",
+      "startSec": 45
+    },
+    {
+      "id": "ch_05",
+      "title": "V. Trí Tuệ",
+      "startSec": 60
+    },
+    {
+      "id": "ch_06",
+      "title": "VI. Hợp Nhất",
+      "startSec": 75
+    }
+  ],
+  "beats": [
+    {
+      "id": "beat_01",
+      "chapter": "ch_01",
+      "spatialZone": "act1_oscillation",
+      "start": 0,
+      "end": 2.6,
+      "narration": "Một viên bi chạm nhẹ, năng lượng truyền xuyên hàng thép không mất nhịp.",
+      "visualIntent": "Newton cradle release + impact spark",
+      "camera": {
+        "x": -2600,
+        "y": -900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "hold",
+      "sfx": [
+        "impact",
+        "tick"
+      ]
+    },
+    {
+      "id": "beat_02",
+      "chapter": "ch_01",
+      "spatialZone": "act1_oscillation",
+      "start": 2.6,
+      "end": 5.8,
+      "narration": "Cơ chế tất định đánh thức con lắc trên từng khung hình nguyên.",
+      "visualIntent": "StickCharacterRig walks and tracks lead bob",
+      "camera": {
+        "x": -2600,
+        "y": -900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "push",
+      "sfx": [
+        "tick"
+      ]
+    },
+    {
+      "id": "beat_03",
+      "chapter": "ch_01",
+      "spatialZone": "act1_oscillation",
+      "start": 5.8,
+      "end": 8.6,
+      "narration": "Phương trình vi phân giữ trọn bảo toàn cơ năng qua mọi chu kỳ.",
+      "visualIntent": "Pendulum ODE reveals on #fm-math-layer",
+      "camera": {
+        "x": -2600,
+        "y": -900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "push",
+      "sfx": [
+        "chime"
+      ]
+    },
+    {
+      "id": "beat_04",
+      "chapter": "ch_01",
+      "spatialZone": "act1_oscillation",
+      "start": 8.6,
+      "end": 12.2,
+      "narration": "Nhịp vung tay của nhân vật khóa khớp với dải ruy-băng đàn hồi.",
+      "visualIntent": "anticipateAndStrike + SpringRibbon follow-through",
+      "camera": {
+        "x": -2600,
+        "y": -900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "push",
+      "sfx": [
+        "whoosh",
+        "impact"
+      ]
+    },
+    {
+      "id": "beat_05",
+      "chapter": "ch_01",
+      "spatialZone": "act1_oscillation",
+      "start": 12.2,
+      "end": 15,
+      "narration": "Một giọt cơ học đơn giản mở ra ngôn ngữ động lực học.",
+      "visualIntent": "Energy readout locks while gliding to Act II",
+      "camera": {
+        "x": -2600,
+        "y": -900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "pan",
+      "sfx": [
+        "whoosh"
+      ]
+    },
+    {
+      "id": "beat_06",
+      "chapter": "ch_02",
+      "spatialZone": "act2_flow",
+      "start": 15,
+      "end": 18,
+      "narration": "Rời khỏi quỹ đạo đơn lẻ, ta bước vào không gian pha hai chiều.",
+      "visualIntent": "Camera lands on VectorField2D spiral sink",
+      "camera": {
+        "x": 0,
+        "y": -900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "pan",
+      "sfx": [
+        "chime"
+      ]
+    },
+    {
+      "id": "beat_07",
+      "chapter": "ch_02",
+      "spatialZone": "act2_flow",
+      "start": 18,
+      "end": 20.5,
+      "narration": "Dòng chảy liên tục cuộn xoáy về tâm hút theo các vectơ riêng.",
+      "visualIntent": "LIC streamlines + TracedPath spiral orbit",
+      "camera": {
+        "x": 0,
+        "y": -900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "push",
+      "sfx": [
+        "ping"
+      ]
+    },
+    {
+      "id": "beat_08",
+      "chapter": "ch_02",
+      "spatialZone": "act2_flow",
+      "start": 20.5,
+      "end": 23.9,
+      "narration": "Giá trị riêng định đoạt liệu hệ thống hội tụ ổn định hay phân kỳ.",
+      "visualIntent": "Eigenmode overlay pulses + TransformMatchingMath morphs",
+      "camera": {
+        "x": 0,
+        "y": -900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "push",
+      "sfx": [
+        "chime"
+      ]
+    },
+    {
+      "id": "beat_09",
+      "chapter": "ch_02",
+      "spatialZone": "act2_flow",
+      "start": 23.9,
+      "end": 26.6,
+      "narration": "Mặt cắt nón ba chiều lộ rõ giao tuyến elip trên mặt phẳng nghiêng.",
+      "visualIntent": "Iso3D cone rotates with plane-cone ellipse slice",
+      "camera": {
+        "x": 0,
+        "y": -900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "push",
+      "sfx": [
+        "ping"
+      ]
+    },
+    {
+      "id": "beat_10",
+      "chapter": "ch_02",
+      "spatialZone": "act2_flow",
+      "start": 26.6,
+      "end": 30,
+      "narration": "Đại số tuyến tính thu gọn biển dòng chảy thành hai hướng bất biến.",
+      "visualIntent": "Eigen-equation resolves before Act III flight",
+      "camera": {
+        "x": 0,
+        "y": -900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "pan",
+      "sfx": [
+        "whoosh"
+      ]
+    },
+    {
+      "id": "beat_11",
+      "chapter": "ch_03",
+      "spatialZone": "act3_chemistry",
+      "start": 30,
+      "end": 32.6,
+      "narration": "Thu nhỏ xuống thang nguyên tử, cộng hưởng điện tử không đứng yên.",
+      "visualIntent": "Camera lands on conjugated Molecule2D in #14B8A6/#EAB308",
+      "camera": {
+        "x": 2600,
+        "y": -900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "pan",
+      "sfx": [
+        "chime"
+      ]
+    },
+    {
+      "id": "beat_12",
+      "chapter": "ch_03",
+      "spatialZone": "act3_chemistry",
+      "start": 32.6,
+      "end": 36.1,
+      "narration": "Mũi tên cong dẫn đường cho cặp electron xoay quanh vòng thơm.",
+      "visualIntent": "Staggered electronArrows sweep pi-delocalization ring",
+      "camera": {
+        "x": 2600,
+        "y": -900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "push",
+      "sfx": [
+        "ping"
+      ]
+    },
+    {
+      "id": "beat_13",
+      "chapter": "ch_03",
+      "spatialZone": "act3_chemistry",
+      "start": 36.1,
+      "end": 39,
+      "narration": "Bóng đổ chiều sâu tách biệt từng lớp liên kết trong phân tử.",
+      "visualIntent": "Depth shading & resonance brackets highlight symmetry",
+      "camera": {
+        "x": 2600,
+        "y": -900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "push",
+      "sfx": [
+        "chime"
+      ]
+    },
+    {
+      "id": "beat_14",
+      "chapter": "ch_03",
+      "spatialZone": "act3_chemistry",
+      "start": 39,
+      "end": 41.6,
+      "narration": "Năng lượng tự do Gibbs cân bằng entanpi và độ hỗn loạn entropy.",
+      "visualIntent": "MathDerivation steps through Delta G = Delta H - T Delta S",
+      "camera": {
+        "x": 2600,
+        "y": -900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "push",
+      "sfx": [
+        "chime"
+      ]
+    },
+    {
+      "id": "beat_15",
+      "chapter": "ch_03",
+      "spatialZone": "act3_chemistry",
+      "start": 41.6,
+      "end": 45,
+      "narration": "Cộng hưởng vi mô là nhịp tim tạo nên bền vững hóa học.",
+      "visualIntent": "Resonance halo fades into Act IV descent",
+      "camera": {
+        "x": 2600,
+        "y": -900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "pan",
+      "sfx": [
+        "whoosh"
+      ]
+    },
+    {
+      "id": "beat_16",
+      "chapter": "ch_04",
+      "spatialZone": "act4_society",
+      "start": 45,
+      "end": 48.2,
+      "narration": "Khi quy tắc cục bộ nhân rộng, mạng lưới quốc gia định hình làn sóng.",
+      "visualIntent": "GeoMap2D focuses Vietnam corridor across 3 hubs",
+      "camera": {
+        "x": 2600,
+        "y": 900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "pan",
+      "sfx": [
+        "chime"
+      ]
+    },
+    {
+      "id": "beat_17",
+      "chapter": "ch_04",
+      "spatialZone": "act4_society",
+      "start": 48.2,
+      "end": 51.8,
+      "narration": "Ba vùng động lực tại Việt Nam nối liền hành lang lan truyền.",
+      "visualIntent": "MultiPlaneMedia parallax plates + LowerThird caption",
+      "camera": {
+        "x": 2600,
+        "y": 900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "push",
+      "sfx": [
+        "ping"
+      ]
+    },
+    {
+      "id": "beat_18",
+      "chapter": "ch_04",
+      "spatialZone": "act4_society",
+      "start": 51.8,
+      "end": 54.2,
+      "narration": "Từ bản thảo cổ sang mô phỏng tác nhân, trạng thái chuyển liên hoàn.",
+      "visualIntent": "Phase A dissolves into SIR AgentSim2D (180 agents)",
+      "camera": {
+        "x": 2600,
+        "y": 900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "push",
+      "sfx": [
+        "chime",
+        "ping"
+      ]
+    },
+    {
+      "id": "beat_19",
+      "chapter": "ch_04",
+      "spatialZone": "act4_society",
+      "start": 54.2,
+      "end": 57.4,
+      "narration": "Số ca nhiễm bùng lên rồi thoái trào trên đồ thị miền hồi phục.",
+      "visualIntent": "StackedAreaSeries playhead tracks epidemic curve",
+      "camera": {
+        "x": 2600,
+        "y": 900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "push",
+      "sfx": [
+        "ping"
+      ]
+    },
+    {
+      "id": "beat_20",
+      "chapter": "ch_04",
+      "spatialZone": "act4_society",
+      "start": 57.4,
+      "end": 60,
+      "narration": "Một trăm tám mươi tác nhân phơi bày quy luật tập thể tự tổ chức.",
+      "visualIntent": "SIR tail settles before Act V pan",
+      "camera": {
+        "x": 2600,
+        "y": 900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "pan",
+      "sfx": [
+        "whoosh"
+      ]
+    },
+    {
+      "id": "beat_21",
+      "chapter": "ch_05",
+      "spatialZone": "act5_intelligence",
+      "start": 60,
+      "end": 62.8,
+      "narration": "Từ quan sát lan truyền, trí tuệ nhân tạo tìm đường tối ưu đồ thị.",
+      "visualIntent": "AlgoTrace A* explores 8x4 grid with pentatonic cues",
+      "camera": {
+        "x": 0,
+        "y": 900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "pan",
+      "sfx": [
+        "chime"
+      ]
+    },
+    {
+      "id": "beat_22",
+      "chapter": "ch_05",
+      "spatialZone": "act5_intelligence",
+      "start": 62.8,
+      "end": 66.2,
+      "narration": "Thuật toán A-sao cân đối chi phí thực tế và hàm ước lượng.",
+      "visualIntent": "A* frontier locks optimal path",
+      "camera": {
+        "x": 0,
+        "y": 900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "push",
+      "sfx": [
+        "ping",
+        "chime"
+      ]
+    },
+    {
+      "id": "beat_23",
+      "chapter": "ch_05",
+      "spatialZone": "act5_intelligence",
+      "start": 66.2,
+      "end": 68.7,
+      "narration": "Bản vá mã nguồn chuyển từ ước lượng thô sang chuẩn hóa hàm đánh giá.",
+      "visualIntent": "CodeBlock applies patienceDiff highlight patch",
+      "camera": {
+        "x": 0,
+        "y": 900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "push",
+      "sfx": [
+        "tick"
+      ]
+    },
+    {
+      "id": "beat_24",
+      "chapter": "ch_05",
+      "spatialZone": "act5_intelligence",
+      "start": 68.7,
+      "end": 72.2,
+      "narration": "Mạng nơ-ron uốn cong ranh giới phi tuyến trên dữ liệu xoắn ốc.",
+      "visualIntent": "NeuralNetViz Adam optimizer carves spiral decision boundary",
+      "camera": {
+        "x": 0,
+        "y": 900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "push",
+      "sfx": [
+        "ping"
+      ]
+    },
+    {
+      "id": "beat_25",
+      "chapter": "ch_05",
+      "spatialZone": "act5_intelligence",
+      "start": 72.2,
+      "end": 75,
+      "narration": "Tối ưu Adam hạ dần hàm mất mát qua từng bước lan truyền ngược.",
+      "visualIntent": "Gradient update formula pulses before Act VI",
+      "camera": {
+        "x": 0,
+        "y": 900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "pan",
+      "sfx": [
+        "whoosh"
+      ]
+    },
+    {
+      "id": "beat_26",
+      "chapter": "ch_06",
+      "spatialZone": "act6_synthesis",
+      "start": 75,
+      "end": 77.8,
+      "narration": "Nhìn lại hành trình từ cơ học, trường dòng đến mạng trí tuệ.",
+      "visualIntent": "ArchivalMedia plate + TransformMatchingMath unified operator",
+      "camera": {
+        "x": -2600,
+        "y": 900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "pan",
+      "sfx": [
+        "chime"
+      ]
+    },
+    {
+      "id": "beat_27",
+      "chapter": "ch_06",
+      "spatialZone": "act6_synthesis",
+      "start": 77.8,
+      "end": 80.4,
+      "narration": "Mọi hệ thống phức tạp hội tụ về toán tử cập nhật tất định.",
+      "visualIntent": "Unified equation transforms while Odometer counts upward",
+      "camera": {
+        "x": -2600,
+        "y": 900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "push",
+      "sfx": [
+        "ping"
+      ]
+    },
+    {
+      "id": "beat_28",
+      "chapter": "ch_06",
+      "spatialZone": "act6_synthesis",
+      "start": 80.4,
+      "end": 83.5,
+      "narration": "Khoảnh khắc hợp nhất năm nghìn bốn trăm khung hình khóa chặt nhịp toán.",
+      "visualIntent": "t=80.5s hitStop + ImpactFrameFX + 42-particle burst + Odometer 5400",
+      "camera": {
+        "x": -2600,
+        "y": 900,
+        "zoom": 1,
+        "worldSpace": true
+      },
+      "cameraMotion": "push",
+      "sfx": [
+        "subDrop",
+        "impact"
+      ]
+    },
+    {
+      "id": "beat_29",
+      "chapter": "ch_06",
+      "spatialZone": "act6_synthesis",
+      "start": 83.5,
+      "end": 87,
+      "narration": "Thu phóng toàn cảnh phơi bày sáu thế giới trên bản đồ hình sin.",
+      "visualIntent": "83.0-85.2s logarithmic pullback to overview_all (zoom 0.225)",
+      "camera": {
+        "x": 0,
+        "y": 40,
+        "zoom": 0.225,
+        "worldSpace": true
+      },
+      "cameraMotion": "pullback",
+      "sfx": [
+        "whoosh",
+        "chime"
+      ]
+    },
+    {
+      "id": "beat_30",
+      "chapter": "ch_06",
+      "spatialZone": "act6_synthesis",
+      "start": 87,
+      "end": 90,
+      "narration": "Từ dao động đầu tiên đến trí tuệ, tất cả nằm trọn trong toán học.",
+      "visualIntent": "Final synthesis atlas beacons pulse softly to frame 5399",
+      "camera": {
+        "x": 0,
+        "y": 40,
+        "zoom": 0.225,
+        "worldSpace": true
+      },
+      "cameraMotion": "hold",
+      "sfx": [
+        "chime"
+      ]
+    }
+  ]
+}

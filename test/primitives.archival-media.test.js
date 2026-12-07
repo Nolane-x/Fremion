@@ -313,4 +313,47 @@ test('ArchivalMedia probes SVG dimensions, resolves /assets/archival/* in Node, 
   });
   await assert.rejects(() => missingMedia.whenReady(), /missing local asset/);
   await assert.rejects(() => missingGate.waitForReady({ checkFonts: false, checkMedia: false }), /missing local asset/);
+
+  // Relative ../../assets/archival/* resolution in Node with strictAsset & RenderGate
+  const relGate = new RenderGate();
+  const relPlate = new ArchivalMedia({
+    src: '../../assets/archival/manuscript-diagram-plate-hd.png',
+    strictOffline: true,
+    strictAsset: true,
+    renderGate: relGate,
+  });
+  await relGate.waitForReady({ checkFonts: false, checkMedia: false });
+  await relPlate.whenReady();
+  assert.equal(relPlate._ready, true);
+  assert.equal(relPlate._loadError, null);
+  assert.ok(relPlate.naturalWidth > 0 && relPlate.naturalHeight > 0);
+
+  // Mixed ./../../assets/* resolves cleanly, while path traversal inside assets/ is rejected
+  const mixedGate = new RenderGate();
+  const mixedPlate = new ArchivalMedia({
+    src: './../../assets/archival/manuscript-diagram-plate-hd.png',
+    strictOffline: true,
+    strictAsset: true,
+    renderGate: mixedGate,
+  });
+  await mixedGate.waitForReady({ checkFonts: false, checkMedia: false });
+  await mixedPlate.whenReady();
+  assert.equal(mixedPlate._ready, true);
+
+  for (const traversalSrc of [
+    '../../assets/../package.json',
+    '/assets/../package.json',
+    'assets/../package.json',
+    '../../package.json',
+  ]) {
+    const tGate = new RenderGate();
+    const tMedia = new ArchivalMedia({
+      src: traversalSrc,
+      strictOffline: true,
+      strictAsset: true,
+      renderGate: tGate,
+    });
+    await assert.rejects(() => tMedia.whenReady(), /missing local asset/, `Expected traversal rejection for ${traversalSrc}`);
+    await assert.rejects(() => tGate.waitForReady({ checkFonts: false, checkMedia: false }), /missing local asset/);
+  }
 });

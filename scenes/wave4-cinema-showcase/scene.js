@@ -523,7 +523,7 @@ export async function setup(ctx) {
     camera: stage.camera,
     trauma: 0.42,
     shakeDuration: 0.34,
-    sfx: 'impact',
+    sfx: { preset: 'impact', volume: 0.5 },
   });
 
   const z1Flash = showPassingFlash(timeline, z1Parabola, {
@@ -1052,14 +1052,14 @@ export async function setup(ctx) {
     yield c.waitUntil('0/0', { beatId: 'beat_01', source: 'voice' });
     yield c.all(
       c.set(z1CrossOut, { visible: true, opacity: 1 }),
-      c.to(z1CrossOut, { drawProgress: 1 }, { duration: 0.55, ease: 'power3.out', sfx: 'subDrop' }),
+      c.to(z1CrossOut, { drawProgress: 1 }, { duration: 0.55, ease: 'power3.out', sfx: { preset: 'subDrop', volume: 0.5 } }),
       c.to(z1Parabola, { drawProgress: 1 }, { duration: 1.4, ease: 'power2.inOut' }),
     );
 
     yield c.waitUntil('khai triển', { beatId: 'beat_02', source: 'voice' });
     yield c.all(
       c.to(z1CrossOut, { opacity: 0 }, { duration: 0.35, ease: 'power2.out' }),
-      c.to(z1Tmath, { progress: 1 }, { duration: 2.4, ease: 'power3.inOut', sfx: 'whoosh' }),
+      c.to(z1Tmath, { progress: 1 }, { duration: 2.4, ease: 'power3.inOut', sfx: { preset: 'whoosh', volume: 0.5 } }),
     );
     yield c.set(z1CrossOut, { visible: false });
 

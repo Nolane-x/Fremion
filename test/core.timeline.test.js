@@ -320,4 +320,10 @@ test('Timeline exportTimings/loadTimings support fps & voiceTracks, preserve act
   tl.restoreTimingSnapshot(snap);
   assert.equal(tl.fps, 60);
   assert.equal(tl.voiceTracks[0].time, 0.1);
+
+  // Positive durationSec must not be masked by 0 on the sibling field
+  const tlDur = new Timeline({ fps: 60 });
+  tlDur.addVoice({ time: 1.5, durationSec: 2.0, adapterResult: { audioPath: 'vo.wav', durationSec: 0 } });
+  assert.equal(tlDur.getDuration(), 3.5);
+  assert.equal(tlDur.toAudioEventGraph().voiceTracks[0].durationSec, 2.0);
 });

@@ -63,6 +63,18 @@ test('MockSilentVoiceAdapter normalizes NFC Vietnamese, calibrates speed duratio
     assert.equal(probed.sampleRate, 48000);
     assert.equal(probed.channels, 2);
     assert.equal(probed.clippingCount, 0);
+
+    // inMemoryOnly mode skips disk writes and returns inline silent PCM
+    const memAdapter = assertVoiceoverAdapter(new MockSilentVoiceAdapter({ inMemoryOnly: true, wordsPerMinuteVi: 380 }));
+    const memRes = await memAdapter.synthesize({
+      text: nfcText,
+      language: 'vi',
+      speed: 1.0,
+    });
+    assertVoiceoverResult(memRes);
+    assert.ok(memRes.audioPath.startsWith('inline://mock-silent/'));
+    assert.ok(memRes.pcm?.left instanceof Float32Array);
+    assert.equal(memRes.pcm.sampleRate, 48000);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

@@ -2054,9 +2054,15 @@ export function scoreRetentionPacing(briefOrWorldOrTimeline, opts = {}) {
 
   const isSpatialWrapper = Boolean(source.brief && (Array.isArray(source.waypoints) || source.journey || source.world));
   const briefObj = isSpatialWrapper ? source.brief : source;
-  const beatsRaw = Array.isArray(briefObj.beats)
-    ? briefObj.beats
-    : (Array.isArray(source.beats) ? source.beats : []);
+  const rawBriefBeats = briefObj.beats;
+  const rawSourceBeats = source.beats;
+  const beatsRaw = Array.isArray(rawBriefBeats)
+    ? rawBriefBeats
+    : (rawBriefBeats instanceof Map
+        ? [...rawBriefBeats.values()]
+        : (Array.isArray(rawSourceBeats)
+            ? rawSourceBeats
+            : (rawSourceBeats instanceof Map ? [...rawSourceBeats.values()] : [])));
 
   const waypoints = Array.isArray(source.waypoints)
     ? source.waypoints

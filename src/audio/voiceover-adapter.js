@@ -90,7 +90,8 @@ export function validateSynthesisRequest(req) {
   if (!Number.isFinite(speed) || speed <= 0) {
     throw new RangeError(`VoiceoverAdapter.synthesize speed must be > 0, got ${speed}`);
   }
-  if (isNodeRuntime() && (!req.outputDir || typeof req.outputDir !== 'string' || req.outputDir.trim().length === 0)) {
+  const inMemoryOnly = Boolean(req.inMemoryOnly ?? false);
+  if (isNodeRuntime() && !inMemoryOnly && (!req.outputDir || typeof req.outputDir !== 'string' || req.outputDir.trim().length === 0)) {
     throw new TypeError('VoiceoverAdapter.synthesize requires a non-empty outputDir');
   }
   return {
@@ -98,6 +99,7 @@ export function validateSynthesisRequest(req) {
     text,
     language,
     speed,
+    inMemoryOnly,
     voiceId: req.voiceId ?? undefined,
     outputDir: typeof req.outputDir === 'string' ? req.outputDir : '',
   };
@@ -260,6 +262,7 @@ export class MockSilentVoiceAdapter extends VoiceoverAdapter {
     this.wordsPerMinuteVi = safeOpts.wordsPerMinuteVi ?? 185;
     this.wordsPerMinuteEn = safeOpts.wordsPerMinuteEn ?? 165;
     this.minDurationSec = safeOpts.minDurationSec ?? 0.25;
+    this.inMemoryOnly = Boolean(safeOpts.inMemoryOnly ?? false);
   }
 
   async listVoices() {
@@ -272,7 +275,10 @@ export class MockSilentVoiceAdapter extends VoiceoverAdapter {
   async synthesize(req) {
     let valid;
     try {
-      valid = validateSynthesisRequest(req);
+      const reqWithMode = req && typeof req === 'object'
+        ? { ...req, inMemoryOnly: Boolean(req.inMemoryOnly ?? this.inMemoryOnly) }
+        : req;
+      valid = validateSynthesisRequest(reqWithMode);
     } catch (err) {
       throw new VoiceoverAdapterError(err.message, {
         adapterId: this.id,
@@ -281,7 +287,7 @@ export class MockSilentVoiceAdapter extends VoiceoverAdapter {
       });
     }
 
-    const { text, language, voiceId = `${language}-default`, speed, outputDir } = valid;
+    const { text, language, voiceId = `${language}-default`, speed, outputDir, inMemoryOnly } = valid;
 
     const trimmed = text.trim();
     const words = trimmed ? trimmed.split(/\s+/).filter(Boolean) : [];
@@ -297,16 +303,36 @@ export class MockSilentVoiceAdapter extends VoiceoverAdapter {
     const totalFrames = Math.max(1, Math.round(durationSec * this.sampleRate));
     const exactDurationSec = Number((totalFrames / this.sampleRate).toFixed(6));
     const silent = new Float32Array(totalFrames);
-    const wavBytes = encodeWav(
-      { left: silent, right: silent, sampleRate: this.sampleRate },
-      { sampleRate: this.sampleRate, applyLimiter: false }
-    );
 
     const wordTimings = words.map((word, idx) => ({
       word,
       start: Number((idx * stepSec).toFixed(4)),
       end: Number(((idx + 1) * stepSec).toFixed(4)),
     }));
+
+    const hash = deriveSeed(0, `${language}:${voiceId}:${speed}:${trimmed}`)
+      .toString(16)
+      .padStart(8, '0');
+    const safeVoice = String(voiceId).replace(/[^a-zA-Z0-9_-]/g, '_');
+
+    if (inMemoryOnly) {
+      return assertVoiceoverResult({
+        audioPath: `inline://mock-silent/vo-${language}-${safeVoice}-${words.length}-${hash}`,
+        durationSec: exactDurationSec,
+        sampleRate: this.sampleRate,
+        wordTimings,
+        pcm: {
+          left: silent,
+          right: silent,
+          sampleRate: this.sampleRate,
+        },
+      });
+    }
+
+    const wavBytes = encodeWav(
+      { left: silent, right: silent, sampleRate: this.sampleRate },
+      { sampleRate: this.sampleRate, applyLimiter: false }
+    );
 
     if (!isNodeRuntime()) {
       const audioPath = `data:audio/wav;base64,${encodeBase64(wavBytes)}`;
@@ -322,10 +348,6 @@ export class MockSilentVoiceAdapter extends VoiceoverAdapter {
     const path = await import('node:path');
     await fs.mkdir(outputDir, { recursive: true });
 
-    const hash = deriveSeed(0, `${language}:${voiceId}:${speed}:${trimmed}`)
-      .toString(16)
-      .padStart(8, '0');
-    const safeVoice = String(voiceId).replace(/[^a-zA-Z0-9_-]/g, '_');
     const fileName = `vo-${language}-${safeVoice}-${words.length}-${hash}.wav`;
     const audioPath = path.join(outputDir, fileName);
     await fs.writeFile(audioPath, wavBytes);

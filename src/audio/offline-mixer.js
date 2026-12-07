@@ -310,11 +310,12 @@ export class OfflineMixer {
         targetSampleRate: sampleRate,
       });
 
-      const rawVoiceDuration = Number.isFinite(track.durationSec)
-        ? track.durationSec
-        : Number.isFinite(track.adapterResult?.durationSec)
-          ? track.adapterResult.durationSec
-          : renderedVoice.left.length / sampleRate;
+      const rawVoiceDuration =
+        Number.isFinite(track.durationSec) && track.durationSec > 0
+          ? track.durationSec
+          : Number.isFinite(track.adapterResult?.durationSec) && track.adapterResult.durationSec > 0
+            ? track.adapterResult.durationSec
+            : renderedVoice.left.length / sampleRate;
       const voiceDuration = Number.isFinite(rawVoiceDuration) ? Math.max(0, rawVoiceDuration) : 0;
 
       const vStart = Math.max(0, track.time);

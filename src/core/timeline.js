@@ -191,6 +191,14 @@ function normalizeBeatMap(beats) {
   return map;
 }
 
+function resolvePositiveVoiceDuration(primary, secondary) {
+  const a = Number(primary);
+  if (Number.isFinite(a) && a > 0) return a;
+  const b = Number(secondary);
+  if (Number.isFinite(b) && b > 0) return b;
+  return 0;
+}
+
 /**
  * Validate voiceover tracks for track-to-track collisions and beat-slot overflows.
  */
@@ -214,8 +222,7 @@ export function validateVoiceoverSchedule(voiceTracks = [], beats = new Map(), o
       continue;
     }
     const start = Number(raw.time ?? raw.start ?? 0);
-    const rawDur = Number(raw.adapterResult?.durationSec ?? raw.durationSec ?? 0);
-    const durationSec = Number.isFinite(rawDur) ? Math.max(0, rawDur) : 0;
+    const durationSec = resolvePositiveVoiceDuration(raw.adapterResult?.durationSec, raw.durationSec);
     const safeStart = Number.isFinite(start) ? start : 0;
     const beatId = raw.beatId != null ? String(raw.beatId).normalize('NFC') : null;
     tracks.push({
@@ -360,8 +367,7 @@ export function autoSlackVoiceoverSchedule(beats, voiceTracksOrResults, opts = {
       const start = hasExplicitTime
         ? Math.max(0, Number(rawTimeVal))
         : (matchedBeat ? matchedBeat.start : 0);
-      const rawDur = Number(raw.adapterResult?.durationSec ?? raw.durationSec ?? 0);
-      const durationSec = Number.isFinite(rawDur) ? Math.max(0, rawDur) : 0;
+      const durationSec = resolvePositiveVoiceDuration(raw.adapterResult?.durationSec, raw.durationSec);
       copy.time = start;
       copy.start = start;
       copy.durationSec = durationSec;
@@ -924,7 +930,7 @@ export class Timeline {
       audioPath,
       src: audioPath,
       adapterResult: track.adapterResult ?? undefined,
-      durationSec: track.durationSec ?? track.adapterResult?.durationSec ?? 0,
+      durationSec: resolvePositiveVoiceDuration(track.durationSec, track.adapterResult?.durationSec),
       volume,
       gain: volume,
       text: String(track.text ?? '').normalize('NFC'),
@@ -1293,7 +1299,7 @@ export class Timeline {
       maxT = Math.max(maxT, ev.time + (ev.duration ?? 0));
     }
     for (const v of this.voiceTracks) {
-      const dur = v.adapterResult?.durationSec ?? v.durationSec ?? 0;
+      const dur = resolvePositiveVoiceDuration(v.adapterResult?.durationSec, v.durationSec);
       maxT = Math.max(maxT, v.time + dur);
     }
     for (const bgm of this.bgmTracks) {
@@ -1352,7 +1358,7 @@ export class Timeline {
       maxT = Math.max(maxT, ev.time + (ev.duration ?? 0));
     }
     for (const v of this.voiceTracks) {
-      const dur = v.adapterResult?.durationSec ?? v.durationSec ?? 0;
+      const dur = resolvePositiveVoiceDuration(v.adapterResult?.durationSec, v.durationSec);
       maxT = Math.max(maxT, v.time + dur);
     }
     for (const bgm of this.bgmTracks) {
@@ -2290,7 +2296,7 @@ export class Timeline {
           time: v.time,
           volume: v.volume,
         };
-        if (v.durationSec !== undefined) out.durationSec = v.durationSec;
+        if (Number.isFinite(v.durationSec) && v.durationSec > 0) out.durationSec = v.durationSec;
         if (v.beatId !== undefined) out.beatId = v.beatId;
         if (v.audioPath !== undefined) out.audioPath = v.audioPath;
         if (v.adapterResult !== undefined) out.adapterResult = v.adapterResult;

@@ -21,6 +21,7 @@ import {
   generateDirectorScene,
   repairSceneBlueprint,
   runDirectorPipeline,
+  scoreRetentionPacing,
 } from '../src/director/director-pipeline.js';
 import { auditSceneGeometry } from '../src/qa/visual-auditor.js';
 import { resolveToolchain } from './e2e/lib/toolchain.mjs';
@@ -561,4 +562,28 @@ test('repairSceneBlueprint & runDirectorPipeline validate bounds and resolve ove
   assert.deepEqual(noRepair.repairHistory, []);
 
   assert.ok(bp.nodes.length >= 1);
+});
+
+test('scoreRetentionPacing supports Timeline instances with Map beats identically to brief arrays', async () => {
+  const brief = makeDirectorBrief({
+    language: 'vi',
+    beats: [
+      { id: 'b1', chapter: 'ch_01', start: 0.0, end: 2.2, narration: 'Câu mở đầu nghịch lý.', visualIntent: 'Eq 1', sfx: ['subDrop'] },
+      { id: 'b2', chapter: 'ch_01', start: 2.2, end: 5.5, narration: 'Biến đổi liên tục.', visualIntent: 'Eq 2', sfx: ['whoosh'] },
+      { id: 'b3', chapter: 'ch_02', start: 5.5, end: 7.8, narration: 'Hội tụ giới hạn.', visualIntent: 'Eq 3', sfx: ['chime'] },
+    ],
+  });
+  const { Timeline } = await import('../src/core/timeline.js');
+  const tl = new Timeline({ fps: 60, duration: 7.8 });
+  tl.loadBeats(brief);
+  tl.sfx('subDrop', 0.0, { volume: 0.3 });
+  tl.sfx('whoosh', 2.2, { volume: 0.3 });
+  tl.sfx('chime', 5.5, { volume: 0.3 });
+
+  const briefScore = scoreRetentionPacing(brief);
+  const tlScore = scoreRetentionPacing(tl);
+  assert.ok(tl.beats instanceof Map);
+  assert.equal(tlScore.metrics.meanBeatSec, briefScore.metrics.meanBeatSec);
+  assert.equal(tlScore.metrics.beatDurationCv, briefScore.metrics.beatDurationCv);
+  assert.ok(tlScore.score >= 85, `Expected Timeline pacing >= 85, got ${tlScore.score}`);
 });

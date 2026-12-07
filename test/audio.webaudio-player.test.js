@@ -480,3 +480,55 @@ test('WebAudioPlayer falls back to pure-JS convolveStereo preserveTail clamped t
 
   player.dispose();
 });
+
+test('WebAudioPlayer ignores 0-duration voiceTrack metadata and still ducks BGM via buffer.duration', async () => {
+  const mockCtx = createMockAudioContext(48000);
+  const bank = new SampleBank({ sampleRate: 48000, audioContext: mockCtx });
+  await bank.scanSampleDir(SFX_DIR);
+
+  const voicePcm = new Float32Array(48000 * 2.0);
+  const player = new WebAudioPlayer({ audioContext: mockCtx, sampleBank: bank, lookaheadSec: 0.25 });
+
+  await player.prepareGraph({
+    durationSec: 5.0,
+    sfxEvents: [],
+    voiceTracks: [
+      {
+        time: 1.5,
+        durationSec: 0,
+        adapterResult: { durationSec: 0 },
+        pcm: { left: voicePcm, right: voicePcm, sampleRate: 48000 },
+      },
+    ],
+    bgmTracks: [
+      {
+        time: 0,
+        audioPath: 'ambient_pad.mp3',
+        volume: 0.4,
+        duckTo: 0.25,
+        loop: true,
+        fadeIn: 0.05,
+        fadeOut: 0.05,
+      },
+    ],
+  });
+
+  assert.equal(player._duckSpans.length, 1);
+  assert.equal(player._duckSpans[0].start, 1.5);
+  assert.equal(player._duckSpans[0].end, 3.5);
+
+  player.play(0);
+  const bgmGain = mockCtx.gainNodes[1];
+  const duckRampDown = bgmGain.gain.events.find(
+    (e) => e.type === 'linearRampToValueAtTime' && Math.abs(e.time - 1.5) < 1e-6,
+  );
+  const duckRampUp = bgmGain.gain.events.find(
+    (e) => e.type === 'linearRampToValueAtTime' && Math.abs(e.time - 3.75) < 1e-6,
+  );
+  assert.ok(duckRampDown, 'BGM gain must duck down when raw graph has durationSec: 0');
+  assert.ok(Math.abs(duckRampDown.val - 0.4 * 0.25) < 1e-6);
+  assert.ok(duckRampUp, 'BGM gain must recover after voice buffer duration + 0.25s');
+  assert.ok(Math.abs(duckRampUp.val - 0.4) < 1e-6);
+
+  player.dispose();
+});

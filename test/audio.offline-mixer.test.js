@@ -130,6 +130,63 @@ test('OfflineMixer applies smooth sidechain ducking around active voiceTracks (e
   }
 });
 
+test('Timeline.addVoice without durationSec omits 0-duration metadata and OfflineMixer still sidechain-ducks BGM', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fm-duck-nodur-'));
+  try {
+    const voicePath = path.join(tmpDir, 'silent_voice_2s.wav');
+    const silent = new Float32Array(48000 * 2.0);
+    await fs.writeFile(voicePath, encodeWav({ left: silent, right: silent, sampleRate: 48000 }));
+
+    const bank = new SampleBank({ sampleRate: 48000 });
+    await bank.scanSampleDir(SFX_DIR);
+
+    const tl = new Timeline({ fps: 60, seed: 19, duration: 5.0 });
+    tl.addVoice({ time: 1.5, audioPath: voicePath });
+    tl.addBgm({
+      time: 0,
+      audioPath: 'ambient_pad.mp3',
+      volume: 0.4,
+      duckTo: 0.25,
+      loop: true,
+      fadeIn: 0.05,
+      fadeOut: 0.05,
+    });
+
+    const graph = tl.toAudioEventGraph();
+    assert.equal(graph.voiceTracks[0].durationSec, undefined);
+
+    const mixed = await mixAudioGraph(graph, { sampleBank: bank });
+    const unduckedRms = rmsSlice(mixed.left, Math.round(0.3 * 48000), Math.round(1.1 * 48000));
+    const duckedRms = rmsSlice(mixed.left, Math.round(1.7 * 48000), Math.round(3.3 * 48000));
+    const recoveredRms = rmsSlice(mixed.left, Math.round(4.0 * 48000), Math.round(4.7 * 48000));
+
+    const ratio = duckedRms / unduckedRms;
+    assert.ok(
+      ratio > 0.18 && ratio < 0.34,
+      `Expected ducked BGM ratio ~0.25 when durationSec omitted, got ${ratio.toFixed(4)}`
+    );
+    assert.ok(
+      recoveredRms > unduckedRms * 0.85,
+      `Expected BGM to recover after voice end (${recoveredRms} vs ${unduckedRms})`
+    );
+
+    // OfflineMixer must also ignore explicit 0 durationSec in a raw graph and derive duration from audio buffer
+    const zeroDurGraph = {
+      ...graph,
+      voiceTracks: [{ ...graph.voiceTracks[0], durationSec: 0 }],
+    };
+    const zeroDurMixed = await mixAudioGraph(zeroDurGraph, { sampleBank: bank });
+    const zeroDurDuckedRms = rmsSlice(zeroDurMixed.left, Math.round(1.7 * 48000), Math.round(3.3 * 48000));
+    const zeroDurRatio = zeroDurDuckedRms / unduckedRms;
+    assert.ok(
+      zeroDurRatio > 0.18 && zeroDurRatio < 0.34,
+      `Expected ducked BGM ratio ~0.25 even when raw graph has durationSec: 0, got ${zeroDurRatio.toFixed(4)}`
+    );
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('OfflineMixer soft limiter prevents Int16 clipping under 10x concurrent impacts and createTimelineAudioBridge integrates with Composition', async () => {
   const tl = new Timeline({ fps: 60, seed: 55, duration: 1.0 });
   for (let i = 0; i < 10; i++) {

@@ -297,9 +297,13 @@ function hasAnyEntries(beats) {
 
 function resolveVoiceDurationSec(track, fallbackSampleRate) {
   if (!track || typeof track !== 'object') return null;
-  const direct = track.adapterResult?.durationSec ?? track.durationSec;
-  if (typeof direct === 'number' && Number.isFinite(direct)) {
-    return Math.max(0, direct);
+  const adapterDur = track.adapterResult?.durationSec;
+  if (typeof adapterDur === 'number' && Number.isFinite(adapterDur) && adapterDur > 0) {
+    return adapterDur;
+  }
+  const directDur = track.durationSec;
+  if (typeof directDur === 'number' && Number.isFinite(directDur) && directDur > 0) {
+    return directDur;
   }
   const pcm = track.pcm ?? track.adapterResult?.pcm;
   if (pcm?.left && typeof pcm.left.length === 'number') {

@@ -1,0 +1,224 @@
+{
+  "version": 1,
+  "fps": 60,
+  "chapters": [
+    {
+      "title": "I. Dao Động",
+      "time": 0
+    },
+    {
+      "title": "II. Trường Dòng",
+      "time": 15
+    },
+    {
+      "title": "III. Phản Ứng",
+      "time": 30
+    },
+    {
+      "title": "IV. Lan Truyền",
+      "time": 45
+    },
+    {
+      "title": "V. Trí Tuệ",
+      "time": 60
+    },
+    {
+      "title": "VI. Hợp Nhất",
+      "time": 75
+    }
+  ],
+  "beats": [
+    {
+      "id": "beat_01",
+      "start": 0,
+      "end": 2.6
+    },
+    {
+      "id": "beat_02",
+      "start": 2.6,
+      "end": 5.8
+    },
+    {
+      "id": "beat_03",
+      "start": 5.8,
+      "end": 8.6
+    },
+    {
+      "id": "beat_04",
+      "start": 8.6,
+      "end": 12.2
+    },
+    {
+      "id": "beat_05",
+      "start": 12.2,
+      "end": 15
+    },
+    {
+      "id": "beat_06",
+      "start": 15,
+      "end": 18
+    },
+    {
+      "id": "beat_07",
+      "start": 18,
+      "end": 20.5
+    },
+    {
+      "id": "beat_08",
+      "start": 20.5,
+      "end": 23.9
+    },
+    {
+      "id": "beat_09",
+      "start": 23.9,
+      "end": 26.6
+    },
+    {
+      "id": "beat_10",
+      "start": 26.6,
+      "end": 30
+    },
+    {
+      "id": "beat_11",
+      "start": 30,
+      "end": 32.6
+    },
+    {
+      "id": "beat_12",
+      "start": 32.6,
+      "end": 36.1
+    },
+    {
+      "id": "beat_13",
+      "start": 36.1,
+      "end": 39
+    },
+    {
+      "id": "beat_14",
+      "start": 39,
+      "end": 41.6
+    },
+    {
+      "id": "beat_15",
+      "start": 41.6,
+      "end": 45
+    },
+    {
+      "id": "beat_16",
+      "start": 45,
+      "end": 48.2
+    },
+    {
+      "id": "beat_17",
+      "start": 48.2,
+      "end": 51.8
+    },
+    {
+      "id": "beat_18",
+      "start": 51.8,
+      "end": 54.2
+    },
+    {
+      "id": "beat_19",
+      "start": 54.2,
+      "end": 57.4
+    },
+    {
+      "id": "beat_20",
+      "start": 57.4,
+      "end": 60
+    },
+    {
+      "id": "beat_21",
+      "start": 60,
+      "end": 62.8
+    },
+    {
+      "id": "beat_22",
+      "start": 62.8,
+      "end": 66.2
+    },
+    {
+      "id": "beat_23",
+      "start": 66.2,
+      "end": 68.7
+    },
+    {
+      "id": "beat_24",
+      "start": 68.7,
+      "end": 72.2
+    },
+    {
+      "id": "beat_25",
+      "start": 72.2,
+      "end": 75
+    },
+    {
+      "id": "beat_26",
+      "start": 75,
+      "end": 77.8
+    },
+    {
+      "id": "beat_27",
+      "start": 77.8,
+      "end": 80.4
+    },
+    {
+      "id": "beat_28",
+      "start": 80.4,
+      "end": 83.5
+    },
+    {
+      "id": "beat_29",
+      "start": 83.5,
+      "end": 87
+    },
+    {
+      "id": "beat_30",
+      "start": 87,
+      "end": 90
+    }
+  ],
+  "markers": [
+    {
+      "name": "act1_start",
+      "time": 0
+    },
+    {
+      "name": "act2_start",
+      "time": 15
+    },
+    {
+      "name": "act3_start",
+      "time": 30
+    },
+    {
+      "name": "act4_start",
+      "time": 45
+    },
+    {
+      "name": "act4_phase_b",
+      "time": 52
+    },
+    {
+      "name": "act5_start",
+      "time": 60
+    },
+    {
+      "name": "act5_diff",
+      "time": 66.2
+    },
+    {
+      "name": "act6_start",
+      "time": 75
+    },
+    {
+      "name": "act6_impact",
+      "time": 80.5
+    },
+    {
+      "name": "overview_all",
+      "time": 83
+    }
+  ]
+}

@@ -1,0 +1,182 @@
+{
+  "version": 1,
+  "nodes": {
+    "a1_callout": {
+      "x": -2210,
+      "y": -1125,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    },
+    "a1_eq": {
+      "x": -2210,
+      "y": -925,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    },
+    "a1_energy": {
+      "x": -2390,
+      "y": -775,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    },
+    "a1_cite": {
+      "x": -2055,
+      "y": -775,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    },
+    "a2_vfield": {
+      "x": -410,
+      "y": -935,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    },
+    "a2_iso": {
+      "x": 380,
+      "y": -1050,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    },
+    "a2_tmath": {
+      "x": 380,
+      "y": -750,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    },
+    "a3_mol": {
+      "x": 2210,
+      "y": -940,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    },
+    "a3_callout": {
+      "x": 2990,
+      "y": -1105,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    },
+    "a3_deriv": {
+      "x": 2990,
+      "y": -825,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    },
+    "a4_vietnam_map": {
+      "x": 2200,
+      "y": 855,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    },
+    "a4_agents": {
+      "x": 2980,
+      "y": 760,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    },
+    "a4_stacked": {
+      "x": 2980,
+      "y": 1035,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    },
+    "a5_astar": {
+      "x": -410,
+      "y": 745,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    },
+    "a5_code": {
+      "x": -410,
+      "y": 1035,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    },
+    "a5_nn": {
+      "x": 400,
+      "y": 945,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    },
+    "a6_archival": {
+      "x": -3030,
+      "y": 855,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    },
+    "a6_unified_eq": {
+      "x": -2240,
+      "y": 750,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    },
+    "a6_frame_counter": {
+      "x": -2240,
+      "y": 1010,
+      "scaleX": 1,
+      "scaleY": 1,
+      "rotation": 0
+    }
+  },
+  "waypoints": {
+    "wp_act1": {
+      "x": -2600,
+      "y": -900,
+      "zoom": 1,
+      "rotation": 0
+    },
+    "wp_act2": {
+      "x": 0,
+      "y": -900,
+      "zoom": 1,
+      "rotation": 0
+    },
+    "wp_act3": {
+      "x": 2600,
+      "y": -900,
+      "zoom": 1,
+      "rotation": 0
+    },
+    "wp_act4": {
+      "x": 2600,
+      "y": 900,
+      "zoom": 1,
+      "rotation": 0
+    },
+    "wp_act5": {
+      "x": 0,
+      "y": 900,
+      "zoom": 1,
+      "rotation": 0
+    },
+    "wp_act6": {
+      "x": -2600,
+      "y": 900,
+      "zoom": 1,
+      "rotation": 0
+    },
+    "wp_overview": {
+      "x": 0,
+      "y": 40,
+      "zoom": 0.225,
+      "rotation": 0
+    }
+  }
+}

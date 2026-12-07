@@ -263,6 +263,7 @@ export class MultiPlaneMedia extends Node {
         media = new ArchivalMedia({
           id: `mpm_${id}`,
           src: raw.src,
+          baseUrl: raw.baseUrl ?? safeOpts.baseUrl ?? null,
           strictOffline,
           strictAsset,
           crossOrigin: raw.crossOrigin ?? crossOrigin,

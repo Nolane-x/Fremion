@@ -145,7 +145,7 @@ function decodeUtf8Bytes(bytes) {
   return '';
 }
 
-function resolveNodeLocalPaths(src) {
+function resolveNodeLocalPaths(src, baseUrl = null) {
   const candidates = [];
   if (src.startsWith('file://')) {
     try {
@@ -163,32 +163,71 @@ function resolveNodeLocalPaths(src) {
 
   const pathMod = process.getBuiltinModule?.('node:path');
   const urlMod = process.getBuiltinModule?.('node:url');
+  const fsMod = process.getBuiltinModule?.('node:fs');
+  const cleanSrc = src.replace(/\\/g, '/').split('?')[0].split('#')[0];
+  const hasParentSegment = (p) => p.split('/').includes('..');
 
-  if (src.startsWith('/assets/')) {
+  if (cleanSrc.startsWith('/assets/')) {
+    if (hasParentSegment(cleanSrc)) return candidates;
     if (urlMod?.fileURLToPath) {
-      candidates.push(urlMod.fileURLToPath(new URL(`../..${src}`, import.meta.url)));
+      candidates.push(urlMod.fileURLToPath(new URL(`../..${cleanSrc}`, import.meta.url)));
     }
     if (pathMod?.resolve) {
-      candidates.push(pathMod.resolve(process.cwd(), src.slice(1)));
+      candidates.push(pathMod.resolve(process.cwd(), cleanSrc.slice(1)));
     }
     candidates.push(src);
+    return [...new Set(candidates)];
+  }
+
+  if (cleanSrc.startsWith('assets/')) {
+    if (hasParentSegment(cleanSrc)) return candidates;
+    if (pathMod?.resolve) {
+      candidates.push(pathMod.resolve(process.cwd(), cleanSrc));
+    }
+    if (urlMod?.fileURLToPath) {
+      candidates.push(urlMod.fileURLToPath(new URL(`../../${cleanSrc}`, import.meta.url)));
+    }
+    candidates.push(src);
+    return [...new Set(candidates)];
+  }
+
+  if (cleanSrc.startsWith('./') || cleanSrc.startsWith('../')) {
+    if (baseUrl) {
+      try {
+        const u = new URL(cleanSrc, baseUrl);
+        candidates.push(urlMod?.fileURLToPath ? urlMod.fileURLToPath(u) : u);
+      } catch {
+        // ignore invalid baseUrl
+      }
+    }
+    const stripped = cleanSrc.replace(/^(?:\.\.?\/)+/, '');
+    if (stripped.startsWith('assets/') && !hasParentSegment(stripped)) {
+      if (pathMod?.resolve) {
+        const cwdAssets = pathMod.resolve(process.cwd(), stripped);
+        if (!fsMod?.existsSync || fsMod.existsSync(cwdAssets)) {
+          candidates.push(cwdAssets);
+        }
+      }
+      if (urlMod?.fileURLToPath) {
+        candidates.push(urlMod.fileURLToPath(new URL(`../../${stripped}`, import.meta.url)));
+      }
+    } else if (pathMod?.resolve && !hasParentSegment(cleanSrc)) {
+      candidates.push(pathMod.resolve(process.cwd(), cleanSrc));
+    }
+    if (hasParentSegment(cleanSrc)) {
+      return [...new Set(candidates)];
+    }
+  }
+
+  if (hasParentSegment(cleanSrc)) {
     return candidates;
   }
 
-  if (src.startsWith('assets/')) {
-    if (pathMod?.resolve) {
-      candidates.push(pathMod.resolve(process.cwd(), src));
-    }
-    if (urlMod?.fileURLToPath) {
-      candidates.push(urlMod.fileURLToPath(new URL(`../../${src}`, import.meta.url)));
-    }
-  }
-
   candidates.push(src);
-  return candidates;
+  return [...new Set(candidates)];
 }
 
-function readDimensionsSyncFromSrc(src) {
+function readDimensionsSyncFromSrc(src, baseUrl = null) {
   if (typeof src !== 'string' || !src) return null;
 
   if (src.startsWith('data:image/png')) {
@@ -242,7 +281,7 @@ function readDimensionsSyncFromSrc(src) {
     try {
       const fs = process.getBuiltinModule('node:fs');
       if (fs && typeof fs.openSync === 'function') {
-        const candidates = resolveNodeLocalPaths(src);
+        const candidates = resolveNodeLocalPaths(src, baseUrl);
         for (const filePath of candidates) {
           let fd = null;
           try {
@@ -280,6 +319,7 @@ export class ArchivalMedia extends Node {
     super({ idPrefix: 'media', ...opts });
 
     this.src = opts.src ? String(opts.src) : '';
+    this._baseUrl = opts.baseUrl ?? null;
     this.strictOffline = Boolean(opts.strictOffline ?? false);
     this.strictAsset = Boolean(opts.strictAsset ?? false);
     if (
@@ -290,7 +330,7 @@ export class ArchivalMedia extends Node {
       throw new Error('ArchivalMedia strictOffline forbids remote URLs');
     }
 
-    const probed = readDimensionsSyncFromSrc(this.src);
+    const probed = readDimensionsSyncFromSrc(this.src, this._baseUrl);
     const natW = Number.isFinite(Number(opts.naturalWidth)) && Number(opts.naturalWidth) > 0
       ? Number(opts.naturalWidth)
       : (probed?.width ?? 640);
@@ -386,7 +426,7 @@ export class ArchivalMedia extends Node {
       ) {
         const fsPromises = process.getBuiltinModule('node:fs/promises');
         if (fsPromises && typeof fsPromises.access === 'function') {
-          const candidates = resolveNodeLocalPaths(this.src);
+          const candidates = resolveNodeLocalPaths(this.src, this._baseUrl);
           this._readyPromise = (async () => {
             for (const filePath of candidates) {
               try {
