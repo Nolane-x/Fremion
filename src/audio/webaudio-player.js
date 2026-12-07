@@ -5,6 +5,7 @@
  */
 
 import { clamp } from '../core/easing.js';
+import { generateAmbientScoreSamples } from './ambient-score.js';
 import { generateFoleySamples, isFoleyPreset, resolveFoleyPreset } from './foley.js';
 import {
   REVERB_PRESETS,
@@ -303,9 +304,13 @@ export class WebAudioPlayer {
     const rawSfx = Array.isArray(graph.sfxEvents) ? graph.sfxEvents : [];
     const voiceTracks = Array.isArray(graph.voiceTracks) ? graph.voiceTracks : [];
     const bgmTracks = Array.isArray(graph.bgmTracks) ? graph.bgmTracks : [];
+    const ambientScores = Array.isArray(graph.ambientScores) ? graph.ambientScores : [];
 
     const hasEventSend =
-      hasPositiveSend(rawSfx) || hasPositiveSend(voiceTracks) || hasPositiveSend(bgmTracks);
+      hasPositiveSend(rawSfx)
+      || hasPositiveSend(voiceTracks)
+      || hasPositiveSend(bgmTracks)
+      || hasPositiveSend(ambientScores);
     const reverbConfig = normalizePlayerReverbConfig(graph.reverb, hasEventSend);
     let reverbActive = false;
 
@@ -496,6 +501,83 @@ export class WebAudioPlayer {
         duckTo: clamp(finiteOr(bgm.duckTo, 0.28), 0, 1.0),
         fadeIn: normalizeFadeSec(bgm.fadeIn, 1.5, spanSec),
         fadeOut: normalizeFadeSec(bgm.fadeOut, 2.0, spanSec),
+        reverbSend,
+        buffer,
+      });
+    }
+
+    // 4. Prepare Procedural AmbientScore Tracks (identical generateAmbientScoreSamples PCM math)
+    for (const score of ambientScores) {
+      if (!score || typeof score !== 'object') continue;
+      const rawStart = finitePairOr(score.time, score.start, 0);
+      const start = Math.max(0, rawStart);
+      const loop = Boolean(score.loop ?? false);
+
+      let buffer;
+      if (score.pcm && score.pcm.left) {
+        buffer = await this._getOrLoadSampleBuffer(
+          `inline-ambient-${this._bgmSchedule.length}`,
+          null,
+          {
+            left: score.pcm.left,
+            right: score.pcm.right ?? score.pcm.left,
+            sampleRate: score.pcm.sampleRate ?? sr,
+          }
+        );
+      } else {
+        const recipeBase =
+          score.recipe && typeof score.recipe === 'object' ? { ...score.recipe } : { ...score };
+        if (score.preset !== undefined && recipeBase.preset === undefined) {
+          recipeBase.preset = score.preset;
+        }
+        if (score.seed !== undefined && recipeBase.seed === undefined) {
+          recipeBase.seed = score.seed;
+        }
+        const explicitEnd =
+          score.end !== undefined && score.end !== null && Number.isFinite(score.end)
+            ? score.end
+            : null;
+        const synthDuration =
+          Number.isFinite(score.durationSec) && score.durationSec > 0
+            ? score.durationSec
+            : Number.isFinite(recipeBase.durationSec) && recipeBase.durationSec > 0
+              ? recipeBase.durationSec
+              : Math.max(0.1, (explicitEnd ?? this.durationSec) - start);
+        const pcm = generateAmbientScoreSamples({
+          ...recipeBase,
+          durationSec: synthDuration,
+          sampleRate: sr,
+        });
+        buffer = populateAudioBuffer(this.ctx, pcm);
+      }
+
+      const bufDur = Number.isFinite(buffer.duration) ? Math.max(0, buffer.duration) : 0;
+      const maxEnd = loop
+        ? this.durationSec
+        : Math.min(this.durationSec, start + bufDur);
+      const end =
+        score.end !== undefined && score.end !== null && Number.isFinite(score.end)
+          ? Math.min(maxEnd, score.end)
+          : maxEnd;
+
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+        continue;
+      }
+
+      const reverbSend = reverbActive ? clamp(finiteOr(score.reverb, 0.0), 0, 1) : 0;
+      if (useFallbackReverb) {
+        buffer = this._convolveFallbackBuffer(buffer, start, reverbSend, !loop);
+      }
+
+      const spanSec = end - start;
+      this._bgmSchedule.push({
+        start,
+        end,
+        loop,
+        volume: clamp(finitePairOr(score.volume, score.gain, 0.16), 0, 2.0),
+        duckTo: clamp(finiteOr(score.duckTo, 0.28), 0, 1.0),
+        fadeIn: normalizeFadeSec(score.fadeIn, 1.5, spanSec),
+        fadeOut: normalizeFadeSec(score.fadeOut, 2.0, spanSec),
         reverbSend,
         buffer,
       });
@@ -778,6 +860,9 @@ export class WebAudioPlayer {
     this._schedulerTick();
     if (this._isPlaying) {
       this._timerId = setInterval(() => this._schedulerTick(), this.scheduleIntervalMs);
+      if (typeof this._timerId?.unref === 'function') {
+        this._timerId.unref();
+      }
     }
     return this;
   }

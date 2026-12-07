@@ -4,7 +4,13 @@
  */
 
 import { deriveSeed } from '../core/prng.js';
+import {
+  autoSlackVoiceoverSchedule,
+  validateVoiceoverSchedule,
+} from '../core/timeline.js';
 import { decodeWav, encodeWav } from './wav-encoder.js';
+
+const GRAPHEME_SEGMENTER = new Intl.Segmenter('vi', { granularity: 'grapheme' });
 
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
@@ -479,7 +485,7 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function parseRetryAfterMs(headerVal, maxRetryAfterMs = 30000) {
+function parseRetryAfterMs(headerVal, maxRetryAfterMs = 30000, responseDateHeader = null) {
   if (headerVal === undefined || headerVal === null) return null;
   const trimmed = String(headerVal).trim();
   if (!trimmed) return null;
@@ -494,7 +500,13 @@ function parseRetryAfterMs(headerVal, maxRetryAfterMs = 30000) {
 
   const parsedMs = Date.parse(trimmed);
   if (Number.isFinite(parsedMs)) {
-    const delta = parsedMs - Date.now();
+    const serverDateMs = responseDateHeader ? Date.parse(String(responseDateHeader)) : NaN;
+    const refNowMs = Number.isFinite(serverDateMs)
+      ? serverDateMs
+      : (typeof performance !== 'undefined' && Number.isFinite(performance.timeOrigin)
+        ? Math.round(performance.timeOrigin + performance.now())
+        : parsedMs);
+    const delta = parsedMs - refNowMs;
     return delta <= 0 ? 0 : Math.min(maxRetryAfterMs, Math.round(delta));
   }
 
@@ -667,7 +679,11 @@ export class HttpTtsAdapter extends VoiceoverAdapter {
           const retryable = res.status === 429 || res.status >= 500;
           const retryAfterMs =
             res.status === 429
-              ? parseRetryAfterMs(res.headers?.get?.('retry-after'), this.maxRetryAfterMs)
+              ? parseRetryAfterMs(
+                  res.headers?.get?.('retry-after'),
+                  this.maxRetryAfterMs,
+                  res.headers?.get?.('date')
+                )
               : null;
           const bodySnippet = await res.text().catch(() => '');
           clearTimeout(timer);
@@ -1310,4 +1326,213 @@ export async function loadLocalVoiceoverAdapter(opts = {}) {
     { ...normalizedConfig },
     { baseDir: safeOpts.baseDir ?? configDir }
   );
+}
+
+/**
+ * Pure synchronous deterministic voiceover duration estimator matching MockSilentVoiceAdapter.
+ */
+export function estimateVoiceoverDuration(text, language = 'vi', opts = {}) {
+  if (text !== undefined && text !== null && typeof text !== 'string') {
+    throw new TypeError(`estimateVoiceoverDuration expects text string, got ${typeof text}`);
+  }
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const wordsPerMinuteVi = safeOpts.wordsPerMinuteVi ?? 185;
+  const wordsPerMinuteEn = safeOpts.wordsPerMinuteEn ?? 165;
+  const speed = safeOpts.speed ?? 1.0;
+  const minDurationSec = safeOpts.minDurationSec ?? 0.25;
+  const sampleRate = Math.round(safeOpts.sampleRate ?? 48000);
+
+  if (typeof wordsPerMinuteVi !== 'number' || !Number.isFinite(wordsPerMinuteVi) || wordsPerMinuteVi <= 0) {
+    throw new RangeError(`estimateVoiceoverDuration wordsPerMinuteVi must be > 0, got ${wordsPerMinuteVi}`);
+  }
+  if (typeof wordsPerMinuteEn !== 'number' || !Number.isFinite(wordsPerMinuteEn) || wordsPerMinuteEn <= 0) {
+    throw new RangeError(`estimateVoiceoverDuration wordsPerMinuteEn must be > 0, got ${wordsPerMinuteEn}`);
+  }
+  if (typeof speed !== 'number' || !Number.isFinite(speed) || speed <= 0) {
+    throw new RangeError(`estimateVoiceoverDuration speed must be > 0, got ${speed}`);
+  }
+  if (typeof minDurationSec !== 'number' || !Number.isFinite(minDurationSec) || minDurationSec < 0) {
+    throw new RangeError(`estimateVoiceoverDuration minDurationSec must be >= 0, got ${minDurationSec}`);
+  }
+  if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
+    throw new RangeError(`estimateVoiceoverDuration sampleRate must be > 0, got ${sampleRate}`);
+  }
+
+  const trimmed = String(text ?? '').normalize('NFC').trim();
+  const words = trimmed ? trimmed.split(/\s+/).filter(Boolean) : [];
+  const lang = String(language ?? 'vi').toLowerCase();
+  const wpm = lang.startsWith('vi') ? wordsPerMinuteVi : wordsPerMinuteEn;
+  const stepSec = 60 / (wpm * speed);
+  const rawDur = Math.max(
+    minDurationSec,
+    Number((words.length * stepSec).toFixed(4))
+  );
+  const totalFrames = Math.max(1, Math.round(rawDur * sampleRate));
+  return Number((totalFrames / sampleRate).toFixed(6));
+}
+
+/**
+ * Extract global-time NFC word cues across voiceTracks, synthesizing deterministic
+ * grapheme-proportional fallback timings when explicit wordTimings are absent.
+ */
+export function computeVoiceoverWordCues(voiceTracks = [], opts = {}) {
+  if (
+    voiceTracks != null
+    && (typeof voiceTracks === 'string'
+      || (!Array.isArray(voiceTracks) && typeof voiceTracks[Symbol.iterator] !== 'function'))
+  ) {
+    throw new TypeError('computeVoiceoverWordCues requires an iterable/array of voiceTracks');
+  }
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const synthesizeFallbackTimings = safeOpts.synthesizeFallbackTimings !== false;
+
+  const cues = [];
+  let trackIndex = 0;
+
+  for (const track of (voiceTracks || [])) {
+    if (!track || typeof track !== 'object') {
+      trackIndex++;
+      continue;
+    }
+    const rawStart = Number(track.time ?? track.start ?? 0);
+    const trackStart = Number.isFinite(rawStart) ? Math.max(0, rawStart) : 0;
+    const beatId = track.beatId != null ? String(track.beatId).normalize('NFC') : null;
+    const rawTimings = track.wordTimings ?? track.adapterResult?.wordTimings;
+    const rawDur = Number(track.adapterResult?.durationSec ?? track.durationSec ?? 0);
+    const durationSec = Number.isFinite(rawDur) ? Math.max(0, rawDur) : 0;
+
+    if (Array.isArray(rawTimings) && rawTimings.length > 0) {
+      for (const wt of rawTimings) {
+        if (!wt || typeof wt.word !== 'string') continue;
+        const word = wt.word.normalize('NFC');
+        if (!word) continue;
+        const wStart = Number.isFinite(Number(wt.start)) ? Math.max(0, Number(wt.start)) : 0;
+        const wEnd = Number.isFinite(Number(wt.end)) ? Math.max(wStart, Number(wt.end)) : wStart;
+        const entry = {
+          word,
+          start: Number((trackStart + wStart).toFixed(6)),
+          end: Number((trackStart + wEnd).toFixed(6)),
+          trackIndex,
+        };
+        if (beatId != null) entry.beatId = beatId;
+        cues.push(entry);
+      }
+    } else if (synthesizeFallbackTimings && durationSec > 0) {
+      const text = String(track.text ?? '').normalize('NFC').trim();
+      if (text) {
+        const words = text.split(/\s+/).filter(Boolean);
+        const weights = words.map((w) => Math.max(1, Array.from(GRAPHEME_SEGMENTER.segment(w)).length));
+        const totalWeight = weights.reduce((a, b) => a + b, 0);
+        if (totalWeight > 0) {
+          let acc = 0;
+          for (let i = 0; i < words.length; i++) {
+            const wStart = trackStart + (acc / totalWeight) * durationSec;
+            acc += weights[i];
+            const wEnd = trackStart + (acc / totalWeight) * durationSec;
+            const entry = {
+              word: words[i],
+              start: Number(wStart.toFixed(6)),
+              end: Number(wEnd.toFixed(6)),
+              trackIndex,
+            };
+            if (beatId != null) entry.beatId = beatId;
+            cues.push(entry);
+          }
+        }
+      }
+    }
+
+    trackIndex++;
+  }
+
+  cues.sort((a, b) => (a.start - b.start) || (a.end - b.end) || (a.trackIndex - b.trackIndex));
+  return cues;
+}
+
+export { autoSlackVoiceoverSchedule };
+
+/**
+ * Synchronous convenience wrapper aligning beat durations and voice tracks for calculateMetadata().
+ */
+export function alignBeatDurations(beats, voiceResults = [], opts = {}) {
+  if (beats == null || typeof beats !== 'object' || typeof beats === 'string') {
+    throw new TypeError('alignBeatDurations requires beats (Map, Array, or object)');
+  }
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const fps = safeOpts.fps ?? 60;
+  if (typeof fps !== 'number' || !Number.isFinite(fps) || fps <= 0) {
+    throw new RangeError(`alignBeatDurations fps must be > 0, got ${fps}`);
+  }
+  const language = safeOpts.language ?? 'vi';
+  const speed = safeOpts.speed ?? 1.0;
+  const estimateMissing = safeOpts.estimateMissing !== false;
+
+  const beatList = beats instanceof Map
+    ? [...beats.values()]
+    : Array.isArray(beats)
+      ? beats
+      : Object.values(beats);
+
+  const normalizedBeats = beatList
+    .filter((b) => b && b.id != null)
+    .map((b) => ({ ...b, id: String(b.id).normalize('NFC') }));
+
+  const tracks = [];
+  if (voiceResults instanceof Map) {
+    for (const [k, res] of voiceResults.entries()) {
+      if (!res || typeof res !== 'object') continue;
+      tracks.push({ ...res, beatId: String(res.beatId ?? k).normalize('NFC') });
+    }
+  } else if (Array.isArray(voiceResults)) {
+    for (let i = 0; i < voiceResults.length; i++) {
+      const res = voiceResults[i];
+      if (!res || typeof res !== 'object') continue;
+      const fallbackBeatId = res.beatId != null
+        ? String(res.beatId).normalize('NFC')
+        : (res.time == null && res.start == null && normalizedBeats[i] ? normalizedBeats[i].id : undefined);
+      tracks.push({
+        ...res,
+        ...(fallbackBeatId !== undefined ? { beatId: fallbackBeatId } : {}),
+      });
+    }
+  } else if (voiceResults && typeof voiceResults === 'object') {
+    for (const [k, res] of Object.entries(voiceResults)) {
+      if (!res || typeof res !== 'object') continue;
+      tracks.push({ ...res, beatId: String(res.beatId ?? k).normalize('NFC') });
+    }
+  } else if (voiceResults != null) {
+    throw new TypeError('alignBeatDurations voiceResults must be an Array, Map, or object');
+  }
+
+  if (estimateMissing) {
+    const coveredBeatIds = new Set(tracks.map((t) => t.beatId).filter(Boolean));
+    for (const b of normalizedBeats) {
+      if (coveredBeatIds.has(b.id)) continue;
+      const text = String(b.narration ?? b.text ?? '').normalize('NFC').trim();
+      if (!text) continue;
+      const dur = estimateVoiceoverDuration(text, b.language ?? language, { speed });
+      tracks.push({
+        beatId: b.id,
+        time: Number.isFinite(Number(b.start)) ? Number(b.start) : 0,
+        durationSec: dur,
+        text,
+      });
+    }
+  }
+
+  const slackResult = autoSlackVoiceoverSchedule(beats, tracks, safeOpts);
+  const validation = validateVoiceoverSchedule(slackResult.voiceTracks, slackResult.beats, {
+    toleranceSec: safeOpts.toleranceSec ?? 0.05,
+    strict: false,
+  });
+
+  const durationSec = Math.max(0.25, slackResult.totalDurationSec);
+  const durationInFrames = Math.max(1, Math.ceil(durationSec * fps));
+
+  return {
+    ...slackResult,
+    durationSec,
+    durationInFrames,
+    validation,
+  };
 }

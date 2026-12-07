@@ -6,6 +6,7 @@
 import { PALETTE, LAYOUT } from '../core/palette.js';
 import { clamp } from '../core/easing.js';
 import { deriveSeed } from '../core/prng.js';
+import { serializeSvgPath } from '../primitives/vector-path.js';
 
 const VALID_ELEMENT_TYPES = new Set([
   'frame',
@@ -89,6 +90,7 @@ function normalizeFremionMeta(rawCw) {
   if (rawCw.allowOffscreen !== undefined) out.allowOffscreen = Boolean(rawCw.allowOffscreen);
   if (rawCw.allowStaticHold !== undefined) out.allowStaticHold = Boolean(rawCw.allowStaticHold);
   if (rawCw.isBackdrop !== undefined) out.isBackdrop = Boolean(rawCw.isBackdrop);
+  if (rawCw.isHud !== undefined) out.isHud = Boolean(rawCw.isHud);
   if (rawCw.props && typeof rawCw.props === 'object' && !Array.isArray(rawCw.props)) {
     out.props = deepNormalizeStrings(rawCw.props);
   }
@@ -523,6 +525,12 @@ const ATOMIC_COMPOSITE_TYPES = new Set([
   'ShowPassingFlash',
   'ImpactFrameFX',
   'ShutterMotionBlur',
+  'EditorialCallout',
+  'LowerThird',
+  'CitationBadge',
+  'SourceWatermark',
+  'SubtitleTrack',
+  'SvgIcon',
 ]);
 
 const WAVE2_WAVE3_ATOMIC_TYPES = new Set([
@@ -541,6 +549,20 @@ const WAVE2_WAVE3_ATOMIC_TYPES = new Set([
   'ShowPassingFlash',
   'ImpactFrameFX',
   'ShutterMotionBlur',
+  'EditorialCallout',
+  'LowerThird',
+  'CitationBadge',
+  'SourceWatermark',
+  'SubtitleTrack',
+  'SvgIcon',
+]);
+
+const INTRINSIC_SIZED_ATOMIC_TYPES = new Set([
+  'SvgIcon',
+  'LowerThird',
+  'CitationBadge',
+  'SourceWatermark',
+  'SubtitleTrack',
 ]);
 
 /**
@@ -670,8 +692,18 @@ export function excalidrawToSceneSpec(excalidrawJson, options = {}) {
         const atomicProps = {
           ...(cw.props && typeof cw.props === 'object' ? deepNormalizeStrings(cw.props) : {}),
         };
-        if (atomicProps.width === undefined && w > 0) atomicProps.width = w;
-        if (atomicProps.height === undefined && h > 0) atomicProps.height = h;
+        if (!INTRINSIC_SIZED_ATOMIC_TYPES.has(cw.nodeType)) {
+          if (atomicProps.width === undefined && w > 0) atomicProps.width = w;
+          if (cw.nodeType !== 'EditorialCallout' && atomicProps.height === undefined && h > 0) {
+            atomicProps.height = h;
+          }
+        }
+        if (cw.nodeType === 'SvgIcon' && atomicProps.size === undefined && w > 0) {
+          const sw = num(atomicProps.strokeWidth, 2);
+          atomicProps.size = Math.max(1, roundPx(Math.min(w, h > 0 ? h : w) - sw));
+        }
+        const defaultW = cw.nodeType === 'SubtitleTrack' ? 0 : 400;
+        const defaultH = cw.nodeType === 'SubtitleTrack' ? 0 : 260;
         nodes.push({
           id: nodeId,
           nodeId,
@@ -679,8 +711,8 @@ export function excalidrawToSceneSpec(excalidrawJson, options = {}) {
           nodeType: cw.nodeType,
           x: cx,
           y: cy,
-          width: w || num(atomicProps.width, 400),
-          height: h || num(atomicProps.height, 260),
+          width: cw.nodeType === 'SubtitleTrack' ? w : (w || num(atomicProps.size, num(atomicProps.width, defaultW))),
+          height: cw.nodeType === 'SubtitleTrack' ? h : (h || num(atomicProps.size, num(atomicProps.height, defaultH))),
           rotation,
           opacity,
           frameId: el.frameId ?? null,
@@ -1404,7 +1436,7 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
     return next;
   };
 
-  const convertNode = (node, frameOffset = null) => {
+  const convertNode = (node, frameOffset = null, isHud = false) => {
     if (!node) return;
     const className = getNodeClassName(node);
     const exMeta = node.meta?.excalidraw;
@@ -1484,7 +1516,28 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
 
     const exId = allocId(exMeta?.id ?? node.id);
     const nodeId = nfc(cwMeta?.nodeId ?? node.id);
-    const box = computeNodeCanvasBox(node, stageWidth, stageHeight, frameOffset);
+    let box;
+    let restoredSubtitleState = null;
+    if (className === 'SubtitleTrack' && typeof node.getLocalBounds === 'function') {
+      const prevEvalTime = Number.isFinite(node._lastEvalTime)
+        ? node._lastEvalTime
+        : (Math.round(frame) / Math.max(1, num(timeline?.fps, LAYOUT.fps)));
+      const curBounds = node.getLocalBounds(prevEvalTime);
+      if (
+        (curBounds.width <= 0 || curBounds.height <= 0)
+        && opts.previewActiveSubtitle !== false
+        && Array.isArray(node.cues)
+        && node.cues.length > 0
+      ) {
+        const firstCue = node.cues[0];
+        const previewT = Math.min(firstCue.end - 1e-4, firstCue.start + Math.min(0.05, (firstCue.end - firstCue.start) * 0.25));
+        node.onTimelineEvaluate?.(previewT);
+        restoredSubtitleState = prevEvalTime;
+      }
+      box = computeNodeCanvasBox(node, stageWidth, stageHeight, frameOffset);
+    } else {
+      box = computeNodeCanvasBox(node, stageWidth, stageHeight, frameOffset);
+    }
     const opacity = Math.round(clamp(num(node.opacity, 1), 0, 1) * 100);
     const seed = deriveSeed(1337, exId) & 0x7fffffff;
 
@@ -1508,6 +1561,7 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
       nodeType: className,
       nodeId,
     };
+    if (isHud && cwOut.isHud === undefined) cwOut.isHud = true;
     if (node.meta?.spatialZone != null && cwOut.spatialZone == null) cwOut.spatialZone = nfc(node.meta.spatialZone);
     if (node.meta?.allowOffscreen !== undefined && cwOut.allowOffscreen === undefined) cwOut.allowOffscreen = Boolean(node.meta.allowOffscreen);
     if (node.meta?.allowStaticHold !== undefined && cwOut.allowStaticHold === undefined) cwOut.allowStaticHold = Boolean(node.meta.allowStaticHold);
@@ -1886,6 +1940,25 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
           height: num(node.height, 440),
           landStroke: nfc(node.landStroke ?? PALETTE.inkMuted),
           borderColor: nfc(node.borderColor ?? PALETTE.inkFaint),
+          riverStroke: nfc(node.riverStroke ?? PALETTE.accentSlate),
+          riverWidth: num(node.riverWidth, 1.6),
+          cityColor: nfc(node.cityColor ?? PALETTE.inkPure),
+          cityRadius: num(node.cityRadius, 3.5),
+          showFeatureLabels: Boolean(node.showFeatureLabels ?? false),
+          ...(Array.isArray(node.layers) ? { layers: node.layers.map((l) => nfc(String(l))) } : {}),
+          autoFitBounds: Boolean(node.autoFitBounds ?? false),
+          ...(node.bounds && typeof node.bounds === 'object'
+            ? {
+                bounds: {
+                  minLon: num(node.bounds.minLon, -180),
+                  maxLon: num(node.bounds.maxLon, 180),
+                  minLat: num(node.bounds.minLat, -85),
+                  maxLat: num(node.bounds.maxLat, 85),
+                },
+              }
+            : {}),
+          highlightRegions: deepNormalizeStrings(node.highlightRegions ?? []),
+          highlightStroke: nfc(node.highlightStroke ?? PALETTE.accentAmber),
           routes: deepNormalizeStrings(node.routes ?? []),
           markers: deepNormalizeStrings(node.markers ?? []),
           routeProgress: num(node.routeProgress, 1),
@@ -2078,6 +2151,195 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
           enabled: node.enabled !== false,
           ...(node.velocity ? { velocity: { x: num(node.velocity.x, 0), y: num(node.velocity.y, 0) } } : {}),
         };
+      } else if (className === 'EditorialCallout') {
+        const iconOpt = typeof node.icon === 'string' && node.icon.trim()
+          ? nfc(node.icon)
+          : (node._iconNode ? nfc(node._iconNode.icon ?? node._iconNode.src ?? '') : null);
+        atomicProps = {
+          ...atomicProps,
+          kicker: nfc(node.kicker ?? ''),
+          title: nfc(node.title ?? ''),
+          body: nfc(node.body ?? ''),
+          width: num(node.width, 560),
+          padding: num(node.padding, 24),
+          accentWidth: num(node.accentWidth, 3),
+          accentColor: nfc(node.accentColor ?? PALETTE.accentAmber),
+          bgColor: nfc(node.bgColor ?? PALETTE.bgElevated),
+          borderColor: nfc(node.borderColor ?? PALETTE.inkFaint),
+          dividerColor: nfc(node.dividerColor ?? PALETTE.inkDim),
+          kickerColor: nfc(node.kickerColor ?? PALETTE.inkMuted),
+          titleColor: nfc(node.titleColor ?? PALETTE.inkPure),
+          textColor: nfc(node.textColor ?? PALETTE.ink),
+          kickerFontFamily: nfc(node.kickerFontFamily ?? 'mono'),
+          titleFontFamily: nfc(node.titleFontFamily ?? 'editorialSerif'),
+          bodyFontFamily: nfc(node.bodyFontFamily ?? 'sans'),
+          kickerFontSize: num(node.kickerFontSize, 15),
+          titleFontSize: num(node.titleFontSize, 30),
+          bodyFontSize: num(node.bodyFontSize, 20),
+          align: nfc(node.align ?? 'left'),
+          revealProgress: num(node.revealProgress, 1),
+          ...(iconOpt ? { icon: iconOpt } : {}),
+        };
+      } else if (className === 'LowerThird') {
+        const iconOpt = typeof node.icon === 'string' && node.icon.trim()
+          ? nfc(node.icon)
+          : (node._iconNode ? nfc(node._iconNode.icon ?? node._iconNode.src ?? '') : null);
+        atomicProps = {
+          ...atomicProps,
+          name: nfc(node.name ?? ''),
+          role: nfc(node.role ?? ''),
+          organization: nfc(node.organization ?? ''),
+          accentColor: nfc(node.accentColor ?? PALETTE.accentAmber),
+          bgColor: nfc(node.bgColor ?? 'rgba(16, 16, 20, 0.92)'),
+          borderColor: nfc(node.borderColor ?? PALETTE.inkFaint),
+          dividerColor: nfc(node.dividerColor ?? PALETTE.inkDim),
+          nameColor: nfc(node.nameColor ?? PALETTE.inkPure),
+          roleColor: nfc(node.roleColor ?? PALETTE.inkMuted),
+          nameFontFamily: nfc(node.nameFontFamily ?? 'editorialSerif'),
+          roleFontFamily: nfc(node.roleFontFamily ?? 'sans'),
+          nameFontSize: num(node.nameFontSize, 32),
+          roleFontSize: num(node.roleFontSize, 18),
+          paddingX: num(node.paddingX, 24),
+          paddingY: num(node.paddingY, 16),
+          minWidth: num(node.minWidth, 340),
+          maxWidth: num(node.maxWidth, 760),
+          accentWidth: num(node.accentWidth, 3),
+          revealProgress: num(node.revealProgress, 1),
+          anchorSafe: Boolean(node.anchorSafe ?? true),
+          hasTimelineRuler: Boolean(node.hasTimelineRuler ?? true),
+          ...(iconOpt ? { icon: iconOpt } : {}),
+        };
+      } else if (className === 'CitationBadge') {
+        const iconOpt = node.icon === null
+          ? null
+          : (typeof node.icon === 'string' && node.icon.trim()
+              ? nfc(node.icon)
+              : (node._iconNode ? nfc(node._iconNode.icon ?? node._iconNode.src ?? '') : 'book-open'));
+        atomicProps = {
+          ...atomicProps,
+          source: nfc(node.source ?? ''),
+          year: nfc(node.year ?? ''),
+          detail: nfc(node.detail ?? ''),
+          prefix: nfc(node.prefix ?? 'NGUỒN'),
+          accentColor: nfc(node.accentColor ?? PALETTE.accentAmber),
+          textColor: nfc(node.textColor ?? PALETTE.ink),
+          mutedColor: nfc(node.mutedColor ?? PALETTE.inkMuted),
+          bgColor: nfc(node.bgColor ?? PALETTE.bgElevated),
+          borderColor: nfc(node.borderColor ?? PALETTE.inkFaint),
+          fontSize: num(node.fontSize, 16),
+          fontFamily: nfc(node.fontFamily ?? 'sans'),
+          prefixFontFamily: nfc(node.prefixFontFamily ?? 'mono'),
+          maxWidth: num(node.maxWidth, 640),
+          paddingX: num(node.paddingX, 16),
+          paddingY: num(node.paddingY, 10),
+          borderRadius: num(node.borderRadius, 6),
+          revealProgress: num(node.revealProgress, 1),
+          icon: iconOpt,
+        };
+      } else if (className === 'SourceWatermark') {
+        atomicProps = {
+          ...atomicProps,
+          text: nfc(node.text ?? ''),
+          prefix: nfc(node.prefix ?? ''),
+          fontSize: num(node.fontSize, 15),
+          fontFamily: nfc(node.fontFamily ?? 'mono'),
+          color: nfc(node.color ?? PALETTE.inkMuted),
+          align: nfc(node.align ?? 'right'),
+          corner: nfc(node.corner ?? 'top-right'),
+          hasTimelineRuler: Boolean(node.hasTimelineRuler ?? true),
+        };
+      } else if (className === 'SubtitleTrack') {
+        atomicProps = {
+          ...atomicProps,
+          fps: num(node.fps, LAYOUT.fps),
+          cues: deepNormalizeStrings(Array.isArray(node.cues) ? node.cues.map((c) => ({
+            ...(c.id !== undefined ? { id: c.id } : {}),
+            start: num(c.start, 0),
+            end: num(c.end, 0.1),
+            text: nfc(c.text ?? ''),
+            ...(Array.isArray(c.words) ? { words: c.words } : {}),
+          })) : []),
+          fontSize: num(node.fontSize, 32),
+          fontFamily: nfc(node.fontFamily ?? 'sans'),
+          fontWeight: num(node.fontWeight, 500),
+          lineHeight: num(node.lineHeight, 1.32),
+          color: nfc(node.color ?? PALETTE.ink),
+          activeWordColor: nfc(node.activeWordColor ?? PALETTE.inkPure),
+          inactiveWordColor: nfc(node.inactiveWordColor ?? PALETTE.inkMuted),
+          highlightActiveWord: Boolean(node.highlightActiveWord ?? true),
+          bgColor: nfc(node.bgColor ?? 'rgba(6, 6, 8, 0.84)'),
+          borderColor: nfc(node.borderColor ?? PALETTE.inkFaint),
+          borderWidth: num(node.borderWidth, 1),
+          borderRadius: num(node.borderRadius, 6),
+          maxWidth: num(node.maxWidth, 1280),
+          paddingX: num(node.paddingX, 24),
+          paddingY: num(node.paddingY, 12),
+          hasTimelineRuler: Boolean(node.hasTimelineRuler ?? true),
+          stageWidth: num(node.stageWidth, LAYOUT.width),
+          stageHeight: num(node.stageHeight, LAYOUT.height),
+          safeY: num(node.safeY, LAYOUT.safeY),
+          rulerHeight: num(node.rulerHeight, LAYOUT.rulerHeight),
+          autoAnchorY: !node._hasExplicitY,
+          _exportedY: roundPx(num(node.y, 0), 4),
+        };
+        if (restoredSubtitleState !== null && typeof node.onTimelineEvaluate === 'function') {
+          node.onTimelineEvaluate(restoredSubtitleState);
+        }
+      } else if (className === 'SvgIcon') {
+        const rawSrc = typeof node.src === 'string' ? node.src.trim() : '';
+        const iconName = typeof node.icon === 'string' && node.icon.trim() ? nfc(node.icon.trim()) : null;
+        let sourceProps = {};
+        if (rawSrc.startsWith('<')) {
+          sourceProps = { svg: nfc(rawSrc) };
+        } else if (iconName) {
+          sourceProps = { icon: iconName };
+          if (rawSrc && rawSrc !== iconName && (rawSrc.includes('/') || rawSrc.endsWith('.svg') || rawSrc.startsWith('data:'))) {
+            sourceProps.src = nfc(rawSrc);
+          }
+        } else if (rawSrc) {
+          if (rawSrc.includes('/') || rawSrc.endsWith('.svg') || rawSrc.startsWith('data:') || rawSrc.startsWith('file:')) {
+            sourceProps = { src: nfc(rawSrc) };
+          } else {
+            sourceProps = { d: nfc(rawSrc) };
+          }
+        } else if (Array.isArray(node._parsedIcon?.paths) && node._parsedIcon.paths.length > 0) {
+          const iconSize = num(node._parsedIcon.size, num(node.size, 24));
+          const half = iconSize * 0.5;
+          const escAttr = (val) => String(val).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+          const pathElems = [];
+          for (const p of node._parsedIcon.paths) {
+            if (!p) continue;
+            const dStr = Array.isArray(p.segments) && p.segments.length > 0
+              ? serializeSvgPath(p.segments, {
+                  subpathBreaks: p.subpathBreaks,
+                  closedSubpaths: p.closedSubpaths,
+                })
+              : (typeof p.d === 'string' ? p.d.trim() : '');
+            if (!dStr) continue;
+            const attrs = [`d="${escAttr(dStr)}"`];
+            attrs.push(`fill="${p.fill ? escAttr(p.fill) : 'none'}"`);
+            attrs.push(`stroke="${p.stroke ? escAttr(p.stroke) : 'none'}"`);
+            if (p.strokeWidth !== undefined && p.strokeWidth !== null) {
+              attrs.push(`stroke-width="${num(p.strokeWidth, 1.5)}"`);
+            }
+            pathElems.push(`<path ${attrs.join(' ')}/>`);
+          }
+          if (pathElems.length > 0) {
+            sourceProps = {
+              svg: `<svg viewBox="${roundPx(-half, 4)} ${roundPx(-half, 4)} ${roundPx(iconSize, 4)} ${roundPx(iconSize, 4)}">${pathElems.join('')}</svg>`,
+            };
+          }
+        }
+        atomicProps = {
+          ...atomicProps,
+          ...sourceProps,
+          size: num(node.size, 32),
+          drawProgress: num(node.drawProgress, 1),
+          ...(node.strokeWidth !== null && node.strokeWidth !== undefined ? { strokeWidth: num(node.strokeWidth, 2) } : {}),
+          color: nfc(node.color ?? PALETTE.inkPure),
+          ...(node.fill ? { fill: nfc(node.fill) } : {}),
+          ...(node.label ? { label: nfc(node.label) } : {}),
+        };
       }
       cwOut.props = atomicProps;
       builtEl = {
@@ -2127,7 +2389,7 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
   }
   if (includeHud && stage.hud && Array.isArray(stage.hud.children)) {
     for (const child of stage.hud.children) {
-      convertNode(child, null);
+      convertNode(child, null, true);
     }
   }
 
@@ -2226,7 +2488,7 @@ export function generateSceneModule(blueprint, options = {}) {
   if (explicitImport) {
     const journeyImport = hasSpatialJourney ? ', CameraJourney' : '';
     lines.push(
-      `import { PALETTE, LAYOUT, Group, TextNode, MathExpr, VectorPath, HighlightBox, Underbrace, VectorArrow, CrossOut, Callout, ArchivalMedia, TimelineRuler, Molecule2D, VectorField2D, WaveOptics, Iso3D, DataSeries, GeoMap2D, SystemArchitecture, StickCharacterRig, InkStroke, TransformMatchingMath, CodeBlock, MorphShape, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash${journeyImport} } from ${JSON.stringify(explicitImport)};`
+      `import { PALETTE, LAYOUT, Group, TextNode, MathExpr, VectorPath, HighlightBox, Underbrace, VectorArrow, CrossOut, Callout, ArchivalMedia, TimelineRuler, Molecule2D, VectorField2D, WaveOptics, Iso3D, DataSeries, GeoMap2D, SystemArchitecture, StickCharacterRig, InkStroke, TransformMatchingMath, CodeBlock, MorphShape, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash, EditorialCallout, LowerThird, CitationBadge, SourceWatermark, SvgIcon, SubtitleTrack${journeyImport} } from ${JSON.stringify(explicitImport)};`
     );
   } else {
     const paletteUrl = new URL('../core/palette.js', import.meta.url).href;
@@ -2250,6 +2512,8 @@ export function generateSceneModule(blueprint, options = {}) {
     const codeUrl = new URL('../primitives/code-block.js', import.meta.url).href;
     const morphUrl = new URL('../primitives/contour-morph.js', import.meta.url).href;
     const opticsUrl = new URL('../primitives/cinema-optics.js', import.meta.url).href;
+    const editorialUrl = new URL('../primitives/editorial-kit.js', import.meta.url).href;
+    const subtitleUrl = new URL('../primitives/subtitle-track.js', import.meta.url).href;
 
     lines.push(`import { PALETTE, LAYOUT } from ${JSON.stringify(paletteUrl)};`);
     lines.push(`import { Group } from ${JSON.stringify(nodeUrl)};`);
@@ -2272,6 +2536,8 @@ export function generateSceneModule(blueprint, options = {}) {
     lines.push(`import { CodeBlock } from ${JSON.stringify(codeUrl)};`);
     lines.push(`import { MorphShape } from ${JSON.stringify(morphUrl)};`);
     lines.push(`import { ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash } from ${JSON.stringify(opticsUrl)};`);
+    lines.push(`import { EditorialCallout, LowerThird, CitationBadge, SourceWatermark, SvgIcon } from ${JSON.stringify(editorialUrl)};`);
+    lines.push(`import { SubtitleTrack } from ${JSON.stringify(subtitleUrl)};`);
     if (hasSpatialJourney) {
       const spatialWorldUrl = new URL('../director/spatial-world.js', import.meta.url).href;
       lines.push(`import { CameraJourney } from ${JSON.stringify(spatialWorldUrl)};`);
@@ -2526,6 +2792,28 @@ export function generateSceneModule(blueprint, options = {}) {
     } else if (node.nodeType === 'ShutterMotionBlur') {
       const atomicOpts = { ...(node.props ?? {}), ...common };
       lines.push(`  const ${varName} = new ShutterMotionBlur({ ...${JSON.stringify(atomicOpts)}, timeline });`);
+    } else if (node.nodeType === 'EditorialCallout') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new EditorialCallout({ ...${JSON.stringify(atomicOpts)}, renderGate });`);
+    } else if (node.nodeType === 'LowerThird') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new LowerThird({ ...${JSON.stringify(atomicOpts)}, renderGate });`);
+    } else if (node.nodeType === 'CitationBadge') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new CitationBadge({ ...${JSON.stringify(atomicOpts)}, renderGate });`);
+    } else if (node.nodeType === 'SourceWatermark') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new SourceWatermark(${JSON.stringify(atomicOpts)});`);
+    } else if (node.nodeType === 'SvgIcon') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new SvgIcon({ ...${JSON.stringify(atomicOpts)}, renderGate });`);
+    } else if (node.nodeType === 'SubtitleTrack') {
+      const { autoAnchorY, _exportedY, ...restProps } = (node.props ?? {});
+      const atomicOpts = { ...restProps, ...common };
+      if (autoAnchorY === true && (_exportedY === undefined || Math.abs(num(node.y, 0) - num(_exportedY, 0)) < 0.05)) {
+        delete atomicOpts.y;
+      }
+      lines.push(`  const ${varName} = new SubtitleTrack(${JSON.stringify(atomicOpts)});`);
     } else {
       lines.push(`  const ${varName} = new Group(${JSON.stringify(common)});`);
     }
@@ -2533,6 +2821,8 @@ export function generateSceneModule(blueprint, options = {}) {
     const parentGroupVar = node.frameId ? frameVarByExId.get(node.frameId) : null;
     if (parentGroupVar) {
       lines.push(`  ${parentGroupVar}.add(${varName});`);
+    } else if (cw?.isHud === true) {
+      lines.push(`  stage.addHud(${varName});`);
     } else {
       lines.push(`  stage.add(${varName});`);
     }

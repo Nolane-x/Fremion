@@ -13,6 +13,7 @@
  */
 
 import { PALETTE, LAYOUT } from '../core/palette.js';
+import { clamp } from '../core/easing.js';
 import { deriveSeed } from '../core/prng.js';
 import { Composition } from '../core/composition.js';
 import { excalidrawToSceneSpec, generateSceneModule } from '../bridge/excalidraw-codec.js';
@@ -33,6 +34,114 @@ export {
   directorV2SceneModule,
   runDirectorV2Pipeline,
 } from './spatial-world.js';
+
+export const DOMAIN_PRESETS = Object.freeze({
+  stem: Object.freeze({
+    id: 'stem',
+    aliases: Object.freeze(['math', 'physics', 'chemistry', 'stem', 'science', 'calculus']),
+    ambientPreset: 'obsidian-drone',
+    iconPack: Object.freeze(['sigma', 'atom', 'integral', 'compass-tool']),
+    primaryEditorialNode: 'EditorialCallout',
+    secondaryEditorialNode: 'CitationBadge',
+    titleFontFamily: 'editorialSerif',
+    accentColor: PALETTE.accentAmber,
+    secondaryAccent: PALETTE.accentSlate,
+    includeSubtitles: true,
+    includeLowerThird: false,
+    includeWatermark: true,
+    includeGeoMap: false,
+  }),
+  history: Object.freeze({
+    id: 'history',
+    aliases: Object.freeze(['history', 'documentary', 'geography', 'geopolitics', 'cartography']),
+    ambientPreset: 'documentary-pulse',
+    iconPack: Object.freeze(['compass', 'book-open', 'scroll', 'landmark']),
+    primaryEditorialNode: 'LowerThird',
+    secondaryEditorialNode: 'CitationBadge',
+    titleFontFamily: 'editorialSerif',
+    accentColor: PALETTE.accentAmber,
+    secondaryAccent: PALETTE.accentSlate,
+    defaultGeoMapDataset: 'assets/maps/vietnam-regions-provinces.geojson',
+    fallbackGeoMapDataset: 'assets/maps/world-countries-tier1.geojson',
+    includeSubtitles: true,
+    includeLowerThird: true,
+    includeWatermark: true,
+    includeGeoMap: true,
+  }),
+  finance: Object.freeze({
+    id: 'finance',
+    aliases: Object.freeze(['finance', 'economics', 'macro', 'markets']),
+    ambientPreset: 'minimal-clarity',
+    iconPack: Object.freeze(['candlestick', 'trending-up', 'balance-scale', 'coins']),
+    primaryEditorialNode: 'CitationBadge',
+    secondaryEditorialNode: 'LowerThird',
+    titleFontFamily: 'editorialSerif',
+    accentColor: PALETTE.accentAmber,
+    secondaryAccent: PALETTE.accentTeal,
+    includeSubtitles: true,
+    includeLowerThird: true,
+    includeWatermark: true,
+    includeGeoMap: false,
+  }),
+  cs: Object.freeze({
+    id: 'cs',
+    aliases: Object.freeze(['cs', 'systems', 'software', 'ai', 'algorithms', 'engineering']),
+    ambientPreset: 'minimal-clarity',
+    iconPack: Object.freeze(['cpu', 'network', 'terminal', 'layers']),
+    primaryEditorialNode: 'EditorialCallout',
+    secondaryEditorialNode: 'CitationBadge',
+    titleFontFamily: 'mono',
+    accentColor: PALETTE.accentSlate,
+    secondaryAccent: PALETTE.accentAmber,
+    includeSubtitles: true,
+    includeLowerThird: false,
+    includeWatermark: true,
+    includeGeoMap: false,
+  }),
+  editorial: Object.freeze({
+    id: 'editorial',
+    aliases: Object.freeze(['editorial', 'storytelling', 'essay', 'explainer', 'portrait']),
+    ambientPreset: 'kinetic-tension',
+    iconPack: Object.freeze(['quote', 'feather', 'book-open', 'sparkles']),
+    primaryEditorialNode: 'EditorialCallout',
+    secondaryEditorialNode: 'LowerThird',
+    titleFontFamily: 'editorialSerif',
+    accentColor: PALETTE.accentAmber,
+    secondaryAccent: PALETTE.accentCoral,
+    includeSubtitles: true,
+    includeLowerThird: true,
+    includeWatermark: true,
+    includeGeoMap: false,
+  }),
+});
+
+export function resolveDomainPreset(domain = null, explicitPreset = null) {
+  const candidate = String(explicitPreset ?? domain ?? '').trim().toLowerCase();
+  if (!candidate) return DOMAIN_PRESETS.stem;
+  if (Object.prototype.hasOwnProperty.call(DOMAIN_PRESETS, candidate)) {
+    return DOMAIN_PRESETS[candidate];
+  }
+  const presets = Object.values(DOMAIN_PRESETS);
+  for (const preset of presets) {
+    if (candidate === preset.id || preset.aliases.some((alias) => candidate === alias)) {
+      return preset;
+    }
+  }
+  for (const preset of presets) {
+    if (preset.aliases.some((alias) => {
+      const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`).test(candidate);
+    })) {
+      return preset;
+    }
+  }
+  for (const preset of presets) {
+    if (preset.aliases.some((alias) => alias.length >= 3 && candidate.includes(alias))) {
+      return preset;
+    }
+  }
+  return DOMAIN_PRESETS.stem;
+}
 
 const ALLOWED_ACCENTS = new Map([
   [PALETTE.accentAmber.toLowerCase(), PALETTE.accentAmber],
@@ -474,6 +583,22 @@ export function validateDirectorBrief(briefOrJson) {
   }
   if (typeof raw.durationSec === 'number' && Number.isFinite(raw.durationSec) && raw.durationSec > 0) {
     normalized.durationSec = raw.durationSec;
+  }
+  if (isPlainObject(raw.speaker)) {
+    normalized.speaker = deepNormalizeStrings(raw.speaker);
+  } else if (typeof raw.speaker === 'string' && raw.speaker.trim()) {
+    normalized.speaker = { name: raw.speaker.trim().normalize('NFC') };
+  }
+  if (isPlainObject(raw.citation)) {
+    normalized.citation = deepNormalizeStrings(raw.citation);
+  } else if (typeof raw.source === 'string' && raw.source.trim()) {
+    normalized.citation = { source: raw.source.trim().normalize('NFC') };
+  }
+  if (typeof raw.watermark === 'string' && raw.watermark.trim()) {
+    normalized.watermark = raw.watermark.trim().normalize('NFC');
+  }
+  if (isPlainObject(raw.geoFocus)) {
+    normalized.geoFocus = deepNormalizeStrings(raw.geoFocus);
   }
 
   return normalized;
@@ -1004,7 +1129,7 @@ function resolveNodeBoxCenterOrigin(node, reportedBox, geometryNodesById, W, H) 
   if (geoEntry?.screenBounds && Number.isFinite(geoEntry.screenBounds.x)) {
     return screenBoxToCenterOrigin(geoEntry.screenBounds, W, H);
   }
-  const width = Math.max(20, Number(node.props?.width ?? node.width) || 240);
+  const width = Math.max(20, Number(node.props?.width ?? node.props?.maxWidth ?? node.width) || 240);
   const height = Math.max(20, Number(node.props?.height ?? node.height) || 64);
   return {
     cx: Number.isFinite(node.x) ? node.x : 0,
@@ -1014,18 +1139,26 @@ function resolveNodeBoxCenterOrigin(node, reportedBox, geometryNodesById, W, H) 
   };
 }
 
-function setNodeColorMonochrome(node) {
+function setNodeColorMonochrome(node, allowedSet = null) {
   if (!node.props || typeof node.props !== 'object') node.props = {};
+  const shouldStrip = (c) => isChromaticHex(c) && (!allowedSet || !allowedSet.has(c.trim().toLowerCase()));
   if (node.nodeType === 'VectorPath') {
-    if (isChromaticHex(node.props.stroke)) node.props.stroke = PALETTE.ink;
-    if (isChromaticHex(node.props.strokeColor)) node.props.strokeColor = PALETTE.ink;
-    if (isChromaticHex(node.props.color)) node.props.color = PALETTE.ink;
+    if (shouldStrip(node.props.stroke)) node.props.stroke = PALETTE.ink;
+    if (shouldStrip(node.props.strokeColor)) node.props.strokeColor = PALETTE.ink;
+    if (shouldStrip(node.props.color)) node.props.color = PALETTE.ink;
+  } else if (node.nodeType === 'GeoMap2D') {
+    if (shouldStrip(node.props.riverStroke)) node.props.riverStroke = PALETTE.inkMuted;
+    if (shouldStrip(node.props.highlightStroke)) node.props.highlightStroke = PALETTE.inkPure;
+    if (shouldStrip(node.props.cityColor)) node.props.cityColor = PALETTE.inkPure;
+    if (shouldStrip(node.props.routeColor)) node.props.routeColor = PALETTE.ink;
+    if (shouldStrip(node.props.secondaryRouteColor)) node.props.secondaryRouteColor = PALETTE.inkMuted;
   } else {
-    if (isChromaticHex(node.props.color)) node.props.color = PALETTE.inkPure;
-    if (isChromaticHex(node.props.strokeColor)) node.props.strokeColor = PALETTE.ink;
-    if (isChromaticHex(node.props.stroke)) node.props.stroke = PALETTE.ink;
+    if (shouldStrip(node.props.color)) node.props.color = PALETTE.inkPure;
+    if (shouldStrip(node.props.strokeColor)) node.props.strokeColor = PALETTE.ink;
+    if (shouldStrip(node.props.stroke)) node.props.stroke = PALETTE.ink;
+    if (shouldStrip(node.props.accentColor)) node.props.accentColor = PALETTE.inkPure;
   }
-  if (isChromaticHex(node.props.fill)) {
+  if (shouldStrip(node.props.fill)) {
     node.props.fill = null;
   }
 }
@@ -1033,10 +1166,20 @@ function setNodeColorMonochrome(node) {
 function scaleNodeSize(node, ratio, minFontSize) {
   let changed = false;
   if (!node.props || typeof node.props !== 'object') node.props = {};
-  if (typeof node.props.fontSize === 'number' && Number.isFinite(node.props.fontSize)) {
-    const nextFs = Math.max(minFontSize, Math.floor(node.props.fontSize * ratio));
-    if (nextFs < node.props.fontSize) {
-      node.props.fontSize = nextFs;
+  for (const fsKey of ['fontSize', 'nameFontSize', 'roleFontSize', 'titleFontSize', 'bodyFontSize']) {
+    if (typeof node.props[fsKey] === 'number' && Number.isFinite(node.props[fsKey])) {
+      const floorFs = fsKey === 'fontSize' || fsKey === 'titleFontSize' ? minFontSize : Math.max(10, Math.round(minFontSize * 0.7));
+      const nextFs = Math.max(floorFs, Math.floor(node.props[fsKey] * ratio));
+      if (nextFs < node.props[fsKey]) {
+        node.props[fsKey] = nextFs;
+        changed = true;
+      }
+    }
+  }
+  if (typeof node.props.maxWidth === 'number' && Number.isFinite(node.props.maxWidth) && node.props.maxWidth > 0) {
+    const nextMW = roundNum(Math.max(120, node.props.maxWidth * ratio), 2);
+    if (nextMW < node.props.maxWidth) {
+      node.props.maxWidth = nextMW;
       changed = true;
     }
   }
@@ -1159,14 +1302,14 @@ function _repairSceneBlueprintWithTrace(blueprint, auditReport, opts = {}) {
     }
     for (const c of repaired.brief?.accentBudget || []) {
       if (allowedSet.size >= 2) break;
-      if (typeof c === 'string') allowedSet.add(c.trim().toLowerCase());
+      if (typeof c === 'string' && isChromaticHex(c)) allowedSet.add(c.trim().toLowerCase());
     }
     for (const v of byRule['accent-budget']) {
       for (const id of v.nodeIds || []) {
         if (allowedSet.size >= 2) break;
         const n = byId.get(id);
         if (!n) continue;
-        const c = n.props?.color ?? n.props?.stroke ?? n.props?.strokeColor;
+        const c = n.props?.color ?? n.props?.stroke ?? n.props?.strokeColor ?? n.props?.accentColor ?? n.props?.highlightStroke;
         if (isChromaticHex(c)) allowedSet.add(c.trim().toLowerCase());
       }
     }
@@ -1174,20 +1317,36 @@ function _repairSceneBlueprintWithTrace(blueprint, auditReport, opts = {}) {
     let strippedCount = 0;
     for (const node of repaired.nodes) {
       if (!node || node.nodeType === 'Group') continue;
-      const colors = [node.props?.color, node.props?.stroke, node.props?.strokeColor, node.props?.fill]
+      const colors = [
+        node.props?.color,
+        node.props?.stroke,
+        node.props?.strokeColor,
+        node.props?.fill,
+        node.props?.accentColor,
+        node.props?.riverStroke,
+        node.props?.highlightStroke,
+        node.props?.cityColor,
+        node.props?.routeColor,
+        node.props?.secondaryRouteColor,
+      ]
         .filter((c) => isChromaticHex(c))
         .map((c) => c.trim().toLowerCase());
       if (colors.some((c) => !allowedSet.has(c))) {
-        setNodeColorMonochrome(node);
+        setNodeColorMonochrome(node, allowedSet);
         strippedCount += 1;
       }
     }
     if (strippedCount === 0) {
-      // Fallback: demote non-focal chromatic rules/connectors referenced by the violation to monochrome inkMuted
+      // Fallback: demote non-focal chromatic rules/connectors/rivers referenced by the violation to monochrome inkMuted
       for (const v of byRule['accent-budget']) {
         for (const id of v.nodeIds || []) {
           const node = byId.get(id);
           if (!node || node.nodeType === 'Group') continue;
+          if (node.nodeType === 'GeoMap2D' && isChromaticHex(node.props?.riverStroke)) {
+            node.props.riverStroke = PALETTE.inkMuted;
+            strippedCount += 1;
+            continue;
+          }
           const isSecondary = id.endsWith('_rule') || (node.nodeType === 'VectorPath' && !id.endsWith('_highlight'));
           if (isSecondary && (isChromaticHex(node.props?.stroke) || isChromaticHex(node.props?.strokeColor) || isChromaticHex(node.props?.color))) {
             setNodeColorMonochrome(node);
@@ -1855,16 +2014,327 @@ export class DirectorPipeline {
     return directorV2SceneModule(briefOrJson, { ...this.defaultOptions, ...safeOpts });
   }
 
+  toDirectorV3Scene(briefOrJson, options = {}) {
+    const safeOpts = options && typeof options === 'object' ? options : {};
+    return directorV2SceneModule(briefOrJson, {
+      ...this.defaultOptions,
+      ...safeOpts,
+      enableDomainSynthesis: true,
+      autoSlack: safeOpts.autoSlack !== undefined ? safeOpts.autoSlack : true,
+    });
+  }
+
+  scorePacing(briefOrWorldOrTimeline, options = {}) {
+    return scoreRetentionPacing(briefOrWorldOrTimeline, options);
+  }
+
   async runV2(briefOrJson, options = {}) {
     const safeOpts = options && typeof options === 'object' ? options : {};
     return runDirectorV2Pipeline(briefOrJson, { ...this.defaultOptions, ...safeOpts });
   }
 }
 
+/**
+ * Score retention pacing, hook latency, static holds, beat cadence CV, and climax arc.
+ * Works on a DirectorBrief, SpatialWorld result, or Timeline instance.
+ */
+export function scoreRetentionPacing(briefOrWorldOrTimeline, opts = {}) {
+  const safeOpts = isPlainObject(opts) ? opts : {};
+  let source = briefOrWorldOrTimeline;
+  if (typeof source === 'string') {
+    try {
+      source = JSON.parse(source);
+    } catch (err) {
+      throw new TypeError(`scoreRetentionPacing invalid JSON string: ${err.message}`);
+    }
+  }
+  if (!source || typeof source !== 'object') {
+    throw new TypeError('scoreRetentionPacing requires a DirectorBrief, SpatialWorld synthesis, or Timeline');
+  }
+
+  const isSpatialWrapper = Boolean(source.brief && (Array.isArray(source.waypoints) || source.journey || source.world));
+  const briefObj = isSpatialWrapper ? source.brief : source;
+  const beatsRaw = Array.isArray(briefObj.beats)
+    ? briefObj.beats
+    : (Array.isArray(source.beats) ? source.beats : []);
+
+  const waypoints = Array.isArray(source.waypoints)
+    ? source.waypoints
+    : (Array.isArray(source.journey?.waypoints)
+        ? source.journey.waypoints
+        : (Array.isArray(briefObj.waypoints) ? briefObj.waypoints : null));
+
+  const timelineSfx = Array.isArray(source.sfxEvents)
+    ? source.sfxEvents
+    : (typeof source.toAudioEventGraph === 'function' ? source.toAudioEventGraph().sfxEvents : null);
+
+  const ambientScores = Array.isArray(source.ambientScores)
+    ? source.ambientScores
+    : (source.ambientScoreRecipe ? [source.ambientScoreRecipe] : (Array.isArray(safeOpts.ambientScores) ? safeOpts.ambientScores : []));
+
+  const beats = beatsRaw
+    .filter((b) => b && typeof b === 'object')
+    .map((b, idx) => {
+      const start = Number.isFinite(Number(b.start)) ? Math.max(0, Number(b.start)) : 0;
+      const end = Number.isFinite(Number(b.end)) ? Math.max(start, Number(b.end)) : start;
+      return {
+        id: nfc(b.id ?? `beat_${idx + 1}`),
+        start,
+        end,
+        sfx: Array.isArray(b.sfx) ? b.sfx : [],
+        allowStaticHold: Boolean(b.allowStaticHold),
+      };
+    })
+    .sort((a, b) => a.start - b.start);
+
+  if (beats.length === 0 && !Array.isArray(timelineSfx) && !waypoints) {
+    throw new TypeError('scoreRetentionPacing input must contain beats, waypoints, or sfxEvents');
+  }
+
+  const sfxTimes = [];
+  if (Array.isArray(timelineSfx)) {
+    for (const ev of timelineSfx) {
+      if (ev && Number.isFinite(Number(ev.time))) {
+        sfxTimes.push(Math.max(0, Number(ev.time)));
+      }
+    }
+  } else {
+    for (const b of beats) {
+      for (const cue of b.sfx) {
+        if (!cue) continue;
+        const cueTime = (typeof cue === 'object' && Number.isFinite(Number(cue.time))) ? Number(cue.time) : b.start;
+        sfxTimes.push(Math.max(0, cueTime));
+      }
+    }
+  }
+  sfxTimes.sort((a, b) => a - b);
+
+  const maxBeatEnd = beats.length > 0 ? Math.max(...beats.map((b) => b.end)) : 0;
+  const maxWpEnd = waypoints && waypoints.length > 0
+    ? Math.max(...waypoints.map((w) => Number(w.at ?? 0) + Number(w.flightDuration ?? 0) + Number(w.dwellDuration ?? 0)))
+    : 0;
+  const maxSfxEnd = sfxTimes.length > 0 ? sfxTimes[sfxTimes.length - 1] : 0;
+  const rawTlDuration = typeof source.getDuration === 'function' ? Number(source.getDuration()) : 0;
+  const durationSec = Math.max(
+    0.5,
+    Number(source.durationSec ?? briefObj.durationSec ?? 0),
+    rawTlDuration,
+    maxBeatEnd,
+    maxWpEnd,
+    maxSfxEnd,
+  );
+
+  const hookLatencySec = beats.length > 0
+    ? beats[0].start
+    : (sfxTimes.length > 0 ? sfxTimes[0] : durationSec);
+
+  const durations = beats.map((b) => Math.max(0, b.end - b.start));
+  const meanBeatSec = durations.length > 0
+    ? durations.reduce((sum, d) => sum + d, 0) / durations.length
+    : durationSec;
+  let beatDurationCv = 0;
+  if (durations.length >= 2 && meanBeatSec > 1e-6) {
+    const variance = durations.reduce((sum, d) => sum + (d - meanBeatSec) ** 2, 0) / durations.length;
+    beatDurationCv = Math.sqrt(variance) / meanBeatSec;
+  }
+
+  // Static-hold calculation across beat durations (unless allowStaticHold) and activity gaps
+  let maxStaticHoldSec = 0;
+  const activityPoints = [0, durationSec];
+  for (const b of beats) {
+    if (!b.allowStaticHold) {
+      const bDur = b.end - b.start;
+      if (bDur > maxStaticHoldSec) maxStaticHoldSec = bDur;
+    }
+    activityPoints.push(b.start);
+  }
+  if (waypoints) {
+    for (const wp of waypoints) {
+      if (Number.isFinite(Number(wp?.at))) activityPoints.push(clamp(Number(wp.at), 0, durationSec));
+    }
+  }
+  for (const st of sfxTimes) {
+    activityPoints.push(clamp(st, 0, durationSec));
+  }
+  activityPoints.sort((a, b) => a - b);
+  for (let i = 1; i < activityPoints.length; i++) {
+    const span = activityPoints[i] - activityPoints[i - 1];
+    const mid = (activityPoints[i] + activityPoints[i - 1]) * 0.5;
+    const heldBeat = beats.find((b) => b.allowStaticHold && mid >= b.start && mid <= b.end);
+    if (!heldBeat && span > maxStaticHoldSec) {
+      maxStaticHoldSec = span;
+    }
+  }
+
+  const sfxPerMin = (sfxTimes.length / durationSec) * 60;
+  const transitionCount = waypoints
+    ? waypoints.filter((w) => Number(w?.flightDuration ?? 0) > 0).length
+    : Math.max(0, beats.length - 1);
+
+  const sampleStep = Math.max(0.1, Number(safeOpts.sampleStepSec ?? 0.5));
+  const curve = [];
+  for (let t = 0; t <= durationSec + 1e-6; t += sampleStep) {
+    const clampedT = Math.min(durationSec, t);
+    const activeBeat = beats.find((b) => clampedT >= b.start && clampedT <= b.end) ?? null;
+    const beatRate = activeBeat ? clamp(2.4 / Math.max(0.8, activeBeat.end - activeBeat.start), 0.12, 0.55) : 0.08;
+    let sfxEnergy = 0;
+    for (const st of sfxTimes) {
+      const dt = Math.abs(clampedT - st);
+      if (dt < 3.0) sfxEnergy += Math.exp(-dt / 1.1) * 0.32;
+    }
+    let camEnergy = 0;
+    if (waypoints) {
+      for (const wp of waypoints) {
+        const at = Number(wp?.at ?? 0);
+        const fDur = Math.max(0.1, Number(wp?.flightDuration ?? 0));
+        if (clampedT >= at - 0.15 && clampedT <= at + fDur + 0.25) {
+          camEnergy = Math.max(camEnergy, 0.28);
+        }
+      }
+    }
+    let ambientEnergy = 0;
+    const evalTensionCurve = (tc, tSec, totalDur) => {
+      if (!tc) return null;
+      if (typeof tc === 'function') {
+        const v = Number(tc(tSec, totalDur));
+        return Number.isFinite(v) ? clamp(v, 0, 1) : null;
+      }
+      const rawArr = Array.isArray(tc)
+        ? tc
+        : (Array.isArray(tc.keyframes) ? tc.keyframes : (Array.isArray(tc.points) ? tc.points : null));
+      if (!rawArr || rawArr.length === 0) return null;
+      if (typeof rawArr[0] === 'number') {
+        const nums = rawArr.map((n) => clamp(Number(n) || 0, 0, 1));
+        if (nums.length === 1) return nums[0];
+        const pos = clamp(tSec / Math.max(1e-6, totalDur), 0, 1) * (nums.length - 1);
+        const lo = Math.floor(pos);
+        const hi = Math.min(nums.length - 1, lo + 1);
+        const frac = pos - lo;
+        return clamp(nums[lo] + (nums[hi] - nums[lo]) * frac, 0, 1);
+      }
+      const pts = rawArr
+        .filter((pt) => pt && typeof pt === 'object')
+        .map((pt) => ({
+          time: Number.isFinite(Number(pt.time ?? pt.t)) ? Math.max(0, Number(pt.time ?? pt.t)) : 0,
+          tension: Number.isFinite(Number(pt.tension ?? pt.value ?? pt.v))
+            ? clamp(Number(pt.tension ?? pt.value ?? pt.v), 0, 1)
+            : 0,
+        }))
+        .sort((a, b) => a.time - b.time);
+      if (pts.length === 0) return null;
+      if (tSec <= pts[0].time) return pts[0].tension;
+      if (tSec >= pts[pts.length - 1].time) return pts[pts.length - 1].tension;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        if (tSec >= a.time && tSec <= b.time) {
+          const span = b.time - a.time;
+          if (span <= 1e-9) return b.tension;
+          const u = (tSec - a.time) / span;
+          return clamp(a.tension + (b.tension - a.tension) * u, 0, 1);
+        }
+      }
+      return null;
+    };
+    for (const amb of ambientScores) {
+      if (!amb || typeof amb !== 'object') continue;
+      let swellEnergy = 0;
+      const swells = Array.isArray(amb.swells) ? amb.swells : (Array.isArray(amb.recipe?.swells) ? amb.recipe.swells : []);
+      for (const sw of swells) {
+        const swT = Number(sw?.time ?? 0);
+        const swD = Math.max(0.25, Number(sw?.duration ?? 1.5));
+        if (clampedT >= swT - swD && clampedT <= swT + 0.3) {
+          swellEnergy = Math.max(swellEnergy, 0.2 * clamp(Number(sw?.intensity ?? 0.7), 0, 1));
+        }
+      }
+      const tVal = evalTensionCurve(amb.tensionCurve ?? amb.recipe?.tensionCurve, clampedT, durationSec);
+      const tensionEnergy = tVal !== null ? 0.2 * tVal : 0;
+      ambientEnergy = Math.max(ambientEnergy, Math.min(0.35, swellEnergy + tensionEnergy));
+    }
+    const energy = clamp(beatRate + Math.min(0.45, sfxEnergy) + camEnergy + ambientEnergy, 0, 1);
+    curve.push({
+      time: Math.round(clampedT * 1000) / 1000,
+      energy: Math.round(energy * 10000) / 10000,
+    });
+  }
+
+  let rawScore = 100;
+  const warnings = [];
+  const hasHookText = typeof briefObj.hookParadox === 'string' && briefObj.hookParadox.trim().length > 0;
+  if ('hookParadox' in briefObj && !hasHookText) {
+    rawScore -= 12;
+    warnings.push('Missing hookParadox in opening 0-10s window');
+  }
+  if (hookLatencySec > 10.0 + 1e-6) {
+    rawScore -= 20;
+    warnings.push(`First beat starts at ${hookLatencySec.toFixed(2)}s (> 10.0s hook window)`);
+  } else if (hookLatencySec > 2.0 + 1e-6) {
+    rawScore -= 8;
+    warnings.push(`First beat latency ${hookLatencySec.toFixed(2)}s exceeds 2.0s quick hook target`);
+  }
+
+  if (maxStaticHoldSec > 8.0 + 1e-6) {
+    rawScore -= 25;
+    warnings.push(`Static hold ${maxStaticHoldSec.toFixed(2)}s exceeds 8.0s hard cap`);
+  } else if (maxStaticHoldSec > 4.0 + 1e-6) {
+    rawScore -= 8;
+    warnings.push(`Static hold ${maxStaticHoldSec.toFixed(2)}s exceeds 4.0s guideline`);
+  }
+
+  if (beats.length >= 3 && beatDurationCv < 0.08) {
+    rawScore -= 8;
+    warnings.push(`Monotonous beat cadence (CV ${beatDurationCv.toFixed(3)} < 0.08)`);
+  }
+
+  if (sfxTimes.length === 0) {
+    rawScore -= 15;
+    warnings.push('Zero motion-coupled SFX cues');
+  } else if (sfxPerMin < 6) {
+    rawScore -= 6;
+    warnings.push(`Low SFX cadence (${sfxPerMin.toFixed(1)} cues/min < 6)`);
+  }
+
+  if (curve.length >= 6 && beats.length >= 3) {
+    let peak = curve[0];
+    for (const pt of curve) {
+      if (pt.energy > peak.energy) peak = pt;
+    }
+    const climaxBand = curve.filter((pt) => pt.time >= durationSec * 0.5 && pt.time <= durationSec * 0.9);
+    const earlyBand = curve.filter((pt) => pt.time >= durationSec * 0.1 && pt.time < durationSec * 0.45);
+    const meanOf = (arr) => (arr.length > 0 ? arr.reduce((s, p) => s + p.energy, 0) / arr.length : 0);
+    if (peak.time < durationSec * 0.3 && meanOf(climaxBand) < meanOf(earlyBand) * 0.72) {
+      rawScore -= 6;
+      warnings.push('Peak energy drops too early without second-half climax escalation');
+    }
+  }
+
+  const score = Math.round(clamp(rawScore, 0, 100));
+  const grade = score >= 88 ? 'A' : (score >= 75 ? 'B' : (score >= 60 ? 'C' : 'D'));
+
+  return {
+    score,
+    grade,
+    metrics: {
+      durationSec: Math.round(durationSec * 10000) / 10000,
+      hookLatencySec: Math.round(hookLatencySec * 10000) / 10000,
+      meanBeatSec: Math.round(meanBeatSec * 10000) / 10000,
+      beatDurationCv: Math.round(beatDurationCv * 10000) / 10000,
+      maxStaticHoldSec: Math.round(maxStaticHoldSec * 10000) / 10000,
+      sfxPerMin: Math.round(sfxPerMin * 100) / 100,
+      transitionCount,
+    },
+    curve,
+    warnings,
+  };
+}
+
 export default {
   DirectorValidationError,
   DirectorPipeline,
   DEFAULT_REPAIR_OPTIONS,
+  DOMAIN_PRESETS,
+  resolveDomainPreset,
+  scoreRetentionPacing,
   validateDirectorBrief,
   briefToExcalidraw,
   briefToSceneBlueprint,

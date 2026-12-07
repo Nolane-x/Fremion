@@ -9,6 +9,7 @@ import { deriveSeed } from './prng.js';
 import { deepClone, Node, quantizeTime } from './node.js';
 import { LAYOUT } from './palette.js';
 import { DEFAULT_MAX_AUTO_PAN, computeSpatialPan } from '../audio/spatial.js';
+import { AmbientScore, validateAmbientScoreRecipe } from '../audio/ambient-score.js';
 import { runChoreography } from './choreography.js';
 
 const TIME_EPS = 1e-9;
@@ -291,6 +292,216 @@ export function validateVoiceoverSchedule(voiceTracks = [], beats = new Map(), o
   return result;
 }
 
+/**
+ * Deterministically reflow beat windows and voiceTracks to eliminate voiceover overflows/overlaps
+ * while leaving already-valid schedules untouched unless `forceReflow: true`.
+ */
+export function autoSlackVoiceoverSchedule(beats, voiceTracksOrResults, opts = {}) {
+  if (beats == null || typeof beats !== 'object' || typeof beats === 'string') {
+    throw new TypeError('autoSlackVoiceoverSchedule requires beats (Map, Array, or object)');
+  }
+  if (
+    voiceTracksOrResults == null
+    || typeof voiceTracksOrResults === 'string'
+    || (!Array.isArray(voiceTracksOrResults) && typeof voiceTracksOrResults[Symbol.iterator] !== 'function')
+  ) {
+    throw new TypeError('autoSlackVoiceoverSchedule requires an iterable/array of voiceTracks');
+  }
+
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const gapSec = safeOpts.gapSec ?? 0.25;
+  const toleranceSec = safeOpts.toleranceSec ?? 0.05;
+  const minBeatDuration = safeOpts.minBeatDuration ?? 0.25;
+  const maxHoldSec = safeOpts.maxHoldSec ?? 8.0;
+  const forceReflow = Boolean(safeOpts.forceReflow ?? false);
+
+  if (typeof gapSec !== 'number' || !Number.isFinite(gapSec) || gapSec < 0) {
+    throw new RangeError(`autoSlackVoiceoverSchedule gapSec must be a finite number >= 0, got ${gapSec}`);
+  }
+  if (typeof toleranceSec !== 'number' || !Number.isFinite(toleranceSec) || toleranceSec < 0) {
+    throw new RangeError(`autoSlackVoiceoverSchedule toleranceSec must be a finite number >= 0, got ${toleranceSec}`);
+  }
+  if (typeof minBeatDuration !== 'number' || !Number.isFinite(minBeatDuration) || minBeatDuration < 0) {
+    throw new RangeError(`autoSlackVoiceoverSchedule minBeatDuration must be a finite number >= 0, got ${minBeatDuration}`);
+  }
+  if (typeof maxHoldSec !== 'number' || !Number.isFinite(maxHoldSec) || maxHoldSec <= 0) {
+    throw new RangeError(`autoSlackVoiceoverSchedule maxHoldSec must be a finite number > 0, got ${maxHoldSec}`);
+  }
+
+  const beatMap = normalizeBeatMap(beats);
+  const clonedBeats = [...beatMap.values()].map((b, idx) => {
+    const start = Number.isFinite(Number(b.start)) ? Math.max(0, Number(b.start)) : 0;
+    const rawEnd = Number.isFinite(Number(b.end)) ? Number(b.end) : start + Math.max(minBeatDuration, Number(b.duration ?? 0));
+    const end = Math.max(start, rawEnd);
+    return {
+      ...deepClone(b),
+      id: b.id,
+      start,
+      end,
+      duration: Math.max(0.05, Number.isFinite(Number(b.duration)) ? Number(b.duration) : (end - start)),
+      _idx: idx,
+    };
+  });
+  clonedBeats.sort((a, b) => (a.start - b.start) || (a.end - b.end) || (a._idx - b._idx));
+
+  const beatById = new Map(clonedBeats.map((b) => [b.id, b]));
+  const rawTracks = Array.from(voiceTracksOrResults);
+  const clonedTracks = rawTracks
+    .map((raw, idx) => {
+      if (!raw || typeof raw !== 'object') return null;
+      const copy = deepClone(raw) ?? { ...raw };
+      const rawTimeVal = raw.time != null ? raw.time : raw.start;
+      const hasExplicitTime = rawTimeVal != null && rawTimeVal !== '' && Number.isFinite(Number(rawTimeVal));
+      let beatId = raw.beatId != null ? String(raw.beatId).normalize('NFC') : null;
+      if (beatId == null && !hasExplicitTime && idx < clonedBeats.length) {
+        beatId = clonedBeats[idx].id;
+      }
+      const matchedBeat = beatId != null ? beatById.get(beatId) : null;
+      const start = hasExplicitTime
+        ? Math.max(0, Number(rawTimeVal))
+        : (matchedBeat ? matchedBeat.start : 0);
+      const rawDur = Number(raw.adapterResult?.durationSec ?? raw.durationSec ?? 0);
+      const durationSec = Number.isFinite(rawDur) ? Math.max(0, rawDur) : 0;
+      copy.time = start;
+      copy.start = start;
+      copy.durationSec = durationSec;
+      if (beatId != null) copy.beatId = beatId;
+      if (typeof copy.text === 'string') copy.text = copy.text.normalize('NFC');
+      return {
+        track: copy,
+        origIdx: idx,
+        hasExplicitTime,
+        beatId,
+        durationSec,
+      };
+    })
+    .filter(Boolean);
+
+  const outputTracks = clonedTracks.map((w) => w.track);
+  const stripInternal = (b) => {
+    const out = { ...b };
+    delete out._idx;
+    return out;
+  };
+
+  const initialValidation = validateVoiceoverSchedule(outputTracks, clonedBeats, {
+    toleranceSec,
+    strict: false,
+  });
+
+  if (initialValidation.valid && !forceReflow) {
+    let totalDurationSec = 0;
+    for (const b of clonedBeats) totalDurationSec = Math.max(totalDurationSec, b.end);
+    for (const tr of outputTracks) totalDurationSec = Math.max(totalDurationSec, tr.time + tr.durationSec);
+    return {
+      reflowed: false,
+      beats: clonedBeats.map(stripInternal),
+      voiceTracks: outputTracks,
+      shifts: [],
+      warnings: [],
+      totalDurationSec: Number(totalDurationSec.toFixed(6)),
+    };
+  }
+
+  // Group tracks by beatId (or fallback to original containing beat if beatId omitted)
+  const tracksByBeat = new Map();
+  const unboundTracks = [];
+  for (const w of clonedTracks) {
+    let targetBeatId = w.beatId && beatById.has(w.beatId) ? w.beatId : null;
+    if (!targetBeatId) {
+      for (const b of clonedBeats) {
+        if (w.track.time >= b.start - toleranceSec && w.track.time < b.end) {
+          targetBeatId = b.id;
+          break;
+        }
+      }
+    }
+    if (targetBeatId) {
+      if (!tracksByBeat.has(targetBeatId)) tracksByBeat.set(targetBeatId, []);
+      tracksByBeat.get(targetBeatId).push(w);
+    } else {
+      unboundTracks.push(w);
+    }
+  }
+
+  const shifts = [];
+  const warnings = [];
+  let cursor = clonedBeats.length > 0 ? Math.max(0, clonedBeats[0].start) : 0;
+
+  for (const b of clonedBeats) {
+    const oldStart = b.start;
+    const oldEnd = b.end;
+    const explicitVisualDur = Math.max(minBeatDuration, oldEnd - oldStart);
+    const newStart = Number(Math.max(oldStart, cursor).toFixed(6));
+
+    const bound = (tracksByBeat.get(b.id) || []).slice().sort(
+      (a, c) => (a.track.time - c.track.time) || (a.origIdx - c.origIdx)
+    );
+    let beatVoiceEnd = 0;
+    for (const w of bound) {
+      const origOffset = w.hasExplicitTime ? Math.max(0, w.track.time - oldStart) : 0;
+      const relStart = Math.max(origOffset, beatVoiceEnd);
+      const trTime = Number((newStart + relStart).toFixed(6));
+      w.track.time = trTime;
+      w.track.start = trTime;
+      beatVoiceEnd = relStart + w.durationSec;
+    }
+
+    const voiceRequiredDur = beatVoiceEnd > 0 ? beatVoiceEnd + gapSec : 0;
+    const requiredDur = Math.max(minBeatDuration, voiceRequiredDur, explicitVisualDur);
+    const newEnd = Number((newStart + requiredDur).toFixed(6));
+
+    b.start = newStart;
+    b.end = newEnd;
+    b.duration = Number(Math.max(0.05, newEnd - newStart).toFixed(6));
+
+    if (Math.abs(newStart - oldStart) > 1e-6 || Math.abs(newEnd - oldEnd) > 1e-6) {
+      shifts.push({
+        beatId: b.id,
+        oldStart,
+        oldEnd,
+        newStart,
+        newEnd,
+        deltaSec: Number((newStart - oldStart).toFixed(6)),
+      });
+    }
+
+    if (!b.allowStaticHold && b.duration > maxHoldSec) {
+      warnings.push(
+        `Beat "${b.id}" duration ${b.duration.toFixed(2)}s exceeds maxHoldSec (${maxHoldSec.toFixed(2)}s) without allowStaticHold`
+      );
+    }
+
+    cursor = newEnd;
+  }
+
+  // Ensure unbound tracks also do not collide sequentially
+  unboundTracks.sort((a, b) => (a.track.time - b.track.time) || (a.origIdx - b.origIdx));
+  let prevTrackEnd = 0;
+  for (const w of clonedTracks.slice().sort((a, b) => (a.track.time - b.track.time) || (a.origIdx - b.origIdx))) {
+    if (!w.beatId || !beatById.has(w.beatId)) {
+      if (w.track.time < prevTrackEnd - 1e-6) {
+        w.track.time = Number(prevTrackEnd.toFixed(6));
+        w.track.start = w.track.time;
+      }
+    }
+    prevTrackEnd = Math.max(prevTrackEnd, w.track.time + w.durationSec);
+  }
+
+  let totalDurationSec = 0;
+  for (const b of clonedBeats) totalDurationSec = Math.max(totalDurationSec, b.end);
+  for (const tr of outputTracks) totalDurationSec = Math.max(totalDurationSec, tr.time + tr.durationSec);
+
+  return {
+    reflowed: true,
+    beats: clonedBeats.map(stripInternal),
+    voiceTracks: outputTracks,
+    shifts,
+    warnings,
+    totalDurationSec: Number(totalDurationSec.toFixed(6)),
+  };
+}
+
 function normalizeSfx(sfx, startTime, duration, label = '', fallbackSeed = 1, spatialTarget = null) {
   if (!sfx) return null;
   if (typeof sfx === 'string') {
@@ -375,6 +586,7 @@ export class Timeline {
     this.markers = new Map(); // Named timeline markers: name -> { name, time, locked, source, metadata }
     this.voiceTracks = [];    // Voiceover audio cues
     this.bgmTracks = [];      // Background music tracks
+    this.ambientScores = [];  // Procedural AmbientScore soundscape tracks
     this.durationOverride = opts.duration ?? null;
 
     this._rootNodes = new Set();
@@ -711,6 +923,10 @@ export class Timeline {
     };
     if (wordTimings !== undefined) entry.wordTimings = wordTimings;
     if (beatId !== undefined) entry.beatId = beatId;
+    if (track.pcm !== undefined) entry.pcm = track.pcm;
+    if (track.pitch !== undefined) entry.pitch = track.pitch;
+    if (track.pan !== undefined) entry.pan = track.pan;
+    if (track.reverb !== undefined) entry.reverb = track.reverb;
     this.voiceTracks.push(entry);
     this._baked = false;
     return this;
@@ -734,6 +950,103 @@ export class Timeline {
       fadeIn: track.fadeIn ?? 1.5,
       fadeOut: track.fadeOut ?? 2.0,
     });
+    this._baked = false;
+    return this;
+  }
+
+  addAmbientScore(scoreOrRecipe, opts = {}) {
+    if (scoreOrRecipe == null) {
+      throw new TypeError('Timeline.addAmbientScore requires an AmbientScore instance, recipe object, or preset string');
+    }
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+
+    let rawSpec = {};
+    let baseRecipe = {};
+    if (scoreOrRecipe instanceof AmbientScore) {
+      rawSpec = scoreOrRecipe.toTrackSpec(safeOpts);
+      baseRecipe = rawSpec.recipe;
+    } else if (typeof scoreOrRecipe === 'string') {
+      baseRecipe = { preset: scoreOrRecipe.trim(), ...(safeOpts.recipe || {}) };
+      rawSpec = { ...safeOpts };
+    } else if (typeof scoreOrRecipe === 'object' && !Array.isArray(scoreOrRecipe)) {
+      rawSpec = { ...scoreOrRecipe, ...safeOpts };
+      const innerRecipe = scoreOrRecipe.recipe && typeof scoreOrRecipe.recipe === 'object'
+        ? scoreOrRecipe.recipe
+        : scoreOrRecipe;
+      baseRecipe = {
+        ...innerRecipe,
+        ...(safeOpts.recipe && typeof safeOpts.recipe === 'object' ? safeOpts.recipe : {}),
+      };
+      if (safeOpts.preset !== undefined) baseRecipe.preset = safeOpts.preset;
+      if (safeOpts.seed !== undefined) baseRecipe.seed = safeOpts.seed;
+      if (safeOpts.durationSec !== undefined) baseRecipe.durationSec = safeOpts.durationSec;
+      if (safeOpts.bpm !== undefined) baseRecipe.bpm = safeOpts.bpm;
+      if (safeOpts.rootHz !== undefined) baseRecipe.rootHz = safeOpts.rootHz;
+      if (safeOpts.scale !== undefined) baseRecipe.scale = safeOpts.scale;
+      if (safeOpts.tensionCurve !== undefined) baseRecipe.tensionCurve = safeOpts.tensionCurve;
+      if (safeOpts.swells !== undefined) baseRecipe.swells = safeOpts.swells;
+    } else {
+      throw new TypeError(`Timeline.addAmbientScore invalid input type: ${typeof scoreOrRecipe}`);
+    }
+
+    if (baseRecipe.seed === undefined && rawSpec.seed === undefined) {
+      baseRecipe.seed = deriveSeed(this.seed, `ambient_${this.ambientScores.length}`);
+    } else if (baseRecipe.seed === undefined && rawSpec.seed !== undefined) {
+      baseRecipe.seed = rawSpec.seed;
+    }
+
+    const validatedRecipe = validateAmbientScoreRecipe(baseRecipe, { requireDuration: false });
+
+    const time = Number(rawSpec.time ?? rawSpec.start ?? 0);
+    if (!Number.isFinite(time) || time < 0) {
+      throw new RangeError(`Timeline.addAmbientScore time must be >= 0, got ${rawSpec.time ?? rawSpec.start}`);
+    }
+    const end = rawSpec.end ?? null;
+    if (end !== null && (!Number.isFinite(Number(end)) || Number(end) <= time)) {
+      throw new RangeError(`Timeline.addAmbientScore end (${end}) must be > time (${time})`);
+    }
+    const volume = Number(rawSpec.volume ?? rawSpec.gain ?? 0.16);
+    if (!Number.isFinite(volume) || volume < 0) {
+      throw new RangeError(`Timeline.addAmbientScore volume must be >= 0, got ${rawSpec.volume ?? rawSpec.gain}`);
+    }
+    const duckTo = Number(rawSpec.duckTo ?? 0.28);
+    if (!Number.isFinite(duckTo) || duckTo < 0 || duckTo > 1) {
+      throw new RangeError(`Timeline.addAmbientScore duckTo must be in [0, 1], got ${rawSpec.duckTo}`);
+    }
+    const fadeIn = rawSpec.fadeIn ?? 1.5;
+    if (fadeIn !== Infinity && (!Number.isFinite(Number(fadeIn)) || Number(fadeIn) < 0)) {
+      throw new RangeError(`Timeline.addAmbientScore fadeIn must be >= 0, got ${fadeIn}`);
+    }
+    const fadeOut = rawSpec.fadeOut ?? 2.0;
+    if (fadeOut !== Infinity && (!Number.isFinite(Number(fadeOut)) || Number(fadeOut) < 0)) {
+      throw new RangeError(`Timeline.addAmbientScore fadeOut must be >= 0, got ${fadeOut}`);
+    }
+    const reverb = Number(rawSpec.reverb ?? 0);
+    if (!Number.isFinite(reverb) || reverb < 0 || reverb > 1) {
+      throw new RangeError(`Timeline.addAmbientScore reverb must be in [0, 1], got ${rawSpec.reverb}`);
+    }
+
+    const entry = {
+      time,
+      start: time,
+      end: end !== null ? Number(end) : null,
+      durationSec: validatedRecipe.durationSec,
+      preset: validatedRecipe.preset,
+      recipe: validatedRecipe,
+      volume,
+      gain: volume,
+      duckTo,
+      fadeIn: fadeIn === Infinity ? Infinity : Number(fadeIn),
+      fadeOut: fadeOut === Infinity ? Infinity : Number(fadeOut),
+      reverb,
+      loop: Boolean(rawSpec.loop ?? false),
+      seed: validatedRecipe.seed,
+    };
+    if (rawSpec.pcm) {
+      entry.pcm = rawSpec.pcm;
+    }
+
+    this.ambientScores.push(entry);
     this._baked = false;
     return this;
   }
@@ -981,6 +1294,13 @@ export class Timeline {
         maxT = Math.max(maxT, bgm.time + bgm.durationSec);
       }
     }
+    for (const sc of this.ambientScores) {
+      if (sc.end != null && Number.isFinite(sc.end)) {
+        maxT = Math.max(maxT, sc.end);
+      } else if (!sc.loop && Number.isFinite(sc.durationSec)) {
+        maxT = Math.max(maxT, sc.time + sc.durationSec);
+      }
+    }
     return Math.max(1, maxT);
   }
 
@@ -1031,6 +1351,13 @@ export class Timeline {
         maxT = Math.max(maxT, bgm.end);
       } else if (!bgm.loop && Number.isFinite(bgm.durationSec)) {
         maxT = Math.max(maxT, bgm.time + bgm.durationSec);
+      }
+    }
+    for (const sc of this.ambientScores) {
+      if (sc.end != null && Number.isFinite(sc.end)) {
+        maxT = Math.max(maxT, sc.end);
+      } else if (!sc.loop && Number.isFinite(sc.durationSec)) {
+        maxT = Math.max(maxT, sc.time + sc.durationSec);
       }
     }
     return maxT;
@@ -1119,6 +1446,17 @@ export class Timeline {
           }
         } else if (tr.end != null && Number.isFinite(tr.end) && tr.end >= pivotTimeSec - eps) {
           tr.end = Math.max(tr.time, tr.end + deltaSec);
+        }
+      }
+      for (const sc of this.ambientScores) {
+        if (sc.time >= pivotTimeSec - eps) {
+          sc.time = Math.max(0, sc.time + deltaSec);
+          sc.start = sc.time;
+          if (sc.end != null && Number.isFinite(sc.end)) {
+            sc.end = Math.max(sc.time, sc.end + deltaSec);
+          }
+        } else if (sc.end != null && Number.isFinite(sc.end) && sc.end >= pivotTimeSec - eps) {
+          sc.end = Math.max(sc.time, sc.end + deltaSec);
         }
       }
     }
@@ -1735,6 +2073,7 @@ export class Timeline {
         wordTimings: Array.isArray(v.wordTimings) ? v.wordTimings.map((wt) => ({ ...wt })) : undefined,
       })),
       bgmTracks: this.bgmTracks.map((b) => ({ ...b })),
+      ambientScores: this.ambientScores.map((s) => deepClone(s)),
       tweens: this.tweens.map((tw) => ({
         ...tw,
         props: deepClone(tw.props),
@@ -1784,6 +2123,9 @@ export class Timeline {
       wordTimings: Array.isArray(v.wordTimings) ? v.wordTimings.map((wt) => ({ ...wt })) : undefined,
     }));
     this.bgmTracks = snap.bgmTracks.map((b) => ({ ...b }));
+    this.ambientScores = Array.isArray(snap.ambientScores)
+      ? snap.ambientScores.map((s) => deepClone(s))
+      : [];
     this.tweens = snap.tweens.map((tw) => ({
       ...tw,
       props: deepClone(tw.props),
@@ -1831,8 +2173,9 @@ export class Timeline {
   toAudioEventGraph() {
     if (!this._baked) this.bake();
 
+    const graphDuration = this.getDuration();
     const graph = {
-      durationSec: this.getDuration(),
+      durationSec: graphDuration,
       sampleRate: 48000,
       channels: 2,
       sfxEvents: this.sfxEvents.map((ev) => {
@@ -1855,6 +2198,10 @@ export class Timeline {
         };
         if (v.audioPath !== undefined) out.audioPath = v.audioPath;
         if (v.adapterResult !== undefined) out.adapterResult = v.adapterResult;
+        if (v.pcm !== undefined) out.pcm = v.pcm;
+        if (v.pitch !== undefined) out.pitch = v.pitch;
+        if (v.pan !== undefined) out.pan = v.pan;
+        if (v.reverb !== undefined) out.reverb = v.reverb;
         return out;
       }),
       bgmTracks: this.bgmTracks.map((b) => {
@@ -1870,6 +2217,32 @@ export class Timeline {
         if (b.fadeOut !== undefined) out.fadeOut = b.fadeOut;
         return out;
       }),
+      ambientScores: this.ambientScores.map((s) => {
+        const start = Math.max(0, s.time ?? 0);
+        const resolvedDuration = s.durationSec != null && Number.isFinite(s.durationSec)
+          ? s.durationSec
+          : Math.max(0.1, (s.end ?? graphDuration) - start);
+        const out = {
+          time: start,
+          start,
+          durationSec: resolvedDuration,
+          preset: s.preset,
+          recipe: {
+            ...s.recipe,
+            durationSec: resolvedDuration,
+          },
+          volume: s.volume,
+          duckTo: s.duckTo,
+          fadeIn: s.fadeIn,
+          fadeOut: s.fadeOut,
+          reverb: s.reverb,
+          loop: s.loop,
+          seed: s.seed,
+        };
+        if (s.end !== undefined && s.end !== null) out.end = s.end;
+        if (s.pcm) out.pcm = s.pcm;
+        return out;
+      }),
     };
     if (this.reverb != null) {
       graph.reverb = this.reverb;
@@ -1883,5 +2256,46 @@ export class Timeline {
 
   validateVoiceoverSchedule(opts = {}) {
     return validateVoiceoverSchedule(this.voiceTracks, this.beats, opts);
+  }
+
+  autoSlackVoiceover(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const res = autoSlackVoiceoverSchedule(this.beats, this.voiceTracks, safeOpts);
+    if (!res.reflowed) {
+      return res;
+    }
+
+    const shiftByBeatId = new Map(res.shifts.map((s) => [s.beatId, s]));
+    for (const updatedBeat of res.beats) {
+      const target = this.beats.get(updatedBeat.id);
+      if (target) {
+        target.start = updatedBeat.start;
+        target.end = updatedBeat.end;
+        target.duration = updatedBeat.duration;
+      }
+    }
+
+    for (let i = 0; i < this.voiceTracks.length && i < res.voiceTracks.length; i++) {
+      this.voiceTracks[i].time = res.voiceTracks[i].time;
+      this.voiceTracks[i].start = res.voiceTracks[i].start;
+    }
+
+    for (const marker of this.markers.values()) {
+      if (marker.locked) continue;
+      const boundBeatId = marker.metadata?.beatId ?? (this.beats.has(marker.name) ? marker.name : null);
+      if (boundBeatId && shiftByBeatId.has(boundBeatId)) {
+        const sh = shiftByBeatId.get(boundBeatId);
+        marker.time = Math.max(0, Number((marker.time + sh.deltaSec).toFixed(6)));
+      }
+    }
+
+    if (this._choreographies.length > 0 && safeOpts.recompile !== false) {
+      this.recompileChoreographies();
+    }
+    if (this.durationOverride != null && safeOpts.extendDuration !== false) {
+      this.durationOverride = Math.max(this.durationOverride, res.totalDurationSec, this._computeMaxEventEnd());
+    }
+    this._baked = false;
+    return res;
   }
 }

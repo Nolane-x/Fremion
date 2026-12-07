@@ -11,23 +11,7 @@ import { Node, Group, transformPoint, mulMatrix } from '../core/node.js';
 import { PALETTE, TYPOGRAPHY, LAYOUT } from '../core/palette.js';
 import { clamp, lerp } from '../core/easing.js';
 import { VectorPath } from './vector-path.js';
-
-const DISALLOWED_FALLBACK_RE = new RegExp(`^['"]?${String.fromCharCode(103, 101, 111, 114, 103, 105, 97)}['"]?$`, 'i');
-
-function resolveFontFamily(fontFamily, fallback) {
-  if (!fontFamily || typeof fontFamily !== 'string') return fallback;
-  const trimmed = fontFamily.trim();
-  if (trimmed === 'sans') return TYPOGRAPHY.sans;
-  if (trimmed === 'math') return TYPOGRAPHY.math;
-  if (trimmed === 'mono') return TYPOGRAPHY.mono;
-
-  const filtered = trimmed
-    .split(',')
-    .map((p) => p.trim())
-    .filter((p) => p.length > 0 && !DISALLOWED_FALLBACK_RE.test(p));
-
-  return filtered.length > 0 ? filtered.join(', ') : fallback;
-}
+import { resolveFontFamily } from './text-node.js';
 
 function defaultStep(min, max, scale) {
   if (scale === 'log') return 1;

@@ -47,6 +47,11 @@ const TEXT_CONTRAST_TYPES = new Set([
   'LiveHistogram',
   'KdePlot',
   'StackedAreaSeries',
+  'EditorialCallout',
+  'LowerThird',
+  'CitationBadge',
+  'SourceWatermark',
+  'SubtitleTrack',
 ]);
 
 const SAFE_MARGIN_ERROR_TYPES = new Set([
@@ -74,6 +79,12 @@ const SAFE_MARGIN_ERROR_TYPES = new Set([
   'StackedAreaSeries',
   'SpringRibbon',
   'MultiPlaneMedia',
+  'EditorialCallout',
+  'LowerThird',
+  'CitationBadge',
+  'SourceWatermark',
+  'SubtitleTrack',
+  'SvgIcon',
 ]);
 
 const CONTAINER_ONLY_TYPES = new Set([
@@ -606,8 +617,31 @@ function collectNodeChromaticColors(node) {
     add(node.landStroke);
     add(node.borderColor);
     add(node.labelColor);
-    if (Array.isArray(node.highlightRegions) && node.highlightRegions.length > 0) {
+    const layerSet = Array.isArray(node.layers) && node.layers.length > 0
+      ? new Set(node.layers.map((l) => String(l ?? '').normalize('NFC').toLowerCase()))
+      : null;
+    const rawFeatures = Array.isArray(node._features) ? node._features : [];
+    const activeFeatures = layerSet
+      ? rawFeatures.filter((f) => f && layerSet.has(String(f.layer ?? '').normalize('NFC').toLowerCase()))
+      : rawFeatures.filter(Boolean);
+    const hlSet = Array.isArray(node.highlightRegions) && node.highlightRegions.length > 0
+      ? new Set(node.highlightRegions.map((s) => String(s ?? '').normalize('NFC').toLowerCase()))
+      : null;
+    const isHighlightedFeat = (f) => Boolean(
+      hlSet && (
+        (f.id && hlSet.has(String(f.id).normalize('NFC').toLowerCase()))
+        || (f.code && hlSet.has(String(f.code).normalize('NFC').toLowerCase()))
+        || (f.name && hlSet.has(String(f.name).normalize('NFC').toLowerCase()))
+      )
+    );
+    if (hlSet && (rawFeatures.length === 0 || activeFeatures.some((f) => isHighlightedFeat(f)))) {
       add(node.highlightStroke);
+    }
+    if (activeFeatures.some((f) => (f.lines || f.geometryType === 'LineString' || f.geometryType === 'MultiLineString') && !isHighlightedFeat(f))) {
+      add(node.riverStroke);
+    }
+    if (activeFeatures.some((f) => (f.points || f.geometryType === 'Point' || f.geometryType === 'MultiPoint') && !isHighlightedFeat(f))) {
+      add(node.cityColor);
     }
     if (Array.isArray(node.routes)) {
       for (const r of node.routes) {
@@ -863,6 +897,40 @@ function collectNodeChromaticColors(node) {
     if (Array.isArray(node.colors)) {
       for (const sc of node.colors) add(sc);
     }
+  } else if (type === 'EditorialCallout') {
+    if ((node.accentWidth ?? 0) > 0 || Boolean(node._iconNode || node.icon)) add(node.accentColor);
+    add(node.bgColor);
+    add(node.borderColor);
+    add(node.dividerColor);
+    add(node.kickerColor);
+    add(node.titleColor);
+    add(node.textColor);
+  } else if (type === 'LowerThird') {
+    if ((node.accentWidth ?? 0) > 0 || Boolean(node._iconNode || node.icon)) add(node.accentColor);
+    add(node.bgColor);
+    add(node.borderColor);
+    add(node.dividerColor);
+    add(node.nameColor);
+    add(node.roleColor);
+  } else if (type === 'CitationBadge') {
+    add(node.accentColor);
+    add(node.textColor);
+    add(node.mutedColor);
+    add(node.bgColor);
+    add(node.borderColor);
+  } else if (type === 'SourceWatermark') {
+    add(node.color);
+  } else if (type === 'SvgIcon') {
+    add(node.color);
+    if (node.fill) add(node.fill);
+  } else if (type === 'SubtitleTrack') {
+    add(node.color);
+    if (node.highlightActiveWord) {
+      add(node.activeWordColor);
+      add(node.inactiveWordColor);
+    }
+    add(node.bgColor);
+    if ((node.borderWidth ?? 0) > 0) add(node.borderColor);
   } else {
     for (const key of ['color', 'strokeColor', 'stroke', 'fill', 'accentColor', 'dotColor', 'lineColor']) {
       if (typeof node[key] === 'string') add(node[key]);
@@ -2634,50 +2702,253 @@ function getRepoRootSync(pathMod, urlMod) {
   return pathMod.resolve(here, '..', '..');
 }
 
-function rewriteSceneImportsForHttp(source, repoRoot, sceneDir, pathMod) {
-  const normRepo = repoRoot.replace(/\\/g, '/').replace(/\/+$/, '');
-  const escapedRepo = normRepo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // Rewrite file:///e:/video-engine/src/... or file:///E%3A/video-engine/src/... -> /src/...
-  const repoFilePattern = new RegExp(
-    `file:\\/\\/\\/${escapedRepo.replace(':', '(?::|%3[aA])')}\\/src\\/([^'"\`\\s)]+)`,
-    'gi',
-  );
-  let out = source.replace(repoFilePattern, '/src/$1');
+const AUDIT_REWRITE_DATA_EXTS = new Set(['.json', '.geojson', '.srt', '.vtt']);
+const AUDIT_REWRITE_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif']);
 
-  // Also rewrite file:///e:/video-engine/assets/... -> /assets/...
-  const repoAssetPattern = new RegExp(
-    `file:\\/\\/\\/${escapedRepo.replace(':', '(?::|%3[aA])')}\\/assets\\/([^'"\`\\s)]+)`,
-    'gi',
-  );
-  out = out.replace(repoAssetPattern, '/assets/$1');
+function splitAuditUrlSuffix(spec) {
+  const idx = spec.search(/[?#]/);
+  if (idx === -1) return { base: spec, suffix: '' };
+  return { base: spec.slice(0, idx), suffix: spec.slice(idx) };
+}
 
-  // Fallback for any file://.../src/<subpath> pointing to this repo's src tree
-  out = out.replace(/file:\/\/\/[^'"`\s)]*\/src\/([^'"`\s)]+)/gi, (match, sub) => {
-    const lower = decodeURIComponent(match).toLowerCase();
-    if (lower.includes(normRepo.toLowerCase())) {
-      return `/src/${sub}`;
+function parseAuditJsStringToken(source, startIdx) {
+  const quote = source[startIdx];
+  let i = startIdx + 1;
+  let value = '';
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === quote) return { endIdx: i + 1, value, closed: true };
+    if (ch === '\n' || ch === '\r') return { endIdx: i, value, closed: false };
+    if (ch === '\\' && i + 1 < source.length) {
+      const next = source[i + 1];
+      if (next === 'n') value += '\n';
+      else if (next === 'r') value += '\r';
+      else if (next === 't') value += '\t';
+      else if (next === 'b') value += '\b';
+      else if (next === 'f') value += '\f';
+      else if (next === '0') value += '\0';
+      else if (next === 'x' && i + 3 < source.length && /^[0-9a-fA-F]{2}$/.test(source.slice(i + 2, i + 4))) {
+        value += String.fromCharCode(parseInt(source.slice(i + 2, i + 4), 16));
+        i += 4;
+        continue;
+      } else if (next === 'u' && i + 5 < source.length && /^[0-9a-fA-F]{4}$/.test(source.slice(i + 2, i + 6))) {
+        value += String.fromCharCode(parseInt(source.slice(i + 2, i + 6), 16));
+        i += 6;
+        continue;
+      } else {
+        value += next;
+      }
+      i += 2;
+      continue;
     }
-    return match;
-  });
-
-  // Fallback for any file://.../assets/<subpath> pointing to this repo's assets tree
-  out = out.replace(/file:\/\/\/[^'"`\s)]*\/assets\/([^'"`\s)]+)/gi, (match, sub) => {
-    const lower = decodeURIComponent(match).toLowerCase();
-    if (lower.includes(normRepo.toLowerCase())) {
-      return `/assets/${sub}`;
-    }
-    return match;
-  });
-
-  if (sceneDir) {
-    const normSceneDir = sceneDir.replace(/\\/g, '/').replace(/\/+$/, '');
-    const escScene = normSceneDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const sceneFilePattern = new RegExp(
-      `file:\\/\\/\\/${escScene.replace(':', '(?::|%3[aA])')}\\/([^'"\`\\s)]+)`,
-      'gi',
-    );
-    out = out.replace(sceneFilePattern, '/__scene_dir/$1');
+    value += ch;
+    i += 1;
   }
+  return { endIdx: i, value, closed: false };
+}
+
+function parseAuditJsTemplateToken(source, startIdx) {
+  let i = startIdx + 1;
+  let value = '';
+  let hasInterpolation = false;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === '`') return { endIdx: i + 1, value, closed: true, hasInterpolation };
+    if (ch === '\\' && i + 1 < source.length) {
+      const next = source[i + 1];
+      if (next === 'n') value += '\n';
+      else if (next === 'r') value += '\r';
+      else if (next === 't') value += '\t';
+      else if (next === 'b') value += '\b';
+      else if (next === 'f') value += '\f';
+      else if (next === '0') value += '\0';
+      else value += next;
+      i += 2;
+      continue;
+    }
+    if (ch === '$' && source[i + 1] === '{') {
+      hasInterpolation = true;
+      i += 2;
+      let depth = 1;
+      while (i < source.length && depth > 0) {
+        const ic = source[i];
+        if (ic === '{') depth += 1;
+        else if (ic === '}') depth -= 1;
+        else if (ic === '"' || ic === "'") {
+          i = parseAuditJsStringToken(source, i).endIdx;
+          continue;
+        } else if (ic === '`') {
+          i = parseAuditJsTemplateToken(source, i).endIdx;
+          continue;
+        } else if (ic === '/' && source[i + 1] === '/') {
+          const nl = source.indexOf('\n', i);
+          i = nl === -1 ? source.length : nl + 1;
+          continue;
+        } else if (ic === '/' && source[i + 1] === '*') {
+          const end = source.indexOf('*/', i + 2);
+          i = end === -1 ? source.length : end + 2;
+          continue;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    value += ch;
+    i += 1;
+  }
+  return { endIdx: i, value, closed: false, hasInterpolation };
+}
+
+function isAuditEsmSpecifierContext(nonCommentPrefix) {
+  const tail = nonCommentPrefix.slice(-512);
+  if (/(?:^|[^.\w$])import\s*\(\s*$/.test(tail)) return true;
+  if (/(?:^|[;\n\r{}])\s*import\s*$/.test(tail)) return true;
+  if (/(?:^|[;\n\r{}])\s*(?:import|export)\b[^;'"`]*?\bfrom\s*$/.test(tail)) return true;
+  return false;
+}
+
+function rewriteSceneImportsForHttp(source, repoRoot, sceneDir, pathMod) {
+  const raw = String(source ?? '');
+  const srcRoot = pathMod.join(repoRoot, 'src');
+  const assetsRoot = pathMod.join(repoRoot, 'assets');
+  const normRepo = repoRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+
+  const isInsideDir = (parentDir, targetPath) => {
+    if (!parentDir || !targetPath) return false;
+    const p = process.platform === 'win32' ? pathMod.resolve(parentDir).toLowerCase() : pathMod.resolve(parentDir);
+    const t = process.platform === 'win32' ? pathMod.resolve(targetPath).toLowerCase() : pathMod.resolve(targetPath);
+    const rel = pathMod.relative(p, t);
+    return Boolean(rel) && !rel.startsWith('..') && !pathMod.isAbsolute(rel);
+  };
+
+  const toPosixRel = (baseDir, targetPath) => (
+    pathMod.relative(pathMod.resolve(baseDir), pathMod.resolve(targetPath)).replace(/\\/g, '/')
+  );
+
+  const mapFsPath = (fsPath, suffix) => {
+    if (isInsideDir(srcRoot, fsPath)) return `/src/${toPosixRel(srcRoot, fsPath)}${suffix}`;
+    if (isInsideDir(assetsRoot, fsPath)) return `/assets/${toPosixRel(assetsRoot, fsPath)}${suffix}`;
+    if (sceneDir && isInsideDir(sceneDir, fsPath)) return `/__scene_dir/${toPosixRel(sceneDir, fsPath)}${suffix}`;
+    return null;
+  };
+
+  const mapFileUrl = (rawUrl) => {
+    const { base, suffix } = splitAuditUrlSuffix(rawUrl);
+    try {
+      const u = new URL(base);
+      if (u.protocol !== 'file:') return null;
+      let p = decodeURIComponent(u.pathname);
+      if (/^\/[a-zA-Z]:\//.test(p)) p = p.slice(1);
+      const mapped = mapFsPath(pathMod.resolve(p), suffix);
+      if (mapped) return mapped;
+    } catch {
+      // fall through
+    }
+    const lower = decodeURIComponent(base).toLowerCase();
+    const srcMatch = base.match(/file:\/\/\/[^'"`\s)]*\/src\/([^'"`\s)]+)/i);
+    if (srcMatch && lower.includes(normRepo.toLowerCase())) return `/src/${srcMatch[1]}${suffix}`;
+    const assetMatch = base.match(/file:\/\/\/[^'"`\s)]*\/assets\/([^'"`\s)]+)/i);
+    if (assetMatch && lower.includes(normRepo.toLowerCase())) return `/assets/${assetMatch[1]}${suffix}`;
+    return null;
+  };
+
+  let out = '';
+  let nonCommentTail = '';
+  let i = 0;
+
+  const appendNonComment = (str) => {
+    out += str;
+    nonCommentTail = (nonCommentTail + str).slice(-512);
+  };
+
+  while (i < raw.length) {
+    const ch = raw[i];
+
+    if (ch === '/' && raw[i + 1] === '/') {
+      const nl = raw.indexOf('\n', i);
+      if (nl === -1) {
+        out += raw.slice(i);
+        break;
+      }
+      out += raw.slice(i, nl + 1);
+      i = nl + 1;
+      continue;
+    }
+
+    if (ch === '/' && raw[i + 1] === '*') {
+      const end = raw.indexOf('*/', i + 2);
+      if (end === -1) {
+        out += raw.slice(i);
+        break;
+      }
+      out += raw.slice(i, end + 2);
+      i = end + 2;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      const tok = parseAuditJsStringToken(raw, i);
+      if (tok.closed) {
+        let rewritten = null;
+        if (/^file:\/\/\//i.test(tok.value)) {
+          rewritten = mapFileUrl(tok.value);
+        } else if (sceneDir && (tok.value.startsWith('./') || tok.value.startsWith('../'))) {
+          const { base, suffix } = splitAuditUrlSuffix(tok.value);
+          const ext = pathMod.extname(base).toLowerCase();
+          if (AUDIT_REWRITE_IMAGE_EXTS.has(ext) || AUDIT_REWRITE_DATA_EXTS.has(ext) || isAuditEsmSpecifierContext(nonCommentTail)) {
+            rewritten = mapFsPath(pathMod.resolve(sceneDir, base), suffix);
+          }
+        }
+        if (rewritten !== null) {
+          appendNonComment(JSON.stringify(rewritten));
+          i = tok.endIdx;
+          continue;
+        }
+      }
+      appendNonComment(raw.slice(i, tok.endIdx));
+      i = tok.endIdx;
+      continue;
+    }
+
+    if (ch === '`') {
+      const tok = parseAuditJsTemplateToken(raw, i);
+      if (tok.closed && !tok.hasInterpolation) {
+        let rewritten = null;
+        if (/^file:\/\/\//i.test(tok.value)) {
+          rewritten = mapFileUrl(tok.value);
+        } else if (sceneDir && (tok.value.startsWith('./') || tok.value.startsWith('../'))) {
+          const { base, suffix } = splitAuditUrlSuffix(tok.value);
+          const ext = pathMod.extname(base).toLowerCase();
+          if (AUDIT_REWRITE_IMAGE_EXTS.has(ext) || AUDIT_REWRITE_DATA_EXTS.has(ext) || isAuditEsmSpecifierContext(nonCommentTail)) {
+            rewritten = mapFsPath(pathMod.resolve(sceneDir, base), suffix);
+          }
+        }
+        if (rewritten !== null) {
+          const safeEscaped = rewritten.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
+          appendNonComment(`\`${safeEscaped}\``);
+          i = tok.endIdx;
+          continue;
+        }
+      }
+      appendNonComment(raw.slice(i, tok.endIdx));
+      i = tok.endIdx;
+      continue;
+    }
+
+    if ((ch === 'f' || ch === 'F') && raw.slice(i, i + 8).toLowerCase() === 'file:///') {
+      const match = /^file:\/\/\/[^'"`\s)$]+/i.exec(raw.slice(i));
+      if (match) {
+        const mapped = mapFileUrl(match[0]);
+        appendNonComment(mapped ?? match[0]);
+        i += match[0].length;
+        continue;
+      }
+    }
+
+    appendNonComment(ch);
+    i += 1;
+  }
+
   return out;
 }
 
@@ -2727,6 +2998,12 @@ import * as CinemaOpticsMod from '/src/primitives/cinema-optics.js';
 import * as NumericReadoutMod from '/src/primitives/numeric-readout.js';
 import * as SpaceWarpMod from '/src/primitives/space-warp.js';
 import * as LiveHistogramMod from '/src/primitives/live-histogram.js';
+import * as EditorialKitMod from '/src/primitives/editorial-kit.js';
+import * as SubtitleTrackMod from '/src/primitives/subtitle-track.js';
+import * as GeoMap2DMod from '/src/primitives/geo-map-2d.js';
+import * as AssetRegistryMod from '/src/core/asset-registry.js';
+import * as AmbientScoreMod from '/src/audio/ambient-score.js';
+import * as VoiceoverAdapterMod from '/src/audio/voiceover-adapter.js';
 import * as SimTraceMod from '/src/sim/sim-trace.js';
 import * as PhysicsWorld2DMod from '/src/sim/physics-world-2d.js';
 import * as AgentSim2DMod from '/src/sim/agent-sim-2d.js';
@@ -2769,6 +3046,12 @@ const { TRANSITION_PRESETS, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPa
 const { DecimalNumber, Variable, Odometer } = NumericReadoutMod;
 const { applyPointwiseFunction, TracedPath, GridWarp } = SpaceWarpMod;
 const { computeHistogramBins, computeSilvermanBandwidth, evaluateKde, LiveHistogram, KdePlot, StackedAreaSeries } = LiveHistogramMod;
+const { parseSvgIcon, loadSvgIcon, SvgIcon, EditorialCallout, LowerThird, CitationBadge, SourceWatermark, EditorialKit } = EditorialKitMod;
+const { parseSrt, formatSrt, parseVtt, formatVtt, SubtitleTrack } = SubtitleTrackMod;
+const { GeoMap2D } = GeoMap2DMod;
+const { ASSET_CATEGORIES, validateAssetManifest, AssetRegistry, loadAssetManifest, createDefaultAssetRegistry } = AssetRegistryMod;
+const { AMBIENT_SCORE_PRESETS, AMBIENT_SCORE_SCALES, AmbientScore, validateAmbientScoreRecipe, generateAmbientScoreSamples } = AmbientScoreMod;
+const { VoiceoverAdapter, MockSilentVoiceAdapter, FileAudioVoiceAdapter, HttpTtsAdapter, loadLocalVoiceoverAdapter, estimateVoiceoverDuration, computeVoiceoverWordCues, autoSlackVoiceoverSchedule, alignBeatDurations } = VoiceoverAdapterMod;
 const { SIM_EVENT_TYPES, SIM_PITCH_SCALES, DEFAULT_EVENT_PRESET_MAP, shortestAngleDelta, lerpAngle, SimTrace } = SimTraceMod;
 const { PhysicsWorld2D, createNewtonsCradle, createPendulum, createInclinedPlane } = PhysicsWorld2DMod;
 const { AGENT_SIM_MAX_AGENTS, AGENT_SIM_CHANNELS, AGENT_SIM_MODES, SpatialHashGrid2D, AgentSim2D } = AgentSim2DMod;
@@ -3427,6 +3710,8 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
     '.svg': 'image/svg+xml',
     '.json': 'application/json; charset=utf-8',
     '.geojson': 'application/geo+json; charset=utf-8',
+    '.srt': 'text/plain; charset=utf-8',
+    '.vtt': 'text/vtt; charset=utf-8',
   };
 
   if (!auditExitHookRegistered) {
@@ -3736,6 +4021,11 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         'SystemArchitecture',
         'VectorField2D',
         'WaveOptics',
+        'EditorialCallout',
+        'LowerThird',
+        'CitationBadge',
+        'SourceWatermark',
+        'SubtitleTrack',
       ]);
       let hasMathExpr = false;
       let hasCanvasText = false;
@@ -3763,7 +4053,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
             if (!face || face.status === 'loaded') continue;
             const fam = String(face.family || '').replace(/^['"]|['"]$/g, '');
             const isKatex = /^KaTeX_/i.test(fam);
-            const isSceneCanvasFont = /^(Be Vietnam Pro|Inter|JetBrains Mono)$/i.test(fam);
+            const isSceneCanvasFont = /^(Be Vietnam Pro|Inter|JetBrains Mono|Newsreader|Playpen Sans)$/i.test(fam);
             if ((hasMathExpr && isKatex) || isSceneCanvasFont) {
               preloadTasks.push(Promise.resolve(face.load()).catch(() => {}));
             }

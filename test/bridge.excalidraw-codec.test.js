@@ -14,6 +14,7 @@ import { TextNode } from '../src/primitives/text-node.js';
 import { MathExpr } from '../src/primitives/math-expr.js';
 import { VectorPath } from '../src/primitives/vector-path.js';
 import { HighlightBox, VectorArrow } from '../src/primitives/annotations.js';
+import { GeoMap2D, SvgIcon, SubtitleTrack } from '../src/index.js';
 import {
   ExcalidrawCodecError,
   normalizeExcalidrawDocument,
@@ -1186,6 +1187,119 @@ test('transformed Group with meta.excalidraw.type === "frame" (rotation-only and
     const fNoMeta1 = exNoMeta.elements.find((e) => e.id === 'gf_rot');
     const fNoMeta2 = exNoMeta2.elements.find((e) => e.id === 'gf_rot');
     assert.ok(Math.abs(fNoMeta2.angle - fNoMeta1.angle) < 1e-4, 'gf_rot no-meta angle parity');
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('LOW-3: W5-M4 SubtitleTrack.fps, SvgIcon parsed-paths fallback, and GeoMap2D Track 4A props round-trip cleanly', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fremion-codec-low3-'));
+  try {
+    const stage = new Stage({ width: 1920, height: 1080, background: PALETTE.bg });
+    const tl = new Timeline({ fps: 30, duration: 3 });
+
+    const sub = new SubtitleTrack({
+      id: 'sub_low3',
+      cues: [{ start: 0, end: 2, text: 'Test subtitle fps roundtrip' }],
+      fps: 30,
+      y: 380,
+    });
+
+    const icon = new SvgIcon({
+      id: 'icon_low3',
+      svg: '<svg viewBox="-20 -20 40 40"><path d="M -12 0 L 12 0 M 0 -12 L 0 12" /></svg>',
+      size: 48,
+      strokeWidth: 2.5,
+      color: PALETTE.accentAmber,
+      x: 320,
+      y: -120,
+    });
+    // Force fallback to _parsedIcon.paths serialization (serializeSvgPath with subpathBreaks/closedSubpaths)
+    icon.src = '';
+
+    const geo = new GeoMap2D({
+      id: 'geo_low3',
+      width: 640,
+      height: 400,
+      x: -240,
+      y: 0,
+      data: {
+        type: 'FeatureCollection',
+        features: [
+          {
+            type: 'Feature',
+            id: 'R1',
+            properties: { name: 'Region One', layer: 'rivers' },
+            geometry: { type: 'LineString', coordinates: [[104, 12], [107, 16], [109, 20]] },
+          },
+          {
+            type: 'Feature',
+            id: 'C1',
+            properties: { name: 'City One', layer: 'cities' },
+            geometry: { type: 'Point', coordinates: [106, 15] },
+          },
+        ],
+      },
+      riverStroke: PALETTE.accentSlate,
+      riverWidth: 3.5,
+      cityColor: PALETTE.accentCoral,
+      cityRadius: 7,
+      showFeatureLabels: true,
+      layers: ['rivers', 'cities'],
+      autoFitBounds: false,
+      bounds: { minLon: 100, maxLon: 112, minLat: 8, maxLat: 24 },
+      highlightRegions: ['R1'],
+      highlightStroke: PALETTE.accentAmber,
+    });
+
+    stage.add(sub, icon, geo);
+    tl.registerRoot(stage.root);
+    tl.bake();
+    tl.evaluate(0);
+
+    const excal = sceneToExcalidraw(stage, tl, { frame: 0 });
+    const spec = excalidrawToSceneSpec(excal);
+
+    const subSpec = spec.nodes.find((n) => n.id === 'sub_low3');
+    const iconSpec = spec.nodes.find((n) => n.id === 'icon_low3');
+    const geoSpec = spec.nodes.find((n) => n.id === 'geo_low3');
+
+    assert.equal(subSpec.props.fps, 30);
+    assert.ok(typeof iconSpec.props.svg === 'string' && iconSpec.props.svg.includes('<path '), 'SvgIcon fallback must serialize valid SVG path markup');
+    assert.ok(!iconSpec.props.svg.includes('undefined'), 'SvgIcon fallback must not contain undefined path data');
+
+    assert.equal(geoSpec.props.riverStroke, PALETTE.accentSlate);
+    assert.equal(geoSpec.props.riverWidth, 3.5);
+    assert.equal(geoSpec.props.cityColor, PALETTE.accentCoral);
+    assert.equal(geoSpec.props.cityRadius, 7);
+    assert.equal(geoSpec.props.showFeatureLabels, true);
+    assert.deepEqual(geoSpec.props.layers, ['rivers', 'cities']);
+    assert.equal(geoSpec.props.autoFitBounds, false);
+    assert.deepEqual(geoSpec.props.bounds, { minLon: 100, maxLon: 112, minLat: 8, maxLat: 24 });
+    assert.deepEqual(geoSpec.props.highlightRegions, ['R1']);
+    assert.equal(geoSpec.props.highlightStroke, PALETTE.accentAmber);
+
+    const modSrc = generateSceneModule(spec, { id: 'low3_rt', importFrom: pathToFileURL(path.resolve('src/index.js')).href });
+    const modPath = path.join(tmpDir, 'low3-roundtrip.mjs');
+    await fs.writeFile(modPath, modSrc, 'utf8');
+    const rtMod = await import(`${pathToFileURL(modPath).href}?t=${Date.now()}`);
+    const comp = new Composition(rtMod);
+    const rtTl = new Timeline({ fps: 30, duration: 3 });
+    const ctx = await comp.setup({}, { timeline: rtTl });
+    const rtSub = findNodeInStage(ctx.stage.root, 'sub_low3') || findNodeInStage(ctx.stage.hud, 'sub_low3');
+    const rtIcon = findNodeInStage(ctx.stage.root, 'icon_low3');
+    const rtGeo = findNodeInStage(ctx.stage.root, 'geo_low3');
+
+    assert.equal(rtSub.fps, 30);
+    assert.ok(rtIcon._parsedIcon && rtIcon._parsedIcon.paths.length >= 1, 'Round-tripped SvgIcon must parse generated SVG paths');
+    assert.equal(rtGeo.riverStroke, PALETTE.accentSlate);
+    assert.equal(rtGeo.riverWidth, 3.5);
+    assert.equal(rtGeo.cityColor, PALETTE.accentCoral);
+    assert.equal(rtGeo.cityRadius, 7);
+    assert.equal(rtGeo.showFeatureLabels, true);
+    assert.deepEqual(rtGeo.layers, ['rivers', 'cities']);
+    assert.equal(rtGeo.autoFitBounds, false);
+    assert.deepEqual(rtGeo.bounds, { minLon: 100, maxLon: 112, minLat: 8, maxLat: 24 });
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

@@ -10,29 +10,10 @@ import { Node } from '../core/node.js';
 import { PALETTE, TYPOGRAPHY } from '../core/palette.js';
 import { Signal, Computed } from '../core/signal.js';
 import { clamp } from '../core/easing.js';
-
-const DISALLOWED_FALLBACK_RE = new RegExp(
-  `^['"]?${String.fromCharCode(103, 101, 111, 114, 103, 105, 97)}['"]?$`,
-  'i',
-);
+import { resolveFontFamily } from './text-node.js';
 
 function normalizeNfc(str) {
   return String(str ?? '').normalize('NFC');
-}
-
-function resolveFontFamily(fontFamily, fallback = TYPOGRAPHY.mono) {
-  if (!fontFamily || typeof fontFamily !== 'string') return fallback;
-  const trimmed = fontFamily.trim();
-  if (trimmed === 'sans') return TYPOGRAPHY.sans;
-  if (trimmed === 'math') return TYPOGRAPHY.math;
-  if (trimmed === 'mono') return TYPOGRAPHY.mono;
-
-  const filtered = trimmed
-    .split(',')
-    .map((p) => p.trim())
-    .filter((p) => p.length > 0 && !DISALLOWED_FALLBACK_RE.test(p));
-
-  return filtered.length > 0 ? filtered.join(', ') : fallback;
 }
 
 function isMonoStack(fontFamily) {

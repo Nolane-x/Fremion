@@ -6,6 +6,7 @@
  */
 
 import { clamp } from '../core/easing.js';
+import { generateAmbientScoreSamples } from './ambient-score.js';
 import { generateFoleySamples, isFoleyPreset } from './foley.js';
 import { masterAudioBuffer } from './loudness.js';
 import {
@@ -186,9 +187,13 @@ export class OfflineMixer {
     const rawSfx = Array.isArray(graph.sfxEvents) ? graph.sfxEvents : [];
     const voiceTracks = Array.isArray(graph.voiceTracks) ? graph.voiceTracks : [];
     const bgmTracks = Array.isArray(graph.bgmTracks) ? graph.bgmTracks : [];
+    const ambientScores = Array.isArray(graph.ambientScores) ? graph.ambientScores : [];
 
     const hasEventSend =
-      hasPositiveSend(rawSfx) || hasPositiveSend(voiceTracks) || hasPositiveSend(bgmTracks);
+      hasPositiveSend(rawSfx)
+      || hasPositiveSend(voiceTracks)
+      || hasPositiveSend(bgmTracks)
+      || hasPositiveSend(ambientScores);
     const rawReverbInput =
       opts.reverb !== undefined
         ? opts.reverb
@@ -416,6 +421,116 @@ export class OfflineMixer {
       }
     }
 
+    // 3.1. Mix Procedural AmbientScore Tracks (Deterministic PCM, Fades, Sidechain Ducking)
+    for (const score of ambientScores) {
+      if (!score || typeof score !== 'object') continue;
+      const rawScoreStart = finitePairOr(score.time, score.start, 0);
+      const scStart = Math.max(0, rawScoreStart);
+      const loop = Boolean(score.loop ?? false);
+
+      let resampledScore;
+      if (score.pcm && score.pcm.left) {
+        const rawPcm = {
+          left: score.pcm.left,
+          right: score.pcm.right ?? score.pcm.left,
+          sampleRate: score.pcm.sampleRate ?? sampleRate,
+        };
+        resampledScore =
+          rawPcm.sampleRate !== sampleRate
+            ? transformStereoBuffer(rawPcm, { targetSampleRate: sampleRate })
+            : rawPcm;
+      } else {
+        const recipeBase =
+          score.recipe && typeof score.recipe === 'object' ? { ...score.recipe } : { ...score };
+        if (score.preset !== undefined && recipeBase.preset === undefined) {
+          recipeBase.preset = score.preset;
+        }
+        if (score.seed !== undefined && recipeBase.seed === undefined) {
+          recipeBase.seed = score.seed;
+        }
+        const explicitEnd =
+          score.end !== undefined && score.end !== null && Number.isFinite(score.end)
+            ? score.end
+            : null;
+        const synthDuration =
+          Number.isFinite(score.durationSec) && score.durationSec > 0
+            ? score.durationSec
+            : Number.isFinite(recipeBase.durationSec) && recipeBase.durationSec > 0
+              ? recipeBase.durationSec
+              : Math.max(0.1, (explicitEnd ?? exactDurationSec) - scStart);
+        resampledScore = generateAmbientScoreSamples({
+          ...recipeBase,
+          durationSec: synthDuration,
+          sampleRate,
+        });
+      }
+
+      const scLen = resampledScore.left.length;
+      if (scLen === 0) continue;
+
+      const maxEndSec = loop
+        ? exactDurationSec
+        : Math.min(exactDurationSec, scStart + scLen / sampleRate);
+      const scEnd =
+        score.end !== undefined && score.end !== null && Number.isFinite(score.end)
+          ? Math.min(maxEndSec, score.end)
+          : maxEndSec;
+
+      if (!Number.isFinite(scStart) || !Number.isFinite(scEnd) || scEnd <= scStart) {
+        continue;
+      }
+
+      const startIdx = Math.max(0, Math.round(scStart * sampleRate));
+      const endIdx = Math.min(totalSamples, Math.round(scEnd * sampleRate));
+      if (endIdx <= startIdx) continue;
+
+      const spanSec = (endIdx - startIdx) / sampleRate;
+      let fadeInSec = normalizeFadeSec(score.fadeIn, 1.5, spanSec);
+      let fadeOutSec = normalizeFadeSec(score.fadeOut, 2.0, spanSec);
+      if (fadeInSec + fadeOutSec > spanSec && fadeInSec + fadeOutSec > 0) {
+        const scale = spanSec / (fadeInSec + fadeOutSec);
+        fadeInSec *= scale;
+        fadeOutSec *= scale;
+      }
+
+      const fadeInSamples = Math.round(fadeInSec * sampleRate);
+      const fadeOutSamples = Math.round(fadeOutSec * sampleRate);
+      const baseVolume = clamp(finitePairOr(score.volume, score.gain, 0.16), 0, 2.0);
+      const duckTo = clamp(finiteOr(score.duckTo, 0.28), 0, 1.0);
+      const scSend = reverbActive ? clamp(finiteOr(score.reverb, 0.0), 0, 1) : 0;
+
+      for (let i = startIdx; i < endIdx; i++) {
+        const relIdx = i - startIdx;
+        const srcIdx = loop ? relIdx % scLen : relIdx;
+        if (srcIdx >= scLen) break;
+
+        let fadeGain = 1.0;
+        if (fadeInSamples > 0 && relIdx < fadeInSamples) {
+          fadeGain *= relIdx / fadeInSamples;
+        }
+        const remainIdx = endIdx - 1 - i;
+        if (fadeOutSamples > 0 && remainIdx < fadeOutSamples) {
+          fadeGain *= remainIdx / fadeOutSamples;
+        }
+
+        const tSec = i / sampleRate;
+        const duckGain = computeSidechainDuckGain(tSec, duckSpans, duckTo);
+        const g = baseVolume * fadeGain * duckGain;
+        if (!Number.isFinite(g) || g === 0) continue;
+
+        const rawL = resampledScore.left[srcIdx];
+        const rawR = resampledScore.right[srcIdx];
+        const fl = Number.isFinite(rawL) ? rawL * g : 0;
+        const fr = Number.isFinite(rawR) ? rawR * g : 0;
+        mixLeft[i] += fl;
+        mixRight[i] += fr;
+        if (scSend > 0) {
+          sendLeft[i] += fl * scSend;
+          sendRight[i] += fr * scSend;
+        }
+      }
+    }
+
     // 3.5. Deterministic Convolution Reverb Send/Return Bus
     if (reverbActive) {
       const wetBuf = convolveStereo({ left: sendLeft, right: sendRight, sampleRate }, reverbIr, {
@@ -524,6 +639,10 @@ export function createTimelineAudioBridge(timeline) {
     },
     addBgm(track) {
       if (track) timeline.addBgm(track);
+      return this;
+    },
+    addAmbientScore(scoreOrRecipe, opts) {
+      if (scoreOrRecipe) timeline.addAmbientScore(scoreOrRecipe, opts);
       return this;
     },
     setReverb(config) {

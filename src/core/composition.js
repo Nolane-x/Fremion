@@ -763,9 +763,20 @@ export class Composition {
       },
     };
 
+    if (ctx.assets && typeof ctx.assets.registerWithRenderGate === 'function') {
+      ctx.assets.registerWithRenderGate(renderGate);
+      if (!ctx.assets.manifest && typeof ctx.assets.whenReady === 'function') {
+        await ctx.assets.whenReady().catch(() => {});
+      }
+    }
+
     const setupFn = this._setup ?? (typeof services.setup === 'function' ? services.setup : null);
-    if (setupFn) {
+    if (setupFn && !renderGate._error && !ctx.assets?._loadError) {
       await setupFn(ctx);
+    }
+
+    if (ctx.assets && ctx.assets !== services.assets && typeof ctx.assets.registerWithRenderGate === 'function') {
+      ctx.assets.registerWithRenderGate(renderGate);
     }
 
     await renderGate.waitForReady(services.readyOptions);

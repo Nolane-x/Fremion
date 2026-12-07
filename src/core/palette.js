@@ -34,6 +34,10 @@ export const TYPOGRAPHY = Object.freeze({
   math: '"KaTeX_Main", "Cambria Math", "Times New Roman", "Be Vietnam Pro", "Segoe UI", serif',
   // Bundled Vietnamese-complete technical monospace + Windows VN-safe fallbacks
   mono: '"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace',
+  // Bundled Vietnamese-complete editorial display serif (Newsreader)
+  editorialSerif: '"Newsreader", "Times New Roman", "Be Vietnam Pro", "Segoe UI", serif',
+  // Bundled Vietnamese-complete hand-drawn sketch font (Playpen Sans)
+  sketch: '"Playpen Sans", "Be Vietnam Pro", "Segoe UI", cursive, sans-serif',
 });
 
 export const LAYOUT = Object.freeze({

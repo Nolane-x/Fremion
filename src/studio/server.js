@@ -31,6 +31,7 @@ const REPO_ROOT = path.resolve(STUDIO_DIR, '..', '..');
 const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
 const AUDIO_EXTS = new Set(['.wav', '.mp3', '.ogg', '.m4a', '.aac', '.flac']);
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif']);
+const DATA_EXTS = new Set(['.json', '.geojson', '.srt', '.vtt']);
 const JS_EXTS = new Set(['.js', '.mjs']);
 
 const MIME_TYPES = {
@@ -40,6 +41,8 @@ const MIME_TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.geojson': 'application/geo+json; charset=utf-8',
+  '.srt': 'text/plain; charset=utf-8',
+  '.vtt': 'text/vtt; charset=utf-8',
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',
   '.ttf': 'font/ttf',
@@ -278,7 +281,7 @@ function rewriteStringValue(val, ctx) {
   if (val.startsWith('./') || val.startsWith('../')) {
     if (!ctx.sceneDir) return null;
     const ext = path.extname(val.split('?')[0].split('#')[0]).toLowerCase();
-    if (JS_EXTS.has(ext) || AUDIO_EXTS.has(ext) || IMAGE_EXTS.has(ext)) {
+    if (JS_EXTS.has(ext) || AUDIO_EXTS.has(ext) || IMAGE_EXTS.has(ext) || DATA_EXTS.has(ext)) {
       const fsPath = path.resolve(ctx.sceneDir, val);
       return mapResolvedLocalPath(fsPath, ctx);
     }
@@ -288,7 +291,7 @@ function rewriteStringValue(val, ctx) {
   const ext = path.extname(val.split('?')[0].split('#')[0]).toLowerCase();
   const isAbsWin = /^[a-zA-Z]:[\\/]/.test(val);
   const isAbsPosix = val.startsWith('/') && !val.startsWith('/src/') && !val.startsWith('/assets/') && !val.startsWith('/api/') && !val.startsWith('/__scene_dir/');
-  if ((isAbsWin || isAbsPosix) && (AUDIO_EXTS.has(ext) || IMAGE_EXTS.has(ext))) {
+  if ((isAbsWin || isAbsPosix) && (AUDIO_EXTS.has(ext) || IMAGE_EXTS.has(ext) || DATA_EXTS.has(ext))) {
     const fsPath = path.resolve(val);
     return mapResolvedLocalPath(fsPath, ctx);
   }
@@ -660,6 +663,7 @@ export async function startStudioServer(scenePath, opts = {}) {
       sfxEvents: tl ? tl.toAudioEventGraph().sfxEvents : [],
       voiceTracks: tl?.voiceTracks ?? [],
       bgmTracks: tl?.bgmTracks ?? [],
+      ambientScores: tl?.ambientScores ?? [],
       nodes,
       moduleUrl: `/api/scene-module?v=${s.version}`,
       version: s.version,
@@ -703,12 +707,13 @@ export async function startStudioServer(scenePath, opts = {}) {
     const graph = tl.toAudioEventGraph();
     const sfxEvents = Array.isArray(graph.sfxEvents) ? graph.sfxEvents : [];
     const bgmTracks = Array.isArray(graph.bgmTracks) ? graph.bgmTracks : [];
+    const ambientScores = Array.isArray(graph.ambientScores) ? graph.ambientScores : [];
     const voiceTracks = Array.isArray(graph.voiceTracks) ? graph.voiceTracks : [];
     const playableVoiceTracks = voiceTracks.filter((vt) => Boolean(
       vt && (vt.audioPath || vt.adapterResult?.audioPath || vt.src || vt.pcm || vt.adapterResult?.pcm),
     ));
 
-    if (sfxEvents.length === 0 && bgmTracks.length === 0 && playableVoiceTracks.length === 0) {
+    if (sfxEvents.length === 0 && bgmTracks.length === 0 && ambientScores.length === 0 && playableVoiceTracks.length === 0) {
       const zero = makeZeroPeaksPayload(buckets, durationSec);
       s.peakCache?.set(cacheKey, zero);
       return zero;
@@ -860,7 +865,7 @@ export async function startStudioServer(scenePath, opts = {}) {
           return;
         }
         const ext = path.extname(resolved.path).toLowerCase();
-        if (!JS_EXTS.has(ext) && !AUDIO_EXTS.has(ext) && !IMAGE_EXTS.has(ext)) {
+        if (!JS_EXTS.has(ext) && !AUDIO_EXTS.has(ext) && !IMAGE_EXTS.has(ext) && !DATA_EXTS.has(ext)) {
           sendJson(res, 403, { error: 'Unsupported scene asset extension' });
           return;
         }

@@ -21,6 +21,7 @@ export * from './core/timeline.js';
 export * from './core/choreography.js';
 export * from './core/stage.js';
 export * from './core/layout.js';
+export * from './core/asset-registry.js';
 
 // Pre-Baked Simulation Engine (W5-M2)
 export * from './sim/sim-trace.js';
@@ -58,6 +59,8 @@ export * from './primitives/space-warp.js';
 export * from './primitives/live-histogram.js';
 export * from './primitives/spring-ribbon.js';
 export * from './primitives/multi-plane-media.js';
+export * from './primitives/editorial-kit.js';
+export * from './primitives/subtitle-track.js';
 
 // Audio Engine & Voiceover Adapters (M4 + W4-M3)
 export * from './audio/foley.js';
@@ -69,6 +72,7 @@ export * from './audio/wav-encoder.js';
 export * from './audio/offline-mixer.js';
 export * from './audio/webaudio-player.js';
 export * from './audio/voiceover-adapter.js';
+export * from './audio/ambient-score.js';
 
 // Bidirectional Excalidraw v2 Bridge, AI Director & 2-Pass Visual QA (M5 + Wave 4)
 export * from './bridge/excalidraw-codec.js';

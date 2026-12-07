@@ -1,0 +1,946 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "id": "vn_dong_bac",
+      "properties": {
+        "name": "Đông Bắc",
+        "code": "DB",
+        "region": "Northern Vietnam",
+        "tier": "region",
+        "layer": "region"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              104.5,
+              23.2
+            ],
+            [
+              106.5,
+              23
+            ],
+            [
+              108.1,
+              21.5
+            ],
+            [
+              107,
+              20.8
+            ],
+            [
+              105.6,
+              21.3
+            ],
+            [
+              104.8,
+              22.4
+            ],
+            [
+              104.5,
+              23.2
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_tay_bac",
+      "properties": {
+        "name": "Tây Bắc",
+        "code": "TB",
+        "region": "Northern Vietnam",
+        "tier": "region",
+        "layer": "region"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              102.15,
+              22.4
+            ],
+            [
+              104.5,
+              23.2
+            ],
+            [
+              105.2,
+              21.4
+            ],
+            [
+              104.6,
+              20.5
+            ],
+            [
+              102.8,
+              21.1
+            ],
+            [
+              102.15,
+              22.4
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_dbsh",
+      "properties": {
+        "name": "Đồng bằng sông Hồng",
+        "code": "DBSH",
+        "region": "Northern Vietnam",
+        "tier": "region",
+        "layer": "region"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              105.3,
+              21.4
+            ],
+            [
+              106.8,
+              21
+            ],
+            [
+              106.6,
+              20.1
+            ],
+            [
+              105.8,
+              19.9
+            ],
+            [
+              105.3,
+              20.6
+            ],
+            [
+              105.3,
+              21.4
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_btb",
+      "properties": {
+        "name": "Bắc Trung Bộ",
+        "code": "BTB",
+        "region": "Central Vietnam",
+        "tier": "region",
+        "layer": "region"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              104.6,
+              20.5
+            ],
+            [
+              105.8,
+              19.9
+            ],
+            [
+              106.5,
+              17.8
+            ],
+            [
+              108.1,
+              16.2
+            ],
+            [
+              107.1,
+              15.9
+            ],
+            [
+              105.8,
+              17.4
+            ],
+            [
+              103.8,
+              19.3
+            ],
+            [
+              104.6,
+              20.5
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_dhntb",
+      "properties": {
+        "name": "Duyên hải Nam Trung Bộ",
+        "code": "DHNTB",
+        "region": "Central Vietnam",
+        "tier": "region",
+        "layer": "region"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              107.9,
+              16.2
+            ],
+            [
+              108.8,
+              15.4
+            ],
+            [
+              109.4,
+              12.8
+            ],
+            [
+              108.9,
+              11.4
+            ],
+            [
+              107.5,
+              10.7
+            ],
+            [
+              107.3,
+              12
+            ],
+            [
+              107.8,
+              14.5
+            ],
+            [
+              107.9,
+              16.2
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_tay_nguyen",
+      "properties": {
+        "name": "Tây Nguyên",
+        "code": "TN",
+        "region": "Central Highlands",
+        "tier": "region",
+        "layer": "region"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              107.5,
+              15.4
+            ],
+            [
+              108.4,
+              14.8
+            ],
+            [
+              108.6,
+              12
+            ],
+            [
+              107.5,
+              11.4
+            ],
+            [
+              107.3,
+              12.6
+            ],
+            [
+              107.4,
+              14.2
+            ],
+            [
+              107.5,
+              15.4
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_dong_nam_bo",
+      "properties": {
+        "name": "Đông Nam Bộ",
+        "code": "DNB",
+        "region": "Southern Vietnam",
+        "tier": "region",
+        "layer": "region"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              106,
+              12
+            ],
+            [
+              107.5,
+              11.5
+            ],
+            [
+              107.5,
+              10.4
+            ],
+            [
+              106.7,
+              10.3
+            ],
+            [
+              105.8,
+              11.2
+            ],
+            [
+              106,
+              12
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_dbscl",
+      "properties": {
+        "name": "Đồng bằng sông Cửu Long",
+        "code": "DBSCL",
+        "region": "Southern Vietnam",
+        "tier": "region",
+        "layer": "region"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              104.4,
+              10.6
+            ],
+            [
+              106.2,
+              10.8
+            ],
+            [
+              106.8,
+              9.9
+            ],
+            [
+              105,
+              8.58
+            ],
+            [
+              104.7,
+              9.2
+            ],
+            [
+              104.3,
+              10.2
+            ],
+            [
+              104.4,
+              10.6
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_hanoi_prov",
+      "properties": {
+        "name": "Hà Nội",
+        "code": "HN",
+        "region": "Đồng bằng sông Hồng",
+        "tier": "province",
+        "layer": "province"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              105.35,
+              21.35
+            ],
+            [
+              105.95,
+              21.35
+            ],
+            [
+              106,
+              20.65
+            ],
+            [
+              105.55,
+              20.65
+            ],
+            [
+              105.35,
+              21.35
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_hue_prov",
+      "properties": {
+        "name": "Thừa Thiên Huế",
+        "code": "HUE",
+        "region": "Bắc Trung Bộ",
+        "tier": "province",
+        "layer": "province"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              107.05,
+              16.72
+            ],
+            [
+              107.98,
+              16.32
+            ],
+            [
+              107.82,
+              15.98
+            ],
+            [
+              107.12,
+              16.12
+            ],
+            [
+              107.05,
+              16.72
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_danang_prov",
+      "properties": {
+        "name": "Đà Nẵng",
+        "code": "DN",
+        "region": "Duyên hải Nam Trung Bộ",
+        "tier": "province",
+        "layer": "province"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              107.85,
+              16.22
+            ],
+            [
+              108.32,
+              16.18
+            ],
+            [
+              108.3,
+              15.92
+            ],
+            [
+              107.9,
+              15.95
+            ],
+            [
+              107.85,
+              16.22
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_hcm_prov",
+      "properties": {
+        "name": "TP. Hồ Chí Minh",
+        "code": "HCM",
+        "region": "Đông Nam Bộ",
+        "tier": "province",
+        "layer": "province"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              106.35,
+              11.15
+            ],
+            [
+              106.98,
+              10.95
+            ],
+            [
+              106.95,
+              10.38
+            ],
+            [
+              106.58,
+              10.42
+            ],
+            [
+              106.35,
+              11.15
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_cantho_prov",
+      "properties": {
+        "name": "Cần Thơ",
+        "code": "CT",
+        "region": "Đồng bằng sông Cửu Long",
+        "tier": "province",
+        "layer": "province"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              105.25,
+              10.32
+            ],
+            [
+              105.82,
+              10.12
+            ],
+            [
+              105.78,
+              9.92
+            ],
+            [
+              105.32,
+              9.98
+            ],
+            [
+              105.25,
+              10.32
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_hoang_sa",
+      "properties": {
+        "name": "Hoàng Sa",
+        "code": "HS",
+        "region": "Biển Đông",
+        "tier": "island",
+        "layer": "province"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              111.2,
+              17.1
+            ],
+            [
+              112.9,
+              17.1
+            ],
+            [
+              112.9,
+              15.8
+            ],
+            [
+              111.2,
+              15.8
+            ],
+            [
+              111.2,
+              17.1
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_truong_sa",
+      "properties": {
+        "name": "Trường Sa",
+        "code": "TS",
+        "region": "Biển Đông",
+        "tier": "island",
+        "layer": "province"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              111.5,
+              11.5
+            ],
+            [
+              116,
+              11.5
+            ],
+            [
+              116,
+              8.2
+            ],
+            [
+              111.5,
+              8.2
+            ],
+            [
+              111.5,
+              11.5
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_song_hong",
+      "properties": {
+        "name": "Sông Hồng",
+        "code": "SH",
+        "region": "Northern Vietnam",
+        "layer": "river"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            103.9,
+            22.5
+          ],
+          [
+            104.8,
+            21.8
+          ],
+          [
+            105.4,
+            21.3
+          ],
+          [
+            105.85,
+            21.03
+          ],
+          [
+            106.45,
+            20.32
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_song_da",
+      "properties": {
+        "name": "Sông Đà",
+        "code": "SD",
+        "region": "Northern Vietnam",
+        "layer": "river"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            102.7,
+            22.3
+          ],
+          [
+            103.6,
+            21.6
+          ],
+          [
+            104.6,
+            21.2
+          ],
+          [
+            105.35,
+            21.25
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_song_huong",
+      "properties": {
+        "name": "Sông Hương",
+        "code": "SHG",
+        "region": "Central Vietnam",
+        "layer": "river"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            107.4,
+            16.25
+          ],
+          [
+            107.59,
+            16.46
+          ],
+          [
+            107.65,
+            16.56
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_song_dong_nai",
+      "properties": {
+        "name": "Sông Đồng Nai",
+        "code": "SDN",
+        "region": "Southern Vietnam",
+        "layer": "river"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            107.6,
+            11.6
+          ],
+          [
+            107.2,
+            11.1
+          ],
+          [
+            106.82,
+            10.94
+          ],
+          [
+            106.78,
+            10.65
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_song_mekong",
+      "properties": {
+        "name": "Sông Mê Kông",
+        "code": "SMK",
+        "region": "Southern Vietnam",
+        "layer": "river"
+      },
+      "geometry": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [
+              105.12,
+              10.9
+            ],
+            [
+              105.45,
+              10.38
+            ],
+            [
+              105.95,
+              10.12
+            ],
+            [
+              106.62,
+              9.95
+            ]
+          ],
+          [
+            [
+              105.08,
+              10.85
+            ],
+            [
+              105.42,
+              10.35
+            ],
+            [
+              105.78,
+              10.03
+            ],
+            [
+              106.22,
+              9.48
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_city_hanoi",
+      "properties": {
+        "name": "Hà Nội",
+        "code": "HAN",
+        "region": "Đồng bằng sông Hồng",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          105.8542,
+          21.0285
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_city_haiphong",
+      "properties": {
+        "name": "Hải Phòng",
+        "code": "HPH",
+        "region": "Đồng bằng sông Hồng",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          106.6881,
+          20.8449
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_city_hue",
+      "properties": {
+        "name": "Huế",
+        "code": "HUI",
+        "region": "Bắc Trung Bộ",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          107.5909,
+          16.4637
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_city_danang",
+      "properties": {
+        "name": "Đà Nẵng",
+        "code": "DAD",
+        "region": "Duyên hải Nam Trung Bộ",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          108.2022,
+          16.0544
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_city_nhatrang",
+      "properties": {
+        "name": "Nha Trang",
+        "code": "CXR",
+        "region": "Duyên hải Nam Trung Bộ",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          109.1967,
+          12.2388
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_city_dalat",
+      "properties": {
+        "name": "Đà Lạt",
+        "code": "DLI",
+        "region": "Tây Nguyên",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          108.4583,
+          11.9404
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_city_hcm",
+      "properties": {
+        "name": "TP. Hồ Chí Minh",
+        "code": "SGN",
+        "region": "Đông Nam Bộ",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          106.6297,
+          10.8231
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "vn_city_cantho",
+      "properties": {
+        "name": "Cần Thơ",
+        "code": "VCA",
+        "region": "Đồng bằng sông Cửu Long",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          105.7851,
+          10.0452
+        ]
+      }
+    }
+  ]
+}

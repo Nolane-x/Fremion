@@ -1,0 +1,755 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "id": "river_nile",
+      "properties": {
+        "name": "Sông Nile",
+        "code": "NILE",
+        "region": "Africa",
+        "layer": "river"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            32.5,
+            0.4
+          ],
+          [
+            32.5,
+            15.6
+          ],
+          [
+            32.6,
+            25.7
+          ],
+          [
+            31.2,
+            30
+          ],
+          [
+            31,
+            31.4
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "river_tigris_euphrates",
+      "properties": {
+        "name": "Sông Tigris & Euphrates",
+        "code": "MESO",
+        "region": "Middle East",
+        "layer": "river"
+      },
+      "geometry": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [
+              40.2,
+              37.9
+            ],
+            [
+              43.1,
+              36.3
+            ],
+            [
+              44.4,
+              33.3
+            ],
+            [
+              47.8,
+              30.5
+            ]
+          ],
+          [
+            [
+              38,
+              37
+            ],
+            [
+              40.1,
+              35.3
+            ],
+            [
+              44.4,
+              32.5
+            ],
+            [
+              47.8,
+              30.5
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "river_indus",
+      "properties": {
+        "name": "Sông Ấn (Indus)",
+        "code": "INDUS",
+        "region": "South Asia",
+        "layer": "river"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            79,
+            31.2
+          ],
+          [
+            74.5,
+            34
+          ],
+          [
+            71.5,
+            30.2
+          ],
+          [
+            68.4,
+            25.4
+          ],
+          [
+            67.5,
+            24
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "river_ganges",
+      "properties": {
+        "name": "Sông Hằng (Ganges)",
+        "code": "GANGES",
+        "region": "South Asia",
+        "layer": "river"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            78.9,
+            30.9
+          ],
+          [
+            80.3,
+            26.5
+          ],
+          [
+            83,
+            25.3
+          ],
+          [
+            88.3,
+            22.6
+          ],
+          [
+            90.4,
+            22.4
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "river_yellow",
+      "properties": {
+        "name": "Hoàng Hà",
+        "code": "HUANGHE",
+        "region": "East Asia",
+        "layer": "river"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            97,
+            34.8
+          ],
+          [
+            103.8,
+            36
+          ],
+          [
+            108.5,
+            40.6
+          ],
+          [
+            110.3,
+            34.6
+          ],
+          [
+            114.3,
+            34.9
+          ],
+          [
+            119.2,
+            37.7
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "river_yangtze",
+      "properties": {
+        "name": "Trường Giang (Yangtze)",
+        "code": "YANGTZE",
+        "region": "East Asia",
+        "layer": "river"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            95,
+            33.5
+          ],
+          [
+            104.6,
+            28.8
+          ],
+          [
+            111.3,
+            30.7
+          ],
+          [
+            114.3,
+            30.6
+          ],
+          [
+            118.8,
+            32.1
+          ],
+          [
+            121.8,
+            31.3
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "river_mekong",
+      "properties": {
+        "name": "Sông Mê Kông",
+        "code": "MEKONG",
+        "region": "Southeast Asia",
+        "layer": "river"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            94.6,
+            33
+          ],
+          [
+            100.1,
+            21.5
+          ],
+          [
+            102.6,
+            17.9
+          ],
+          [
+            105.8,
+            15.1
+          ],
+          [
+            104.9,
+            11.5
+          ],
+          [
+            106.5,
+            9.8
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "river_red",
+      "properties": {
+        "name": "Sông Hồng",
+        "code": "RED",
+        "region": "Southeast Asia",
+        "layer": "river"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            100.6,
+            25.2
+          ],
+          [
+            103.9,
+            22.5
+          ],
+          [
+            105.85,
+            21.03
+          ],
+          [
+            106.5,
+            20.3
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "river_danube",
+      "properties": {
+        "name": "Sông Danube",
+        "code": "DANUBE",
+        "region": "Europe",
+        "layer": "river"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            8.2,
+            48
+          ],
+          [
+            16.4,
+            48.2
+          ],
+          [
+            19,
+            47.5
+          ],
+          [
+            20.5,
+            44.8
+          ],
+          [
+            29.6,
+            45.2
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "river_rhine",
+      "properties": {
+        "name": "Sông Rhine",
+        "code": "RHINE",
+        "region": "Europe",
+        "layer": "river"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            9.5,
+            46.8
+          ],
+          [
+            7.6,
+            47.6
+          ],
+          [
+            8.3,
+            50
+          ],
+          [
+            6.8,
+            51.2
+          ],
+          [
+            4.1,
+            51.9
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "river_amazon",
+      "properties": {
+        "name": "Sông Amazon",
+        "code": "AMAZON",
+        "region": "South America",
+        "layer": "river"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -75.5,
+            -5
+          ],
+          [
+            -73.2,
+            -3.7
+          ],
+          [
+            -60,
+            -3.1
+          ],
+          [
+            -52,
+            -1.5
+          ],
+          [
+            -49.5,
+            -0.2
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "river_mississippi",
+      "properties": {
+        "name": "Sông Mississippi",
+        "code": "MISS",
+        "region": "North America",
+        "layer": "river"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -95.2,
+            47.2
+          ],
+          [
+            -93.2,
+            44.9
+          ],
+          [
+            -90.2,
+            38.6
+          ],
+          [
+            -90.1,
+            29.9
+          ],
+          [
+            -89.2,
+            29.1
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "city_hanoi",
+      "properties": {
+        "name": "Hà Nội",
+        "code": "HAN",
+        "region": "Southeast Asia",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          105.8542,
+          21.0285
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "city_hcm",
+      "properties": {
+        "name": "TP. Hồ Chí Minh",
+        "code": "SGN",
+        "region": "Southeast Asia",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          106.6297,
+          10.8231
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "city_changan",
+      "properties": {
+        "name": "Trường An (Tây An)",
+        "code": "XIAN",
+        "region": "East Asia",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          108.9398,
+          34.3416
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "city_beijing",
+      "properties": {
+        "name": "Bắc Kinh",
+        "code": "BJS",
+        "region": "East Asia",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          116.4074,
+          39.9042
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "city_tokyo",
+      "properties": {
+        "name": "Tokyo",
+        "code": "TYO",
+        "region": "East Asia",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          139.6917,
+          35.6895
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "city_samarkand",
+      "properties": {
+        "name": "Samarkand",
+        "code": "SKD",
+        "region": "Central Asia",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          66.9597,
+          39.6542
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "city_baghdad",
+      "properties": {
+        "name": "Baghdad",
+        "code": "BGW",
+        "region": "Middle East",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          44.3661,
+          33.3152
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "city_cairo",
+      "properties": {
+        "name": "Cairo",
+        "code": "CAI",
+        "region": "Africa",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          31.2357,
+          30.0444
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "city_alexandria",
+      "properties": {
+        "name": "Alexandria",
+        "code": "ALY",
+        "region": "Africa",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          29.9187,
+          31.2001
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "city_athens",
+      "properties": {
+        "name": "Athens",
+        "code": "ATH",
+        "region": "Europe",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          23.7275,
+          37.9838
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "city_rome",
+      "properties": {
+        "name": "Rome",
+        "code": "ROM",
+        "region": "Europe",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          12.4964,
+          41.9028
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "city_istanbul",
+      "properties": {
+        "name": "Constantinople",
+        "code": "IST",
+        "region": "Europe",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          28.9784,
+          41.0082
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "city_paris",
+      "properties": {
+        "name": "Paris",
+        "code": "PAR",
+        "region": "Europe",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          2.3522,
+          48.8566
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "city_london",
+      "properties": {
+        "name": "London",
+        "code": "LON",
+        "region": "Europe",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          -0.1276,
+          51.5072
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "city_newyork",
+      "properties": {
+        "name": "New York",
+        "code": "NYC",
+        "region": "North America",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          -74.006,
+          40.7128
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "city_sanfrancisco",
+      "properties": {
+        "name": "San Francisco",
+        "code": "SFO",
+        "region": "North America",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          -122.4194,
+          37.7749
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "city_rio",
+      "properties": {
+        "name": "Rio de Janeiro",
+        "code": "RIO",
+        "region": "South America",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          -43.1729,
+          -22.9068
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "city_sydney",
+      "properties": {
+        "name": "Sydney",
+        "code": "SYD",
+        "region": "Oceania",
+        "layer": "city"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          151.2093,
+          -33.8688
+        ]
+      }
+    }
+  ]
+}

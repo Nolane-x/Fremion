@@ -36,6 +36,7 @@ import { SpringRibbon } from '../src/primitives/spring-ribbon.js';
 import { SmearWedge } from '../src/primitives/motion-fx.js';
 import { VectorField2D } from '../src/primitives/vector-field-2d.js';
 import { Iso3D } from '../src/primitives/iso3d.js';
+import { GeoMap2D } from '../src/primitives/geo-map-2d.js';
 
 import { resolveToolchain } from './e2e/lib/toolchain.mjs';
 import { makePngBuffer } from './e2e/lib/fixtures.mjs';
@@ -1335,4 +1336,226 @@ test('W5-M3 DeepInvestigator QA regressions (M4 MultiPlaneMedia momentum & L7 ac
   const l7Geo = auditSceneGeometry(l7Stage, l7Tl, [0]);
   assert.equal(l7Geo.violations.some((v) => v.rule === 'accent-budget'), false, `Unexpected accent-budget violation: ${JSON.stringify(l7Geo.violations)}`);
   assert.deepEqual(l7Geo.geometryPerFrame[0].accents, [PALETTE.accentAmber.toLowerCase()]);
+});
+
+test('LOW-2: auditSceneGeometry respects custom GeoMap2D feature layer filters matching GeoMap2D.draw()', () => {
+  const stage = new Stage({ width: LAYOUT.width, height: LAYOUT.height, background: PALETTE.bg });
+  const tl = new Timeline({ fps: LAYOUT.fps, duration: 2 });
+
+  // Custom layers ('waterways', 'hubs', 'hidden_layer') — NOT hardcoded 'river'/'city'
+  const geoVisible = new GeoMap2D({
+    id: 'geo_custom_layers',
+    width: 600,
+    height: 360,
+    x: 0,
+    y: 0,
+    layers: ['waterways', 'hubs'],
+    riverStroke: PALETTE.accentSlate,
+    cityColor: PALETTE.accentCoral,
+    highlightStroke: PALETTE.accentTeal,
+    highlightRegions: ['hidden_reg'],
+    data: {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          id: 'w1',
+          properties: { name: 'W1', layer: 'waterways' },
+          geometry: { type: 'LineString', coordinates: [[104, 12], [108, 18]] },
+        },
+        {
+          type: 'Feature',
+          id: 'h1',
+          properties: { name: 'H1', layer: 'hubs' },
+          geometry: { type: 'Point', coordinates: [106, 15] },
+        },
+        {
+          type: 'Feature',
+          id: 'hidden_reg',
+          properties: { name: 'Hidden', layer: 'hidden_layer' },
+          geometry: { type: 'LineString', coordinates: [[105, 13], [107, 17]] },
+        },
+      ],
+    },
+  });
+  stage.add(geoVisible);
+  tl.registerRoot(stage.root);
+  tl.bake();
+
+  const geoRes = auditSceneGeometry(stage, tl, [0]);
+  const accents = geoRes.geometryPerFrame[0].accents;
+  assert.equal(accents.includes(PALETTE.accentSlate.toLowerCase()), true, 'Visible custom line layer must contribute riverStroke');
+  assert.equal(accents.includes(PALETTE.accentCoral.toLowerCase()), true, 'Visible custom point layer must contribute cityColor');
+  assert.equal(accents.includes(PALETTE.accentTeal.toLowerCase()), false, 'Hidden layer highlight must not count as active accent');
+
+  // When layers excludes waterways and hubs, neither riverStroke nor cityColor is counted
+  const stageHidden = new Stage({ width: LAYOUT.width, height: LAYOUT.height, background: PALETTE.bg });
+  const tlHidden = new Timeline({ fps: LAYOUT.fps, duration: 2 });
+  const geoFilteredOut = new GeoMap2D({
+    id: 'geo_filtered_out',
+    width: 600,
+    height: 360,
+    layers: ['base'],
+    riverStroke: PALETTE.accentSlate,
+    cityColor: PALETTE.accentCoral,
+    data: {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          id: 'w1',
+          properties: { name: 'W1', layer: 'waterways' },
+          geometry: { type: 'LineString', coordinates: [[104, 12], [108, 18]] },
+        },
+        {
+          type: 'Feature',
+          id: 'h1',
+          properties: { name: 'H1', layer: 'hubs' },
+          geometry: { type: 'Point', coordinates: [106, 15] },
+        },
+        {
+          type: 'Feature',
+          id: 'b1',
+          properties: { name: 'B1', layer: 'base' },
+          geometry: { type: 'Polygon', coordinates: [[[104, 12], [108, 12], [108, 18], [104, 18], [104, 12]]] },
+        },
+      ],
+    },
+  });
+  stageHidden.add(geoFilteredOut);
+  tlHidden.registerRoot(stageHidden.root);
+  tlHidden.bake();
+
+  const hiddenRes = auditSceneGeometry(stageHidden, tlHidden, [0]);
+  assert.deepEqual(hiddenRes.geometryPerFrame[0].accents, []);
+});
+
+test('LOW-5: visual-auditor exposes voiceover/ambient helpers in object wrapper and rewrites ./captions.srt & .vtt for HTTP', async () => {
+  const tc = await resolveToolchain();
+  const chrome = tc.browser?.path;
+  assert.ok(chrome, 'Chrome must be available for LOW-5 visual audit test');
+
+  const isolatedTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'fremion-va-low5-'));
+  const prevTemp = process.env.TEMP;
+  const prevTmp = process.env.TMP;
+  process.env.TEMP = isolatedTmp;
+  process.env.TMP = isolatedTmp;
+
+  try {
+    // 1. In-memory scene object wrapper must expose all 5 W5-M4 voiceover/ambient helpers
+    const sceneObj = {
+      id: 'low5-wrapper-scene',
+      fps: 60,
+      durationInFrames: 150,
+      width: 1920,
+      height: 1080,
+      setup(ctx) {
+        const est = estimateVoiceoverDuration('Xin chào thế giới toán học', { wpm: 140 });
+        const words = computeVoiceoverWordCues([{ text: 'Xin chào', start: 0, durationSec: est }]);
+        const sched = autoSlackVoiceoverSchedule(
+          [{ id: 'b1', start: 0, end: 1.0 }],
+          [{ durationSec: est, audioDurationSec: est }],
+        );
+        const aligned = alignBeatDurations([{ id: 'b1', start: 0, end: 1.0 }], [{ durationSec: est }]);
+        const recipeCheck = validateAmbientScoreRecipe({
+          preset: 'minimal-clarity',
+          durationSec: 2.5,
+          swells: [{ time: 1.0, duration: 0.5, intensity: 0.6 }],
+        });
+        if (!(est > 0) || !Array.isArray(words) || words.length !== 2 || sched.beats.length !== 1 || !Array.isArray(aligned?.beats) || aligned.beats.length !== 1 || recipeCheck?.preset !== 'minimal-clarity') {
+          throw new Error('Missing or invalid W5-M4 helper result in wrapper');
+        }
+        const sub = new SubtitleTrack({
+          id: 'sub_wrap',
+          cues: [{ start: 0, end: 2.0, text: 'Xin chào', words }],
+          y: 360,
+        });
+        const label = new TextNode({
+          id: 'lbl_wrap',
+          text: `Dur ${est.toFixed(1)}s`,
+          fontSize: 44,
+          color: PALETTE.inkPure,
+          x: 0,
+          y: -40,
+        });
+        ctx.stage.add(label, sub);
+        ctx.timeline.registerRoot(ctx.stage.root);
+        ctx.timeline.to(label, { opacity: 1 }, { start: 0, end: 0.4 });
+        ctx.timeline.bake();
+      },
+    };
+
+    const objAudit = await runVisualAudit(sceneObj, {
+      chromePath: chrome,
+      sampleFrames: [45],
+      checkStaticHolds: false,
+      checkMomentum: false,
+      verbose: false,
+    });
+    assert.equal(objAudit.passed, true, `In-memory scene object wrapper audit failed: ${JSON.stringify(objAudit.violations || objAudit)}`);
+
+    // 2. Module scene fetching ./captions.srt and ./captions.vtt must resolve over HTTP via rewriteSceneImportsForHttp
+    const sceneDir = path.join(isolatedTmp, 'http-captions-scene');
+    await fs.mkdir(sceneDir, { recursive: true });
+    await fs.writeFile(
+      path.join(sceneDir, 'captions.srt'),
+      '1\n00:00:00,000 --> 00:00:02,000\nPhụ đề SRT\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(sceneDir, 'captions.vtt'),
+      'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nPhụ đề VTT\n',
+      'utf8',
+    );
+    const indexUrl = `${pathToFileURL(path.join(REPO_ROOT, 'src', 'index.js')).href}`;
+    const sceneFile = path.join(sceneDir, 'scene.mjs');
+    await fs.writeFile(
+      sceneFile,
+      [
+        `import { Stage, TextNode, SubtitleTrack, parseSrt, parseVtt, PALETTE } from '${indexUrl}';`,
+        `const _srtRef = './captions.srt';`,
+        `const _vttRef = \`./captions.vtt\`;`,
+        `const _fsNode = typeof process !== 'undefined' ? process.getBuiltinModule?.('node:fs/promises') : null;`,
+        `const _srtText = _fsNode`,
+        `  ? await _fsNode.readFile(new URL(_srtRef, import.meta.url), 'utf8')`,
+        `  : await (await fetch(new URL(_srtRef, import.meta.url).href)).text();`,
+        `const _vttText = _fsNode`,
+        `  ? await _fsNode.readFile(new URL(_vttRef, import.meta.url), 'utf8')`,
+        `  : await (await fetch(new URL(_vttRef, import.meta.url).href)).text();`,
+        `const srtCues = parseSrt(_srtText);`,
+        `const vttCues = parseVtt(_vttText);`,
+        `export default {`,
+        `  id: 'low5-http-captions',`,
+        `  fps: 60,`,
+        `  durationInFrames: 120,`,
+        `  width: 1920,`,
+        `  height: 1080,`,
+        `  setup(ctx) {`,
+        `    const title = new TextNode({ id: 'cap_title', text: vttCues[0].text, fontSize: 48, color: PALETTE.inkPure, x: 0, y: -40 });`,
+        `    const sub = new SubtitleTrack({ id: 'cap_sub', cues: srtCues, y: 360 });`,
+        `    ctx.stage.add(title, sub);`,
+        `    ctx.timeline.registerRoot(ctx.stage.root);`,
+        `    ctx.timeline.to(title, { opacity: 1 }, { start: 0, end: 0.4 });`,
+        `    ctx.timeline.bake();`,
+        `  },`,
+        `};`,
+      ].join('\n'),
+      'utf8',
+    );
+
+    const fileAudit = await runVisualAudit(sceneFile, {
+      chromePath: chrome,
+      sampleFrames: [45],
+      checkStaticHolds: false,
+      checkMomentum: false,
+      verbose: false,
+    });
+    assert.equal(fileAudit.passed, true, `File scene with ./captions.srt & ./captions.vtt failed HTTP audit: ${JSON.stringify(fileAudit.violations || fileAudit)}`);
+  } finally {
+    if (prevTemp === undefined) delete process.env.TEMP;
+    else process.env.TEMP = prevTemp;
+    if (prevTmp === undefined) delete process.env.TMP;
+    else process.env.TMP = prevTmp;
+    await fs.rm(isolatedTmp, { recursive: true, force: true });
+  }
 });

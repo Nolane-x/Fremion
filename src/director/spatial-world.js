@@ -16,9 +16,16 @@ import { excalidrawToSceneSpec } from '../bridge/excalidraw-codec.js';
 import * as VisualAuditor from '../qa/visual-auditor.js';
 import {
   DEFAULT_REPAIR_OPTIONS,
+  DOMAIN_PRESETS,
+  resolveDomainPreset,
+  scoreRetentionPacing,
   validateDirectorBrief,
   repairSceneBlueprint,
 } from './director-pipeline.js';
+import {
+  estimateVoiceoverDuration,
+  alignBeatDurations,
+} from '../audio/voiceover-adapter.js';
 
 export const SPATIAL_LAYOUT_PRESETS = Object.freeze([
   'serpentine',
@@ -1041,7 +1048,78 @@ export class CameraJourney {
 export function briefToSpatialWorld(briefOrJson, options = {}) {
   const safeOpts = isPlainObject(options) ? options : {};
   const cfg = validateSpatialOptions(safeOpts);
-  const brief = validateDirectorBrief(briefOrJson);
+  let brief = validateDirectorBrief(briefOrJson);
+
+  const enableDomainSynthesis = Boolean(
+    safeOpts.enableDomainSynthesis || safeOpts.domainPreset || safeOpts.v3 === true,
+  );
+  const shouldAutoSlack = safeOpts.autoSlack !== undefined
+    ? Boolean(safeOpts.autoSlack)
+    : enableDomainSynthesis;
+
+  let autoSlackInfo = null;
+  if (shouldAutoSlack) {
+    const lookupVoiceResult = (vr, beatId, idx) => {
+      if (!vr) return null;
+      if (Array.isArray(vr)) {
+        const byId = vr.find((r) => r && r.beatId === beatId);
+        if (byId) return byId;
+        const atIdx = vr[idx];
+        return atIdx && atIdx.beatId == null ? atIdx : null;
+      }
+      if (typeof vr === 'object') {
+        return vr[beatId] ?? null;
+      }
+      return null;
+    };
+    const voiceTracksForSlack = brief.beats.map((b, idx) => {
+      const supplied = lookupVoiceResult(safeOpts.voiceResults, b.id, idx);
+      const dur = Number.isFinite(Number(supplied?.durationSec))
+        ? Number(supplied.durationSec)
+        : estimateVoiceoverDuration(b.narration, brief.language, {
+            wordsPerMinuteVi: safeOpts.wordsPerMinuteVi ?? 185,
+            wordsPerMinuteEn: safeOpts.wordsPerMinuteEn ?? 165,
+          });
+      return {
+        beatId: b.id,
+        time: b.start,
+        durationSec: dur,
+        text: b.narration,
+      };
+    });
+    const aligned = alignBeatDurations(brief.beats, voiceTracksForSlack, {
+      gapSec: safeOpts.autoSlackGapSec ?? 0.25,
+      toleranceSec: safeOpts.autoSlackToleranceSec ?? 0.05,
+      fps: brief.fps,
+      maxHoldSec: safeOpts.autoSlackMaxHoldSec ?? 8.0,
+    });
+    let updatedChapters = brief.chapters;
+    if (aligned.reflowed && Array.isArray(brief.chapters) && brief.chapters.length > 0) {
+      const firstBeatStartByChapter = new Map();
+      for (const b of aligned.beats) {
+        if (b.chapter && !firstBeatStartByChapter.has(b.chapter)) {
+          firstBeatStartByChapter.set(b.chapter, b.start);
+        }
+      }
+      updatedChapters = brief.chapters.map((ch) => (
+        firstBeatStartByChapter.has(ch.id)
+          ? { ...ch, startSec: firstBeatStartByChapter.get(ch.id) }
+          : ch
+      ));
+    }
+    brief = {
+      ...brief,
+      beats: aligned.beats,
+      chapters: updatedChapters,
+      durationSec: Math.max(brief.durationSec ?? 0, aligned.durationSec),
+    };
+    autoSlackInfo = {
+      enabled: true,
+      reflowed: aligned.reflowed,
+      shifts: aligned.shifts,
+      durationSec: aligned.durationSec,
+    };
+  }
 
   const groupBy = safeOpts.groupBy ?? 'auto';
   const autoTransformMath = cfg.autoTransformMath !== false;
@@ -1183,6 +1261,41 @@ export function briefToSpatialWorld(briefOrJson, options = {}) {
     lastWp ? lastWp.at + lastWp.flightDuration + lastWp.dwellDuration : 1,
   );
 
+  let domainSynthesis = null;
+  if (enableDomainSynthesis) {
+    const domainPreset = resolveDomainPreset(normalizedBrief.domain, safeOpts.domainPreset);
+    const ambientPreset = safeOpts.ambientPreset ?? domainPreset.ambientPreset;
+    const climaxTime = roundNum(durationSec * 0.72, 3);
+    const ambientScoreRecipe = {
+      preset: ambientPreset,
+      durationSec: roundNum(durationSec, 4),
+      seed: deriveSeed(1337, `${normalizedBrief.id}:ambient`) & 0x7fffffff,
+      swells: [
+        ...journey.waypoints
+          .filter((w) => w.zoneId !== 'overview' && w.at > 0.5)
+          .slice(0, 4)
+          .map((w) => ({
+            time: roundNum(w.at + w.flightDuration * 0.5, 3),
+            duration: 1.2,
+            intensity: 0.55,
+          })),
+        { time: climaxTime, duration: 1.8, intensity: 0.78 },
+      ],
+    };
+    const retention = scoreRetentionPacing({
+      brief: normalizedBrief,
+      waypoints: journey.waypoints,
+      durationSec,
+      ambientScoreRecipe,
+    });
+    domainSynthesis = {
+      enabled: true,
+      preset: domainPreset,
+      ambientScoreRecipe,
+      retention,
+    };
+  }
+
   return {
     brief: normalizedBrief,
     world,
@@ -1193,6 +1306,8 @@ export function briefToSpatialWorld(briefOrJson, options = {}) {
     mathMorphs,
     durationSec: roundNum(durationSec, 4),
     options: cfg,
+    ...(autoSlackInfo ? { autoSlack: autoSlackInfo } : {}),
+    ...(domainSynthesis ? { domainSynthesis } : {}),
   };
 }
 
@@ -1571,6 +1686,68 @@ export function briefToSpatialExcalidraw(briefOrJson, options = {}) {
   };
 }
 
+const MONO_INK_SET = new Set([
+  PALETTE.inkPure.toLowerCase(),
+  PALETTE.ink.toLowerCase(),
+  PALETTE.inkMuted.toLowerCase(),
+  PALETTE.inkDim.toLowerCase(),
+  PALETTE.inkFaint.toLowerCase(),
+  PALETTE.bg.toLowerCase(),
+  PALETTE.bgDeep.toLowerCase(),
+  PALETTE.bgElevated.toLowerCase(),
+  PALETTE.bgSubtle.toLowerCase(),
+  'transparent',
+  'none',
+]);
+
+function isChromaticColorHex(val) {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim().toLowerCase();
+  if (!trimmed || MONO_INK_SET.has(trimmed)) return false;
+  if (!trimmed.startsWith('#')) return false;
+  const hex = trimmed.slice(1);
+  if (hex.length === 3 || hex.length === 4) {
+    const r = parseInt(hex[0] + hex[0], 16);
+    const g = parseInt(hex[1] + hex[1], 16);
+    const b = parseInt(hex[2] + hex[2], 16);
+    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+      return Math.max(r, g, b) - Math.min(r, g, b) >= 20;
+    }
+  } else if (hex.length === 6 || hex.length === 8) {
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+      return Math.max(r, g, b) - Math.min(r, g, b) >= 20;
+    }
+  }
+  return true;
+}
+
+function resolveGeoRiverStroke({ brief, zones, zone, domainPreset }) {
+  const activeShotAccents = new Set([PALETTE.accentAmber.toLowerCase()]); // TimelineRuler
+  for (const c of brief.accentBudget || []) {
+    if (isChromaticColorHex(c)) activeShotAccents.add(c.trim().toLowerCase());
+  }
+  for (const z of zones || []) {
+    if (isChromaticColorHex(z?.accentColor)) activeShotAccents.add(z.accentColor.trim().toLowerCase());
+  }
+  const briefAccent = brief.accentBudget?.[0] ?? domainPreset?.accentColor ?? PALETTE.accentAmber;
+  if (isChromaticColorHex(briefAccent)) activeShotAccents.add(briefAccent.trim().toLowerCase());
+  const hlStroke = zone?.accentColor ?? domainPreset?.accentColor ?? PALETTE.accentAmber;
+  if (isChromaticColorHex(hlStroke)) activeShotAccents.add(hlStroke.trim().toLowerCase());
+
+  const candidate = domainPreset?.secondaryAccent;
+  if (
+    candidate
+    && isChromaticColorHex(candidate)
+    && (activeShotAccents.has(candidate.trim().toLowerCase()) || activeShotAccents.size < 2)
+  ) {
+    return candidate;
+  }
+  return PALETTE.inkMuted;
+}
+
 /**
  * Generate a deterministic, 100% browser-safe Director v2 ESM scene module
  * featuring SpatialWorld zone Groups, CameraJourney, TimelineRuler HUD,
@@ -1581,6 +1758,22 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
   const safeOpts = isPlainObject(options) ? options : {};
   const spatial = safeOpts._spatial ?? briefToSpatialWorld(briefOrJson, safeOpts);
   const { brief, zones, waypoints, options: spatialOpts, durationSec } = spatial;
+  const nodeOverrides = isPlainObject(safeOpts.nodeOverrides) ? safeOpts.nodeOverrides : {};
+  const getOv = (nodeId) => (isPlainObject(nodeOverrides[nodeId]) ? nodeOverrides[nodeId] : null);
+  const applyOvOpts = (nodeId, base) => {
+    const ov = getOv(nodeId);
+    if (!ov) return base;
+    const out = { ...base };
+    if (Number.isFinite(ov.x)) out.x = ov.x;
+    if (Number.isFinite(ov.y)) out.y = ov.y;
+    if (isPlainObject(ov.meta)) out.meta = { ...(out.meta || {}), ...ov.meta };
+    if (isPlainObject(ov.props)) {
+      for (const [k, v] of Object.entries(ov.props)) {
+        if (v !== undefined) out[k] = v;
+      }
+    }
+    return out;
+  };
 
   const width = brief.width;
   const height = brief.height;
@@ -1590,6 +1783,25 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
   const useChoreography = safeOpts.useChoreography !== false;
   const useTransitionSeries = Boolean(safeOpts.useTransitionSeries ?? spatialOpts.useTransitionSeries);
   const synthesizeVoiceover = safeOpts.synthesizeVoiceover !== false;
+  const enableDomainSynthesis = Boolean(
+    safeOpts.enableDomainSynthesis || safeOpts.domainPreset || safeOpts.v3 === true || spatial.domainSynthesis?.enabled,
+  );
+  const shouldAutoSlack = safeOpts.autoSlack !== undefined
+    ? Boolean(safeOpts.autoSlack)
+    : Boolean(enableDomainSynthesis || spatial.autoSlack?.enabled);
+  const domainSynthesis = enableDomainSynthesis
+    ? (spatial.domainSynthesis ?? {
+        enabled: true,
+        preset: resolveDomainPreset(brief.domain, safeOpts.domainPreset),
+        ambientScoreRecipe: {
+          preset: safeOpts.ambientPreset ?? resolveDomainPreset(brief.domain, safeOpts.domainPreset).ambientPreset,
+          durationSec: roundNum(durationSec, 4),
+          seed: deriveSeed(1337, `${brief.id}:ambient`) & 0x7fffffff,
+          swells: [{ time: roundNum(durationSec * 0.72, 3), duration: 1.8, intensity: 0.78 }],
+        },
+      })
+    : null;
+  const domainPreset = domainSynthesis?.preset ?? null;
 
   const blueprintCamera = isPlainObject(safeOpts.camera) ? safeOpts.camera : null;
   const blueprintWaypoints = Array.isArray(safeOpts.spatialWorld?.waypoints)
@@ -1617,8 +1829,28 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
     const voImports = useLocalOptional
       ? 'MockSilentVoiceAdapter, loadLocalVoiceoverAdapter'
       : 'MockSilentVoiceAdapter';
+    const extraImports = [];
+    if (shouldAutoSlack) {
+      extraImports.push('estimateVoiceoverDuration', 'alignBeatDurations');
+    }
+    if (enableDomainSynthesis) {
+      extraImports.push(
+        'createDefaultAssetRegistry',
+        'AmbientScore',
+        'EditorialCallout',
+        'LowerThird',
+        'CitationBadge',
+        'SourceWatermark',
+        'SvgIcon',
+        'SubtitleTrack',
+      );
+      if (domainPreset?.includeGeoMap) {
+        extraImports.push('GeoMap2D');
+      }
+    }
+    const extraStr = extraImports.length > 0 ? `, ${extraImports.join(', ')}` : '';
     lines.push(
-      `import { PALETTE, LAYOUT, Group, TextNode, MathExpr, VectorPath, HighlightBox, TransformMatchingMath, TimelineRuler, ${voImports}, SpatialWorld, CameraJourney } from ${JSON.stringify(explicitImport)};`,
+      `import { PALETTE, LAYOUT, Group, TextNode, MathExpr, VectorPath, HighlightBox, TransformMatchingMath, TimelineRuler, ${voImports}${extraStr}, SpatialWorld, CameraJourney } from ${JSON.stringify(explicitImport)};`,
     );
   } else {
     const paletteUrl = new URL('../core/palette.js', import.meta.url).href;
@@ -1640,9 +1872,26 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
     lines.push(`import { HighlightBox } from ${JSON.stringify(annUrl)};`);
     lines.push(`import { TransformMatchingMath } from ${JSON.stringify(tmathUrl)};`);
     lines.push(`import { TimelineRuler } from ${JSON.stringify(rulerUrl)};`);
-    lines.push(
-      `import { ${useLocalOptional ? 'MockSilentVoiceAdapter, loadLocalVoiceoverAdapter' : 'MockSilentVoiceAdapter'} } from ${JSON.stringify(voUrl)};`,
-    );
+    const voSymbols = [
+      'MockSilentVoiceAdapter',
+      ...(useLocalOptional ? ['loadLocalVoiceoverAdapter'] : []),
+      ...(shouldAutoSlack ? ['estimateVoiceoverDuration', 'alignBeatDurations'] : []),
+    ];
+    lines.push(`import { ${voSymbols.join(', ')} } from ${JSON.stringify(voUrl)};`);
+    if (enableDomainSynthesis) {
+      const registryUrl = new URL('../core/asset-registry.js', import.meta.url).href;
+      const ambientUrl = new URL('../audio/ambient-score.js', import.meta.url).href;
+      const editorialUrl = new URL('../primitives/editorial-kit.js', import.meta.url).href;
+      const subtitleUrl = new URL('../primitives/subtitle-track.js', import.meta.url).href;
+      lines.push(`import { createDefaultAssetRegistry } from ${JSON.stringify(registryUrl)};`);
+      lines.push(`import { AmbientScore } from ${JSON.stringify(ambientUrl)};`);
+      lines.push(`import { EditorialCallout, LowerThird, CitationBadge, SourceWatermark, SvgIcon } from ${JSON.stringify(editorialUrl)};`);
+      lines.push(`import { SubtitleTrack } from ${JSON.stringify(subtitleUrl)};`);
+      if (domainPreset?.includeGeoMap) {
+        const geoUrl = new URL('../primitives/geo-map-2d.js', import.meta.url).href;
+        lines.push(`import { GeoMap2D } from ${JSON.stringify(geoUrl)};`);
+      }
+    }
     lines.push(`import { SpatialWorld, CameraJourney } from ${JSON.stringify(spatialUrl)};`);
   }
 
@@ -1653,10 +1902,62 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
   lines.push(`export const fps = ${fps};`);
   lines.push(`export const durationInFrames = ${durationInFrames};`);
   lines.push('export const defaultProps = {};');
+  if (shouldAutoSlack) {
+    const baseBeatsForMeta = deepNormalizeStrings(brief.beats);
+    lines.push('');
+    lines.push('export async function calculateMetadata({ props = {}, fps: sceneFps = fps, durationInFrames: baseFrames = durationInFrames } = {}) {');
+    lines.push(`  const baseBeats = ${JSON.stringify(baseBeatsForMeta)};`);
+    lines.push(`  const lang = ${JSON.stringify(brief.language)};`);
+    lines.push('  const voiceInputs = baseBeats.map((b, idx) => {');
+    lines.push('    const vr = props.voiceResults;');
+    lines.push('    const supplied = Array.isArray(vr) ? (vr.find((r) => r && r.beatId === b.id) ?? (vr[idx] && vr[idx].beatId == null ? vr[idx] : null)) : (vr && typeof vr === \'object\' ? vr[b.id] : null);');
+    lines.push('    const dur = Number.isFinite(Number(supplied?.durationSec))');
+    lines.push('      ? Number(supplied.durationSec)');
+    lines.push('      : estimateVoiceoverDuration(b.narration, lang, { wordsPerMinuteVi: 185, wordsPerMinuteEn: 165 });');
+    lines.push('    return { beatId: b.id, time: b.start, durationSec: dur, text: b.narration };');
+    lines.push('  });');
+    lines.push('  const aligned = alignBeatDurations(baseBeats, voiceInputs, { gapSec: 0.25, toleranceSec: 0.05, fps: sceneFps });');
+    lines.push('  return {');
+    lines.push('    durationInFrames: Math.max(baseFrames, aligned.durationInFrames),');
+    lines.push('    props: { ...props, _alignedBeats: aligned.beats },');
+    lines.push('  };');
+    lines.push('}');
+  }
   lines.push('');
   lines.push('export async function setup(ctx) {');
   lines.push('  const { stage, camera, timeline, renderGate } = ctx;');
   lines.push(`  const brief = ${JSON.stringify(deepNormalizeStrings(brief))};`);
+  if (shouldAutoSlack) {
+    lines.push('  const _baseBeats = brief.beats.map((b) => ({ id: b.id, start: b.start, end: b.end }));');
+    lines.push('  const _syncChapterStarts = () => {');
+    lines.push('    if (!Array.isArray(brief.chapters) || brief.chapters.length === 0) return;');
+    lines.push('    const _firstStart = new Map();');
+    lines.push('    for (const b of brief.beats) { if (b.chapter && !_firstStart.has(b.chapter)) _firstStart.set(b.chapter, b.start); }');
+    lines.push('    for (const ch of brief.chapters) {');
+    lines.push('      if (_firstStart.has(ch.id)) {');
+    lines.push('        const oldT = ch.startSec;');
+    lines.push('        const newT = _firstStart.get(ch.id);');
+    lines.push('        ch.startSec = newT;');
+    lines.push('        if (Array.isArray(timeline.chapters)) {');
+    lines.push('          const tlCh = timeline.chapters.find((c) => c.title === ch.title && Math.abs(c.time - oldT) < 0.02) ?? timeline.chapters.find((c) => c.title === ch.title);');
+    lines.push('          if (tlCh) tlCh.time = newT;');
+    lines.push('        }');
+    lines.push('      }');
+    lines.push('    }');
+    lines.push('    if (Array.isArray(timeline.chapters)) timeline.chapters.sort((a, b) => a.time - b.time);');
+    lines.push('  };');
+    lines.push('  if (Array.isArray(ctx.props?._alignedBeats) && ctx.props._alignedBeats.length > 0) {');
+    lines.push('    const _metaById = new Map(ctx.props._alignedBeats.map((b) => [b.id, b]));');
+    lines.push('    for (const b of brief.beats) {');
+    lines.push('      const mb = _metaById.get(b.id);');
+    lines.push('      if (mb && Number.isFinite(Number(mb.start)) && Number.isFinite(Number(mb.end))) {');
+    lines.push('        b.start = Number(mb.start);');
+    lines.push('        b.end = Number(mb.end);');
+    lines.push('      }');
+    lines.push('    }');
+    lines.push('    _syncChapterStarts();');
+    lines.push('  }');
+  }
   lines.push('  stage.meta = { ...(stage.meta || {}), fremionBrief: brief };');
   lines.push('  timeline.loadBeats(brief);');
   lines.push('');
@@ -1676,20 +1977,94 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
       lines.push('  const voiceAdapter = new MockSilentVoiceAdapter({ wordsPerMinuteVi: 185 });');
     }
     lines.push('  if (ctx.props?.skipVoiceover !== true) {');
-    lines.push('    for (const beat of brief.beats) {');
-    lines.push('      const voRes = await voiceAdapter.synthesize({ text: beat.narration, language: brief.language, outputDir: voiceoverDir });');
-    lines.push('      timeline.addVoice({ beatId: beat.id, time: beat.start, text: beat.narration, adapterResult: voRes, volume: 0.9 });');
-    lines.push('    }');
+    if (shouldAutoSlack) {
+      lines.push('    for (let _bi = 0; _bi < brief.beats.length; _bi++) {');
+      lines.push('      const beat = brief.beats[_bi];');
+      lines.push('      const _vr = ctx.props?.voiceResults;');
+      lines.push('      const _sup = Array.isArray(_vr) ? (_vr.find((r) => r && r.beatId === beat.id) ?? (_vr[_bi] && _vr[_bi].beatId == null ? _vr[_bi] : null)) : (_vr && typeof _vr === \'object\' ? _vr[beat.id] : null);');
+      lines.push('      const _synthesized = (_sup && Number.isFinite(Number(_sup.durationSec)) && _sup.audioPath) ? _sup : await voiceAdapter.synthesize({ text: beat.narration, language: brief.language, outputDir: voiceoverDir });');
+      lines.push('      const _effDur = Number.isFinite(Number(_sup?.durationSec)) ? Number(_sup.durationSec) : _synthesized.durationSec;');
+      lines.push('      const voRes = _effDur === _synthesized.durationSec ? _synthesized : { ..._synthesized, durationSec: _effDur };');
+      lines.push('      timeline.addVoice({ beatId: beat.id, time: beat.start, text: beat.narration, adapterResult: voRes, volume: 0.9 });');
+      lines.push('    }');
+    } else {
+      lines.push('    for (const beat of brief.beats) {');
+      lines.push('      const voRes = await voiceAdapter.synthesize({ text: beat.narration, language: brief.language, outputDir: voiceoverDir });');
+      lines.push('      timeline.addVoice({ beatId: beat.id, time: beat.start, text: beat.narration, adapterResult: voRes, volume: 0.9 });');
+      lines.push('    }');
+    }
+    if (shouldAutoSlack) {
+      lines.push('    const autoSlackRes = timeline.autoSlackVoiceover({ gapSec: 0.25, toleranceSec: 0.05 });');
+      lines.push('    if (autoSlackRes.reflowed && Array.isArray(autoSlackRes.beats)) {');
+      lines.push('      const byId = new Map(autoSlackRes.beats.map((b) => [b.id, b]));');
+      lines.push('      for (const b of brief.beats) {');
+      lines.push('        const nb = byId.get(b.id);');
+      lines.push('        if (nb) { b.start = nb.start; b.end = nb.end; }');
+      lines.push('      }');
+      lines.push('      _syncChapterStarts();');
+      lines.push('    }');
+    }
     lines.push('  }');
     lines.push('');
   }
 
-  lines.push(`  const spatialWorld = new SpatialWorld(${JSON.stringify({ id: `${brief.id}_world`, width, height, ...spatialOpts })});`);
+  lines.push(`  const _spatialCfg = ${JSON.stringify({ id: `${brief.id}_world`, width, height, ...spatialOpts })};`);
+  lines.push('  const spatialWorld = new SpatialWorld(_spatialCfg);');
   lines.push(`  const zonesData = ${JSON.stringify(zones)};`);
   lines.push('  for (const z of zonesData) {');
   lines.push('    spatialWorld.addZone(z);');
   lines.push('  }');
+  if (shouldAutoSlack) {
+    lines.push('  const _hasBeatExpansion = brief.beats.some((b, _i) => {');
+    lines.push('    const _orig = _baseBeats[_i];');
+    lines.push('    return !_orig || Math.abs(b.start - _orig.start) > 1e-6 || Math.abs(b.end - _orig.end) > 1e-6;');
+    lines.push('  });');
+    lines.push(`  let waypointsData = ${JSON.stringify(resolvedWaypoints)};`);
+    lines.push(`  let _runtimeDurationSec = ${roundNum(durationSec, 6)};`);
+    lines.push('  if (_hasBeatExpansion) {');
+    if (!blueprintWaypoints) {
+      lines.push('    const _rebuiltJourney = CameraJourney.fromSpatialWorld(spatialWorld, brief, _spatialCfg);');
+      lines.push('    waypointsData = _rebuiltJourney.waypoints.map((wp) => ({');
+      lines.push('      ...wp,');
+      if (Number.isFinite(blueprintCamera?.driftAmp)) lines.push(`      driftAmp: ${blueprintCamera.driftAmp},`);
+      if (Number.isFinite(blueprintCamera?.driftSpeed)) lines.push(`      driftSpeed: ${blueprintCamera.driftSpeed},`);
+      if (Number.isFinite(blueprintCamera?.dwellZoomDelta)) lines.push(`      dwellZoomDelta: Math.max(wp.dwellZoomDelta ?? 0, ${blueprintCamera.dwellZoomDelta}),`);
+      lines.push('    }));');
+    }
+    lines.push('    const _lastWp = waypointsData[waypointsData.length - 1];');
+    lines.push('    const _lastBeatEnd = brief.beats.length > 0 ? Math.max(...brief.beats.map((b) => b.end)) : 0;');
+    lines.push('    _runtimeDurationSec = Math.max(_runtimeDurationSec, _lastBeatEnd, _lastWp ? _lastWp.at + _lastWp.flightDuration + _lastWp.dwellDuration : 1);');
+    lines.push('    if (timeline.getDuration() < _runtimeDurationSec) { timeline.durationOverride = _runtimeDurationSec; }');
+    lines.push('  }');
+    lines.push('  const _runtimeDurationFrames = Math.max(1, Math.round(_runtimeDurationSec * fps));');
+    lines.push('  const _rtBeatById = new Map(brief.beats.map((b) => [b.id, b]));');
+    lines.push('  const _rtWpByZone = new Map();');
+    lines.push('  for (const _wp of waypointsData) {');
+    lines.push('    if (_wp.zoneId && _wp.zoneId !== \'overview\' && !_rtWpByZone.has(_wp.zoneId)) _rtWpByZone.set(_wp.zoneId, _wp);');
+    lines.push('  }');
+    lines.push('  const _rtOverviewWp = waypointsData.find((w) => w.zoneId === \'overview\') ?? null;');
+  }
   lines.push('');
+
+  if (enableDomainSynthesis) {
+    lines.push('  const assetRegistry = createDefaultAssetRegistry();');
+    lines.push('  assetRegistry.registerWithRenderGate(renderGate);');
+    if (shouldAutoSlack) {
+      lines.push(`  const _ambientRecipe = ${JSON.stringify(domainSynthesis.ambientScoreRecipe)};`);
+      lines.push('  if (_hasBeatExpansion) {');
+      lines.push('    _ambientRecipe.durationSec = Math.round(_runtimeDurationSec * 10000) / 10000;');
+      lines.push('    _ambientRecipe.swells = [');
+      lines.push('      ...waypointsData.filter((w) => w.zoneId !== \'overview\' && w.at > 0.5).slice(0, 4).map((w) => ({ time: Math.round((w.at + w.flightDuration * 0.5) * 1000) / 1000, duration: 1.2, intensity: 0.55 })),');
+      lines.push('      { time: Math.round(_runtimeDurationSec * 0.72 * 1000) / 1000, duration: 1.8, intensity: 0.78 },');
+      lines.push('    ];');
+      lines.push('  }');
+      lines.push('  const ambientScore = new AmbientScore(_ambientRecipe);');
+    } else {
+      lines.push(`  const ambientScore = new AmbientScore(${JSON.stringify(domainSynthesis.ambientScoreRecipe)});`);
+    }
+    lines.push('  timeline.addAmbientScore(ambientScore, { at: 0, volume: 0.16, duckTo: 0.28, fadeIn: 0.8, fadeOut: 1.2 });');
+    lines.push('');
+  }
 
   const wpByZone = new Map();
   for (const wp of resolvedWaypoints) {
@@ -1730,32 +2105,58 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
       : (overviewWp ? roundNum(Math.max(zoneEnter + 0.1, overviewWp.at - 0.05), 4) : null);
 
     const headerInitialOp = zIdx === 0 ? 1 : 0;
+    const headerId = `${zone.id}_header`;
+    const headerOv = getOv(headerId);
+    const headerEffOp = headerOv?.initialOpacity !== undefined ? headerOv.initialOpacity : headerInitialOp;
     const headerText = `${String(zIdx + 1).padStart(2, '0')} · ${zone.label}`.normalize('NFC');
+    const headerOpts = applyOvOpts(headerId, {
+      id: headerId,
+      text: headerText,
+      x: 0,
+      y: -380,
+      fontSize: 24,
+      fontFamily: 'mono',
+      color: PALETTE.inkMuted,
+      align: 'center',
+      verticalAlign: 'middle',
+      opacity: headerEffOp,
+      meta: { spatialZone: zone.id, beatId: firstBeat?.id ?? null },
+    });
     lines.push(
-      `  const ${headerVar} = new TextNode({ ...${JSON.stringify({
-        id: `${zone.id}_header`,
-        text: headerText,
-        x: 0,
-        y: -380,
-        fontSize: 24,
-        fontFamily: 'mono',
-        color: PALETTE.inkMuted,
-        align: 'center',
-        verticalAlign: 'middle',
-        opacity: headerInitialOp,
-        meta: { spatialZone: zone.id, beatId: firstBeat?.id ?? null },
-      })}, renderGate });`,
+      `  const ${headerVar} = new TextNode({ ...${JSON.stringify(headerOpts)}, renderGate });`,
     );
     lines.push(`  ${grpVar}.add(${headerVar});`);
-    if (headerInitialOp === 0) {
-      lines.push(`  timeline.to(${headerVar}, { opacity: 1 }, ${JSON.stringify({ at: zoneEnter, duration: 0.25, ease: 'expo.out' })});`);
-    }
-    if (zoneFadeOutAt !== null) {
-      lines.push(`  timeline.to(${headerVar}, { opacity: 0.12 }, ${JSON.stringify({ at: zoneFadeOutAt, duration: 0.22, ease: 'power2.inOut' })});`);
-    }
-    if (overviewWp) {
-      const overviewArrive = roundNum(overviewWp.at + overviewWp.flightDuration * 0.5, 4);
-      lines.push(`  timeline.to(${headerVar}, { opacity: 1 }, ${JSON.stringify({ at: overviewArrive, duration: 0.3, ease: 'expo.out' })});`);
+    if (shouldAutoSlack) {
+      const zFirstId = JSON.stringify(zone.beatIds[0]);
+      const zIdStr = JSON.stringify(zone.id);
+      const nextZoneIdStr = zIdx + 1 < zones.length ? JSON.stringify(zones[zIdx + 1].id) : 'null';
+      const headerTargetOp = headerOv?.targetOpacity ?? 1;
+      lines.push('  {');
+      lines.push(`    const _zbFirst = _rtBeatById.get(${zFirstId});`);
+      lines.push(`    const _zWp = _rtWpByZone.get(${zIdStr});`);
+      lines.push('    const _zEnter = Math.round((_zWp ? _zWp.at + _zWp.flightDuration * 0.55 : (_zbFirst?.start ?? 0)) * 10000) / 10000;');
+      lines.push(`    const _nextWp = ${nextZoneIdStr} ? _rtWpByZone.get(${nextZoneIdStr}) : null;`);
+      lines.push('    const _zFadeOutAt = _nextWp ? Math.round(Math.max(_zEnter + 0.1, _nextWp.at - 0.05) * 10000) / 10000 : (_rtOverviewWp ? Math.round(Math.max(_zEnter + 0.1, _rtOverviewWp.at - 0.05) * 10000) / 10000 : null);');
+      if (headerEffOp === 0) {
+        lines.push(`    timeline.to(${headerVar}, { opacity: ${headerTargetOp} }, { at: _zEnter, duration: 0.25, ease: 'expo.out' });`);
+      }
+      lines.push(`    if (_zFadeOutAt !== null) timeline.to(${headerVar}, { opacity: 0.12 }, { at: _zFadeOutAt, duration: 0.22, ease: 'power2.inOut' });`);
+      lines.push('    if (_rtOverviewWp) {');
+      lines.push('      const _ovArrive = Math.round((_rtOverviewWp.at + _rtOverviewWp.flightDuration * 0.5) * 10000) / 10000;');
+      lines.push(`      timeline.to(${headerVar}, { opacity: ${headerTargetOp} }, { at: _ovArrive, duration: 0.3, ease: 'expo.out' });`);
+      lines.push('    }');
+      lines.push('  }');
+    } else {
+      if (headerEffOp === 0) {
+        lines.push(`  timeline.to(${headerVar}, { opacity: ${headerOv?.targetOpacity ?? 1} }, ${JSON.stringify({ at: zoneEnter, duration: 0.25, ease: 'expo.out' })});`);
+      }
+      if (zoneFadeOutAt !== null) {
+        lines.push(`  timeline.to(${headerVar}, { opacity: 0.12 }, ${JSON.stringify({ at: zoneFadeOutAt, duration: 0.22, ease: 'power2.inOut' })});`);
+      }
+      if (overviewWp) {
+        const overviewArrive = roundNum(overviewWp.at + overviewWp.flightDuration * 0.5, 4);
+        lines.push(`  timeline.to(${headerVar}, { opacity: ${headerOv?.targetOpacity ?? 1} }, ${JSON.stringify({ at: overviewArrive, duration: 0.3, ease: 'expo.out' })});`);
+      }
     }
 
     for (let bIdx = 0; bIdx < zone.beatIds.length; bIdx++) {
@@ -1778,136 +2179,253 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
       const prefix = `${grpVar}_b${bIdx + 1}`;
       const commonMeta = { spatialZone: zone.id, beatId: beat.id };
 
+      if (shouldAutoSlack) {
+        const nextZoneIdStr = zIdx + 1 < zones.length ? JSON.stringify(zones[zIdx + 1].id) : 'null';
+        lines.push(`  const ${prefix}_timing = (() => {`);
+        lines.push(`    const _b = _rtBeatById.get(${JSON.stringify(beat.id)});`);
+        lines.push(`    const _zWp = _rtWpByZone.get(${JSON.stringify(zone.id)});`);
+        lines.push(`    const _zFirst = _rtBeatById.get(${JSON.stringify(zone.beatIds[0])});`);
+        lines.push('    const _zEnter = Math.round((_zWp ? _zWp.at + _zWp.flightDuration * 0.55 : (_zFirst?.start ?? 0)) * 10000) / 10000;');
+        lines.push(`    const _nextWp = ${nextZoneIdStr} ? _rtWpByZone.get(${nextZoneIdStr}) : null;`);
+        lines.push('    const _zFadeOutAt = _nextWp ? Math.round(Math.max(_zEnter + 0.1, _nextWp.at - 0.05) * 10000) / 10000 : (_rtOverviewWp ? Math.round(Math.max(_zEnter + 0.1, _rtOverviewWp.at - 0.05) * 10000) / 10000 : null);');
+        lines.push('    const _bDur = _b.end - _b.start;');
+        lines.push(`    const _bEnter = ${zIdx === 0 && isZoneFirst ? 'Math.round(_b.start * 10000) / 10000' : (isZoneFirst ? '_zEnter' : 'Math.round(_b.start * 10000) / 10000')};`);
+        lines.push('    const _enterDur = Math.round(Math.min(0.28, Math.max(0.05, _bDur * 0.22)) * 10000) / 10000;');
+        lines.push('    const _exitDur = Math.round(Math.min(0.24, Math.max(0.05, _bDur * 0.2)) * 10000) / 10000;');
+        lines.push(`    const _bExitAt = ${!isZoneLast ? 'Math.round(Math.max(_bEnter + _enterDur * 0.6, _b.end - _exitDur - 0.02) * 10000) / 10000' : '_zFadeOutAt'};`);
+        lines.push('    const _morphDur = Math.round(Math.max(0.35, Math.min(1.1, _bDur * 0.55)) * 10000) / 10000;');
+        lines.push('    return { beatEnter: _bEnter, enterDur: _enterDur, exitDur: _exitDur, beatExitAt: _bExitAt, morphDur: _morphDur };');
+        lines.push('  })();');
+      }
+
+      const emitEnterTween = (varName, targetOp = 1, maxEnterDur = null) => {
+        if (shouldAutoSlack) {
+          const durExpr = maxEnterDur !== null ? `Math.min(${maxEnterDur}, ${prefix}_timing.enterDur)` : `${prefix}_timing.enterDur`;
+          lines.push(`  timeline.to(${varName}, { opacity: ${targetOp} }, { at: ${prefix}_timing.beatEnter, duration: ${durExpr}, ease: 'expo.out' });`);
+        } else {
+          const dur = maxEnterDur !== null ? Math.min(maxEnterDur, enterDur) : enterDur;
+          lines.push(`  timeline.to(${varName}, { opacity: ${targetOp} }, ${JSON.stringify({ at: beatEnter, duration: dur, ease: 'expo.out' })});`);
+        }
+      };
+      const emitExitTween = (varName, exitOp) => {
+        if (shouldAutoSlack) {
+          lines.push(`  if (${prefix}_timing.beatExitAt !== null) timeline.to(${varName}, { opacity: ${exitOp} }, { at: ${prefix}_timing.beatExitAt, duration: ${prefix}_timing.exitDur, ease: 'power2.inOut' });`);
+        } else if (beatExitAt !== null) {
+          lines.push(`  timeline.to(${varName}, { opacity: ${exitOp} }, ${JSON.stringify({ at: beatExitAt, duration: exitDur, ease: 'power2.inOut' })});`);
+        }
+      };
+
       if (zone.accentColor) {
         const hlVar = `${prefix}_hl`;
-        lines.push(
-          `  const ${hlVar} = new HighlightBox(${JSON.stringify({
-            id: `${beat.id}_highlight`,
-            x: 0,
-            y: -90,
-            width: 860,
-            height: 180,
-            color: zone.accentColor,
-            strokeWidth: 1.5,
-            fill: null,
-            fillOpacity: 0.1,
-            radius: 4,
-            opacity: initialOp,
-            meta: { ...commonMeta, allowOverlap: true },
-          })});`,
-        );
+        const hlId = `${beat.id}_highlight`;
+        const hlOv = getOv(hlId);
+        const hlInitOp = hlOv?.initialOpacity !== undefined ? hlOv.initialOpacity : initialOp;
+        const hlOpts = applyOvOpts(hlId, {
+          id: hlId,
+          x: 0,
+          y: -90,
+          width: 860,
+          height: 180,
+          color: zone.accentColor,
+          strokeWidth: 1.5,
+          fill: null,
+          fillOpacity: 0.1,
+          radius: 4,
+          opacity: hlInitOp,
+          meta: { ...commonMeta, allowOverlap: true },
+        });
+        lines.push(`  const ${hlVar} = new HighlightBox(${JSON.stringify(hlOpts)});`);
         lines.push(`  ${grpVar}.add(${hlVar});`);
-        if (initialOp === 0) {
-          lines.push(`  timeline.to(${hlVar}, { opacity: 1 }, ${JSON.stringify({ at: beatEnter, duration: enterDur, ease: 'expo.out' })});`);
+        if (hlInitOp === 0) {
+          emitEnterTween(hlVar, hlOv?.targetOpacity ?? 1);
         }
-        if (beatExitAt !== null) {
-          lines.push(`  timeline.to(${hlVar}, { opacity: 0.12 }, ${JSON.stringify({ at: beatExitAt, duration: exitDur, ease: 'power2.inOut' })});`);
-        }
+        emitExitTween(hlVar, 0.12);
       }
 
       const focalVar = `${prefix}_focal`;
+      const focalId = `${beat.id}_focal`;
+      const focalOv = getOv(focalId);
+      const focalInitOp = focalOv?.initialOpacity !== undefined ? focalOv.initialOpacity : initialOp;
+      const focalTargetOp = focalOv?.targetOpacity ?? 1;
       if (beat.transformMath) {
-        lines.push(
-          `  const ${focalVar} = new TransformMatchingMath({ ...${JSON.stringify({
-            id: `${beat.id}_focal`,
-            source: beat.transformMath.source,
-            target: beat.transformMath.target,
-            pathArc: beat.transformMath.pathArc,
-            x: 0,
-            y: -90,
-            fontSize: 40,
-            color: PALETTE.inkPure,
-            displayMode: true,
-            throwOnError: false,
-            progress: 0,
-            opacity: initialOp,
-            meta: commonMeta,
-          })}, renderGate });`,
-        );
+        const tmOpts = applyOvOpts(focalId, {
+          id: focalId,
+          source: beat.transformMath.source,
+          target: beat.transformMath.target,
+          pathArc: beat.transformMath.pathArc,
+          x: 0,
+          y: -90,
+          fontSize: 40,
+          color: PALETTE.inkPure,
+          displayMode: true,
+          throwOnError: false,
+          progress: 0,
+          opacity: focalInitOp,
+          meta: commonMeta,
+        });
+        lines.push(`  const ${focalVar} = new TransformMatchingMath({ ...${JSON.stringify(tmOpts)}, renderGate });`);
         lines.push(`  ${grpVar}.add(${focalVar});`);
-        if (initialOp === 0) {
-          lines.push(`  timeline.to(${focalVar}, { opacity: 1 }, ${JSON.stringify({ at: beatEnter, duration: Math.min(0.18, enterDur), ease: 'expo.out' })});`);
+        if (focalInitOp === 0) {
+          emitEnterTween(focalVar, focalTargetOp, 0.18);
         }
-        const morphDur = roundNum(Math.max(0.35, Math.min(1.1, beatDur * 0.55)), 4);
-        lines.push(`  timeline.to(${focalVar}, { progress: 1 }, ${JSON.stringify({ at: roundNum(beatEnter + 0.08, 4), duration: morphDur, ease: 'power3.inOut' })});`);
-        if (beatExitAt !== null) {
-          lines.push(`  timeline.to(${focalVar}, { opacity: ${isZoneLast ? 0.12 : 0} }, ${JSON.stringify({ at: beatExitAt, duration: exitDur, ease: 'power2.inOut' })});`);
+        if (shouldAutoSlack) {
+          lines.push(`  timeline.to(${focalVar}, { progress: 1 }, { at: Math.round((${prefix}_timing.beatEnter + 0.08) * 10000) / 10000, duration: ${prefix}_timing.morphDur, ease: 'power3.inOut' });`);
+        } else {
+          const morphDur = roundNum(Math.max(0.35, Math.min(1.1, beatDur * 0.55)), 4);
+          lines.push(`  timeline.to(${focalVar}, { progress: 1 }, ${JSON.stringify({ at: roundNum(beatEnter + 0.08, 4), duration: morphDur, ease: 'power3.inOut' })});`);
         }
+        emitExitTween(focalVar, isZoneLast ? 0.12 : 0);
       } else if (beat.extractedLatex) {
-        lines.push(
-          `  const ${focalVar} = new MathExpr({ ...${JSON.stringify({
-            id: `${beat.id}_focal`,
-            latex: beat.extractedLatex,
-            x: 0,
-            y: -90,
-            fontSize: 40,
-            color: PALETTE.inkPure,
-            displayMode: true,
-            throwOnError: false,
-            opacity: initialOp,
-            meta: commonMeta,
-          })}, renderGate });`,
-        );
+        const meOpts = applyOvOpts(focalId, {
+          id: focalId,
+          latex: beat.extractedLatex,
+          x: 0,
+          y: -90,
+          fontSize: 40,
+          color: PALETTE.inkPure,
+          displayMode: true,
+          throwOnError: false,
+          opacity: focalInitOp,
+          meta: commonMeta,
+        });
+        lines.push(`  const ${focalVar} = new MathExpr({ ...${JSON.stringify(meOpts)}, renderGate });`);
         lines.push(`  ${grpVar}.add(${focalVar});`);
-        if (initialOp === 0) {
-          lines.push(`  timeline.to(${focalVar}, { opacity: 1 }, ${JSON.stringify({ at: beatEnter, duration: enterDur, ease: 'expo.out' })});`);
+        if (focalInitOp === 0) {
+          emitEnterTween(focalVar, focalTargetOp);
         }
-        if (beatExitAt !== null) {
-          lines.push(`  timeline.to(${focalVar}, { opacity: ${isZoneLast ? 0.12 : 0} }, ${JSON.stringify({ at: beatExitAt, duration: exitDur, ease: 'power2.inOut' })});`);
+        emitExitTween(focalVar, isZoneLast ? 0.12 : 0);
+      } else if (enableDomainSynthesis && zIdx === 0 && isZoneFirst && domainPreset?.includeGeoMap) {
+        const mapSrc = safeOpts.geoMapDataset ?? domainPreset.defaultGeoMapDataset ?? 'assets/maps/vietnam-regions-provinces.geojson';
+        const geoId = `${beat.id}_geomap`;
+        const geoVar = `${prefix}_geomap`;
+        const geoOv = getOv(geoId);
+        const geoInitOp = geoOv?.initialOpacity !== undefined ? geoOv.initialOpacity : initialOp;
+        const resolvedRiver = resolveGeoRiverStroke({ brief, zones, zone, domainPreset });
+        const geoOpts = applyOvOpts(geoId, {
+          id: geoId,
+          src: mapSrc,
+          x: -250,
+          y: -25,
+          width: 520,
+          height: 340,
+          autoFitBounds: true,
+          fitBoundsPadding: 0.08,
+          landStroke: PALETTE.inkDim,
+          borderColor: PALETTE.inkFaint,
+          riverStroke: resolvedRiver,
+          highlightStroke: zone.accentColor ?? domainPreset.accentColor ?? PALETTE.accentAmber,
+          cityColor: PALETTE.inkPure,
+          opacity: geoInitOp,
+          meta: commonMeta,
+        });
+        lines.push(`  const ${geoVar} = new GeoMap2D({ ...${JSON.stringify(geoOpts)}, registry: assetRegistry, renderGate });`);
+        lines.push(`  ${grpVar}.add(${geoVar});`);
+        if (geoInitOp === 0) {
+          emitEnterTween(geoVar, geoOv?.targetOpacity ?? 1);
         }
+        emitExitTween(geoVar, isZoneLast ? 0.12 : 0);
+
+        const calloutId = `${beat.id}_callout`;
+        const calloutVar = `${prefix}_callout`;
+        const calloutOv = getOv(calloutId);
+        const calloutInitOp = calloutOv?.initialOpacity !== undefined ? calloutOv.initialOpacity : initialOp;
+        const iconName = domainPreset.iconPack?.[0] ?? 'compass';
+        const calloutOpts = applyOvOpts(calloutId, {
+          id: calloutId,
+          kicker: nfc(zone.label || 'DOCUMENTARY'),
+          title: wrapTextLines(brief.title, 28, 2),
+          body: wrapTextLines(brief.hookParadox, 34, 3),
+          width: 500,
+          x: 340,
+          y: -25,
+          accentColor: zone.accentColor ?? domainPreset.accentColor ?? PALETTE.accentAmber,
+          titleFontFamily: domainPreset.titleFontFamily ?? 'editorialSerif',
+          icon: iconName,
+          opacity: calloutInitOp,
+          meta: commonMeta,
+        });
+        lines.push(`  const ${calloutVar} = new EditorialCallout({ ...${JSON.stringify(calloutOpts)}, registry: assetRegistry, renderGate });`);
+        lines.push(`  ${grpVar}.add(${calloutVar});`);
+        if (calloutInitOp === 0) {
+          emitEnterTween(calloutVar, calloutOv?.targetOpacity ?? 1);
+        }
+        emitExitTween(calloutVar, isZoneLast ? 0.12 : 0);
+      } else if (enableDomainSynthesis) {
+        const focalRaw = zIdx === 0 && isZoneFirst ? brief.hookParadox : (beat.visualIntent || beat.narration);
+        const iconName = domainPreset?.iconPack?.[bIdx % (domainPreset.iconPack?.length || 1)] ?? 'book-open';
+        const ecOpts = applyOvOpts(focalId, {
+          id: focalId,
+          kicker: nfc(zone.label || domainPreset?.id?.toUpperCase() || 'INSIGHT'),
+          title: wrapTextLines(zIdx === 0 && isZoneFirst ? brief.title : (beat.visualIntent || zone.label), 32, 2),
+          body: wrapTextLines(focalRaw, 42, 3),
+          width: 620,
+          x: 0,
+          y: -45,
+          accentColor: zone.accentColor ?? domainPreset?.accentColor ?? PALETTE.accentAmber,
+          titleFontFamily: domainPreset?.titleFontFamily ?? 'editorialSerif',
+          icon: iconName,
+          opacity: focalInitOp,
+          meta: commonMeta,
+        });
+        lines.push(`  const ${focalVar} = new EditorialCallout({ ...${JSON.stringify(ecOpts)}, registry: assetRegistry, renderGate });`);
+        lines.push(`  ${grpVar}.add(${focalVar});`);
+        if (focalInitOp === 0) {
+          emitEnterTween(focalVar, focalTargetOp);
+        }
+        emitExitTween(focalVar, isZoneLast ? 0.12 : 0);
       } else {
         const focalRaw = zIdx === 0 && isZoneFirst ? brief.hookParadox : (beat.visualIntent || beat.narration);
         const focalText = wrapTextLines(focalRaw, 40, 3);
-        lines.push(
-          `  const ${focalVar} = new TextNode({ ...${JSON.stringify({
-            id: `${beat.id}_focal`,
-            text: focalText,
-            x: 0,
-            y: -90,
-            fontSize: 32,
-            fontFamily: 'sans',
-            color: PALETTE.inkPure,
-            align: 'center',
-            verticalAlign: 'middle',
-            opacity: initialOp,
-            meta: commonMeta,
-          })}, renderGate });`,
-        );
+        const tnOpts = applyOvOpts(focalId, {
+          id: focalId,
+          text: focalText,
+          x: 0,
+          y: -90,
+          fontSize: 32,
+          fontFamily: 'sans',
+          color: PALETTE.inkPure,
+          align: 'center',
+          verticalAlign: 'middle',
+          opacity: focalInitOp,
+          meta: commonMeta,
+        });
+        lines.push(`  const ${focalVar} = new TextNode({ ...${JSON.stringify(tnOpts)}, renderGate });`);
         lines.push(`  ${grpVar}.add(${focalVar});`);
-        if (initialOp === 0) {
-          lines.push(`  timeline.to(${focalVar}, { opacity: 1 }, ${JSON.stringify({ at: beatEnter, duration: enterDur, ease: 'expo.out' })});`);
+        if (focalInitOp === 0) {
+          emitEnterTween(focalVar, focalTargetOp);
         }
-        if (beatExitAt !== null) {
-          lines.push(`  timeline.to(${focalVar}, { opacity: ${isZoneLast ? 0.12 : 0} }, ${JSON.stringify({ at: beatExitAt, duration: exitDur, ease: 'power2.inOut' })});`);
-        }
+        emitExitTween(focalVar, isZoneLast ? 0.12 : 0);
       }
 
-      const ruleVar = `${prefix}_rule`;
-      lines.push(
-        `  const ${ruleVar} = VectorPath.fromPoints(${JSON.stringify([{ x: -160, y: 0 }, { x: 160, y: 0 }])}, ${JSON.stringify({
-          id: `${beat.id}_rule`,
+      if (!enableDomainSynthesis) {
+        const ruleId = `${beat.id}_rule`;
+        const ruleVar = `${prefix}_rule`;
+        const ruleOv = getOv(ruleId);
+        const ruleInitOp = ruleOv?.initialOpacity !== undefined ? ruleOv.initialOpacity : initialOp;
+        const ruleOpts = applyOvOpts(ruleId, {
+          id: ruleId,
           x: 0,
           y: 45,
           closed: false,
           stroke: zone.accentColor ?? PALETTE.inkMuted,
           strokeWidth: 2,
-          opacity: initialOp,
+          opacity: ruleInitOp,
           meta: commonMeta,
-        })});`,
-      );
-      lines.push(`  ${grpVar}.add(${ruleVar});`);
-      if (initialOp === 0) {
-        lines.push(`  timeline.to(${ruleVar}, { opacity: 1 }, ${JSON.stringify({ at: beatEnter, duration: enterDur, ease: 'expo.out' })});`);
-      }
-      if (beatExitAt !== null) {
-        lines.push(`  timeline.to(${ruleVar}, { opacity: ${isZoneLast ? 0.12 : 0} }, ${JSON.stringify({ at: beatExitAt, duration: exitDur, ease: 'power2.inOut' })});`);
-      }
+        });
+        lines.push(`  const ${ruleVar} = VectorPath.fromPoints(${JSON.stringify([{ x: -160, y: 0 }, { x: 160, y: 0 }])}, ${JSON.stringify(ruleOpts)});`);
+        lines.push(`  ${grpVar}.add(${ruleVar});`);
+        if (ruleInitOp === 0) {
+          emitEnterTween(ruleVar, ruleOv?.targetOpacity ?? 1);
+        }
+        emitExitTween(ruleVar, isZoneLast ? 0.12 : 0);
 
-      const narVar = `${prefix}_nar`;
-      const wrappedNar = wrapTextLines(beat.narration, 46, 4);
-      lines.push(
-        `  const ${narVar} = new TextNode({ ...${JSON.stringify({
-          id: `${beat.id}_narration`,
+        const narId = `${beat.id}_narration`;
+        const narVar = `${prefix}_nar`;
+        const narOv = getOv(narId);
+        const narInitOp = narOv?.initialOpacity !== undefined ? narOv.initialOpacity : initialOp;
+        const wrappedNar = wrapTextLines(beat.narration, 46, 4);
+        const narOpts = applyOvOpts(narId, {
+          id: narId,
           text: wrappedNar,
           x: 0,
           y: 185,
@@ -1916,16 +2434,37 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
           color: PALETTE.ink,
           align: 'center',
           verticalAlign: 'middle',
-          opacity: initialOp,
+          opacity: narInitOp,
           meta: commonMeta,
-        })}, renderGate });`,
-      );
-      lines.push(`  ${grpVar}.add(${narVar});`);
-      if (initialOp === 0) {
-        lines.push(`  timeline.to(${narVar}, { opacity: 1 }, ${JSON.stringify({ at: beatEnter, duration: enterDur, ease: 'expo.out' })});`);
-      }
-      if (beatExitAt !== null) {
-        lines.push(`  timeline.to(${narVar}, { opacity: ${isZoneLast ? 0.12 : 0} }, ${JSON.stringify({ at: beatExitAt, duration: exitDur, ease: 'power2.inOut' })});`);
+        });
+        lines.push(`  const ${narVar} = new TextNode({ ...${JSON.stringify(narOpts)}, renderGate });`);
+        lines.push(`  ${grpVar}.add(${narVar});`);
+        if (narInitOp === 0) {
+          emitEnterTween(narVar, narOv?.targetOpacity ?? 1);
+        }
+        emitExitTween(narVar, isZoneLast ? 0.12 : 0);
+      } else if (beat.extractedLatex || beat.transformMath) {
+        const iconId = `${beat.id}_icon`;
+        const iconChipVar = `${prefix}_icon`;
+        const iconOv = getOv(iconId);
+        const iconInitOp = iconOv?.initialOpacity !== undefined ? iconOv.initialOpacity : initialOp;
+        const iconName = domainPreset?.iconPack?.[bIdx % (domainPreset.iconPack?.length || 1)] ?? 'sigma';
+        const iconOpts = applyOvOpts(iconId, {
+          id: iconId,
+          icon: iconName,
+          size: 36,
+          x: 0,
+          y: 45,
+          color: zone.accentColor ?? domainPreset?.accentColor ?? PALETTE.accentAmber,
+          opacity: iconInitOp,
+          meta: commonMeta,
+        });
+        lines.push(`  const ${iconChipVar} = new SvgIcon({ ...${JSON.stringify(iconOpts)}, registry: assetRegistry, renderGate });`);
+        lines.push(`  ${grpVar}.add(${iconChipVar});`);
+        if (iconInitOp === 0) {
+          emitEnterTween(iconChipVar, iconOv?.targetOpacity ?? 1);
+        }
+        emitExitTween(iconChipVar, isZoneLast ? 0.12 : 0);
       }
     }
   }
@@ -1936,7 +2475,9 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
     dwellDriftSpeed: blueprintCamera?.driftSpeed ?? spatialOpts.dwellDriftSpeed,
     ease: spatialOpts.ease,
   })});`);
-  lines.push(`  const waypointsData = ${JSON.stringify(resolvedWaypoints)};`);
+  if (!shouldAutoSlack) {
+    lines.push(`  const waypointsData = ${JSON.stringify(resolvedWaypoints)};`);
+  }
   lines.push('  for (const wp of waypointsData) {');
   lines.push('    journey.addWaypoint(wp);');
   lines.push('  }');
@@ -1947,92 +2488,153 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
     const requestedPreset = TRANSITION_PRESETS.includes(safeOpts.transitionPreset)
       ? safeOpts.transitionPreset
       : 'crossfade';
-    const zoneSchedule = zoneGroupVars.map(({ grpVar, zone }) => {
-      const firstB = beatById.get(zone.beatIds[0]);
-      const lastB = beatById.get(zone.beatIds[zone.beatIds.length - 1]);
-      const startSec = firstB?.start ?? 0;
-      const endSec = lastB?.end ?? (startSec + 3);
-      const startFrame = Math.max(0, Math.round(startSec * fps));
-      const endFrame = Math.max(startFrame + 12, Math.round(endSec * fps));
-      return {
+    if (shouldAutoSlack) {
+      const zoneMetaList = zoneGroupVars.map(({ grpVar, zone }) => ({
         grpVar,
-        startFrame,
-        endFrame,
-        rawDur: Math.max(12, endFrame - startFrame),
-      };
-    });
-
-    const seriesStartFrame = zoneSchedule[0].startFrame;
-    const overviewStartFrame = overviewWp
-      ? Math.max(seriesStartFrame + 1, Math.round(overviewWp.at * fps))
-      : null;
-
-    const tsItems = [];
-    let cumulativeEnd = seriesStartFrame;
-    for (let i = 0; i < zoneSchedule.length; i++) {
-      const item = zoneSchedule[i];
-      if (i === 0) {
-        cumulativeEnd = item.startFrame + item.rawDur;
-        tsItems.push({
-          grpVar: item.grpVar,
-          durationInFrames: item.rawDur,
-          transition: null,
-        });
-      } else {
-        if (item.startFrame > cumulativeEnd) {
-          const gapFrames = item.startFrame - cumulativeEnd;
-          tsItems[i - 1].durationInFrames += gapFrames;
-          cumulativeEnd += gapFrames;
-        }
-        const prevDur = tsItems[i - 1].durationInFrames;
-        const transFrames = Math.min(18, prevDur, item.rawDur);
-        const nextStart = cumulativeEnd - transFrames;
-        const isLast = i === zoneSchedule.length - 1;
-        let durFrames = Math.max(item.rawDur + transFrames, item.endFrame - nextStart);
-        if (isLast) {
-          if (overviewStartFrame !== null && nextStart + durFrames < overviewStartFrame) {
-            durFrames = overviewStartFrame - nextStart;
-          } else if (!overviewWp && nextStart + durFrames < durationInFrames) {
-            durFrames = durationInFrames - nextStart;
-          }
-        }
-        cumulativeEnd = nextStart + durFrames;
-        tsItems.push({
-          grpVar: item.grpVar,
-          durationInFrames: durFrames,
-          transition: { type: requestedPreset, durationInFrames: transFrames },
-        });
-      }
-    }
-
-    const seriesOptsParts = ['timeline'];
-    if (seriesStartFrame > 0) {
-      seriesOptsParts.push(`startFrame: ${seriesStartFrame}`);
-    }
-    if (overviewStartFrame !== null) {
-      seriesOptsParts.push(`endFrame: ${overviewStartFrame}`);
-    }
-
-    lines.push('  if (typeof ctx.createTransitionSeries === \'function\') {');
-    lines.push(`    const transitionSeries = ctx.createTransitionSeries({ ${seriesOptsParts.join(', ')} });`);
-    for (const tsItem of tsItems) {
-      if (!tsItem.transition) {
-        lines.push(`    transitionSeries.add({ durationInFrames: ${tsItem.durationInFrames}, node: ${tsItem.grpVar} });`);
-      } else {
-        lines.push(
-          `    transitionSeries.add({ durationInFrames: ${tsItem.durationInFrames}, node: ${tsItem.grpVar}, transition: ${JSON.stringify(tsItem.transition)} });`,
-        );
-      }
-    }
-    lines.push('  }');
-
-    if (overviewWp) {
-      const overviewRestoreAt = roundNum(overviewWp.at, 4);
+        firstBeatId: zone.beatIds[0],
+        lastBeatId: zone.beatIds[zone.beatIds.length - 1],
+      }));
+      lines.push('  if (typeof ctx.createTransitionSeries === \'function\') {');
+      lines.push(`    const _zoneNodesMeta = [${zoneMetaList.map((m) => `{ grpVar: ${m.grpVar}, firstBeatId: ${JSON.stringify(m.firstBeatId)}, lastBeatId: ${JSON.stringify(m.lastBeatId)} }`).join(', ')}];`);
+      lines.push('    const _zoneSchedule = _zoneNodesMeta.map((zm) => {');
+      lines.push('      const _fb = _rtBeatById.get(zm.firstBeatId);');
+      lines.push('      const _lb = _rtBeatById.get(zm.lastBeatId);');
+      lines.push('      const _sSec = _fb?.start ?? 0;');
+      lines.push('      const _eSec = _lb?.end ?? (_sSec + 3);');
+      lines.push('      const _sf = Math.max(0, Math.round(_sSec * fps));');
+      lines.push('      const _ef = Math.max(_sf + 12, Math.round(_eSec * fps));');
+      lines.push('      return { grpVar: zm.grpVar, startFrame: _sf, endFrame: _ef, rawDur: Math.max(12, _ef - _sf) };');
+      lines.push('    });');
+      lines.push('    const _seriesStartFrame = _zoneSchedule[0].startFrame;');
+      lines.push('    const _overviewStartFrame = _rtOverviewWp ? Math.max(_seriesStartFrame + 1, Math.round(_rtOverviewWp.at * fps)) : null;');
+      lines.push('    const _tsItems = [];');
+      lines.push('    let _cumEnd = _seriesStartFrame;');
+      lines.push('    for (let i = 0; i < _zoneSchedule.length; i++) {');
+      lines.push('      const item = _zoneSchedule[i];');
+      lines.push('      if (i === 0) {');
+      lines.push('        _cumEnd = item.startFrame + item.rawDur;');
+      lines.push('        _tsItems.push({ node: item.grpVar, durationInFrames: item.rawDur, transition: null });');
+      lines.push('      } else {');
+      lines.push('        if (item.startFrame > _cumEnd) {');
+      lines.push('          const gapFrames = item.startFrame - _cumEnd;');
+      lines.push('          _tsItems[i - 1].durationInFrames += gapFrames;');
+      lines.push('          _cumEnd += gapFrames;');
+      lines.push('        }');
+      lines.push('        const prevDur = _tsItems[i - 1].durationInFrames;');
+      lines.push('        const transFrames = Math.min(18, prevDur, item.rawDur);');
+      lines.push('        const nextStart = _cumEnd - transFrames;');
+      lines.push('        const isLast = i === _zoneSchedule.length - 1;');
+      lines.push('        let durFrames = Math.max(item.rawDur + transFrames, item.endFrame - nextStart);');
+      lines.push('        if (isLast) {');
+      lines.push('          if (_overviewStartFrame !== null && nextStart + durFrames < _overviewStartFrame) durFrames = _overviewStartFrame - nextStart;');
+      lines.push('          else if (!_rtOverviewWp && nextStart + durFrames < _runtimeDurationFrames) durFrames = _runtimeDurationFrames - nextStart;');
+      lines.push('        }');
+      lines.push('        _cumEnd = nextStart + durFrames;');
+      lines.push(`        _tsItems.push({ node: item.grpVar, durationInFrames: durFrames, transition: { type: ${JSON.stringify(requestedPreset)}, durationInFrames: transFrames } });`);
+      lines.push('      }');
+      lines.push('    }');
+      lines.push('    const _tsOpts = { timeline, ...(_seriesStartFrame > 0 ? { startFrame: _seriesStartFrame } : {}), ...(_overviewStartFrame !== null ? { endFrame: _overviewStartFrame } : {}) };');
+      lines.push('    const transitionSeries = ctx.createTransitionSeries(_tsOpts);');
+      lines.push('    for (const _ti of _tsItems) {');
+      lines.push('      if (!_ti.transition) transitionSeries.add({ durationInFrames: _ti.durationInFrames, node: _ti.node });');
+      lines.push('      else transitionSeries.add({ durationInFrames: _ti.durationInFrames, node: _ti.node, transition: _ti.transition });');
+      lines.push('    }');
+      lines.push('  }');
+      lines.push('  if (_rtOverviewWp) {');
+      lines.push('    const _overviewRestoreAt = Math.round(_rtOverviewWp.at * 10000) / 10000;');
       for (const { grpVar } of zoneGroupVars) {
-        lines.push(`  timeline.set(${grpVar}, { visible: true }, { at: ${overviewRestoreAt} });`);
+        lines.push(`    timeline.set(${grpVar}, { visible: true }, { at: _overviewRestoreAt });`);
       }
+      lines.push('  }');
+      lines.push('');
+    } else {
+      const zoneSchedule = zoneGroupVars.map(({ grpVar, zone }) => {
+        const firstB = beatById.get(zone.beatIds[0]);
+        const lastB = beatById.get(zone.beatIds[zone.beatIds.length - 1]);
+        const startSec = firstB?.start ?? 0;
+        const endSec = lastB?.end ?? (startSec + 3);
+        const startFrame = Math.max(0, Math.round(startSec * fps));
+        const endFrame = Math.max(startFrame + 12, Math.round(endSec * fps));
+        return {
+          grpVar,
+          startFrame,
+          endFrame,
+          rawDur: Math.max(12, endFrame - startFrame),
+        };
+      });
+
+      const seriesStartFrame = zoneSchedule[0].startFrame;
+      const overviewStartFrame = overviewWp
+        ? Math.max(seriesStartFrame + 1, Math.round(overviewWp.at * fps))
+        : null;
+
+      const tsItems = [];
+      let cumulativeEnd = seriesStartFrame;
+      for (let i = 0; i < zoneSchedule.length; i++) {
+        const item = zoneSchedule[i];
+        if (i === 0) {
+          cumulativeEnd = item.startFrame + item.rawDur;
+          tsItems.push({
+            grpVar: item.grpVar,
+            durationInFrames: item.rawDur,
+            transition: null,
+          });
+        } else {
+          if (item.startFrame > cumulativeEnd) {
+            const gapFrames = item.startFrame - cumulativeEnd;
+            tsItems[i - 1].durationInFrames += gapFrames;
+            cumulativeEnd += gapFrames;
+          }
+          const prevDur = tsItems[i - 1].durationInFrames;
+          const transFrames = Math.min(18, prevDur, item.rawDur);
+          const nextStart = cumulativeEnd - transFrames;
+          const isLast = i === zoneSchedule.length - 1;
+          let durFrames = Math.max(item.rawDur + transFrames, item.endFrame - nextStart);
+          if (isLast) {
+            if (overviewStartFrame !== null && nextStart + durFrames < overviewStartFrame) {
+              durFrames = overviewStartFrame - nextStart;
+            } else if (!overviewWp && nextStart + durFrames < durationInFrames) {
+              durFrames = durationInFrames - nextStart;
+            }
+          }
+          cumulativeEnd = nextStart + durFrames;
+          tsItems.push({
+            grpVar: item.grpVar,
+            durationInFrames: durFrames,
+            transition: { type: requestedPreset, durationInFrames: transFrames },
+          });
+        }
+      }
+
+      const seriesOptsParts = ['timeline'];
+      if (seriesStartFrame > 0) {
+        seriesOptsParts.push(`startFrame: ${seriesStartFrame}`);
+      }
+      if (overviewStartFrame !== null) {
+        seriesOptsParts.push(`endFrame: ${overviewStartFrame}`);
+      }
+
+      lines.push('  if (typeof ctx.createTransitionSeries === \'function\') {');
+      lines.push(`    const transitionSeries = ctx.createTransitionSeries({ ${seriesOptsParts.join(', ')} });`);
+      for (const tsItem of tsItems) {
+        if (!tsItem.transition) {
+          lines.push(`    transitionSeries.add({ durationInFrames: ${tsItem.durationInFrames}, node: ${tsItem.grpVar} });`);
+        } else {
+          lines.push(
+            `    transitionSeries.add({ durationInFrames: ${tsItem.durationInFrames}, node: ${tsItem.grpVar}, transition: ${JSON.stringify(tsItem.transition)} });`,
+          );
+        }
+      }
+      lines.push('  }');
+
+      if (overviewWp) {
+        const overviewRestoreAt = roundNum(overviewWp.at, 4);
+        for (const { grpVar } of zoneGroupVars) {
+          lines.push(`  timeline.set(${grpVar}, { visible: true }, { at: ${overviewRestoreAt} });`);
+        }
+      }
+      lines.push('');
     }
-    lines.push('');
   }
 
   if (useChoreography) {
@@ -2053,8 +2655,99 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
     lines.push('  }');
   }
   lines.push('');
-  lines.push(`  const ruler = new TimelineRuler({ id: 'director_ruler', timeline, durationSec: ${roundNum(durationSec, 6)}, chapters: timeline.chapters });`);
+  if (shouldAutoSlack) {
+    lines.push('  const ruler = new TimelineRuler({ id: \'director_ruler\', timeline, durationSec: Math.round(_runtimeDurationSec * 1000000) / 1000000, chapters: timeline.chapters });');
+  } else {
+    lines.push(`  const ruler = new TimelineRuler({ id: 'director_ruler', timeline, durationSec: ${roundNum(durationSec, 6)}, chapters: timeline.chapters });`);
+  }
   lines.push('  stage.addHud(ruler);');
+  if (enableDomainSynthesis) {
+    const briefAccent = brief.accentBudget?.[0] ?? domainPreset?.accentColor ?? PALETTE.accentAmber;
+    if (domainPreset?.includeWatermark !== false) {
+      const rawWm = nfc(safeOpts.watermark ?? brief.watermark ?? brief.title);
+      const watermarkText = rawWm.length > 48 ? `${rawWm.slice(0, 45).trimEnd()}...` : rawWm;
+      const wmOpts = applyOvOpts('director_watermark', {
+        id: 'director_watermark',
+        prefix: 'FREMION',
+        text: watermarkText,
+        corner: 'top-right',
+        hasTimelineRuler: true,
+        meta: { allowOverlap: true },
+      });
+      lines.push(`  const watermark = new SourceWatermark(${JSON.stringify(wmOpts)});`);
+      lines.push('  stage.addHud(watermark);');
+    }
+    const rawCit = nfc(safeOpts.citation?.source ?? brief.citation?.source ?? brief.title);
+    const citSource = rawCit.length > 44 ? `${rawCit.slice(0, 41).trimEnd()}...` : rawCit;
+    const citYear = nfc(safeOpts.citation?.year ?? brief.citation?.year ?? '');
+    const citOv = getOv('director_citation');
+    const citHasOvX = Boolean(citOv && Number.isFinite(citOv.x));
+    const citHasOvY = Boolean(citOv && Number.isFinite(citOv.y));
+    const citOpts = applyOvOpts('director_citation', {
+      id: 'director_citation',
+      source: citSource,
+      year: citYear,
+      prefix: brief.language === 'en' ? 'SOURCE' : 'NGUỒN',
+      icon: domainPreset?.iconPack?.[1] ?? 'book-open',
+      accentColor: briefAccent,
+      maxWidth: 480,
+      meta: { allowOverlap: true },
+    });
+    lines.push(`  const citationBadge = new CitationBadge({ ...${JSON.stringify(citOpts)}, registry: assetRegistry, renderGate });`);
+    if (!citHasOvX || !citHasOvY) {
+      lines.push('  const _citBounds = citationBadge.getLocalBounds();');
+      if (!citHasOvX) {
+        lines.push('  citationBadge.x = -width / 2 + LAYOUT.safeX + _citBounds.width / 2;');
+      }
+      if (!citHasOvY) {
+        lines.push('  citationBadge.y = -height / 2 + LAYOUT.safeY + _citBounds.height / 2 + 8;');
+      }
+    }
+    lines.push('  stage.addHud(citationBadge);');
+    if (domainPreset?.includeLowerThird) {
+      const spk = safeOpts.speaker ?? brief.speaker ?? { name: brief.title, role: nfc(domainPreset.id.toUpperCase()) };
+      const ltOv = getOv('director_lower_third');
+      const ltHasOvX = Boolean(ltOv && Number.isFinite(ltOv.x));
+      const ltHasOvY = Boolean(ltOv && Number.isFinite(ltOv.y));
+      const ltOpts = applyOvOpts('director_lower_third', {
+        id: 'director_lower_third',
+        name: nfc(spk.name ?? brief.title),
+        role: nfc(spk.role ?? ''),
+        organization: nfc(spk.organization ?? ''),
+        accentColor: briefAccent,
+        maxWidth: 680,
+        anchorSafe: !ltHasOvX && !ltHasOvY,
+        hasTimelineRuler: true,
+        icon: domainPreset?.iconPack?.[0] ?? 'book-open',
+        meta: { allowOverlap: true },
+      });
+      lines.push(`  const lowerThird = new LowerThird({ ...${JSON.stringify(ltOpts)}, registry: assetRegistry, renderGate });`);
+      lines.push('  stage.addHud(lowerThird);');
+      if (!ltHasOvX || !ltHasOvY) {
+        lines.push('  lowerThird.placeInSafeCorner(stage);');
+        if (ltHasOvX) lines.push(`  lowerThird.x = ${roundNum(ltOv.x, 4)};`);
+        if (ltHasOvY) lines.push(`  lowerThird.y = ${roundNum(ltOv.y, 4)};`);
+      }
+      if (shouldAutoSlack) {
+        lines.push('  const _ltOutAt = Math.round(Math.min(Math.max(1.2, (brief.beats[0]?.end ?? 2.5) - 0.35), _runtimeDurationSec - 0.35) * 10000) / 10000;');
+        lines.push('  if (_ltOutAt > 0.6) timeline.to(lowerThird, { opacity: 0 }, { at: _ltOutAt, duration: 0.3, ease: \'power2.inOut\' });');
+      } else {
+        const ltOutAt = roundNum(Math.min(Math.max(1.2, (brief.beats[0]?.end ?? 2.5) - 0.35), durationSec - 0.35), 4);
+        if (ltOutAt > 0.6) {
+          lines.push(`  timeline.to(lowerThird, { opacity: 0 }, ${JSON.stringify({ at: ltOutAt, duration: 0.3, ease: 'power2.inOut' })});`);
+        }
+      }
+    }
+    if (domainPreset?.includeSubtitles !== false) {
+      const subOpts = applyOvOpts('director_subtitles', {
+        id: 'director_subtitles',
+        hasTimelineRuler: true,
+        meta: { allowOverlap: true },
+      });
+      lines.push(`  const subtitleTrack = new SubtitleTrack({ ...${JSON.stringify(subOpts)}, voiceTracks: timeline.voiceTracks });`);
+      lines.push('  stage.addHud(subtitleTrack);');
+    }
+  }
   lines.push('}');
   lines.push('');
   lines.push('export function evaluate(_frame, _ctx) {}');
@@ -2066,6 +2759,9 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
   lines.push('  fps,');
   lines.push('  durationInFrames,');
   lines.push('  defaultProps,');
+  if (shouldAutoSlack) {
+    lines.push('  calculateMetadata,');
+  }
   lines.push('  setup,');
   lines.push('  evaluate,');
   lines.push('};');
@@ -2190,6 +2886,235 @@ async function evaluateDirectorV2Audit(currentBlueprint, sceneSource, storyboard
   });
 }
 
+function buildV3BlueprintNodes(spatial, opts = {}) {
+  const { brief, zones } = spatial;
+  const domainSynthesis = spatial.domainSynthesis;
+  const domainPreset = domainSynthesis?.preset ?? resolveDomainPreset(brief.domain, opts.domainPreset);
+  const beatById = new Map(brief.beats.map((b) => [b.id, b]));
+  const nodes = [];
+  const briefAccent = brief.accentBudget?.[0] ?? domainPreset?.accentColor ?? PALETTE.accentAmber;
+
+  for (let zIdx = 0; zIdx < zones.length; zIdx++) {
+    const zone = zones[zIdx];
+    for (let bIdx = 0; bIdx < zone.beatIds.length; bIdx++) {
+      const beat = beatById.get(zone.beatIds[bIdx]);
+      if (!beat) continue;
+      const isZoneFirst = bIdx === 0;
+      const commonMeta = { spatialZone: zone.id, beatId: beat.id };
+      if (!beat.transformMath && !beat.extractedLatex) {
+        if (zIdx === 0 && isZoneFirst && domainPreset?.includeGeoMap) {
+          nodes.push({
+            id: `${beat.id}_geomap`,
+            nodeId: `${beat.id}_geomap`,
+            nodeType: 'GeoMap2D',
+            x: -250,
+            y: -25,
+            width: 520,
+            height: 340,
+            opacity: 1,
+            props: {
+              width: 520,
+              height: 340,
+              landStroke: PALETTE.inkDim,
+              borderColor: PALETTE.inkFaint,
+              riverStroke: resolveGeoRiverStroke({ brief, zones, zone, domainPreset }),
+              highlightStroke: zone.accentColor ?? domainPreset.accentColor ?? PALETTE.accentAmber,
+              cityColor: PALETTE.inkPure,
+            },
+            meta: commonMeta,
+            fremion: { nodeType: 'GeoMap2D', ...commonMeta },
+          });
+          nodes.push({
+            id: `${beat.id}_callout`,
+            nodeId: `${beat.id}_callout`,
+            nodeType: 'EditorialCallout',
+            x: 340,
+            y: -25,
+            width: 500,
+            height: 220,
+            opacity: 1,
+            props: {
+              width: 500,
+              accentColor: zone.accentColor ?? domainPreset.accentColor ?? PALETTE.accentAmber,
+              titleFontSize: 30,
+              bodyFontSize: 20,
+            },
+            meta: commonMeta,
+            fremion: { nodeType: 'EditorialCallout', ...commonMeta },
+          });
+        } else {
+          nodes.push({
+            id: `${beat.id}_callout_focal`,
+            nodeId: `${beat.id}_focal`,
+            nodeType: 'EditorialCallout',
+            x: 0,
+            y: -45,
+            width: 620,
+            height: 220,
+            opacity: 1,
+            props: {
+              width: 620,
+              accentColor: zone.accentColor ?? domainPreset?.accentColor ?? PALETTE.accentAmber,
+              titleFontSize: 30,
+              bodyFontSize: 20,
+            },
+            meta: commonMeta,
+            fremion: { nodeType: 'EditorialCallout', ...commonMeta },
+          });
+        }
+      } else {
+        nodes.push({
+          id: `${beat.id}_icon`,
+          nodeId: `${beat.id}_icon`,
+          nodeType: 'SvgIcon',
+          x: 0,
+          y: 45,
+          width: 36,
+          height: 36,
+          opacity: 1,
+          props: {
+            size: 36,
+            color: zone.accentColor ?? domainPreset?.accentColor ?? PALETTE.accentAmber,
+          },
+          meta: commonMeta,
+          fremion: { nodeType: 'SvgIcon', ...commonMeta },
+        });
+      }
+    }
+  }
+
+  if (domainPreset?.includeWatermark !== false) {
+    nodes.push({
+      id: 'director_watermark',
+      nodeId: 'director_watermark',
+      nodeType: 'SourceWatermark',
+      x: 740,
+      y: -440,
+      width: 200,
+      height: 24,
+      opacity: 0.85,
+      props: { fontSize: 15, color: PALETTE.inkMuted },
+      meta: { allowOverlap: true },
+      fremion: { nodeType: 'SourceWatermark', isHud: true },
+    });
+  }
+  const W = brief.width || LAYOUT.width;
+  const H = brief.height || LAYOUT.height;
+  nodes.push({
+    id: 'director_citation',
+    nodeId: 'director_citation',
+    nodeType: 'CitationBadge',
+    x: -W / 2 + LAYOUT.safeX + 240,
+    y: -H / 2 + LAYOUT.safeY + 32,
+    width: 480,
+    height: 48,
+    opacity: 1,
+    props: { maxWidth: 480, fontSize: 16, accentColor: briefAccent },
+    meta: { allowOverlap: true },
+    fremion: { nodeType: 'CitationBadge', isHud: true },
+  });
+  if (domainPreset?.includeLowerThird) {
+    nodes.push({
+      id: 'director_lower_third',
+      nodeId: 'director_lower_third',
+      nodeType: 'LowerThird',
+      x: -W / 2 + LAYOUT.safeX + 340,
+      y: H / 2 - (LAYOUT.rulerHeight + 20) - 48,
+      width: 680,
+      height: 96,
+      opacity: 1,
+      props: { maxWidth: 680, nameFontSize: 32, roleFontSize: 18, accentColor: briefAccent },
+      meta: { allowOverlap: true },
+      fremion: { nodeType: 'LowerThird', isHud: true },
+    });
+  }
+  if (domainPreset?.includeSubtitles !== false) {
+    nodes.push({
+      id: 'director_subtitles',
+      nodeId: 'director_subtitles',
+      nodeType: 'SubtitleTrack',
+      x: 0,
+      y: 350,
+      width: 800,
+      height: 64,
+      opacity: 1,
+      props: { maxWidth: 1280, fontSize: 28 },
+      meta: { allowOverlap: true },
+      fremion: { nodeType: 'SubtitleTrack', isHud: true },
+    });
+  }
+  return nodes;
+}
+
+function hydrateMissingAuditNodes(blueprint, auditReport) {
+  const existing = new Set((blueprint.nodes || []).map((n) => n?.id).filter(Boolean));
+  const geoById = new Map();
+  for (const frameGeo of auditReport?.geometryPerFrame || []) {
+    for (const g of frameGeo?.nodes || []) {
+      if (g?.id && !geoById.has(g.id)) geoById.set(g.id, g);
+    }
+  }
+  const W = blueprint.width || LAYOUT.width;
+  const H = blueprint.height || LAYOUT.height;
+  for (const v of auditReport?.violations || []) {
+    for (const nid of v?.nodeIds || []) {
+      if (!nid || existing.has(nid)) continue;
+      const g = geoById.get(nid);
+      if (!g) continue;
+      const sb = g.screenBounds || { x: W * 0.5, y: H * 0.5, width: 240, height: 64 };
+      existing.add(nid);
+      blueprint.nodes.push({
+        id: nid,
+        nodeId: nid,
+        nodeType: g.type || 'Node',
+        x: roundNum(sb.x - W * 0.5 + sb.width * 0.5, 2),
+        y: roundNum(sb.y - H * 0.5 + sb.height * 0.5, 2),
+        width: sb.width || 240,
+        height: sb.height || 64,
+        opacity: g.opacity ?? 1,
+        props: { width: sb.width || 240, height: sb.height || 64 },
+        meta: g.meta ? { ...g.meta } : {},
+      });
+    }
+  }
+}
+
+function computeNodeDeltaOverrides(initialNodesById, currentNodes) {
+  const overrides = {};
+  for (const node of currentNodes || []) {
+    if (!node || node.nodeType === 'Group') continue;
+    const key = node.nodeId ?? node.id;
+    const orig = initialNodesById.get(node.id);
+    if (!orig) continue;
+    const delta = {};
+    if (node.x !== orig.x) delta.x = node.x;
+    if (node.y !== orig.y) delta.y = node.y;
+    if (node.opacity !== orig.opacity) delta.opacity = node.opacity;
+    if (node.fremion?.initialOpacity !== orig.fremion?.initialOpacity) {
+      delta.initialOpacity = node.fremion?.initialOpacity;
+    }
+    if (node.fremion?.targetOpacity !== orig.fremion?.targetOpacity) {
+      delta.targetOpacity = node.fremion?.targetOpacity;
+    }
+    if (canonicalJson(node.meta ?? {}) !== canonicalJson(orig.meta ?? {})) {
+      delta.meta = node.meta;
+    }
+    const origProps = orig.props || {};
+    const curProps = node.props || {};
+    const propDelta = {};
+    for (const pk of Object.keys(curProps)) {
+      if (canonicalJson(curProps[pk]) !== canonicalJson(origProps[pk])) {
+        propDelta[pk] = curProps[pk];
+      }
+    }
+    if (Object.keys(propDelta).length > 0) delta.props = propDelta;
+    if (Object.keys(delta).length > 0) {
+      overrides[key] = { ...(overrides[key] || {}), ...delta };
+    }
+  }
+  return overrides;
+}
+
 /**
  * Execute the full Director v2 Spatial World pipeline with closed-loop self-repair.
  */
@@ -2213,6 +3138,27 @@ export async function runDirectorV2Pipeline(briefOrJson, options = {}) {
     driftAmp: spatial.options.dwellDriftAmp,
     driftSpeed: spatial.options.dwellDriftSpeed,
   };
+  const enableDomainSynthesis = Boolean(
+    opts.enableDomainSynthesis || opts.domainPreset || opts.v3 === true || spatial.domainSynthesis?.enabled,
+  );
+  if (enableDomainSynthesis) {
+    const existingIds = new Set(currentBlueprint.nodes.map((n) => n?.id));
+    for (const v3Node of buildV3BlueprintNodes(spatial, opts)) {
+      if (!existingIds.has(v3Node.id) || v3Node.nodeId === `${v3Node.meta?.beatId}_focal`) {
+        if (v3Node.nodeId === `${v3Node.meta?.beatId}_focal`) {
+          const focalIdx = currentBlueprint.nodes.findIndex((n) => n?.id === `${v3Node.meta?.beatId}_focal`);
+          if (focalIdx !== -1) {
+            currentBlueprint.nodes[focalIdx] = { ...v3Node, id: `${v3Node.meta?.beatId}_focal` };
+            continue;
+          }
+        }
+        currentBlueprint.nodes.push(v3Node);
+      }
+    }
+  }
+  const initialNodesById = new Map(
+    currentBlueprint.nodes.map((n) => [n.id, JSON.parse(JSON.stringify(n))]),
+  );
 
   let sceneSource = directorV2SceneModule(spatial.brief, {
     ...opts,
@@ -2274,11 +3220,13 @@ export async function runDirectorV2Pipeline(briefOrJson, options = {}) {
   let auditReport = null;
 
   for (let iteration = 0; iteration < maxIterations; iteration++) {
+    const nodeOverrides = computeNodeDeltaOverrides(initialNodesById, currentBlueprint.nodes);
     sceneSource = directorV2SceneModule(spatial.brief, {
       ...opts,
       _spatial: spatial,
       camera: currentBlueprint.camera,
       spatialWorld: currentBlueprint.spatialWorld,
+      ...(Object.keys(nodeOverrides).length > 0 ? { nodeOverrides } : {}),
     });
 
     const prevFingerprint = computeBlueprintFingerprint(currentBlueprint);
@@ -2342,6 +3290,12 @@ export async function runDirectorV2Pipeline(briefOrJson, options = {}) {
       };
     }
 
+    hydrateMissingAuditNodes(currentBlueprint, auditReport);
+    for (const n of currentBlueprint.nodes) {
+      if (n?.id && !initialNodesById.has(n.id)) {
+        initialNodesById.set(n.id, JSON.parse(JSON.stringify(n)));
+      }
+    }
     const nextBlueprint = repairSceneBlueprint(currentBlueprint, auditReport, opts);
     const nextFingerprint = computeBlueprintFingerprint(nextBlueprint);
 

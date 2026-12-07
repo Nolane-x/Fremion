@@ -1,0 +1,2274 @@
+{
+  "version": 1,
+  "generatedBy": "fremion-manifest-v1",
+  "assets": [
+    {
+      "id": "archival/archival-grid-plate",
+      "path": "assets/archival/archival-grid-plate.png",
+      "category": "archival",
+      "mimeType": "image/png",
+      "sha256": "416d455d0bb619a7a75d399f3cbd4f40e26619611f3c5a30bc5166f6e47a53cf",
+      "bytes": 189023,
+      "license": "MIT",
+      "width": 640,
+      "height": 480
+    },
+    {
+      "id": "archival/archival-plate-svg",
+      "path": "assets/archival/archival-plate.svg",
+      "category": "archival",
+      "mimeType": "image/svg+xml",
+      "sha256": "23529e88f6490432e0eeb9041445068d2a851d1b4ec43974fc20c02826c5914e",
+      "bytes": 960,
+      "license": "MIT",
+      "width": 640,
+      "height": 480
+    },
+    {
+      "id": "archival/engraved-parchment-obsidian-hd",
+      "path": "assets/archival/engraved-parchment-obsidian-hd.png",
+      "category": "archival",
+      "mimeType": "image/png",
+      "sha256": "a0b9247e3c4f4a2ac4b916b5e7fb39220cc2d9648b7bff35d734d8b482faed1b",
+      "bytes": 965426,
+      "license": "MIT",
+      "width": 1600,
+      "height": 1200
+    },
+    {
+      "id": "archival/manuscript-diagram-plate-hd",
+      "path": "assets/archival/manuscript-diagram-plate-hd.png",
+      "category": "archival",
+      "mimeType": "image/png",
+      "sha256": "9ee8b14a48ad969a34c1bfbcd9d444b68030f04b1a3f49055976153a2df89784",
+      "bytes": 744021,
+      "license": "MIT",
+      "width": 1600,
+      "height": 1000
+    },
+    {
+      "id": "archival/portrait-scholar-01",
+      "path": "assets/archival/portrait-scholar-01.png",
+      "category": "archival",
+      "mimeType": "image/png",
+      "sha256": "ff68399687bf872d12432b01ea68b63509d3bf8f48e30a85771576f258138abd",
+      "bytes": 309765,
+      "license": "MIT",
+      "width": 512,
+      "height": 640
+    },
+    {
+      "id": "archival/scholar-silhouette-plate-hd",
+      "path": "assets/archival/scholar-silhouette-plate-hd.png",
+      "category": "archival",
+      "mimeType": "image/png",
+      "sha256": "c421e5ec1e0a1f507181872a09ee10d945806e422bc297b6dd1c8d7959209ac4",
+      "bytes": 1150779,
+      "license": "MIT",
+      "width": 1280,
+      "height": 1600
+    },
+    {
+      "id": "font/be-vietnam-pro-latin-400-italic",
+      "path": "assets/fonts/files/be-vietnam-pro-latin-400-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "1b7f08408cc0cd57b66d99cacc7a0afe41e14bb4f86cfe3e4eea2a4d42f85140",
+      "bytes": 21432,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/be-vietnam-pro-latin-400-normal",
+      "path": "assets/fonts/files/be-vietnam-pro-latin-400-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "03d1b589cff172e1a670b3573e731d3380bc326f80cf83b0d3504e3188e2e074",
+      "bytes": 21168,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/be-vietnam-pro-latin-500-normal",
+      "path": "assets/fonts/files/be-vietnam-pro-latin-500-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "b621f77d35f777023aa11ca524462d511b4b28a813adbc0e9d15a10fc61dfe4e",
+      "bytes": 21892,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/be-vietnam-pro-latin-600-normal",
+      "path": "assets/fonts/files/be-vietnam-pro-latin-600-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "9503dec2a7c532c8331e9600bcafea287a4fd208573b8668d85ab8d8de1863c7",
+      "bytes": 22032,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/be-vietnam-pro-latin-700-italic",
+      "path": "assets/fonts/files/be-vietnam-pro-latin-700-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "8180292895196caebeaf337e941c03443866ddce81e771bb9f3388c5dc2b322f",
+      "bytes": 22544,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/be-vietnam-pro-latin-700-normal",
+      "path": "assets/fonts/files/be-vietnam-pro-latin-700-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "a193dd87699bd2e18ddf72dc271493ea82a23dad9f5c334d9f2a257b1e05fc30",
+      "bytes": 22152,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/be-vietnam-pro-latin-ext-400-italic",
+      "path": "assets/fonts/files/be-vietnam-pro-latin-ext-400-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "ce621999bb59487222438a3f3340d7896a4f23623a0885bfb77001d3fa67c0e0",
+      "bytes": 13120,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/be-vietnam-pro-latin-ext-400-normal",
+      "path": "assets/fonts/files/be-vietnam-pro-latin-ext-400-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "f7a2811e471c2973a1179ce39da3ad6bb8082381aa8d1535ccfcbc3d6d78a052",
+      "bytes": 13056,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/be-vietnam-pro-latin-ext-500-normal",
+      "path": "assets/fonts/files/be-vietnam-pro-latin-ext-500-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "947d592eb7676914507ff68fc11fcf2cfdecd6ebaf0fa2af6047f66a63ea7d0f",
+      "bytes": 13548,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/be-vietnam-pro-latin-ext-600-normal",
+      "path": "assets/fonts/files/be-vietnam-pro-latin-ext-600-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "20cc75daeaaaa0fa8af2b616b2de2b2900f0ce14ae8e9faa47d272cedd93827f",
+      "bytes": 13608,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/be-vietnam-pro-latin-ext-700-italic",
+      "path": "assets/fonts/files/be-vietnam-pro-latin-ext-700-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "2d1235a2b92a74c77b8e65cb206122eac2615070080f581c7856bef9ccb90cdd",
+      "bytes": 13760,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/be-vietnam-pro-latin-ext-700-normal",
+      "path": "assets/fonts/files/be-vietnam-pro-latin-ext-700-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "33d57e5bd840b03921568e08d2be1082d453e55f1ba55f421e41a1aa54e12601",
+      "bytes": 13852,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/be-vietnam-pro-vietnamese-400-italic",
+      "path": "assets/fonts/files/be-vietnam-pro-vietnamese-400-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "069ca983654bfedd4a56ee016de5a8f030bc3f8da07497f6ca3522c8a51a0048",
+      "bytes": 11840,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/be-vietnam-pro-vietnamese-400-normal",
+      "path": "assets/fonts/files/be-vietnam-pro-vietnamese-400-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "dc085e2fba3414e5c5bf1e6172f921a9f81c5859946a4ed3d63c1e470d96a9e2",
+      "bytes": 11532,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/be-vietnam-pro-vietnamese-500-normal",
+      "path": "assets/fonts/files/be-vietnam-pro-vietnamese-500-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "86341610cbe907eecf461c9159c168d5efb52bb1a33963813a08f520555d8e66",
+      "bytes": 12172,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/be-vietnam-pro-vietnamese-600-normal",
+      "path": "assets/fonts/files/be-vietnam-pro-vietnamese-600-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "97658c6f9a384f29a3005c3d96e2a0d1c810192cf68979071c290f5a377a9f99",
+      "bytes": 12176,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/be-vietnam-pro-vietnamese-700-italic",
+      "path": "assets/fonts/files/be-vietnam-pro-vietnamese-700-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "80bcd79cc7d704588ee96c81d7c7cca4c520b4137e379df8290d6d7055f2cd8e",
+      "bytes": 12008,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/be-vietnam-pro-vietnamese-700-normal",
+      "path": "assets/fonts/files/be-vietnam-pro-vietnamese-700-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "4f58af2d1c3e28a9ba14c51c82db2751d78344b75bdcb34de24a1031ebe59da6",
+      "bytes": 12468,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/fonts.css",
+      "path": "assets/fonts/fonts.css",
+      "category": "font",
+      "mimeType": "text/css",
+      "sha256": "2d2d5d3f8f2804dcc4bc027cabdeb9be237cd441ede1b1f7306c1d435df4b456",
+      "bytes": 34725,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/inter-latin-400-italic",
+      "path": "assets/fonts/files/inter-latin-400-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "7ea9d2f1274cebee837f0c6eebb426c18fbb2333a6b6da4d02ec5cf47db7fb8e",
+      "bytes": 25040,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/inter-latin-400-normal",
+      "path": "assets/fonts/files/inter-latin-400-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "8909904ab6c872eb994093482a88a28eca2cd95912d7b6fecd72103b0dc07edc",
+      "bytes": 23664,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/inter-latin-500-normal",
+      "path": "assets/fonts/files/inter-latin-500-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "f3779f1efccc4bdcdf9c0a02ab95bf6bd092ed09c48c08cedc725889edd1d19f",
+      "bytes": 24272,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/inter-latin-600-normal",
+      "path": "assets/fonts/files/inter-latin-600-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "f9a06e79cd3a2a20951c0f0e28f66dd0e6d3fda73911d640a2125c8fcb78f21a",
+      "bytes": 24452,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/inter-latin-700-italic",
+      "path": "assets/fonts/files/inter-latin-700-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "facd8f930c88e4bf79be48afe46671c9dd72f82cf5f4311acc84a48e616ea169",
+      "bytes": 25868,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/inter-latin-700-normal",
+      "path": "assets/fonts/files/inter-latin-700-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "6f56409fd3d64bb85f7d070bce20749db2d66b6d63cec586cc22d1c761be2491",
+      "bytes": 24356,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/inter-latin-ext-400-italic",
+      "path": "assets/fonts/files/inter-latin-ext-400-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "1edee689a85979c6c2f2b5c4d8b2d99994e57b7ac8e7f50d01cf842950a2f554",
+      "bytes": 37592,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/inter-latin-ext-400-normal",
+      "path": "assets/fonts/files/inter-latin-ext-400-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "6744a7f509ebc6ab220a6cd4ea77e898adf014f03d88dcda5d45d8a9feefb4e9",
+      "bytes": 35000,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/inter-latin-ext-500-normal",
+      "path": "assets/fonts/files/inter-latin-ext-500-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "2c6fbc42d315528beb06c1096df45487bf4186c4b78b8111d12c9c951f8acca2",
+      "bytes": 36024,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/inter-latin-ext-600-normal",
+      "path": "assets/fonts/files/inter-latin-ext-600-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "e4bdf67b0cd15ca9e184509275be95db942195d3cc2b17f6a0452f2adf75d0bf",
+      "bytes": 36260,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/inter-latin-ext-700-italic",
+      "path": "assets/fonts/files/inter-latin-ext-700-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "d071e4fc8d35e023eb25adc8a3de43c6167cb718d118e413a7bce97d6ab38e26",
+      "bytes": 39068,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/inter-latin-ext-700-normal",
+      "path": "assets/fonts/files/inter-latin-ext-700-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "143f9504f1377012aa3e39c90c4354ef429cb0494b9ac0e1437f1a81e5412236",
+      "bytes": 36244,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/inter-vietnamese-400-italic",
+      "path": "assets/fonts/files/inter-vietnamese-400-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "37596b8bd3be1dbac808d10c8fa2dc33641a4b98f5f2752f9ded478f105cb161",
+      "bytes": 5132,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/inter-vietnamese-400-normal",
+      "path": "assets/fonts/files/inter-vietnamese-400-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "547ad9fdaeb0ae43487f4b8a02e47c36553c0c0cb73c8aa98f93b7b615f6b55d",
+      "bytes": 4972,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/inter-vietnamese-500-normal",
+      "path": "assets/fonts/files/inter-vietnamese-500-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "44e36aa5a8f12130029a29bb0e6695d0262b67446ce321e878b1fb56162b5de6",
+      "bytes": 5112,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/inter-vietnamese-600-normal",
+      "path": "assets/fonts/files/inter-vietnamese-600-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "1aeb94ae9db052a4a2fe6f3046f928cff1fdbd7abdf870a9a01c13cae6faeba5",
+      "bytes": 5100,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/inter-vietnamese-700-italic",
+      "path": "assets/fonts/files/inter-vietnamese-700-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "c492b913376b7c1ffb2bd9c35e33470938c8fd17537cac0b4c40fa4bfabee6fc",
+      "bytes": 5308,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/inter-vietnamese-700-normal",
+      "path": "assets/fonts/files/inter-vietnamese-700-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "5fafa3829a16d9ea5ac3a67c51e54186353122790b604a3e361f96cab188da8b",
+      "bytes": 5104,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/jetbrains-mono-latin-400-italic",
+      "path": "assets/fonts/files/jetbrains-mono-latin-400-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "87ddac4a62229787528cf4ac3fa58137b62a9aec364c44fc0f40470bcda9efba",
+      "bytes": 22228,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/jetbrains-mono-latin-400-normal",
+      "path": "assets/fonts/files/jetbrains-mono-latin-400-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "14425ba9c695763c1547f48a206b7aa60350a33ae23de09f0407877f3fcd89eb",
+      "bytes": 21168,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/jetbrains-mono-latin-500-normal",
+      "path": "assets/fonts/files/jetbrains-mono-latin-500-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "cb182feeed4d798ff6961d3c79f7026279448fca0676438aaecb21f3fc39553a",
+      "bytes": 21832,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/jetbrains-mono-latin-600-normal",
+      "path": "assets/fonts/files/jetbrains-mono-latin-600-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "400c6bfda18d5d14acad1c15d6dcb9f8e13c015e7286317e0b9a482539bef147",
+      "bytes": 21860,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/jetbrains-mono-latin-700-italic",
+      "path": "assets/fonts/files/jetbrains-mono-latin-700-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "2cd42fe8f872ef7e06156fe04338b23fc4ec532e66450c8e931db43473c0306c",
+      "bytes": 23116,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/jetbrains-mono-latin-700-normal",
+      "path": "assets/fonts/files/jetbrains-mono-latin-700-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "d0d4e818808f2a0ba39b2b09d1989366f63494e295f003c7ef436697378507e8",
+      "bytes": 21908,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/jetbrains-mono-latin-ext-400-italic",
+      "path": "assets/fonts/files/jetbrains-mono-latin-ext-400-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "a53b6b29b1621cdf51140761869e160521fc566a4a9f312d9b92e7178d433bc7",
+      "bytes": 7972,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/jetbrains-mono-latin-ext-400-normal",
+      "path": "assets/fonts/files/jetbrains-mono-latin-ext-400-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "505dfba8ecbe77e82765f36d317ed7ef4ac42719dc5f4ae68d1c483fd22d0d14",
+      "bytes": 7336,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/jetbrains-mono-latin-ext-500-normal",
+      "path": "assets/fonts/files/jetbrains-mono-latin-ext-500-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "879df9319f1cbf633bee1dd489e376a9e1e8c458f4abddcfe381cb83b5e6b027",
+      "bytes": 7528,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/jetbrains-mono-latin-ext-600-normal",
+      "path": "assets/fonts/files/jetbrains-mono-latin-ext-600-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "90899aac1c15552c028fd205376bb537a2a5205164fe8626efabad77d7260c20",
+      "bytes": 7512,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/jetbrains-mono-latin-ext-700-italic",
+      "path": "assets/fonts/files/jetbrains-mono-latin-ext-700-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "ebfe512fe16186a55f5576fec93d877718e25f90be5ad12223ea624498c33b1e",
+      "bytes": 8148,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/jetbrains-mono-latin-ext-700-normal",
+      "path": "assets/fonts/files/jetbrains-mono-latin-ext-700-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "45a606d88f72bc0afae4d1a6988e3dba3a5e77ee51aa3b550e37c31c728f4d2d",
+      "bytes": 7472,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/jetbrains-mono-vietnamese-400-italic",
+      "path": "assets/fonts/files/jetbrains-mono-vietnamese-400-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "a2526a850fe7e698184c63ff9cbd28c56d8f18b4946fda1a1834a66db0da4c95",
+      "bytes": 4152,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/jetbrains-mono-vietnamese-400-normal",
+      "path": "assets/fonts/files/jetbrains-mono-vietnamese-400-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "efc9e0df126ca6dd1c37a022bfe1d664d23b3fcaa32979d2028ecb4c074306c8",
+      "bytes": 3924,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/jetbrains-mono-vietnamese-500-normal",
+      "path": "assets/fonts/files/jetbrains-mono-vietnamese-500-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "bb7b98e92899b511e8f3e99c924142f4421896b2cbc9406c3727c25427662cc9",
+      "bytes": 4040,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/jetbrains-mono-vietnamese-600-normal",
+      "path": "assets/fonts/files/jetbrains-mono-vietnamese-600-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "3591494d22e7993ea776a7f3a6442f9fefe4cc84f88c025245dcbe1f0ef743d3",
+      "bytes": 3996,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/jetbrains-mono-vietnamese-700-italic",
+      "path": "assets/fonts/files/jetbrains-mono-vietnamese-700-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "c68e8e1c8e2503cf3de478de5eaa7266fe05412e5f46614dae0eca439ce9926c",
+      "bytes": 4276,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/jetbrains-mono-vietnamese-700-normal",
+      "path": "assets/fonts/files/jetbrains-mono-vietnamese-700-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "c95f3997692ba039a5d812313f82b832b3286d5f9de35a1695a2cc695548c44b",
+      "bytes": 3992,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-latin-400-italic",
+      "path": "assets/fonts/files/newsreader-latin-400-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "fa9b900403949d9a723106752a5c8ad2797012a0c9057427b1da2db72d552148",
+      "bytes": 24340,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-latin-400-normal",
+      "path": "assets/fonts/files/newsreader-latin-400-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "e66067814f1c672d33a457e4f4d102c818b481420e2234cf685ebdbf2f443904",
+      "bytes": 22480,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-latin-500-italic",
+      "path": "assets/fonts/files/newsreader-latin-500-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "3d184d574e56fcb42f4c1920d4130db872ec0af6de9a0ad0f9e850444be44b7d",
+      "bytes": 25636,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-latin-500-normal",
+      "path": "assets/fonts/files/newsreader-latin-500-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "5613e2fc8377392c02e8ac9d55014689fb5320a5f2a7be55e8088a314728ac2c",
+      "bytes": 23624,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-latin-600-italic",
+      "path": "assets/fonts/files/newsreader-latin-600-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "63ff324ab27c27c3ad19c6c61b2fbee3b74931ad9909dd051e8be7340133ceaa",
+      "bytes": 25796,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-latin-600-normal",
+      "path": "assets/fonts/files/newsreader-latin-600-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "05c91a26d19a61eafe7ce8e0b77eff3fd279ce994dc89f432f4cd06784935e84",
+      "bytes": 23876,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-latin-700-italic",
+      "path": "assets/fonts/files/newsreader-latin-700-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "6fdfe19b1241c0882ed6ca7ba6b6d0e5137655756eeba3c568d3e4e2cb0a9a8f",
+      "bytes": 26192,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-latin-700-normal",
+      "path": "assets/fonts/files/newsreader-latin-700-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "8b5c3b65cbda1d79ed371d23df3ef1fe194e590558965cf9942042441480ec61",
+      "bytes": 23796,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-latin-ext-400-italic",
+      "path": "assets/fonts/files/newsreader-latin-ext-400-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "b775f4faa4ffd1bbb36db8c9504c95af98d82e37209f3a6253915c7cae919d6a",
+      "bytes": 15228,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-latin-ext-400-normal",
+      "path": "assets/fonts/files/newsreader-latin-ext-400-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "9d9350535facb67450976945ae249ab8ade73e4909deb3deaa756caa5e7dbb59",
+      "bytes": 14212,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-latin-ext-500-italic",
+      "path": "assets/fonts/files/newsreader-latin-ext-500-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "c4ede54069a7a67e62442cc0101c2be6c95b7cbe737fa433aa5a0dba93557050",
+      "bytes": 16136,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-latin-ext-500-normal",
+      "path": "assets/fonts/files/newsreader-latin-ext-500-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "9b553af5de5ebba87ea66530fa0cc05a3e5ed68c4a051915af0bc21188a9df9c",
+      "bytes": 15068,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-latin-ext-600-italic",
+      "path": "assets/fonts/files/newsreader-latin-ext-600-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "ed22ed015aa950497b1020035cb1cfe32507cbff5aa9cdcbfbb2d5664dc1c6c5",
+      "bytes": 16036,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-latin-ext-600-normal",
+      "path": "assets/fonts/files/newsreader-latin-ext-600-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "8ed127d0474a8dcfcadbf7b7b010739c27b66be954c7475237552826926fb394",
+      "bytes": 15168,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-latin-ext-700-italic",
+      "path": "assets/fonts/files/newsreader-latin-ext-700-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "5c504bf903b2b93e5c834500e1a390373afe07932227fc59b7da0ffb9b120c6f",
+      "bytes": 16204,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-latin-ext-700-normal",
+      "path": "assets/fonts/files/newsreader-latin-ext-700-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "c9186d094d5f9c2be668e7fc3e158430c08226f4cd179d05f2057539a4f3e79e",
+      "bytes": 15156,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-vietnamese-400-italic",
+      "path": "assets/fonts/files/newsreader-vietnamese-400-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "f7e98aa7b0c65d422b06851f7a5f148dca71df9083f19f0ed0ca888bc96055ad",
+      "bytes": 5556,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-vietnamese-400-normal",
+      "path": "assets/fonts/files/newsreader-vietnamese-400-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "8c86fceeb18a3edd641e9102f47450eebde912a3501368671b161e82fbf26e19",
+      "bytes": 5428,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-vietnamese-500-italic",
+      "path": "assets/fonts/files/newsreader-vietnamese-500-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "147a4f53c5293e0522c324455c857de7844d74893d9be5c61ab462ff49be51f6",
+      "bytes": 5504,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-vietnamese-500-normal",
+      "path": "assets/fonts/files/newsreader-vietnamese-500-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "f950f15b6fab6593349cdad92849419530bd4305d9a2edd4145cfc42d0c2c5a1",
+      "bytes": 5436,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-vietnamese-600-italic",
+      "path": "assets/fonts/files/newsreader-vietnamese-600-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "cfc309d0d7fe8746c20e3c9e70ef4f930e5520a607c87cd378c964ac338d7ca8",
+      "bytes": 5588,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-vietnamese-600-normal",
+      "path": "assets/fonts/files/newsreader-vietnamese-600-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "16c5854df0d4380fed40c2cc30418cd5e85989e0a27c4aa87d634ec9edf3431b",
+      "bytes": 5496,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-vietnamese-700-italic",
+      "path": "assets/fonts/files/newsreader-vietnamese-700-italic.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "5bb8a9f2a0ff6f46697fcd184a24ba2eef57ea4e724b28ecebc859381589749b",
+      "bytes": 5552,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/newsreader-vietnamese-700-normal",
+      "path": "assets/fonts/files/newsreader-vietnamese-700-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "71d7c0c442271119ff832e4948af25bc2bf188c847c509e8e9f6084b98a875bc",
+      "bytes": 5516,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/playpen-sans-latin-400-normal",
+      "path": "assets/fonts/files/playpen-sans-latin-400-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "0501cbd3556c27d1ecd7476df25ec616754fc646c43b4f37cbe0b3007ad61baa",
+      "bytes": 80132,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/playpen-sans-latin-600-normal",
+      "path": "assets/fonts/files/playpen-sans-latin-600-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "39ae2ac84a212e4a3cda6af8364b6a70f81fcd3e367b941c7bfb2c4508388448",
+      "bytes": 82112,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/playpen-sans-latin-700-normal",
+      "path": "assets/fonts/files/playpen-sans-latin-700-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "eda3d3d3b97e6076f858e0ec103ddd55cd3a6c5925ad81705a1d2d96eac723fb",
+      "bytes": 82436,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/playpen-sans-latin-ext-400-normal",
+      "path": "assets/fonts/files/playpen-sans-latin-ext-400-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "07395b3f8f8965365a31b96ad67950926e8e8deb4851d2e1fad79f2e75c51e01",
+      "bytes": 106740,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/playpen-sans-latin-ext-600-normal",
+      "path": "assets/fonts/files/playpen-sans-latin-ext-600-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "5264937be1ddad509f8f899d47164a6a01d488b293f670ae80de13c9da321853",
+      "bytes": 110612,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/playpen-sans-latin-ext-700-normal",
+      "path": "assets/fonts/files/playpen-sans-latin-ext-700-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "06ebcbb5878b3f6e957506f207c8892a88188c97e26b0d3066962eefc60a2756",
+      "bytes": 111636,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/playpen-sans-vietnamese-400-normal",
+      "path": "assets/fonts/files/playpen-sans-vietnamese-400-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "81faeef884a653da8ccbb05df167cd3a6ba68e58a3c4d465febc345ed2377cac",
+      "bytes": 23068,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/playpen-sans-vietnamese-600-normal",
+      "path": "assets/fonts/files/playpen-sans-vietnamese-600-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "7ceb5864f93f73b82ae082989e44a16ceb7b64f2a8a1377b53a7fba22cc023ec",
+      "bytes": 23680,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "font/playpen-sans-vietnamese-700-normal",
+      "path": "assets/fonts/files/playpen-sans-vietnamese-700-normal.woff2",
+      "category": "font",
+      "mimeType": "font/woff2",
+      "sha256": "5b2a771534bd1c34607c742374dae1044b6d72dcdcb238d91e6ac7b3288ef6ff",
+      "bytes": 23836,
+      "license": "OFL-1.1"
+    },
+    {
+      "id": "icon/alert-triangle",
+      "path": "assets/icons/alert-triangle.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "5198da5913e92902aee70d2a2707e7ca1f9c3417d10159482f8af9a223bc903f",
+      "bytes": 309,
+      "license": "MIT",
+      "tags": [
+        "direction",
+        "warning"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/angle",
+      "path": "assets/icons/angle.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "17bccc025e4e97447e244e6867a50c8904e7c1034fde33943b5b4d4a9c965d49",
+      "bytes": 266,
+      "license": "MIT",
+      "tags": [
+        "math",
+        "geometry"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/aperture",
+      "path": "assets/icons/aperture.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "cefe68d639435c8fdf62e81dc41824f389aad33d0d2c41832ea3544891873f76",
+      "bytes": 461,
+      "license": "MIT",
+      "tags": [
+        "media",
+        "optics",
+        "cinema"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/archive",
+      "path": "assets/icons/archive.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "729e29df386cc89042fcc3fd006ce6d5cbb0d947cbd43f6a514f93c335465ef9",
+      "bytes": 333,
+      "license": "MIT",
+      "tags": [
+        "editorial",
+        "history",
+        "storage"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/atom",
+      "path": "assets/icons/atom.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "3dae04d59cf0512502e371d80f635a1697dd4b970aa9130ee4f20878f108a77a",
+      "bytes": 500,
+      "license": "MIT",
+      "tags": [
+        "physics",
+        "chemistry",
+        "quantum"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/award",
+      "path": "assets/icons/award.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "773b48141b20aee24783d57c228ae11645cc822a5792aa4813c6dc32a3519df2",
+      "bytes": 267,
+      "license": "MIT",
+      "tags": [
+        "editorial",
+        "achievement"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/axis-xy",
+      "path": "assets/icons/axis-xy.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "dd025883d60c2766f6fe0cd4e1ef4eb2d02d2d453205bcc030d1b58517f9692f",
+      "bytes": 330,
+      "license": "MIT",
+      "tags": [
+        "math",
+        "coordinates",
+        "plot"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/balance-scale",
+      "path": "assets/icons/balance-scale.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "f86165e459c2a6e6d82dcd2149ce6695bd1d1796d2895a5a007b7d4b2cb9ddf2",
+      "bytes": 364,
+      "license": "MIT",
+      "tags": [
+        "finance",
+        "law",
+        "equilibrium"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/bank",
+      "path": "assets/icons/bank.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "f85134fe68e38918ae3ef1fa0052c8a751d893616fb58be43fa1657f1a3bd038",
+      "bytes": 419,
+      "license": "MIT",
+      "tags": [
+        "finance",
+        "economics"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/beaker",
+      "path": "assets/icons/beaker.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "36401a4411f382411a8154fb01306b7d2b833aea4cbb19f0c7151feceb575c66",
+      "bytes": 322,
+      "license": "MIT",
+      "tags": [
+        "chemistry",
+        "experiment"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/bolt",
+      "path": "assets/icons/bolt.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "7264ad599953aa4fb50b5c74792dd11bc05942c1bf8d4418d2f52fd7da1ba003",
+      "bytes": 247,
+      "license": "MIT",
+      "tags": [
+        "physics",
+        "energy"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/book-open",
+      "path": "assets/icons/book-open.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "37a194cf45834d16748bff678adf3f79a2130f1e9fd735a12a0f7ed2c7d7ec68",
+      "bytes": 300,
+      "license": "MIT",
+      "tags": [
+        "editorial",
+        "documentary",
+        "literature"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/bookmark",
+      "path": "assets/icons/bookmark.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "753679bc1ef20cb2aaef29fc854e0bf7ae83e8d4351f79ff01f561b2281c8833",
+      "bytes": 228,
+      "license": "MIT",
+      "tags": [
+        "editorial",
+        "reference"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/bug",
+      "path": "assets/icons/bug.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "0dcae3bb1549e14bc1f52cb12f1454d2f9116174a1ead1c941ccb32dd50172a1",
+      "bytes": 504,
+      "license": "MIT",
+      "tags": [
+        "cs",
+        "debugging"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/calendar",
+      "path": "assets/icons/calendar.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "bdc9f5933a63dc430c3183dcfac9828cb07faddeebf6f7e700213400a8d9ad7e",
+      "bytes": 353,
+      "license": "MIT",
+      "tags": [
+        "editorial",
+        "time",
+        "history"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/camera",
+      "path": "assets/icons/camera.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "f27fac383d603172efb50706ef284538f145f97ff5776fbcaa47c8a8db4cbc13",
+      "bytes": 323,
+      "license": "MIT",
+      "tags": [
+        "media",
+        "cinema"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/candlestick",
+      "path": "assets/icons/candlestick.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "eb63c3811375e825451f8bfc70aff65271bc75577ce0030046fd53dcf99a15f2",
+      "bytes": 423,
+      "license": "MIT",
+      "tags": [
+        "finance",
+        "markets"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/check-circle",
+      "path": "assets/icons/check-circle.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "54be415d55f7119a9b119ba09b187bffa13edf46a4aae61849ab4d4e3726e881",
+      "bytes": 267,
+      "license": "MIT",
+      "tags": [
+        "direction",
+        "verified"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/clock",
+      "path": "assets/icons/clock.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "e33dd138465fda89924b81de683358857c5016dace97666a449c72d3f735e223",
+      "bytes": 264,
+      "license": "MIT",
+      "tags": [
+        "editorial",
+        "time"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/code-brackets",
+      "path": "assets/icons/code-brackets.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "aeb0aee20337fbff73b1b92ac538a63ff6fe67947dd0002729a577422ef4c87d",
+      "bytes": 307,
+      "license": "MIT",
+      "tags": [
+        "cs",
+        "code"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/coins",
+      "path": "assets/icons/coins.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "c3a9a991e9e9d537aada2448c2c2e4f7ea7619ee1ca1aafeb2ba6f3e16dca674",
+      "bytes": 314,
+      "license": "MIT",
+      "tags": [
+        "finance",
+        "currency"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/compass",
+      "path": "assets/icons/compass.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "75d40991c36f79fdda0be15705cd4b6c5b155adcb21e55feaaa0e01815d8b8e5",
+      "bytes": 282,
+      "license": "MIT",
+      "tags": [
+        "cartography",
+        "navigation",
+        "history"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/compass-tool",
+      "path": "assets/icons/compass-tool.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "be8b6c23f94cb949e590953c39d2021fde70a8ebc67e8afd2cb9f3ada45cc98e",
+      "bytes": 368,
+      "license": "MIT",
+      "tags": [
+        "math",
+        "geometry",
+        "drafting"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/cpu",
+      "path": "assets/icons/cpu.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "d22aea650cd1410d777add240a310c04f0a0658f8d3a0dc05a446b23fea8b2d7",
+      "bytes": 583,
+      "license": "MIT",
+      "tags": [
+        "cs",
+        "hardware",
+        "systems"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/cube",
+      "path": "assets/icons/cube.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "d7fe8a6661883b586c2f00cca924ae0919ce16c536d1ad73153a4e848d8748da",
+      "bytes": 330,
+      "license": "MIT",
+      "tags": [
+        "math",
+        "geometry",
+        "3d"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/database",
+      "path": "assets/icons/database.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "eaaaeb547b8e72b399fbe70457e3ecc2ba1c780ef812c3272aca9d86a0c8d484",
+      "bytes": 346,
+      "license": "MIT",
+      "tags": [
+        "cs",
+        "storage",
+        "systems"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/delta",
+      "path": "assets/icons/delta.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "31cf98b72d87a570dae8c4e7b38d2242edf43b2f56e851b444fd9653662140b6",
+      "bytes": 267,
+      "license": "MIT",
+      "tags": [
+        "math",
+        "calculus",
+        "difference"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/eye",
+      "path": "assets/icons/eye.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "686468d19b36fe8417d226aab01b66cb52453991f7d76c112c5305f330f901d1",
+      "bytes": 283,
+      "license": "MIT",
+      "tags": [
+        "editorial",
+        "observation"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/feather",
+      "path": "assets/icons/feather.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "532255fb62dab680de7b29dd05f3001b4d2329f3ab88804b55d4d579a9fcd1c0",
+      "bytes": 329,
+      "license": "MIT",
+      "tags": [
+        "editorial",
+        "writing"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/flag",
+      "path": "assets/icons/flag.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "f58d6454915f3fce88c68e8b3fa0bcd900ec6b7ea37c230fa755c09b13864a9a",
+      "bytes": 260,
+      "license": "MIT",
+      "tags": [
+        "cartography",
+        "milestone"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/function-fx",
+      "path": "assets/icons/function-fx.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "5b6d907b116489aef617cfc149d30737a4bdc14179440e8204be2710dc151181",
+      "bytes": 361,
+      "license": "MIT",
+      "tags": [
+        "math",
+        "algebra",
+        "calculus"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/git-branch",
+      "path": "assets/icons/git-branch.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "aaac55a85019bd8cf2f2d113011f7b7748d4031eff5b2055e32db3e9a9ac11a0",
+      "bytes": 355,
+      "license": "MIT",
+      "tags": [
+        "cs",
+        "vcs",
+        "graph"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/globe",
+      "path": "assets/icons/globe.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "e0c119d28927f30515b286cf703fe48d02582adf947e5adb3f539f7f9eb8e220",
+      "bytes": 358,
+      "license": "MIT",
+      "tags": [
+        "cartography",
+        "geography"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/grid",
+      "path": "assets/icons/grid.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "b723e42d5bf758f947a129fdd0479fc14f7b0fb6eed4e96702131e748db32b9a",
+      "bytes": 391,
+      "license": "MIT",
+      "tags": [
+        "math",
+        "coordinates"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/headphones",
+      "path": "assets/icons/headphones.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "b702113150f09e52d6e069f61a62d6bfa00df64662ad9d51f54b2267deac84ba",
+      "bytes": 328,
+      "license": "MIT",
+      "tags": [
+        "media",
+        "audio"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/hourglass",
+      "path": "assets/icons/hourglass.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "acdd177072dbdfba1d62eb0f33970e2b3dc6adb555321c58cc7b1e5a814a7a89",
+      "bytes": 291,
+      "license": "MIT",
+      "tags": [
+        "editorial",
+        "time",
+        "history"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/infinity",
+      "path": "assets/icons/infinity.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "b7ca72237f0e490f8e7e511bb8c3efd75edcbd05356441f8687d2cbcb8e7b5e4",
+      "bytes": 301,
+      "license": "MIT",
+      "tags": [
+        "math",
+        "limit"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/integral",
+      "path": "assets/icons/integral.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "09212bc1123f714e5d88cd083cfe025e1488531c60b6b7097682aa79a869bfb8",
+      "bytes": 253,
+      "license": "MIT",
+      "tags": [
+        "math",
+        "calculus"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/landmark",
+      "path": "assets/icons/landmark.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "bfe1f791ced7ac7ea94d62e9790e13b3496cc5e19214590ea2b6558040de6dd1",
+      "bytes": 377,
+      "license": "MIT",
+      "tags": [
+        "cartography",
+        "history"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/layers",
+      "path": "assets/icons/layers.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "ea8c801845b587703e960b5ca7c628b7232ad7ffb78434076d9a8f9f7d35ea0a",
+      "bytes": 307,
+      "license": "MIT",
+      "tags": [
+        "cs",
+        "architecture",
+        "ai"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/lens",
+      "path": "assets/icons/lens.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "6cdb5c5fbbbca2c5500665ff65b9e7e148277175c65f5952d1c0847b9aae2d4b",
+      "bytes": 280,
+      "license": "MIT",
+      "tags": [
+        "physics",
+        "optics"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/lock",
+      "path": "assets/icons/lock.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "6b65b5358d5bf4d371d68ba9c248c25e03865bf1cfa7caadfc55c38843a510b2",
+      "bytes": 311,
+      "license": "MIT",
+      "tags": [
+        "cs",
+        "security"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/magnet",
+      "path": "assets/icons/magnet.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "ce5efc477156688d538e534d76af4d0c7793ff2d30ff703e00e122a2da83626c",
+      "bytes": 407,
+      "license": "MIT",
+      "tags": [
+        "physics",
+        "electromagnetism"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/map-pin",
+      "path": "assets/icons/map-pin.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "085e4aac1a48299d2ade01aaa3c739bd71ce1be3a6aec12929ea5d100eb7d849",
+      "bytes": 287,
+      "license": "MIT",
+      "tags": [
+        "cartography",
+        "location"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/mic",
+      "path": "assets/icons/mic.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "1daf1cfd2269d61f32efd5f0ae9feb148a60b4b3a8bd8d895c5cf01b7ebefd62",
+      "bytes": 351,
+      "license": "MIT",
+      "tags": [
+        "media",
+        "voiceover"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/molecule",
+      "path": "assets/icons/molecule.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "d61d6f048f07a2b786d7cbf38034943baee57c55e2f2bd302b2d07e5623ee2a0",
+      "bytes": 445,
+      "license": "MIT",
+      "tags": [
+        "chemistry",
+        "biology"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/network",
+      "path": "assets/icons/network.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "d6779db6b8ffd30006de361f5edb59c50e4a0677680b106e8ee8ee4a9bbed2ff",
+      "bytes": 414,
+      "license": "MIT",
+      "tags": [
+        "cs",
+        "systems",
+        "graph"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/neural-net",
+      "path": "assets/icons/neural-net.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "df1422cc5c17c000770c03e379965b0e98caf2cab4fa9b5c2e54965172b24ffc",
+      "bytes": 697,
+      "license": "MIT",
+      "tags": [
+        "cs",
+        "ai",
+        "ml"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/newspaper",
+      "path": "assets/icons/newspaper.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "551a63f3994512c3633f79260ae722191c5e2eb14199ebe2a14ac7c6679ff4a0",
+      "bytes": 403,
+      "license": "MIT",
+      "tags": [
+        "editorial",
+        "documentary",
+        "press"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/orbit",
+      "path": "assets/icons/orbit.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "125e555aa89be651502dbe978707575b4c6b36f11c8575da4be10e55adca4a11",
+      "bytes": 353,
+      "license": "MIT",
+      "tags": [
+        "physics",
+        "astronomy"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/packet",
+      "path": "assets/icons/packet.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "50650764581785a3a0e2125e8136073558be64dfe3d8d1bdd2aff111f2b0d00f",
+      "bytes": 315,
+      "license": "MIT",
+      "tags": [
+        "cs",
+        "networking"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/pause",
+      "path": "assets/icons/pause.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "212300a07ea5eb39df26006cd19011171919cf47b13bf230aa8a75594452bb64",
+      "bytes": 291,
+      "license": "MIT",
+      "tags": [
+        "media",
+        "playback"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/pendulum",
+      "path": "assets/icons/pendulum.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "ac1443823e971b556ec5d13380d22b5ce7785a58b7a995e1267af8c495cc7766",
+      "bytes": 340,
+      "license": "MIT",
+      "tags": [
+        "physics",
+        "mechanics"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/play",
+      "path": "assets/icons/play.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "d7c3efdb6ea20d72c6fb909cabdc938820692eb29e6c5982171478d4ab8e54d5",
+      "bytes": 228,
+      "license": "MIT",
+      "tags": [
+        "media",
+        "playback"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/prism",
+      "path": "assets/icons/prism.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "d66b98eb9b3ab1c6a30d252a0e7de46b690491abfcc97b1144e2864aa5318071",
+      "bytes": 388,
+      "license": "MIT",
+      "tags": [
+        "physics",
+        "optics"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/quote",
+      "path": "assets/icons/quote.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "c90f59fc1febe37440d5c5e40c40141ce01d49e0f2850c03b2c980fe332eecef",
+      "bytes": 334,
+      "license": "MIT",
+      "tags": [
+        "editorial",
+        "documentary",
+        "citation"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/route",
+      "path": "assets/icons/route.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "6a33a8ce19d3fcb9d7d2aa909bf03b9f3a7375b9232591b1a38fffa8a8f799e1",
+      "bytes": 306,
+      "license": "MIT",
+      "tags": [
+        "cartography",
+        "navigation"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/scale",
+      "path": "assets/icons/scale.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "f41d9ab0f4beaa3925e41c5b34f521a2b85ae7e1767f39694d11ca6286687e18",
+      "bytes": 424,
+      "license": "MIT",
+      "tags": [
+        "physics",
+        "measurement"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/scroll",
+      "path": "assets/icons/scroll.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "eb6a3bf3acd6a77f73bb1cba4f4de96d188692feee2706e3aa91e76308366ae9",
+      "bytes": 409,
+      "license": "MIT",
+      "tags": [
+        "editorial",
+        "history",
+        "manuscript"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/server",
+      "path": "assets/icons/server.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "363f7ad99b3edc5e14be57cf835ba87e4df981b12de211fb353d1ece01319ff4",
+      "bytes": 445,
+      "license": "MIT",
+      "tags": [
+        "cs",
+        "infrastructure",
+        "systems"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/sigma",
+      "path": "assets/icons/sigma.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "5a846d5b2088fb40818f765f58c0488d2f0891e6a6890f05ecd8f7106628fa58",
+      "bytes": 240,
+      "license": "MIT",
+      "tags": [
+        "math",
+        "calculus",
+        "summation"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/sparkles",
+      "path": "assets/icons/sparkles.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "895588ec7a3a4fd35d3887f2dd2905ae7ac4388737dc8b46ea026d451f1475a4",
+      "bytes": 351,
+      "license": "MIT",
+      "tags": [
+        "direction",
+        "emphasis"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/sphere",
+      "path": "assets/icons/sphere.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "d26e6e3ee069bb23b888a082173974c0e39a1ef29bdcf4ca5c8258962d07a57d",
+      "bytes": 327,
+      "license": "MIT",
+      "tags": [
+        "math",
+        "geometry",
+        "3d"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/target",
+      "path": "assets/icons/target.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "2532353245269119a9e7457e96fdd90fc4929c3a95594fd720ea91586566fa1f",
+      "bytes": 289,
+      "license": "MIT",
+      "tags": [
+        "direction",
+        "focus"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/terminal",
+      "path": "assets/icons/terminal.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "a7058e26bc2e079965a7c4de444f365e7c0c96be9875a5c4ea7b87b32e3e7ae9",
+      "bytes": 317,
+      "license": "MIT",
+      "tags": [
+        "cs",
+        "cli",
+        "code"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/thermometer",
+      "path": "assets/icons/thermometer.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "7410d9ea1aa7edf1b3cbaec4d399d68a7f39a80103452b17dbe8b081a2083fb0",
+      "bytes": 322,
+      "license": "MIT",
+      "tags": [
+        "physics",
+        "thermodynamics"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/trending-down",
+      "path": "assets/icons/trending-down.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "ac8d6800621036c896c9d0fee8ad853458823c6a3bb2d16b1bb05e9e7a290bb9",
+      "bytes": 272,
+      "license": "MIT",
+      "tags": [
+        "finance",
+        "analytics"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/trending-up",
+      "path": "assets/icons/trending-up.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "8e484ebb21e133fa31a401f6bb8d05f6b45b421df6de225a295d27e31226ba4e",
+      "bytes": 271,
+      "license": "MIT",
+      "tags": [
+        "finance",
+        "analytics"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/triangle",
+      "path": "assets/icons/triangle.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "225aae1aec6790613bebd4a62ef2dfd3d72cde548bb3622c360e2eb81a11c211",
+      "bytes": 229,
+      "license": "MIT",
+      "tags": [
+        "math",
+        "geometry"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/volume-high",
+      "path": "assets/icons/volume-high.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "b4486b9e76391bb6c3d14a0e5379c91d3b27ecd1aa29a68d88485aed04bfd23c",
+      "bytes": 313,
+      "license": "MIT",
+      "tags": [
+        "media",
+        "audio"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/wave",
+      "path": "assets/icons/wave.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "b89940f28d6176ea6506173312890fece77edabb4cddfc2e5e3d8be7c87e304c",
+      "bytes": 247,
+      "license": "MIT",
+      "tags": [
+        "physics",
+        "optics",
+        "acoustics"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "icon/waveform",
+      "path": "assets/icons/waveform.svg",
+      "category": "icon",
+      "mimeType": "image/svg+xml",
+      "sha256": "aa2dbd0082c99eb711dd9a71e02da96067815888ee05d1248d93fb12ce5775c2",
+      "bytes": 382,
+      "license": "MIT",
+      "tags": [
+        "media",
+        "audio",
+        "sound"
+      ],
+      "viewBox": "0 0 24 24",
+      "strokeWidth": 1.5
+    },
+    {
+      "id": "katex/fonts/KaTeX_AMS-Regular.woff2",
+      "path": "assets/katex/fonts/KaTeX_AMS-Regular.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "0cdd387c9590a1a9f9794560022dbb59654a7d86f187aa0c81495ad42d3a7308",
+      "bytes": 28076,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_Caligraphic-Bold.woff2",
+      "path": "assets/katex/fonts/KaTeX_Caligraphic-Bold.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "de7701e42cf1f4cf0b766c03fb27977207eee2f4fd5d76fa82188406da43ea4c",
+      "bytes": 6912,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_Caligraphic-Regular.woff2",
+      "path": "assets/katex/fonts/KaTeX_Caligraphic-Regular.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "5d53e70ad607c2352162dec9e0923fb54ecdafaccbf604cd8dcf7d00facb989b",
+      "bytes": 6908,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_Fraktur-Bold.woff2",
+      "path": "assets/katex/fonts/KaTeX_Fraktur-Bold.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "74444efd593c005e3f4573b44524704c0af0a937fe911cca9e94068d0d140d3f",
+      "bytes": 11348,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_Fraktur-Regular.woff2",
+      "path": "assets/katex/fonts/KaTeX_Fraktur-Regular.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "51814d270d06ff0255dba0799994fa4d8c84d11f09951d47595f4abb1f3602dc",
+      "bytes": 11316,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_Main-Bold.woff2",
+      "path": "assets/katex/fonts/KaTeX_Main-Bold.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "0f60d1b897938ec918c8ce073092411baf9438f6739465693ff18b0f9d20b021",
+      "bytes": 25324,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_Main-BoldItalic.woff2",
+      "path": "assets/katex/fonts/KaTeX_Main-BoldItalic.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "99cd42a3c072d918f2f44984a807cf7aa16e13545fd0875fc07c6c65f99e715b",
+      "bytes": 16780,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_Main-Italic.woff2",
+      "path": "assets/katex/fonts/KaTeX_Main-Italic.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "97479ca6cce906abc961ecac96faa5f9ca2e61b8e7670d475826bcdee9a7c267",
+      "bytes": 16988,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_Main-Regular.woff2",
+      "path": "assets/katex/fonts/KaTeX_Main-Regular.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "c2342cd8b869e01752a9321dc17213fc40d4d04c79688c1d43f2cf316abd7866",
+      "bytes": 26272,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_Math-BoldItalic.woff2",
+      "path": "assets/katex/fonts/KaTeX_Math-BoldItalic.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "dc47344dbb6cb5b655c8460d561f4df5f501b90c804ad3c6cec65fe322351ab1",
+      "bytes": 16400,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_Math-Italic.woff2",
+      "path": "assets/katex/fonts/KaTeX_Math-Italic.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "7af58c5ec8f132a2ddde9027c6d7814decce4d3b822a11192a42a20e2e973264",
+      "bytes": 16440,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_SansSerif-Bold.woff2",
+      "path": "assets/katex/fonts/KaTeX_SansSerif-Bold.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "e99ae51144bf1232efcc1bfe5add36262c6866b0faab24fa75740e1b98577a62",
+      "bytes": 12216,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_SansSerif-Italic.woff2",
+      "path": "assets/katex/fonts/KaTeX_SansSerif-Italic.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "00b26ac825e2095056396e0553b8ac26d3f8ad158c3826e28b4c45b385c4714a",
+      "bytes": 12028,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_SansSerif-Regular.woff2",
+      "path": "assets/katex/fonts/KaTeX_SansSerif-Regular.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "68e8c73ef42afd3ccec58bf0fba302cce448938e7fc020a5e31f8a952eee1342",
+      "bytes": 10344,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_Script-Regular.woff2",
+      "path": "assets/katex/fonts/KaTeX_Script-Regular.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "036d4e95149b69ff9bcc0cd55771efeb25ffa3947293e69acd78d5ac328c684b",
+      "bytes": 9644,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_Size1-Regular.woff2",
+      "path": "assets/katex/fonts/KaTeX_Size1-Regular.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "6b47c40166b6dbe21a5dfca7718413f2147fd2399be1ba605d8ad39cedf25dfe",
+      "bytes": 5468,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_Size2-Regular.woff2",
+      "path": "assets/katex/fonts/KaTeX_Size2-Regular.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "d04c54219f9eaec6d4d4fd42dfb28785975a4794d6b2fc71e566b9cd6db842dd",
+      "bytes": 5208,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_Size3-Regular.woff2",
+      "path": "assets/katex/fonts/KaTeX_Size3-Regular.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "73d591271b1604960cb10bb90fee021670af7297017e0e98480b332d11f51995",
+      "bytes": 3624,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_Size4-Regular.woff2",
+      "path": "assets/katex/fonts/KaTeX_Size4-Regular.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "a4af7d414440a1c1790825cfb700cf9cf43b0f2c4b04f0ebc523011ad9853ec0",
+      "bytes": 4928,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/fonts/KaTeX_Typewriter-Regular.woff2",
+      "path": "assets/katex/fonts/KaTeX_Typewriter-Regular.woff2",
+      "category": "katex",
+      "mimeType": "font/woff2",
+      "sha256": "71d517d67827787cfabdf186914cc3358eda539e37931941f2b2fd4a21f68c0b",
+      "bytes": 13568,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/katex.min.css",
+      "path": "assets/katex/katex.min.css",
+      "category": "katex",
+      "mimeType": "text/css",
+      "sha256": "00e0b094171b07f58422075f469b4feac2b2f7bce1aeec943c08da4d697f4dcf",
+      "bytes": 24793,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/katex.min.js",
+      "path": "assets/katex/katex.min.js",
+      "category": "katex",
+      "mimeType": "application/javascript",
+      "sha256": "fa140498b8cfc8302cbe5e7cb1bdbc1f952bc38b3fa258ede09e73edbf9a74bc",
+      "bytes": 273081,
+      "license": "MIT"
+    },
+    {
+      "id": "katex/katex.mjs",
+      "path": "assets/katex/katex.mjs",
+      "category": "katex",
+      "mimeType": "application/javascript",
+      "sha256": "5f0c3749f8b28ce1a63b68de34d3950bb4aa1a9e0130865e4b09ecc9a250c8b7",
+      "bytes": 603305,
+      "license": "MIT"
+    },
+    {
+      "id": "map/eurasia-silk-road",
+      "path": "assets/maps/eurasia-silk-road.geojson",
+      "category": "map",
+      "mimeType": "application/geo+json",
+      "sha256": "d5f1024d527bb01e1b02a8f7db771ee8b3763884af5576cbb185210bf0d15a02",
+      "bytes": 5336,
+      "license": "MIT",
+      "featureCount": 10
+    },
+    {
+      "id": "map/vietnam-regions-provinces",
+      "path": "assets/maps/vietnam-regions-provinces.geojson",
+      "category": "map",
+      "mimeType": "application/geo+json",
+      "sha256": "d58aa0b49bf2e2ac1998e5652cedc2f7eb1aaea1514c386e2bdaa7a20072be2d",
+      "bytes": 17624,
+      "license": "MIT",
+      "featureCount": 28
+    },
+    {
+      "id": "map/world-countries-tier1",
+      "path": "assets/maps/world-countries-tier1.geojson",
+      "category": "map",
+      "mimeType": "application/geo+json",
+      "sha256": "a719562153ec797ae869f8ca2089dc5b5733530f2af7c1dba6ef5750f7937ab8",
+      "bytes": 33151,
+      "license": "MIT",
+      "featureCount": 32
+    },
+    {
+      "id": "map/world-rivers-cities",
+      "path": "assets/maps/world-rivers-cities.geojson",
+      "category": "map",
+      "mimeType": "application/geo+json",
+      "sha256": "05b2c45f2906a9598f1d82f3909451627df5dfcd7913db2e62a169000d28c246",
+      "bytes": 13685,
+      "license": "MIT",
+      "featureCount": 30
+    },
+    {
+      "id": "map/world-simplified",
+      "path": "assets/maps/world-simplified.geojson",
+      "category": "map",
+      "mimeType": "application/geo+json",
+      "sha256": "57b9a1c077f8a3ee53cbea50b9fcf9a0d039845964c8df947ea48c5ecc056863",
+      "bytes": 6624,
+      "license": "MIT",
+      "featureCount": 6
+    },
+    {
+      "id": "sfx/ambient_pad",
+      "path": "assets/sfx/ambient_pad.mp3",
+      "category": "sfx",
+      "mimeType": "audio/mpeg",
+      "sha256": "7d54eee89679721cf78b02c434f16dfc6da488e337149c97e069e66282d11cd7",
+      "bytes": 97389,
+      "license": "MIT"
+    },
+    {
+      "id": "sfx/chime_harmonic",
+      "path": "assets/sfx/chime_harmonic.wav",
+      "category": "sfx",
+      "mimeType": "audio/wav",
+      "sha256": "6499ca089741f97b5dccf044e1e86efa99ad1636fde008bec21722c5007faf35",
+      "bytes": 163244,
+      "license": "MIT"
+    },
+    {
+      "id": "sfx/clock_tick",
+      "path": "assets/sfx/clock_tick.wav",
+      "category": "sfx",
+      "mimeType": "audio/wav",
+      "sha256": "bc1fff99b7744ad819ddcbf542e20db0cc8d8eefeb3c579049458877f0e96291",
+      "bytes": 9644,
+      "license": "MIT"
+    },
+    {
+      "id": "sfx/impact_heavy",
+      "path": "assets/sfx/impact_heavy.wav",
+      "category": "sfx",
+      "mimeType": "audio/wav",
+      "sha256": "72c43f8470332bd3a7121787ff6f71087b7287b2beeac0e48e072930297e08d4",
+      "bytes": 92204,
+      "license": "MIT"
+    },
+    {
+      "id": "sfx/whoosh_air",
+      "path": "assets/sfx/whoosh_air.mp3",
+      "category": "sfx",
+      "mimeType": "audio/mpeg",
+      "sha256": "96ed5ec44d15b65589ec310fc015dfbe0ab98584164b0ca70aef1845393d0dbe",
+      "bytes": 11565,
+      "license": "MIT"
+    }
+  ]
+}

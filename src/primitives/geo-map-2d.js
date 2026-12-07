@@ -396,6 +396,13 @@ function normalizeRingCoords(ring) {
   return ring.map(readLonLat);
 }
 
+function normalizeLineCoords(line) {
+  if (!Array.isArray(line) || line.length < 2) {
+    throw new Error('GeoMap2D line must have at least 2 coordinate pairs');
+  }
+  return line.map(readLonLat);
+}
+
 function normalizeGeoFeature(feat, fallbackIdx = 0) {
   if (!feat || typeof feat !== 'object') {
     throw new Error('GeoMap2D invalid GeoJSON feature');
@@ -406,33 +413,56 @@ function normalizeGeoFeature(feat, fallbackIdx = 0) {
   const name = normalizeNfc(String(props.name ?? id));
   const code = normalizeNfc(String(props.code ?? ''));
   const region = normalizeNfc(String(props.region ?? ''));
+  const layer = normalizeNfc(String(props.layer ?? ''));
 
   const geom = feat.type === 'Feature' ? feat.geometry : feat;
   if (!geom || typeof geom !== 'object' || !geom.type) {
     throw new Error(`GeoMap2D feature "${id}" missing geometry`);
   }
 
-  let polygons;
   if (geom.type === 'Polygon') {
     if (!Array.isArray(geom.coordinates) || geom.coordinates.length === 0) {
       throw new Error(`GeoMap2D Polygon "${id}" has empty coordinates`);
     }
-    polygons = [geom.coordinates.map(normalizeRingCoords)];
-  } else if (geom.type === 'MultiPolygon') {
+    const polygons = [geom.coordinates.map(normalizeRingCoords)];
+    return { kind: 'geo', geometryType: 'Polygon', id, code, name, region, layer, polygons };
+  }
+  if (geom.type === 'MultiPolygon') {
     if (!Array.isArray(geom.coordinates) || geom.coordinates.length === 0) {
       throw new Error(`GeoMap2D MultiPolygon "${id}" has empty coordinates`);
     }
-    polygons = geom.coordinates.map((poly) => {
+    const polygons = geom.coordinates.map((poly) => {
       if (!Array.isArray(poly) || poly.length === 0) {
         throw new Error(`GeoMap2D MultiPolygon "${id}" contains an empty polygon`);
       }
       return poly.map(normalizeRingCoords);
     });
-  } else {
-    throw new Error(`GeoMap2D unsupported GeoJSON geometry type "${geom.type}"`);
+    return { kind: 'geo', geometryType: 'MultiPolygon', id, code, name, region, layer, polygons };
+  }
+  if (geom.type === 'LineString') {
+    const lines = [normalizeLineCoords(geom.coordinates)];
+    return { kind: 'geo', geometryType: 'LineString', id, code, name, region, layer, lines };
+  }
+  if (geom.type === 'MultiLineString') {
+    if (!Array.isArray(geom.coordinates) || geom.coordinates.length === 0) {
+      throw new Error(`GeoMap2D MultiLineString "${id}" has empty coordinates`);
+    }
+    const lines = geom.coordinates.map(normalizeLineCoords);
+    return { kind: 'geo', geometryType: 'MultiLineString', id, code, name, region, layer, lines };
+  }
+  if (geom.type === 'Point') {
+    const points = [readLonLat(geom.coordinates)];
+    return { kind: 'geo', geometryType: 'Point', id, code, name, region, layer, points };
+  }
+  if (geom.type === 'MultiPoint') {
+    if (!Array.isArray(geom.coordinates) || geom.coordinates.length === 0) {
+      throw new Error(`GeoMap2D MultiPoint "${id}" has empty coordinates`);
+    }
+    const points = geom.coordinates.map(readLonLat);
+    return { kind: 'geo', geometryType: 'MultiPoint', id, code, name, region, layer, points };
   }
 
-  return { kind: 'geo', id, code, name, region, polygons };
+  throw new Error(`GeoMap2D unsupported GeoJSON geometry type "${geom.type}"`);
 }
 
 function parseMapDataObject(data) {
@@ -494,7 +524,15 @@ function parseMapDataObject(data) {
       } else {
         throw new Error(`GeoMap2D regions[${i}] ("${id}") missing polygons/rings/points`);
       }
-      features.push({ kind: 'geo', id, code, name, region: normalizeNfc(String(r.region ?? '')), polygons });
+      features.push({
+        kind: 'geo',
+        id,
+        code,
+        name,
+        region: normalizeNfc(String(r.region ?? '')),
+        layer: normalizeNfc(String(r.layer ?? '')),
+        polygons,
+      });
     }
     if (features.length === 0) {
       throw new Error('GeoMap2D regions array is empty');
@@ -509,7 +547,15 @@ function parseMapDataObject(data) {
     }
     return data.features.map((f, idx) => normalizeGeoFeature(f, idx));
   }
-  if (data.type === 'Feature' || data.type === 'Polygon' || data.type === 'MultiPolygon') {
+  if (
+    data.type === 'Feature'
+    || data.type === 'Polygon'
+    || data.type === 'MultiPolygon'
+    || data.type === 'LineString'
+    || data.type === 'MultiLineString'
+    || data.type === 'Point'
+    || data.type === 'MultiPoint'
+  ) {
     return [normalizeGeoFeature(data, 0)];
   }
 
@@ -637,6 +683,29 @@ export class GeoMap2D extends Node {
 
     this.routeColor = opts.routeColor ?? PALETTE.accentAmber;
     this.secondaryRouteColor = opts.secondaryRouteColor ?? PALETTE.accentSlate;
+    this.riverStroke = opts.riverStroke ?? PALETTE.accentSlate;
+    this.riverWidth = Number.isFinite(Number(opts.riverWidth)) ? Math.max(0.2, Number(opts.riverWidth)) : 1.6;
+    this.cityRadius = Number.isFinite(Number(opts.cityRadius)) ? Math.max(0.5, Number(opts.cityRadius)) : 3.5;
+    this.cityColor = opts.cityColor ?? PALETTE.inkPure;
+    this.showFeatureLabels = Boolean(opts.showFeatureLabels ?? false);
+    this.layers = Array.isArray(opts.layers)
+      ? opts.layers.map((l) => normalizeNfc(String(l)).toLowerCase())
+      : null;
+
+    this.autoFitBounds = Boolean(opts.autoFitBounds ?? false);
+    this.fitTarget = opts.fitTarget ?? null;
+    this.fitOptions = opts.fitOptions && typeof opts.fitOptions === 'object' ? { ...opts.fitOptions } : {};
+    this.fitBoundsPadding = clamp(
+      Number.isFinite(Number(opts.fitBoundsPadding)) ? Number(opts.fitBoundsPadding) : 0.08,
+      0,
+      0.45,
+    );
+    const minSpanDeg = opts.fitBoundsMinSpanDeg ?? 0.05;
+    if (typeof minSpanDeg !== 'number' || !Number.isFinite(minSpanDeg) || minSpanDeg <= 0) {
+      throw new RangeError(`GeoMap2D fitBoundsMinSpanDeg must be > 0, got ${minSpanDeg}`);
+    }
+    this.fitBoundsMinSpanDeg = minSpanDeg;
+
     this.borderColor = opts.borderColor ?? PALETTE.inkFaint;
     this.borderWidth = Number.isFinite(Number(opts.borderWidth)) ? Math.max(0, Number(opts.borderWidth)) : 1;
 
@@ -694,6 +763,9 @@ export class GeoMap2D extends Node {
     }
     if (this._timelineRuler && Array.isArray(opts.eras)) {
       this.pairWithTimelineRuler(this._timelineRuler, opts.eras, { timeline: opts.timeline });
+    }
+    if (this.autoFitBounds && this._ready) {
+      this.fitBounds(this.fitTarget, this.fitOptions);
     }
     if (this._renderGate) {
       this.registerWithRenderGate(this._renderGate);
@@ -786,6 +858,9 @@ export class GeoMap2D extends Node {
             this._features = parseRawMapText(loadedText, this.src);
             this._featurePathsCache.clear();
             this._ready = true;
+            if (this.autoFitBounds) {
+              this.fitBounds(this.fitTarget, this.fitOptions);
+            }
             return this;
           } catch (parseErr) {
             this._loadError = parseErr;
@@ -808,6 +883,9 @@ export class GeoMap2D extends Node {
           this._features = parseRawMapText(raw, resolvedUrl);
           this._featurePathsCache.clear();
           this._ready = true;
+          if (this.autoFitBounds) {
+            this.fitBounds(this.fitTarget, this.fitOptions);
+          }
           return this;
         })
         .catch((err) => {
@@ -861,6 +939,282 @@ export class GeoMap2D extends Node {
       projection: this.projection,
       bounds: this.bounds,
     });
+  }
+
+  fitBounds(boundsOrFeatures = null, opts = {}) {
+    const cfg = opts && typeof opts === 'object' ? opts : {};
+    const minSpanDeg = cfg.minSpanDeg ?? this.fitBoundsMinSpanDeg;
+    if (typeof minSpanDeg !== 'number' || !Number.isFinite(minSpanDeg) || minSpanDeg <= 0) {
+      throw new RangeError(`GeoMap2D.fitBounds minSpanDeg must be > 0, got ${minSpanDeg}`);
+    }
+
+    const coords = [];
+    const pushCoord = (lon, lat) => {
+      if (Number.isFinite(lon) && Number.isFinite(lat)) {
+        coords.push({ lon, lat });
+      }
+    };
+
+    const extractFromNormalizedFeature = (feat) => {
+      if (!feat || typeof feat !== 'object') return;
+      if (Array.isArray(feat.polygons)) {
+        for (const poly of feat.polygons) {
+          for (const ring of poly) {
+            for (const pt of ring) pushCoord(pt.lon, pt.lat);
+          }
+        }
+      }
+      if (Array.isArray(feat.lines)) {
+        for (const line of feat.lines) {
+          for (const pt of line) pushCoord(pt.lon, pt.lat);
+        }
+      }
+      if (Array.isArray(feat.points)) {
+        for (const pt of feat.points) pushCoord(pt.lon, pt.lat);
+      }
+    };
+
+    const extractFromItem = (item) => {
+      if (Array.isArray(item) && item.length >= 2 && typeof item[0] === 'number' && typeof item[1] === 'number') {
+        const pt = readLonLat(item);
+        pushCoord(pt.lon, pt.lat);
+        return;
+      }
+      if (!item || typeof item !== 'object') {
+        throw new TypeError(`GeoMap2D.fitBounds unsupported target item: ${String(item)}`);
+      }
+      if ('minLon' in item && 'maxLon' in item && 'minLat' in item && 'maxLat' in item) {
+        const bMinLon = Number(item.minLon);
+        const bMaxLon = Number(item.maxLon);
+        const bMinLat = Number(item.minLat);
+        const bMaxLat = Number(item.maxLat);
+        if (
+          !Number.isFinite(bMinLon) || !Number.isFinite(bMaxLon)
+          || !Number.isFinite(bMinLat) || !Number.isFinite(bMaxLat)
+          || bMaxLon < bMinLon || bMaxLat < bMinLat
+        ) {
+          throw new RangeError(
+            `GeoMap2D.fitBounds invalid bounds object: minLon=${item.minLon}, maxLon=${item.maxLon}, minLat=${item.minLat}, maxLat=${item.maxLat}`,
+          );
+        }
+        pushCoord(bMinLon, bMinLat);
+        pushCoord(bMaxLon, bMaxLat);
+        return;
+      }
+      if (item.kind === 'geo') {
+        extractFromNormalizedFeature(item);
+        return;
+      }
+      if (item.type === 'FeatureCollection' && Array.isArray(item.features)) {
+        for (const f of item.features) extractFromItem(f);
+        return;
+      }
+      if (
+        item.type === 'Feature'
+        || item.type === 'Polygon'
+        || item.type === 'MultiPolygon'
+        || item.type === 'LineString'
+        || item.type === 'MultiLineString'
+        || item.type === 'Point'
+        || item.type === 'MultiPoint'
+      ) {
+        extractFromNormalizedFeature(normalizeGeoFeature(item));
+        return;
+      }
+      if ('lon' in item || 'lng' in item || 'x' in item || 'lat' in item || 'y' in item) {
+        const pt = readLonLat(item);
+        pushCoord(pt.lon, pt.lat);
+        return;
+      }
+      throw new TypeError('GeoMap2D.fitBounds unrecognized target object');
+    };
+
+    const matchFeatureKeys = (keys) => {
+      const keySet = new Set(keys.map((k) => normalizeNfc(String(k)).toLowerCase()));
+      for (const feat of this._features) {
+        if (
+          (feat.id && keySet.has(feat.id.toLowerCase()))
+          || (feat.code && keySet.has(feat.code.toLowerCase()))
+          || (feat.name && keySet.has(feat.name.toLowerCase()))
+        ) {
+          extractFromNormalizedFeature(feat);
+        }
+      }
+    };
+
+    if (boundsOrFeatures === null || boundsOrFeatures === undefined) {
+      const activeLayers = Array.isArray(cfg.layers)
+        ? cfg.layers.map((l) => normalizeNfc(String(l)).toLowerCase())
+        : this.layers;
+      const layerSet = Array.isArray(activeLayers) && activeLayers.length > 0 ? new Set(activeLayers) : null;
+      for (const feat of this._features) {
+        if (layerSet && !layerSet.has((feat.layer || '').toLowerCase())) continue;
+        extractFromNormalizedFeature(feat);
+      }
+      if (cfg.includeOverlays !== false) {
+        for (const r of this.routes) {
+          for (const pt of r.points) pushCoord(pt.lon, pt.lat);
+        }
+        for (const m of this.markers) {
+          pushCoord(m.lon, m.lat);
+        }
+      }
+    } else if (typeof boundsOrFeatures === 'string') {
+      matchFeatureKeys([boundsOrFeatures]);
+    } else if (Array.isArray(boundsOrFeatures)) {
+      if (boundsOrFeatures.length > 0 && boundsOrFeatures.every((x) => typeof x === 'string')) {
+        matchFeatureKeys(boundsOrFeatures);
+      } else {
+        for (const item of boundsOrFeatures) extractFromItem(item);
+      }
+    } else {
+      extractFromItem(boundsOrFeatures);
+    }
+
+    if (coords.length === 0) {
+      if (cfg.fallbackToDefault === true) {
+        this.bounds = { ...DEFAULT_GEO_BOUNDS };
+        this._featurePathsCache.clear();
+        this._routeCache.clear();
+        for (let i = 0; i < this.routes.length; i++) {
+          this._compileRoutePath(this.routes[i], i);
+        }
+        return this;
+      }
+      throw new RangeError('GeoMap2D.fitBounds requires at least one valid geographic coordinate');
+    }
+
+    let rawMinLon = Infinity;
+    let rawMaxLon = -Infinity;
+    let rawMinLat = Infinity;
+    let rawMaxLat = -Infinity;
+    for (const c of coords) {
+      if (c.lon < rawMinLon) rawMinLon = c.lon;
+      if (c.lon > rawMaxLon) rawMaxLon = c.lon;
+      if (c.lat < rawMinLat) rawMinLat = c.lat;
+      if (c.lat > rawMaxLat) rawMaxLat = c.lat;
+    }
+
+    let minLon = rawMinLon;
+    let maxLon = rawMaxLon;
+    let minLat = rawMinLat;
+    let maxLat = rawMaxLat;
+
+    if (maxLon - minLon < minSpanDeg) {
+      const midLon = (minLon + maxLon) * 0.5;
+      minLon = midLon - minSpanDeg * 0.5;
+      maxLon = midLon + minSpanDeg * 0.5;
+    }
+    if (maxLat - minLat < minSpanDeg) {
+      const midLat = (minLat + maxLat) * 0.5;
+      minLat = midLat - minSpanDeg * 0.5;
+      maxLat = midLat + minSpanDeg * 0.5;
+    }
+
+    const rawPad = cfg.padding ?? this.fitBoundsPadding;
+    const padRatio = clamp(Number.isFinite(Number(rawPad)) ? Number(rawPad) : 0.08, 0, 0.45);
+    const lonPad = (maxLon - minLon) * padRatio;
+    const latPad = (maxLat - minLat) * padRatio;
+    minLon -= lonPad;
+    maxLon += lonPad;
+    minLat -= latPad;
+    maxLat += latPad;
+
+    if (cfg.preserveAspect !== false) {
+      const targetAspect = this.width / this.height;
+      if (this.projection === 'mercator') {
+        const spanLatTarget = Math.min(MERC_MAX_LAT * 2, Math.max(minSpanDeg, maxLat - minLat));
+        minLat = clamp(minLat, -MERC_MAX_LAT, MERC_MAX_LAT);
+        maxLat = clamp(maxLat, -MERC_MAX_LAT, MERC_MAX_LAT);
+        if (maxLat - minLat < spanLatTarget - 1e-12) {
+          if (maxLat >= MERC_MAX_LAT - 1e-12) {
+            minLat = Math.max(-MERC_MAX_LAT, maxLat - spanLatTarget);
+          } else if (minLat <= -MERC_MAX_LAT + 1e-12) {
+            maxLat = Math.min(MERC_MAX_LAT, minLat + spanLatTarget);
+          } else {
+            const mid = clamp((minLat + maxLat) * 0.5, -MERC_MAX_LAT + spanLatTarget * 0.5, MERC_MAX_LAT - spanLatTarget * 0.5);
+            minLat = mid - spanLatTarget * 0.5;
+            maxLat = mid + spanLatTarget * 0.5;
+          }
+        }
+        let psiMin = mercatorPsi(minLat);
+        let psiMax = mercatorPsi(maxLat);
+        const psiSpan = Math.max(1e-9, psiMax - psiMin);
+        const lonSpan = Math.max(1e-9, maxLon - minLon);
+        const curAspect = (lonSpan * DEG2RAD) / psiSpan;
+        if (curAspect < targetAspect) {
+          const newLonSpan = (psiSpan * targetAspect) / DEG2RAD;
+          const midLon = (minLon + maxLon) * 0.5;
+          minLon = midLon - newLonSpan * 0.5;
+          maxLon = midLon + newLonSpan * 0.5;
+        } else if (curAspect > targetAspect) {
+          const newPsiSpan = (lonSpan * DEG2RAD) / targetAspect;
+          const midPsi = (psiMin + psiMax) * 0.5;
+          psiMin = midPsi - newPsiSpan * 0.5;
+          psiMax = midPsi + newPsiSpan * 0.5;
+          minLat = clamp((2 * Math.atan(Math.exp(psiMin)) - Math.PI * 0.5) * RAD2DEG, -MERC_MAX_LAT, MERC_MAX_LAT);
+          maxLat = clamp((2 * Math.atan(Math.exp(psiMax)) - Math.PI * 0.5) * RAD2DEG, -MERC_MAX_LAT, MERC_MAX_LAT);
+        }
+      } else {
+        const lonSpan = Math.max(1e-9, maxLon - minLon);
+        const latSpan = Math.max(1e-9, maxLat - minLat);
+        const curAspect = lonSpan / latSpan;
+        if (curAspect < targetAspect) {
+          const newLonSpan = latSpan * targetAspect;
+          const midLon = (minLon + maxLon) * 0.5;
+          minLon = midLon - newLonSpan * 0.5;
+          maxLon = midLon + newLonSpan * 0.5;
+        } else if (curAspect > targetAspect) {
+          const newLatSpan = lonSpan / targetAspect;
+          const midLat = (minLat + maxLat) * 0.5;
+          minLat = midLat - newLatSpan * 0.5;
+          maxLat = midLat + newLatSpan * 0.5;
+        }
+      }
+    }
+
+    if (cfg.clampWorld !== false) {
+      const lonSpan = Math.min(360, Math.max(minSpanDeg, maxLon - minLon));
+      if (minLon < -180) {
+        minLon = -180;
+        maxLon = Math.min(180, -180 + lonSpan);
+      }
+      if (maxLon > 180) {
+        maxLon = 180;
+        minLon = Math.max(-180, 180 - lonSpan);
+      }
+      if (maxLon - minLon < lonSpan - 1e-12) {
+        if (maxLon >= 180 - 1e-12) minLon = Math.max(-180, maxLon - lonSpan);
+        else maxLon = Math.min(180, minLon + lonSpan);
+      }
+      const maxAbsLat = this.projection === 'mercator' ? MERC_MAX_LAT : 89.9;
+      const latSpan = Math.min(maxAbsLat * 2, Math.max(minSpanDeg, maxLat - minLat));
+      if (minLat < -maxAbsLat) {
+        minLat = -maxAbsLat;
+        maxLat = Math.min(maxAbsLat, -maxAbsLat + latSpan);
+      }
+      if (maxLat > maxAbsLat) {
+        maxLat = maxAbsLat;
+        minLat = Math.max(-maxAbsLat, maxAbsLat - latSpan);
+      }
+      if (maxLat - minLat < latSpan - 1e-12) {
+        if (maxLat >= maxAbsLat - 1e-12) minLat = Math.max(-maxAbsLat, maxLat - latSpan);
+        else maxLat = Math.min(maxAbsLat, minLat + latSpan);
+      }
+    }
+
+    this.bounds = {
+      minLon: normZero(minLon),
+      maxLon: normZero(maxLon),
+      minLat: normZero(minLat),
+      maxLat: normZero(maxLat),
+    };
+    this._featurePathsCache.clear();
+    this._routeCache.clear();
+    for (let i = 0; i < this.routes.length; i++) {
+      this._compileRoutePath(this.routes[i], i);
+    }
+    return this;
   }
 
   addRoute(routeOpts = {}) {
@@ -1205,6 +1559,42 @@ export class GeoMap2D extends Node {
       }
       subpathBreaks.push(...feat.subpathBreaks);
       closedSubpaths.push(...feat.closedSubpaths);
+    } else if (feat.lines) {
+      for (const line of feat.lines) {
+        const splitSubpaths = splitAntimeridianPoints(line);
+        for (const sub of splitSubpaths) {
+          if (sub.length < 2) continue;
+          const projected = sub.map((pt) => this.project(pt.lon, pt.lat));
+          subpathBreaks.push(segments.length);
+          for (let i = 0; i < projected.length - 1; i++) {
+            segments.push(lineSeg(projected[i], projected[i + 1]));
+          }
+          closedSubpaths.push(false);
+        }
+      }
+      const vp = new VectorPath({
+        segments,
+        subpathBreaks,
+        closedSubpaths,
+        stroke: this.riverStroke,
+        fill: null,
+        strokeWidth: this.riverWidth,
+        lineCap: 'round',
+        lineJoin: 'round',
+      });
+      this._featurePathsCache.set(key, vp);
+      return vp;
+    } else if (feat.points) {
+      const vp = new VectorPath({
+        segments: [],
+        subpathBreaks: [],
+        closedSubpaths: [],
+        stroke: this.cityColor,
+        fill: this.cityColor,
+        strokeWidth: 0,
+      });
+      this._featurePathsCache.set(key, vp);
+      return vp;
     } else {
       for (const polygon of feat.polygons) {
         for (const ring of polygon) {
@@ -1369,9 +1759,16 @@ export class GeoMap2D extends Node {
       this._drawGraticule(ctx);
     }
 
-    // 3. Landmass features
+    // 3. Landmass, river/line, and city/point features
     if (drawProg > 0.001 && this._features.length > 0) {
-      for (const feat of this._features) {
+      const layerSet = Array.isArray(this.layers) && this.layers.length > 0 ? new Set(this.layers) : null;
+      const activeFeatures = layerSet
+        ? this._features.filter((f) => layerSet.has((f.layer || '').toLowerCase()))
+        : this._features;
+
+      // 3a. Polygon & SVG landmass features
+      for (const feat of activeFeatures) {
+        if (feat.lines || feat.points) continue;
         const vp = this._compileFeaturePath(feat);
         if (vp.segments.length === 0) continue;
         const highlighted = this._isHighlightedFeature(feat);
@@ -1398,6 +1795,63 @@ export class GeoMap2D extends Node {
             vp.stroke = null;
             vp.drawProgress = 1;
             vp.draw(ctx);
+          }
+        }
+      }
+
+      // 3b. Open LineString / MultiLineString layers (rivers, borders)
+      for (const feat of activeFeatures) {
+        if (!feat.lines) continue;
+        const vp = this._compileFeaturePath(feat);
+        if (vp.segments.length === 0) continue;
+        const highlighted = this._isHighlightedFeature(feat);
+        const targetStroke = highlighted ? this.highlightStroke : this.riverStroke;
+
+        if (drawProg >= 0.9999) {
+          vp.fill = null;
+          vp.stroke = targetStroke;
+          vp.strokeWidth = this.riverWidth;
+          vp.drawProgress = 1;
+          vp.draw(ctx);
+        } else {
+          const sub = vp.subcurve(0, drawProg);
+          sub.stroke = targetStroke;
+          sub.strokeWidth = this.riverWidth;
+          sub.fill = null;
+          sub.draw(ctx);
+        }
+      }
+
+      // 3c. Point / MultiPoint layers (cities, landmarks)
+      const labelFontFamily = resolveFontFamily(this.fontFamily);
+      for (const feat of activeFeatures) {
+        if (!feat.points) continue;
+        const highlighted = this._isHighlightedFeature(feat);
+        const dotColor = highlighted ? this.highlightStroke : this.cityColor;
+        for (const geoPt of feat.points) {
+          const pt = this.project(geoPt.lon, geoPt.lat);
+          if (highlighted) {
+            ctx.save();
+            ctx.strokeStyle = this.highlightStroke;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, this.cityRadius + 3.5, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+          ctx.fillStyle = dotColor;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, this.cityRadius, 0, Math.PI * 2);
+          ctx.fill();
+
+          if (this.showFeatureLabels && feat.name && typeof ctx.fillText === 'function') {
+            ctx.save();
+            ctx.font = `500 ${this.fontSize}px ${labelFontFamily}`;
+            ctx.fillStyle = this.labelColor;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(normalizeNfc(feat.name), pt.x + 8, pt.y - 8);
+            ctx.restore();
           }
         }
       }
@@ -1438,7 +1892,7 @@ export class GeoMap2D extends Node {
     }
 
     // 5. City / landmark markers + NFC labels
-    this.fontFamily = resolveFontFamily(this.fontFamily);
+    const markerFontFamily = resolveFontFamily(this.fontFamily);
     for (const marker of this.markers) {
       const pt = this.project(marker.lon, marker.lat);
       if (marker.highlight) {
@@ -1458,7 +1912,7 @@ export class GeoMap2D extends Node {
       if (marker.label && typeof ctx.fillText === 'function') {
         const label = normalizeNfc(marker.label);
         ctx.save();
-        ctx.font = `500 ${this.fontSize}px ${this.fontFamily}`;
+        ctx.font = `500 ${this.fontSize}px ${markerFontFamily}`;
         ctx.fillStyle = this.labelColor;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';

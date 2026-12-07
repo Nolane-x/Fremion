@@ -37,6 +37,7 @@ const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(MODULE_DIR, '..', '..');
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif']);
+const DATA_EXTS = new Set(['.json', '.geojson', '.srt', '.vtt']);
 
 const MIME_TYPES = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -57,6 +58,8 @@ const MIME_TYPES = Object.freeze({
   '.gif': 'image/gif',
   '.json': 'application/json; charset=utf-8',
   '.geojson': 'application/geo+json; charset=utf-8',
+  '.srt': 'text/plain; charset=utf-8',
+  '.vtt': 'text/vtt; charset=utf-8',
 });
 
 function toPosix(p) {
@@ -409,7 +412,7 @@ function rewriteSceneModuleSource(source, fileDir, ctx) {
         } else if (tok.value.startsWith('./') || tok.value.startsWith('../')) {
           const { base, suffix } = splitUrlSuffix(tok.value);
           const ext = path.extname(base).toLowerCase();
-          if (IMAGE_EXTS.has(ext) || isEsmSpecifierContext(nonCommentTail)) {
+          if (IMAGE_EXTS.has(ext) || DATA_EXTS.has(ext) || isEsmSpecifierContext(nonCommentTail)) {
             const fsPath = path.resolve(fileDir, base);
             rewritten = mapResolvedPathToHttp(fsPath, suffix, ctx);
           }
@@ -733,7 +736,7 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
           const fam = String(face.family || '').replace(/^['"]|['"]$/g, '');
           const isTargetFont =
             /^KaTeX_/i.test(fam) ||
-            /^(Be Vietnam Pro|Inter|JetBrains Mono)$/i.test(fam);
+            /^(Be Vietnam Pro|Inter|JetBrains Mono|Newsreader|Playpen Sans)$/i.test(fam);
           if (isTargetFont && typeof face.load === 'function') {
             preloadTasks.push(Promise.resolve(face.load()).catch(() => {}));
           }
@@ -855,6 +858,7 @@ async function initializeHarnessInPage(cdp, { sceneDef, props }) {
         const ctorName = node.constructor?.name || node.type || '';
         if (
           ctorName === 'TimelineRuler' ||
+          ctorName === 'SubtitleTrack' ||
           ctorName === 'Particles' ||
           ctorName === 'WaveOptics' ||
           ctorName === 'ImpactFrameFX' ||
@@ -1501,10 +1505,66 @@ function parseRenderRange(rawRange, totalSceneFrames) {
 const CACHE_ASSET_EXTS = new Set([
   '.woff2', '.woff', '.ttf', '.otf', '.css',
   '.svg', '.png', '.jpg', '.jpeg', '.webp', '.gif',
-  '.geojson', '.json', '.wav', '.mp3', '.ogg', '.m4a', '.aac', '.flac',
+  '.geojson', '.json', '.srt', '.vtt', '.wav', '.mp3', '.ogg', '.m4a', '.aac', '.flac',
 ]);
 
-function collectModuleAssetAndSrcRefs(source, fileDir, { repoRoot, sceneDir }) {
+function parseJsTemplateToken(source, startIdx) {
+  let i = startIdx + 1;
+  let value = '';
+  let hasInterpolation = false;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === '`') {
+      return { endIdx: i + 1, value, closed: true, hasInterpolation };
+    }
+    if (ch === '\\' && i + 1 < source.length) {
+      const next = source[i + 1];
+      if (next === 'n') value += '\n';
+      else if (next === 'r') value += '\r';
+      else if (next === 't') value += '\t';
+      else if (next === 'b') value += '\b';
+      else if (next === 'f') value += '\f';
+      else if (next === '0') value += '\0';
+      else value += next;
+      i += 2;
+      continue;
+    }
+    if (ch === '$' && source[i + 1] === '{') {
+      hasInterpolation = true;
+      i += 2;
+      let depth = 1;
+      while (i < source.length && depth > 0) {
+        const ic = source[i];
+        if (ic === '{') depth += 1;
+        else if (ic === '}') depth -= 1;
+        else if (ic === '"' || ic === "'") {
+          const strTok = parseJsStringToken(source, i);
+          i = strTok.endIdx;
+          continue;
+        } else if (ic === '`') {
+          const nested = parseJsTemplateToken(source, i);
+          i = nested.endIdx;
+          continue;
+        } else if (ic === '/' && source[i + 1] === '/') {
+          const nl = source.indexOf('\n', i);
+          i = nl === -1 ? source.length : nl + 1;
+          continue;
+        } else if (ic === '/' && source[i + 1] === '*') {
+          const end = source.indexOf('*/', i + 2);
+          i = end === -1 ? source.length : end + 2;
+          continue;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    value += ch;
+    i += 1;
+  }
+  return { endIdx: i, value, closed: false, hasInterpolation };
+}
+
+function collectModuleAssetAndSrcRefs(source, fileDir, { repoRoot, sceneDir, iconAssetMap = null }) {
   const raw = String(source ?? '');
   const srcRoot = path.join(repoRoot, 'src');
   const assetsRoot = path.join(repoRoot, 'assets');
@@ -1559,6 +1619,20 @@ function collectModuleAssetAndSrcRefs(source, fileDir, { repoRoot, sceneDir }) {
     if (sceneDir && CACHE_ASSET_EXTS.has(ext) && !/^[a-zA-Z]+:\/\//.test(base) && !path.isAbsolute(base)) {
       const candidate = resolveSafeChildPath(sceneDir, base);
       if (candidate) assetCandidates.push(candidate);
+      return;
+    }
+
+    if (!ext && !/^[a-zA-Z]+:\/\//.test(base) && !path.isAbsolute(base)) {
+      const nfcBase = base.normalize('NFC');
+      if (iconAssetMap && iconAssetMap.has(nfcBase)) {
+        assetCandidates.push(iconAssetMap.get(nfcBase));
+        return;
+      }
+      if (/^(?:icon\/)?[a-z0-9][a-z0-9_-]{0,80}$/i.test(nfcBase)) {
+        const bareIcon = nfcBase.replace(/^icon\//i, '');
+        const iconCandidate = resolveSafeChildPath(path.join(assetsRoot, 'icons'), `${bareIcon}.svg`);
+        if (iconCandidate) assetCandidates.push(iconCandidate);
+      }
     }
   };
 
@@ -1587,6 +1661,15 @@ function collectModuleAssetAndSrcRefs(source, fileDir, { repoRoot, sceneDir }) {
       i = tok.endIdx;
       continue;
     }
+    if (ch === '`') {
+      const tok = parseJsTemplateToken(raw, i);
+      if (tok.closed && !tok.hasInterpolation) {
+        handleStringVal(tok.value, nonCommentTail);
+      }
+      nonCommentTail = (nonCommentTail + raw.slice(i, tok.endIdx)).slice(-512);
+      i = tok.endIdx;
+      continue;
+    }
     nonCommentTail = (nonCommentTail + ch).slice(-512);
     i += 1;
   }
@@ -1605,7 +1688,7 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
   const hash = crypto.createHash('sha256');
   hash.update(
     JSON.stringify({
-      engineVersion: 'w5-m2',
+      engineVersion: 'w5-m4',
       scenePath: path.resolve(sceneDef.scenePath),
       id: sceneDef.id,
       width: sceneDef.width,
@@ -1630,6 +1713,29 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
   const visited = new Set();
   const queue = [path.resolve(sceneDef.scenePath)];
   const candidateAssets = new Set();
+
+  const iconAssetMap = new Map();
+  try {
+    const manifestRaw = await fs.readFile(path.join(assetsRoot, 'manifest.json'), 'utf8');
+    const manifest = JSON.parse(manifestRaw);
+    if (Array.isArray(manifest?.assets)) {
+      for (const entry of manifest.assets) {
+        if (entry?.category === 'icon' && typeof entry.id === 'string' && typeof entry.path === 'string') {
+          const resolvedIcon = resolveSafeChildPath(repoRoot, entry.path);
+          if (resolvedIcon) {
+            const nfcId = entry.id.normalize('NFC');
+            iconAssetMap.set(nfcId, resolvedIcon);
+            const bare = nfcId.replace(/^icon\//i, '');
+            if (bare && !iconAssetMap.has(bare)) {
+              iconAssetMap.set(bare, resolvedIcon);
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // manifest optional
+  }
 
   while (queue.length > 0) {
     const filePath = queue.shift();
@@ -1666,6 +1772,7 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
       const { jsDeps, assetCandidates } = collectModuleAssetAndSrcRefs(sourceStr, fileDir, {
         repoRoot,
         sceneDir,
+        iconAssetMap,
       });
       for (const jd of jsDeps) {
         const depResolved = path.resolve(jd);

@@ -48,9 +48,12 @@ const EXCLUDED_SERIF_RE = new RegExp(`^['"]?${EXCLUDED_SERIF_FONT}['"]?$`, 'i');
 export function resolveFontFamily(fontFamily = 'sans', fallback = TYPOGRAPHY.sans) {
   if (!fontFamily || typeof fontFamily !== 'string') return fallback;
   const trimmed = fontFamily.trim();
-  if (trimmed === 'sans') return TYPOGRAPHY.sans;
-  if (trimmed === 'math') return TYPOGRAPHY.math;
-  if (trimmed === 'mono') return TYPOGRAPHY.mono;
+  const key = trimmed.toLowerCase();
+  if (key === 'sans') return TYPOGRAPHY.sans;
+  if (key === 'math') return TYPOGRAPHY.math;
+  if (key === 'mono') return TYPOGRAPHY.mono;
+  if (key === 'editorialserif' || key === 'editorial' || key === 'serif') return TYPOGRAPHY.editorialSerif;
+  if (key === 'sketch' || key === 'hand') return TYPOGRAPHY.sketch;
 
   const filtered = trimmed
     .split(',')

@@ -1,0 +1,1877 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "id": "VNM",
+      "properties": {
+        "name": "Việt Nam",
+        "code": "VNM",
+        "region": "Southeast Asia",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              102.1,
+              22.8
+            ],
+            [
+              105.4,
+              23.4
+            ],
+            [
+              108.1,
+              21.5
+            ],
+            [
+              106.8,
+              19.6
+            ],
+            [
+              108.6,
+              16
+            ],
+            [
+              109.4,
+              12.8
+            ],
+            [
+              107,
+              10.2
+            ],
+            [
+              104.8,
+              8.6
+            ],
+            [
+              104.2,
+              10.4
+            ],
+            [
+              106.1,
+              13.8
+            ],
+            [
+              105.4,
+              18.2
+            ],
+            [
+              103.2,
+              20.6
+            ],
+            [
+              102.1,
+              22.8
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "CHN",
+      "properties": {
+        "name": "Trung Quốc",
+        "code": "CHN",
+        "region": "East Asia",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              74,
+              39.5
+            ],
+            [
+              85,
+              48
+            ],
+            [
+              97,
+              44.5
+            ],
+            [
+              115,
+              48.5
+            ],
+            [
+              126,
+              52.5
+            ],
+            [
+              134.5,
+              48
+            ],
+            [
+              130.5,
+              42.5
+            ],
+            [
+              124.5,
+              40
+            ],
+            [
+              120.5,
+              39
+            ],
+            [
+              122.2,
+              37
+            ],
+            [
+              121.8,
+              31.2
+            ],
+            [
+              119.5,
+              25.5
+            ],
+            [
+              114,
+              22.3
+            ],
+            [
+              108.2,
+              21.5
+            ],
+            [
+              102.5,
+              22.8
+            ],
+            [
+              98,
+              24.5
+            ],
+            [
+              91.5,
+              28
+            ],
+            [
+              80,
+              32
+            ],
+            [
+              74,
+              36.5
+            ],
+            [
+              74,
+              39.5
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "JPN",
+      "properties": {
+        "name": "Nhật Bản",
+        "code": "JPN",
+        "region": "East Asia",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "MultiPolygon",
+        "coordinates": [
+          [
+            [
+              [
+                130.2,
+                31.4
+              ],
+              [
+                131.8,
+                34
+              ],
+              [
+                135.8,
+                34.8
+              ],
+              [
+                140.8,
+                36
+              ],
+              [
+                141.6,
+                41.2
+              ],
+              [
+                139.6,
+                40.8
+              ],
+              [
+                136.5,
+                37.2
+              ],
+              [
+                132.2,
+                35
+              ],
+              [
+                130,
+                33.2
+              ],
+              [
+                130.2,
+                31.4
+              ]
+            ]
+          ],
+          [
+            [
+              [
+                140,
+                41.5
+              ],
+              [
+                145.5,
+                43.4
+              ],
+              [
+                142,
+                45.4
+              ],
+              [
+                139.8,
+                42.5
+              ],
+              [
+                140,
+                41.5
+              ]
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "KOR",
+      "properties": {
+        "name": "Hàn Quốc",
+        "code": "KOR",
+        "region": "East Asia",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              126.2,
+              34.5
+            ],
+            [
+              129,
+              35.1
+            ],
+            [
+              129.5,
+              37.8
+            ],
+            [
+              128.4,
+              38.6
+            ],
+            [
+              126.5,
+              37.9
+            ],
+            [
+              126.2,
+              36
+            ],
+            [
+              126.2,
+              34.5
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "THA",
+      "properties": {
+        "name": "Thái Lan",
+        "code": "THA",
+        "region": "Southeast Asia",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              98,
+              19.5
+            ],
+            [
+              100.5,
+              20.4
+            ],
+            [
+              104.8,
+              17.8
+            ],
+            [
+              105.5,
+              14.5
+            ],
+            [
+              102.5,
+              12.2
+            ],
+            [
+              100.2,
+              13.4
+            ],
+            [
+              101.8,
+              6.2
+            ],
+            [
+              99.8,
+              6.6
+            ],
+            [
+              98.5,
+              10.5
+            ],
+            [
+              99.2,
+              14.8
+            ],
+            [
+              98,
+              19.5
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "IDN",
+      "properties": {
+        "name": "Indonesia",
+        "code": "IDN",
+        "region": "Southeast Asia",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "MultiPolygon",
+        "coordinates": [
+          [
+            [
+              [
+                95.3,
+                5.5
+              ],
+              [
+                99,
+                3.6
+              ],
+              [
+                104.5,
+                -1.8
+              ],
+              [
+                105.7,
+                -5.8
+              ],
+              [
+                102.2,
+                -4.1
+              ],
+              [
+                97.2,
+                1.5
+              ],
+              [
+                95.3,
+                5.5
+              ]
+            ]
+          ],
+          [
+            [
+              [
+                105.8,
+                -6.1
+              ],
+              [
+                114.4,
+                -7.8
+              ],
+              [
+                114.2,
+                -8.7
+              ],
+              [
+                106,
+                -7.3
+              ],
+              [
+                105.8,
+                -6.1
+              ]
+            ]
+          ],
+          [
+            [
+              [
+                109,
+                1.5
+              ],
+              [
+                115.2,
+                4.3
+              ],
+              [
+                118.6,
+                4.1
+              ],
+              [
+                117.5,
+                -3.4
+              ],
+              [
+                111,
+                -3.1
+              ],
+              [
+                109,
+                1.5
+              ]
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "PHL",
+      "properties": {
+        "name": "Philippines",
+        "code": "PHL",
+        "region": "Southeast Asia",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "MultiPolygon",
+        "coordinates": [
+          [
+            [
+              [
+                120,
+                18.4
+              ],
+              [
+                122.4,
+                16.5
+              ],
+              [
+                124,
+                13
+              ],
+              [
+                120.2,
+                14
+              ],
+              [
+                120,
+                18.4
+              ]
+            ]
+          ],
+          [
+            [
+              [
+                123.5,
+                11.5
+              ],
+              [
+                126.4,
+                7.5
+              ],
+              [
+                124.2,
+                5.8
+              ],
+              [
+                122,
+                7.2
+              ],
+              [
+                123.5,
+                11.5
+              ]
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "IND",
+      "properties": {
+        "name": "Ấn Độ",
+        "code": "IND",
+        "region": "South Asia",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              68.2,
+              23.6
+            ],
+            [
+              71,
+              29.5
+            ],
+            [
+              75,
+              34.5
+            ],
+            [
+              79,
+              31.5
+            ],
+            [
+              88.2,
+              27.2
+            ],
+            [
+              96.5,
+              28.2
+            ],
+            [
+              93.2,
+              22
+            ],
+            [
+              88,
+              21.8
+            ],
+            [
+              80.2,
+              13
+            ],
+            [
+              77.5,
+              8.1
+            ],
+            [
+              74.5,
+              14.2
+            ],
+            [
+              72.4,
+              20.5
+            ],
+            [
+              68.2,
+              23.6
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "PAK",
+      "properties": {
+        "name": "Pakistan",
+        "code": "PAK",
+        "region": "South Asia",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              61.5,
+              25.2
+            ],
+            [
+              66.5,
+              29.8
+            ],
+            [
+              71.5,
+              35.5
+            ],
+            [
+              75,
+              34.5
+            ],
+            [
+              71,
+              29.5
+            ],
+            [
+              68.2,
+              23.6
+            ],
+            [
+              61.5,
+              25.2
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "IRN",
+      "properties": {
+        "name": "Iran",
+        "code": "IRN",
+        "region": "Middle East",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              44.2,
+              39.2
+            ],
+            [
+              50,
+              38
+            ],
+            [
+              54,
+              37.2
+            ],
+            [
+              61.2,
+              35.8
+            ],
+            [
+              61.5,
+              25.4
+            ],
+            [
+              56.3,
+              27.1
+            ],
+            [
+              50.2,
+              29.9
+            ],
+            [
+              47.8,
+              30.2
+            ],
+            [
+              45.5,
+              34.2
+            ],
+            [
+              44.2,
+              39.2
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "SAU",
+      "properties": {
+        "name": "Ả Rập Xê Út",
+        "code": "SAU",
+        "region": "Middle East",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              34.8,
+              29.2
+            ],
+            [
+              39.5,
+              31.8
+            ],
+            [
+              48.2,
+              29.2
+            ],
+            [
+              51.2,
+              24.5
+            ],
+            [
+              55.4,
+              22.8
+            ],
+            [
+              52,
+              18.8
+            ],
+            [
+              43.2,
+              16.5
+            ],
+            [
+              39,
+              21.5
+            ],
+            [
+              35,
+              28
+            ],
+            [
+              34.8,
+              29.2
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "TUR",
+      "properties": {
+        "name": "Thổ Nhĩ Kỳ",
+        "code": "TUR",
+        "region": "Anatolia",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              26.1,
+              41.6
+            ],
+            [
+              36,
+              41.8
+            ],
+            [
+              41.5,
+              41.4
+            ],
+            [
+              44.2,
+              39.4
+            ],
+            [
+              42,
+              37.1
+            ],
+            [
+              36,
+              36.2
+            ],
+            [
+              29,
+              36.6
+            ],
+            [
+              26.3,
+              39.2
+            ],
+            [
+              26.1,
+              41.6
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "RUS",
+      "properties": {
+        "name": "Nga",
+        "code": "RUS",
+        "region": "Eurasia",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              28.5,
+              59.8
+            ],
+            [
+              42,
+              67.5
+            ],
+            [
+              68,
+              70.5
+            ],
+            [
+              105,
+              77.2
+            ],
+            [
+              142,
+              72.5
+            ],
+            [
+              176,
+              66.2
+            ],
+            [
+              162,
+              59.5
+            ],
+            [
+              141,
+              53.5
+            ],
+            [
+              131,
+              43
+            ],
+            [
+              116,
+              49.5
+            ],
+            [
+              87,
+              49.5
+            ],
+            [
+              70,
+              54.5
+            ],
+            [
+              47,
+              46.5
+            ],
+            [
+              39,
+              47.2
+            ],
+            [
+              32,
+              55.5
+            ],
+            [
+              28.5,
+              59.8
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "GBR",
+      "properties": {
+        "name": "Vương quốc Anh",
+        "code": "GBR",
+        "region": "Europe",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -5.6,
+              50.1
+            ],
+            [
+              -5.2,
+              54.5
+            ],
+            [
+              -6.1,
+              58.5
+            ],
+            [
+              -2,
+              57.7
+            ],
+            [
+              -1.2,
+              54.5
+            ],
+            [
+              1.7,
+              52.5
+            ],
+            [
+              1.2,
+              51
+            ],
+            [
+              -5.6,
+              50.1
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "FRA",
+      "properties": {
+        "name": "Pháp",
+        "code": "FRA",
+        "region": "Europe",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -4.6,
+              48.4
+            ],
+            [
+              2.5,
+              51
+            ],
+            [
+              8.2,
+              48.9
+            ],
+            [
+              7.5,
+              43.7
+            ],
+            [
+              3.1,
+              42.5
+            ],
+            [
+              -1.8,
+              43.4
+            ],
+            [
+              -2.2,
+              47
+            ],
+            [
+              -4.6,
+              48.4
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "DEU",
+      "properties": {
+        "name": "Đức",
+        "code": "DEU",
+        "region": "Europe",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              6,
+              51
+            ],
+            [
+              8.5,
+              54.8
+            ],
+            [
+              14.1,
+              53.9
+            ],
+            [
+              14.9,
+              50.9
+            ],
+            [
+              12.1,
+              47.6
+            ],
+            [
+              7.6,
+              47.6
+            ],
+            [
+              6,
+              51
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "ITA",
+      "properties": {
+        "name": "Ý",
+        "code": "ITA",
+        "region": "Europe",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              7,
+              45.8
+            ],
+            [
+              13.8,
+              46.5
+            ],
+            [
+              14,
+              43.5
+            ],
+            [
+              18.4,
+              40.1
+            ],
+            [
+              15.6,
+              38
+            ],
+            [
+              12.4,
+              41.8
+            ],
+            [
+              9,
+              44.3
+            ],
+            [
+              7,
+              45.8
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "ESP",
+      "properties": {
+        "name": "Tây Ban Nha",
+        "code": "ESP",
+        "region": "Europe",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -9.2,
+              43
+            ],
+            [
+              -1.8,
+              43.4
+            ],
+            [
+              3.2,
+              42.4
+            ],
+            [
+              -0.5,
+              38
+            ],
+            [
+              -5.6,
+              36
+            ],
+            [
+              -7.4,
+              37.2
+            ],
+            [
+              -7.2,
+              42
+            ],
+            [
+              -9.2,
+              43
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "POL",
+      "properties": {
+        "name": "Ba Lan",
+        "code": "POL",
+        "region": "Europe",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              14.2,
+              53.8
+            ],
+            [
+              19.5,
+              54.4
+            ],
+            [
+              23.8,
+              53.2
+            ],
+            [
+              22.8,
+              49.1
+            ],
+            [
+              18.8,
+              49.4
+            ],
+            [
+              14.8,
+              51
+            ],
+            [
+              14.2,
+              53.8
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "GRC",
+      "properties": {
+        "name": "Hy Lạp",
+        "code": "GRC",
+        "region": "Europe",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              19.5,
+              40.5
+            ],
+            [
+              26.2,
+              41.6
+            ],
+            [
+              24,
+              38
+            ],
+            [
+              22.5,
+              36.4
+            ],
+            [
+              20.5,
+              38.5
+            ],
+            [
+              19.5,
+              40.5
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "EGY",
+      "properties": {
+        "name": "Ai Cập",
+        "code": "EGY",
+        "region": "Africa",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              25,
+              31.5
+            ],
+            [
+              32.5,
+              31.2
+            ],
+            [
+              34.8,
+              29.2
+            ],
+            [
+              36.8,
+              22
+            ],
+            [
+              25,
+              22
+            ],
+            [
+              25,
+              31.5
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "NGA",
+      "properties": {
+        "name": "Nigeria",
+        "code": "NGA",
+        "region": "Africa",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              2.8,
+              6.4
+            ],
+            [
+              3.8,
+              12.8
+            ],
+            [
+              13.6,
+              13.4
+            ],
+            [
+              11.5,
+              6.8
+            ],
+            [
+              8.5,
+              4.6
+            ],
+            [
+              2.8,
+              6.4
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "ZAF",
+      "properties": {
+        "name": "Nam Phi",
+        "code": "ZAF",
+        "region": "Africa",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              16.5,
+              -28.6
+            ],
+            [
+              20,
+              -24.8
+            ],
+            [
+              31.5,
+              -22.5
+            ],
+            [
+              32.8,
+              -26.8
+            ],
+            [
+              28,
+              -33
+            ],
+            [
+              18.4,
+              -34.4
+            ],
+            [
+              16.5,
+              -28.6
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "ETH",
+      "properties": {
+        "name": "Ethiopia",
+        "code": "ETH",
+        "region": "Africa",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              34.5,
+              14.2
+            ],
+            [
+              40.2,
+              14.6
+            ],
+            [
+              47.8,
+              8
+            ],
+            [
+              41.5,
+              4
+            ],
+            [
+              35.5,
+              4.8
+            ],
+            [
+              33.2,
+              8.5
+            ],
+            [
+              34.5,
+              14.2
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "KEN",
+      "properties": {
+        "name": "Kenya",
+        "code": "KEN",
+        "region": "Africa",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              34,
+              4.4
+            ],
+            [
+              41.8,
+              3.8
+            ],
+            [
+              41.5,
+              -1.6
+            ],
+            [
+              39.2,
+              -4.6
+            ],
+            [
+              34.1,
+              -1
+            ],
+            [
+              34,
+              4.4
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "USA",
+      "properties": {
+        "name": "Hoa Kỳ",
+        "code": "USA",
+        "region": "North America",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "MultiPolygon",
+        "coordinates": [
+          [
+            [
+              [
+                -124.7,
+                48.4
+              ],
+              [
+                -95.1,
+                49
+              ],
+              [
+                -83,
+                45.8
+              ],
+              [
+                -67,
+                45
+              ],
+              [
+                -74,
+                40.6
+              ],
+              [
+                -80.2,
+                25.8
+              ],
+              [
+                -82.5,
+                29.8
+              ],
+              [
+                -97.2,
+                26
+              ],
+              [
+                -106.5,
+                31.8
+              ],
+              [
+                -117.1,
+                32.5
+              ],
+              [
+                -122.4,
+                37.8
+              ],
+              [
+                -124.7,
+                48.4
+              ]
+            ]
+          ],
+          [
+            [
+              [
+                -166,
+                60
+              ],
+              [
+                -165,
+                66
+              ],
+              [
+                -156.5,
+                71.3
+              ],
+              [
+                -141,
+                69.6
+              ],
+              [
+                -141,
+                60.2
+              ],
+              [
+                -151,
+                59.5
+              ],
+              [
+                -160,
+                55.8
+              ],
+              [
+                -166,
+                60
+              ]
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "CAN",
+      "properties": {
+        "name": "Canada",
+        "code": "CAN",
+        "region": "North America",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -141,
+              69.6
+            ],
+            [
+              -110,
+              73
+            ],
+            [
+              -80,
+              70
+            ],
+            [
+              -55.6,
+              52
+            ],
+            [
+              -66.5,
+              44.6
+            ],
+            [
+              -83,
+              42.2
+            ],
+            [
+              -95.1,
+              49
+            ],
+            [
+              -123.3,
+              48.5
+            ],
+            [
+              -133,
+              54.5
+            ],
+            [
+              -141,
+              60.2
+            ],
+            [
+              -141,
+              69.6
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "MEX",
+      "properties": {
+        "name": "Mexico",
+        "code": "MEX",
+        "region": "North America",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -117.1,
+              32.5
+            ],
+            [
+              -106.5,
+              31.8
+            ],
+            [
+              -97.2,
+              26
+            ],
+            [
+              -96.1,
+              19.2
+            ],
+            [
+              -87,
+              21.2
+            ],
+            [
+              -92.2,
+              14.6
+            ],
+            [
+              -105.2,
+              20.6
+            ],
+            [
+              -110.5,
+              24
+            ],
+            [
+              -117.1,
+              32.5
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "BRA",
+      "properties": {
+        "name": "Brazil",
+        "code": "BRA",
+        "region": "South America",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -73.8,
+              -7.5
+            ],
+            [
+              -60.5,
+              4.5
+            ],
+            [
+              -50,
+              1.5
+            ],
+            [
+              -35,
+              -6
+            ],
+            [
+              -38.8,
+              -15
+            ],
+            [
+              -48.5,
+              -26
+            ],
+            [
+              -53.4,
+              -33.7
+            ],
+            [
+              -57.6,
+              -25.5
+            ],
+            [
+              -65.2,
+              -10.5
+            ],
+            [
+              -73.8,
+              -7.5
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "ARG",
+      "properties": {
+        "name": "Argentina",
+        "code": "ARG",
+        "region": "South America",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -66.5,
+              -22
+            ],
+            [
+              -54.2,
+              -25.6
+            ],
+            [
+              -57.8,
+              -35
+            ],
+            [
+              -65,
+              -43
+            ],
+            [
+              -68.2,
+              -55
+            ],
+            [
+              -73.2,
+              -51
+            ],
+            [
+              -70.2,
+              -33
+            ],
+            [
+              -66.5,
+              -22
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "PER",
+      "properties": {
+        "name": "Peru",
+        "code": "PER",
+        "region": "South America",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -81.3,
+              -4.6
+            ],
+            [
+              -75.2,
+              -0.2
+            ],
+            [
+              -69,
+              -12.5
+            ],
+            [
+              -70.4,
+              -18.3
+            ],
+            [
+              -77.1,
+              -12
+            ],
+            [
+              -81.3,
+              -4.6
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "AUS",
+      "properties": {
+        "name": "Úc",
+        "code": "AUS",
+        "region": "Oceania",
+        "tier": "country",
+        "layer": "country"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.2,
+              -22
+            ],
+            [
+              122.2,
+              -17
+            ],
+            [
+              131,
+              -12.2
+            ],
+            [
+              142.5,
+              -10.8
+            ],
+            [
+              153.5,
+              -28
+            ],
+            [
+              150,
+              -37.5
+            ],
+            [
+              140.5,
+              -38
+            ],
+            [
+              129,
+              -31.8
+            ],
+            [
+              115,
+              -34.2
+            ],
+            [
+              114.2,
+              -22
+            ]
+          ]
+        ]
+      }
+    }
+  ]
+}
