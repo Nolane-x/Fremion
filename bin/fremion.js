@@ -4,7 +4,7 @@
  *
  * Subcommands:
  *   fremion new <name>
- *   fremion studio <scenePath> [--port 4173]
+ *   fremion studio [scenePath] [--port 4173] [--host 127.0.0.1] [--desktop] [--desktop-token <hex>] [--browser-bin <path>] [--headless]
  *   fremion render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080] [--proxy <0.1..1.0>] [--format jpeg|png] [--quality 94] [--crf <0..51>] [--chunks] [--chunk-frames 180] [--recycle-every 8] [--cdp-timeout 45000] [--resume] [--cache-dir .fremion-cache] [--concurrency 1] [--range start:end] [--no-dedup] [--lufs -14] [--true-peak -1] [--reverb room] [--mastering|--no-mastering] [--timings <path>] [--layout <path>]
  *   fremion audit <scenePath> [--full] [--mp4 <rendered.mp4>] [--mastering|--no-mastering] [--out <report.json>] [--timings <path>] [--layout <path>]
  *   fremion storyboard <input> --out <output>
@@ -58,6 +58,7 @@ import {
   renderSceneToMp4,
   resolveSceneSidecars,
 } from '../src/render/headless-renderer.js';
+import { launchDesktopStudio } from '../src/studio/desktop-launcher.js';
 import { startStudioServer } from '../src/studio/server.js';
 
 const execFileAsync = promisify(execFile);
@@ -73,7 +74,8 @@ Usage:
 
 Commands:
   new <name>                                                   Scaffold a new Fremion project directory
-  studio <scenePath> [--port 4173]                             Start local Browser Studio HTTP server
+  studio [scenePath] [--port 4173] [--host 127.0.0.1] [--desktop] [--desktop-token <hex>] [--browser-bin <path>] [--headless]
+                                                               Start local Browser Studio HTTP server or isolated --desktop app window
   render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080] [--proxy <0.1..1.0>]
                                      [--format jpeg|png] [--quality 94] [--crf <0..51>] [--chunks]
                                      [--chunk-frames 180] [--recycle-every 8] [--cdp-timeout 45000]
@@ -533,9 +535,14 @@ async function cmdNew(args) {
 
 async function cmdStudio(args) {
   const parsed = parseSubcommandArgs('studio', args, {
-    positionals: [{ name: 'scenePath', required: true }],
+    positionals: [{ name: 'scenePath', required: false }],
     options: {
       port: { required: false },
+      host: { required: false },
+      desktop: { required: false, type: 'boolean' },
+      'desktop-token': { required: false },
+      'browser-bin': { required: false },
+      headless: { required: false, type: 'boolean' },
     },
   });
   if (parsed.help) {
@@ -543,16 +550,74 @@ async function cmdStudio(args) {
     return 0;
   }
 
+  const isDesktop = parsed.options.desktop === true;
+  const rawDesktopToken = parsed.options['desktop-token'];
+  const scenePath = parsed.positionals.scenePath;
+  const host = parsed.options.host !== undefined ? String(parsed.options.host).trim() : '127.0.0.1';
+  const STUDIO_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+  if (!STUDIO_LOOPBACK_HOSTS.has(host.toLowerCase())) {
+    throw new CliUsageError(`Forbidden non-loopback --host "${host}": only loopback hosts (127.0.0.1, localhost, ::1) are allowed`);
+  }
+
+  if (!isDesktop && (parsed.options['browser-bin'] !== undefined || parsed.options.headless === true)) {
+    throw new CliUsageError('--browser-bin and --headless require --desktop');
+  }
+  if (!isDesktop && rawDesktopToken === undefined && (!scenePath || !scenePath.trim())) {
+    throw new CliUsageError('Missing required <scenePath> argument for command "studio"');
+  }
+  if (rawDesktopToken !== undefined) {
+    const tokStr = String(rawDesktopToken);
+    if (!tokStr.trim()) {
+      throw new CliUsageError('Invalid --desktop-token value: expected non-empty token');
+    }
+    if (!/^[A-Za-z0-9._-]{8,256}$/.test(tokStr)) {
+      throw new CliUsageError('Invalid --desktop-token value: expected 8..256 characters matching [A-Za-z0-9._-]');
+    }
+  }
+
+  const defaultPort = isDesktop ? 0 : 4173;
   const port = parsed.options.port !== undefined
     ? parseStrictInt(parsed.options.port, '--port')
-    : 4173;
+    : defaultPort;
   if (port < 0 || port > 65535) {
     throw new RangeError(`Invalid --port=${port}: must be an integer between 0 and 65535`);
   }
 
-  const srv = await startStudioServer(parsed.positionals.scenePath, {
+  const desktopToken = rawDesktopToken !== undefined ? String(rawDesktopToken) : undefined;
+
+  if (isDesktop) {
+    const handle = await launchDesktopStudio({
+      scenePath: scenePath ?? null,
+      port,
+      host,
+      desktopToken,
+      browserBin: parsed.options['browser-bin'] ?? null,
+      headless: parsed.options.headless === true,
+    });
+    process.stdout.write(`${handle.url}\n`);
+
+    const onSig = () => {
+      process.off('SIGINT', onSig);
+      process.off('SIGTERM', onSig);
+      handle.close().catch(() => {});
+    };
+    process.on('SIGINT', onSig);
+    process.on('SIGTERM', onSig);
+    await handle.closedPromise;
+    process.off('SIGINT', onSig);
+    process.off('SIGTERM', onSig);
+    return 0;
+  }
+
+  let triggerShutdown = null;
+  const srv = await startStudioServer(scenePath ?? null, {
     port,
-    host: '127.0.0.1',
+    host,
+    desktopMode: desktopToken !== undefined,
+    desktopToken,
+    onShutdown: () => {
+      triggerShutdown?.();
+    },
   });
 
   process.stdout.write(`${srv.url}\n`);
@@ -571,6 +636,7 @@ async function cmdStudio(args) {
       }
       resolve();
     };
+    triggerShutdown = shutdown;
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
   });

@@ -49,6 +49,7 @@ function clampInt(val, min, max) {
 const dom = {
   sceneTitle: document.getElementById('scene-title'),
   sceneMeta: document.getElementById('scene-meta'),
+  openSceneBtn: document.getElementById('open-scene-btn'),
   playBtn: document.getElementById('play-btn'),
   audioBtn: document.getElementById('audio-btn'),
   safeGridBtn: document.getElementById('safe-grid-btn'),
@@ -96,6 +97,17 @@ function getCsrfToken() {
   return domToken || state.sceneMeta?.csrfToken || '';
 }
 
+function getDesktopToken() {
+  const metaEl = document.querySelector('meta[name="fremion-desktop-token"]');
+  return metaEl?.getAttribute('content') || '';
+}
+
+function updateDesktopControlsUi() {
+  if (dom.openSceneBtn) {
+    dom.openSceneBtn.hidden = !Boolean(getDesktopToken());
+  }
+}
+
 const state = {
   sceneMeta: null,
   comp: null,
@@ -130,6 +142,8 @@ const state = {
   audioPreparePromise: null,
   audioPrepareChain: Promise.resolve(),
   sceneVersion: 0,
+  lastOpenedSceneVersion: null,
+  pendingLocalOpen: false,
   loadSeq: 0,
   eventSource: null,
 };
@@ -1613,6 +1627,46 @@ function bindEvents() {
     }
   });
 
+  dom.openSceneBtn?.addEventListener('click', async () => {
+    if (state.pendingLocalOpen) return;
+    const desktopToken = getDesktopToken();
+    if (!desktopToken) return;
+    state.pendingLocalOpen = true;
+    dom.openSceneBtn.disabled = true;
+    try {
+      const res = await fetch('/api/desktop/open-scene', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Fremion-Token': getCsrfToken(),
+          'X-Fremion-Desktop-Token': desktopToken,
+        },
+        body: '{}',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setStatus(`Open scene failed: ${data.error || res.status}`, true);
+        return;
+      }
+      if (data.cancelled) {
+        setStatus('Open scene cancelled');
+        return;
+      }
+      if (data.version == null || state.lastOpenedSceneVersion !== data.version) {
+        state.lastOpenedSceneVersion = data.version ?? state.lastOpenedSceneVersion;
+        await loadActiveScene({ preserveFrame: false });
+      }
+      setStatus(`Opened ${nfc(data.id || 'scene')}`);
+    } catch (err) {
+      setStatus(`Open scene failed: ${err?.message || 'error'}`, true);
+    } finally {
+      state.pendingLocalOpen = false;
+      if (dom.openSceneBtn) {
+        dom.openSceneBtn.disabled = false;
+      }
+    }
+  });
+
   dom.importBtn.addEventListener('click', () => {
     dom.importFile.value = '';
     dom.importFile.click();
@@ -1652,8 +1706,21 @@ function bindEvents() {
 
   const es = new EventSource('/api/events');
   state.eventSource = es;
-  es.addEventListener('scene-updated', () => {
-    loadActiveScene({ preserveFrame: true }).catch((err) => {
+  es.addEventListener('scene-updated', (ev) => {
+    let info = null;
+    try {
+      info = JSON.parse(ev.data || '{}');
+    } catch {
+      info = null;
+    }
+    if (info?.version != null && info.version === state.lastOpenedSceneVersion) {
+      return;
+    }
+    if (state.pendingLocalOpen && info?.version != null) {
+      state.lastOpenedSceneVersion = info.version;
+    }
+    const preserveFrame = state.pendingLocalOpen ? false : !Boolean(info?.scenePath);
+    loadActiveScene({ preserveFrame }).catch((err) => {
       setStatus(`Reload failed: ${err?.message || 'error'}`, true);
     });
   });
@@ -1768,6 +1835,7 @@ bindEvents();
 initStudioControllers();
 updatePlayButtonUi();
 updateAudioButtonUi();
+updateDesktopControlsUi();
 updateStageScale();
 try {
   await loadActiveScene({ preserveFrame: false });

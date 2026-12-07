@@ -38,6 +38,16 @@ const DATA_EXTS = new Set(['.json', '.geojson', '.srt', '.vtt']);
 const JS_EXTS = new Set(['.js', '.mjs']);
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+const DESKTOP_TOKEN_RE = /^[A-Za-z0-9._-]{8,256}$/;
+
+function escapeHtmlAttr(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -1119,13 +1129,63 @@ async function evaluateSceneInNode(sceneDef) {
 export async function startStudioServer(scenePath, opts = {}) {
   const options = opts && typeof opts === 'object' ? opts : {};
   const port = options.port ?? 4173;
-  const host = options.host ?? '127.0.0.1';
+  const rawHost = options.host ?? '127.0.0.1';
+  const hostStr = String(rawHost).trim();
+  const listenHost = hostStr === '[::1]' ? '::1' : hostStr;
+  const urlHost = listenHost.includes(':') && !listenHost.startsWith('[') ? `[${listenHost}]` : listenHost;
+
+  const desktopMode = options.desktopMode !== undefined
+    ? Boolean(options.desktopMode)
+    : Boolean(options.desktopToken);
+
+  if (desktopMode && !LOOPBACK_HOSTS.has(listenHost.toLowerCase())) {
+    throw new RangeError(`Desktop Studio host must be loopback, got "${rawHost}"`);
+  }
+
+  let desktopToken = null;
+  if (options.desktopToken !== undefined && options.desktopToken !== null) {
+    if (typeof options.desktopToken !== 'string' || !options.desktopToken.trim()) {
+      throw new TypeError('Studio desktopToken must be a non-empty string');
+    }
+    if (!DESKTOP_TOKEN_RE.test(options.desktopToken)) {
+      throw new RangeError('Invalid Studio desktopToken: expected 8..256 characters matching [A-Za-z0-9._-]');
+    }
+    desktopToken = options.desktopToken;
+  } else if (desktopMode) {
+    desktopToken = randomBytes(32).toString('hex');
+  }
+
+  if (options.openScenePicker !== undefined && options.openScenePicker !== null && typeof options.openScenePicker !== 'function') {
+    throw new TypeError('Studio openScenePicker option must be a function');
+  }
+  if (options.onShutdown !== undefined && options.onShutdown !== null && typeof options.onShutdown !== 'function') {
+    throw new TypeError('Studio onShutdown option must be a function');
+  }
 
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new RangeError(`Studio port must be an integer between 0 and 65535, got ${port}`);
   }
 
-  const initial = await validateStudioScene(scenePath, { props: options.props });
+  let resolvedInitialPath = scenePath;
+  if ((resolvedInitialPath === undefined || resolvedInitialPath === null || resolvedInitialPath === '') && (desktopMode || options.allowDefaultScene)) {
+    const fallbackCandidates = [
+      path.join(REPO_ROOT, 'scenes', 'wave1-physics-math', 'scene.js'),
+      path.join(REPO_ROOT, 'scenes', 'wave5-living-explainer', 'scene.js'),
+    ];
+    for (const cand of fallbackCandidates) {
+      if (fsSync.existsSync(cand)) {
+        resolvedInitialPath = cand;
+        break;
+      }
+    }
+    if (!resolvedInitialPath) {
+      throw new Error(
+        `Cannot start Desktop Studio without a scenePath: neither ${fallbackCandidates[0]} nor ${fallbackCandidates[1]} exists`,
+      );
+    }
+  }
+
+  const initial = await validateStudioScene(resolvedInitialPath, { props: options.props });
   const realAssetsDir = await fs.realpath(path.join(REPO_ROOT, 'assets')).catch(() => path.join(REPO_ROOT, 'assets'));
   const realSrcDir = await fs.realpath(path.join(REPO_ROOT, 'src')).catch(() => path.join(REPO_ROOT, 'src'));
   const sseClients = new Set();
@@ -1136,6 +1196,8 @@ export async function startStudioServer(scenePath, opts = {}) {
   const watchers = new Set();
   let watchDebounceTimer = null;
   let reloadGeneration = 0;
+  let sceneEpoch = 0;
+  let openSceneSeq = 0;
   let isClosed = false;
   let writeSeq = 0;
 
@@ -1382,6 +1444,7 @@ export async function startStudioServer(scenePath, opts = {}) {
       layoutSidecar: s.layoutSidecar ?? null,
       timingsSidecar: s.timingsSidecar ?? null,
       csrfToken,
+      desktopMode,
       moduleUrl: `/api/scene-module?v=${s.version}`,
       version: s.version,
       source: s.rawSource,
@@ -1497,18 +1560,31 @@ export async function startStudioServer(scenePath, opts = {}) {
 
   let actualPort = port;
 
-  function _verifyMutationRequest(req, { requireCsrf = false } = {}) {
+  function _verifyHostAndOrigin(req) {
     const rawHost = req.headers?.host;
     if (!rawHost || typeof rawHost !== 'string') {
       return { ok: false, status: 403, error: 'Missing Host header' };
     }
+    if (rawHost.includes('@') || /\s/.test(rawHost)) {
+      return { ok: false, status: 403, error: 'Invalid Host header' };
+    }
     try {
       const parsedHost = new URL(`http://${rawHost}`);
+      if (
+        parsedHost.username
+        || parsedHost.password
+        || parsedHost.pathname !== '/'
+        || parsedHost.search
+        || parsedHost.hash
+      ) {
+        return { ok: false, status: 403, error: 'Invalid Host header' };
+      }
       const hName = parsedHost.hostname.toLowerCase();
       if (!LOOPBACK_HOSTS.has(hName)) {
         return { ok: false, status: 403, error: 'Forbidden non-loopback Host header' };
       }
-      if (parsedHost.port && Number(parsedHost.port) !== actualPort) {
+      const hPort = parsedHost.port ? Number(parsedHost.port) : 80;
+      if (!Number.isInteger(hPort) || hPort !== actualPort) {
         return { ok: false, status: 403, error: 'Host port mismatch' };
       }
     } catch {
@@ -1517,11 +1593,23 @@ export async function startStudioServer(scenePath, opts = {}) {
 
     const rawOrigin = req.headers?.origin;
     if (rawOrigin !== undefined) {
+      const originStr = String(rawOrigin);
+      if (originStr.includes('@')) {
+        return { ok: false, status: 403, error: 'Invalid Origin header' };
+      }
       try {
-        const parsedOrigin = new URL(String(rawOrigin));
+        const parsedOrigin = new URL(originStr);
+        if (parsedOrigin.username || parsedOrigin.password) {
+          return { ok: false, status: 403, error: 'Cross-origin request rejected' };
+        }
+        if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
+          return { ok: false, status: 403, error: 'Cross-origin request rejected' };
+        }
         const oHost = parsedOrigin.hostname.toLowerCase();
-        const oPort = parsedOrigin.port ? Number(parsedOrigin.port) : (parsedOrigin.protocol === 'http:' ? 80 : -1);
-        if (parsedOrigin.protocol !== 'http:' || !LOOPBACK_HOSTS.has(oHost) || oPort !== actualPort) {
+        const oPort = parsedOrigin.port
+          ? Number(parsedOrigin.port)
+          : (parsedOrigin.protocol === 'https:' ? 443 : 80);
+        if (!LOOPBACK_HOSTS.has(oHost) || oPort !== actualPort) {
           return { ok: false, status: 403, error: 'Cross-origin request rejected' };
         }
       } catch {
@@ -1529,6 +1617,16 @@ export async function startStudioServer(scenePath, opts = {}) {
       }
     }
 
+    return { ok: true };
+  }
+
+  function _verifyMutationRequest(req, { requireCsrf = false } = {}) {
+    const hostOriginCheck = _verifyHostAndOrigin(req);
+    if (!hostOriginCheck.ok) {
+      return hostOriginCheck;
+    }
+
+    const rawOrigin = req.headers?.origin;
     const providedRaw = req.headers?.['x-fremion-token'];
     const mustCheckToken = requireCsrf || rawOrigin !== undefined || providedRaw !== undefined;
     if (mustCheckToken) {
@@ -1545,6 +1643,40 @@ export async function startStudioServer(scenePath, opts = {}) {
     return { ok: true };
   }
 
+  function _verifyDesktopRequest(req) {
+    if (!desktopMode || !desktopToken) {
+      return { ok: false, status: 403, error: 'Desktop mode is disabled' };
+    }
+    const hostOriginCheck = _verifyHostAndOrigin(req);
+    if (!hostOriginCheck.ok) {
+      return hostOriginCheck;
+    }
+
+    const providedDesktopRaw = req.headers?.['x-fremion-desktop-token'];
+    if (typeof providedDesktopRaw !== 'string' || !providedDesktopRaw) {
+      return { ok: false, status: 403, error: 'Invalid or missing desktop token' };
+    }
+    const da = Buffer.from(providedDesktopRaw, 'utf8');
+    const db = Buffer.from(desktopToken, 'utf8');
+    if (da.length !== db.length || !timingSafeEqual(da, db)) {
+      return { ok: false, status: 403, error: 'Invalid or missing desktop token' };
+    }
+
+    const providedCsrfRaw = req.headers?.['x-fremion-token'];
+    if (providedCsrfRaw !== undefined) {
+      if (typeof providedCsrfRaw !== 'string' || !providedCsrfRaw) {
+        return { ok: false, status: 403, error: 'Invalid CSRF token' };
+      }
+      const ca = Buffer.from(providedCsrfRaw, 'utf8');
+      const cb = Buffer.from(csrfToken, 'utf8');
+      if (ca.length !== cb.length || !timingSafeEqual(ca, cb)) {
+        return { ok: false, status: 403, error: 'Invalid CSRF token' };
+      }
+    }
+
+    return { ok: true };
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       const rawUrl = req.url || '/';
@@ -1553,7 +1685,7 @@ export async function startStudioServer(scenePath, opts = {}) {
         return;
       }
 
-      const parsedUrl = new URL(rawUrl, `http://${host}`);
+      const parsedUrl = new URL(rawUrl, `http://${urlHost}`);
       const pathname = parsedUrl.pathname;
       const method = (req.method || 'GET').toUpperCase();
 
@@ -1564,11 +1696,22 @@ export async function startStudioServer(scenePath, opts = {}) {
       }
 
       if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
+        if (desktopMode || LOOPBACK_HOSTS.has(listenHost.toLowerCase())) {
+          const hostCheck = _verifyHostAndOrigin(req);
+          if (!hostCheck.ok) {
+            sendJson(res, hostCheck.status, { ok: false, error: hostCheck.error });
+            return;
+          }
+        }
         const rawHtml = await fs.readFile(path.join(UI_DIR, 'index.html'), 'utf8');
-        const metaTag = `<meta name="fremion-csrf-token" content="${csrfToken}">`;
+        const metaTags = [`<meta name="fremion-csrf-token" content="${escapeHtmlAttr(csrfToken)}">`];
+        if (desktopMode && desktopToken) {
+          metaTags.push(`<meta name="fremion-desktop-token" content="${escapeHtmlAttr(desktopToken)}">`);
+        }
+        const metaBlock = metaTags.join('\n  ');
         const injectedHtml = rawHtml.includes('</head>')
-          ? rawHtml.replace('</head>', `  ${metaTag}\n</head>`)
-          : `${metaTag}\n${rawHtml}`;
+          ? rawHtml.replace('</head>', `  ${metaBlock}\n</head>`)
+          : `${metaBlock}\n${rawHtml}`;
         sendText(res, 200, injectedHtml, 'text/html; charset=utf-8', { 'Cache-Control': 'no-store' });
         return;
       }
@@ -1744,6 +1887,13 @@ export async function startStudioServer(scenePath, opts = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/scene') {
+        if (desktopMode || LOOPBACK_HOSTS.has(listenHost.toLowerCase())) {
+          const hostCheck = _verifyHostAndOrigin(req);
+          if (!hostCheck.ok) {
+            sendJson(res, hostCheck.status, { ok: false, error: hostCheck.error });
+            return;
+          }
+        }
         sendJson(res, 200, buildScenePayload());
         return;
       }
@@ -2316,6 +2466,169 @@ export async function startStudioServer(scenePath, opts = {}) {
         return;
       }
 
+      if (method === 'GET' && (pathname === '/api/health' || pathname === '/api/desktop/health')) {
+        sendJson(res, 200, {
+          ok: true,
+          mode: desktopMode ? 'desktop' : 'browser',
+          desktopEnabled: desktopMode,
+          scenePath: activeState?.scenePath ?? null,
+          sceneId: nfc(activeState?.sceneDef?.id || ''),
+          version: activeState?.version ?? 0,
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/desktop/open-scene') {
+        const authCheck = _verifyDesktopRequest(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+
+        let rawBody;
+        try {
+          rawBody = await readRequestBody(req, MAX_IMPORT_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+
+        let body = {};
+        if (rawBody && rawBody.trim()) {
+          try {
+            body = JSON.parse(rawBody);
+          } catch (err) {
+            sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+            return;
+          }
+          if (!isPlainObject(body)) {
+            sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+            return;
+          }
+        }
+
+        let targetScenePath = null;
+        if (body.scenePath !== undefined && body.scenePath !== null) {
+          if (typeof body.scenePath !== 'string' || !body.scenePath.trim()) {
+            sendJson(res, 400, { ok: false, error: 'scenePath must be a non-empty string' });
+            return;
+          }
+          targetScenePath = body.scenePath.trim();
+        } else {
+          let picked;
+          try {
+            if (typeof options.openScenePicker === 'function') {
+              picked = await options.openScenePicker({
+                currentScenePath: activeState?.scenePath ?? null,
+                sceneDir: activeState?.sceneDir ?? null,
+              });
+            } else {
+              const { pickSceneFileNative } = await import('./desktop-launcher.js');
+              picked = await pickSceneFileNative({
+                initialDir: activeState?.sceneDir ?? REPO_ROOT,
+              });
+            }
+          } catch (err) {
+            sendJson(res, 500, { ok: false, error: err?.message || 'Scene picker failed' });
+            return;
+          }
+          if (!picked || picked.cancelled) {
+            sendJson(res, 200, { ok: true, cancelled: true });
+            return;
+          }
+          targetScenePath = typeof picked === 'string' ? picked.trim() : String(picked.scenePath || '').trim();
+          if (!targetScenePath) {
+            sendJson(res, 400, { ok: false, error: 'Scene picker returned an empty path' });
+            return;
+          }
+        }
+
+        if (targetScenePath.includes('\0') || /%00/i.test(targetScenePath) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(targetScenePath)) {
+          sendJson(res, 403, { ok: false, error: 'Forbidden path traversal in scenePath' });
+          return;
+        }
+        if (/^(\\\\|\/\/)/.test(targetScenePath)) {
+          sendJson(res, 400, { ok: false, error: 'UNC network paths are not allowed for scenePath' });
+          return;
+        }
+
+        const absTarget = path.resolve(targetScenePath);
+        const ext = path.extname(absTarget).toLowerCase();
+        if (!JS_EXTS.has(ext)) {
+          sendJson(res, 400, { ok: false, error: `Scene file must have .js or .mjs extension, got "${ext || '(none)'}"` });
+          return;
+        }
+
+        try {
+          const st = await fs.stat(absTarget);
+          if (!st.isFile()) {
+            sendJson(res, 400, { ok: false, error: `Scene path is not a regular file: "${absTarget}"` });
+            return;
+          }
+        } catch (err) {
+          sendJson(res, err?.code === 'ENOENT' ? 404 : 400, { ok: false, error: `Scene file not found: "${absTarget}"` });
+          return;
+        }
+
+        const myOpenSeq = ++openSceneSeq;
+        let validated;
+        let nextState;
+        try {
+          validated = await validateStudioScene(absTarget, { props: options.props });
+          nextState = await buildStateFromFile(validated);
+          if (nextState.nodeEvalError) {
+            throw nextState.nodeEvalError;
+          }
+        } catch (err) {
+          sendJson(res, 422, { ok: false, error: err?.message || 'Invalid scene module' });
+          return;
+        }
+
+        if (myOpenSeq !== openSceneSeq || isClosed) {
+          sendJson(res, 409, { ok: false, error: 'Scene switch superseded by a newer request' });
+          return;
+        }
+
+        sceneEpoch += 1;
+        activeState = nextState;
+        armWatchersForScene(validated);
+
+        broadcastSse('scene-updated', {
+          version: activeState.version,
+          id: activeState.sceneDef.id,
+          durationInFrames: activeState.sceneDef.durationInFrames,
+          scenePath: activeState.scenePath,
+        });
+
+        sendJson(res, 200, {
+          ok: true,
+          cancelled: false,
+          scenePath: activeState.scenePath,
+          id: nfc(activeState.sceneDef.id),
+          durationInFrames: activeState.sceneDef.durationInFrames,
+          version: activeState.version,
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/desktop/shutdown') {
+        const authCheck = _verifyDesktopRequest(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        res.once('finish', () => {
+          setImmediate(() => {
+            Promise.resolve()
+              .then(() => close())
+              .then(() => options.onShutdown?.())
+              .catch(() => {});
+          });
+        });
+        sendJson(res, 200, { ok: true, shuttingDown: true });
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/events') {
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
@@ -2349,16 +2662,25 @@ export async function startStudioServer(scenePath, opts = {}) {
     };
     server.once('error', onError);
     server.once('listening', onListening);
-    server.listen({ port, host });
+    server.listen({ port, host: listenHost });
   });
 
   const addr = server.address();
   actualPort = typeof addr === 'object' && addr ? addr.port : port;
-  const url = `http://${host}:${actualPort}`;
+  const url = `http://${urlHost}:${actualPort}`;
 
   const reload = async ({ emitEvent = 'scene-updated', reason = 'manual', file = null, generation = null } = {}) => {
-    const validated = await validateStudioScene(initial.absScenePath, { props: options.props });
-    activeState = await buildStateFromFile(validated);
+    const startEpoch = sceneEpoch;
+    const targetPath = activeState?.scenePath ?? initial.absScenePath;
+    const validated = await validateStudioScene(targetPath, { props: options.props });
+    if (startEpoch !== sceneEpoch || isClosed) {
+      return buildScenePayload();
+    }
+    const nextState = await buildStateFromFile(validated);
+    if (startEpoch !== sceneEpoch || isClosed) {
+      return buildScenePayload();
+    }
+    activeState = nextState;
     const eventData = {
       version: activeState.version,
       id: activeState.sceneDef.id,
@@ -2369,12 +2691,29 @@ export async function startStudioServer(scenePath, opts = {}) {
     return buildScenePayload();
   };
 
-  if (options.watch !== false) {
+  function armWatchersForScene(sceneInfo) {
+    if (watchDebounceTimer !== null) {
+      clearTimeout(watchDebounceTimer);
+      watchDebounceTimer = null;
+    }
+    for (const w of watchers) {
+      try {
+        w.close();
+      } catch {
+        // ignore
+      }
+    }
+    watchers.clear();
+
+    if (options.watch === false || isClosed || !sceneInfo?.sceneDir || !sceneInfo?.absScenePath) {
+      return;
+    }
+
     try {
-      const watchDir = fsSync.realpathSync(initial.sceneDir);
-      const sceneBase = path.basename(initial.absScenePath);
-      const layoutBase = path.basename(resolveSidecarPath(initial.absScenePath, 'layout'));
-      const timingsBase = path.basename(resolveSidecarPath(initial.absScenePath, 'timings'));
+      const watchDir = fsSync.realpathSync(sceneInfo.sceneDir);
+      const sceneBase = path.basename(sceneInfo.absScenePath);
+      const layoutBase = path.basename(resolveSidecarPath(sceneInfo.absScenePath, 'layout'));
+      const timingsBase = path.basename(resolveSidecarPath(sceneInfo.absScenePath, 'timings'));
       const watchNames = new Set(
         [sceneBase, layoutBase, timingsBase].map((n) => (process.platform === 'win32' ? n.toLowerCase() : n)),
       );
@@ -2428,6 +2767,8 @@ export async function startStudioServer(scenePath, opts = {}) {
     }
   }
 
+  armWatchersForScene(initial);
+
   let closePromise = null;
   const close = () => {
     if (closePromise) return closePromise;
@@ -2469,6 +2810,8 @@ export async function startStudioServer(scenePath, opts = {}) {
     port: actualPort,
     url,
     csrfToken,
+    desktopMode,
+    desktopToken,
     close,
     reload,
   };

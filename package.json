@@ -13,6 +13,7 @@
     "thumbnail": "node ./bin/fremion.js thumbnail",
     "new": "node ./bin/fremion.js new",
     "storyboard": "node ./bin/fremion.js storyboard",
+    "build:studio-exe": "node ./scripts/build-studio-exe.mjs",
     "test": "node --test --test-concurrency=2 \"./test/**/*.test.{js,mjs}\"",
     "test:unit": "node --test --test-concurrency=2 \"./test/*.test.js\"",
     "test:e2e": "node ./test/e2e/run-e2e.mjs"
