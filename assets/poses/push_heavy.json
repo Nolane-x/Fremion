@@ -1,0 +1,27 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "push_heavy",
+  "name": "Đẩy vật nặng (Push Heavy)",
+  "category": "Physical Interaction",
+  "tags": [
+    "push",
+    "heavy",
+    "force",
+    "equation",
+    "physics"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": 0.46,
+    "headTilt": -0.16,
+    "shoulderL": 1.22,
+    "elbowL": 0.22,
+    "shoulderR": 1.32,
+    "elbowR": 0.18,
+    "hipL": -0.62,
+    "kneeL": 0.18,
+    "hipR": 0.58,
+    "kneeR": 0.74
+  },
+  "expression": "focused"
+}

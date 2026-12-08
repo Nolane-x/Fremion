@@ -1,0 +1,28 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "wall_brace",
+  "name": "Chống tường phanh gấp (Wall Brace)",
+  "category": "Alan Becker Kinetic Extremes",
+  "tags": [
+    "brace",
+    "skid",
+    "stop",
+    "wall",
+    "becker"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": -0.24,
+    "headTilt": 0.12,
+    "shoulderL": 1.42,
+    "elbowL": 0.38,
+    "shoulderR": 1.52,
+    "elbowR": 0.32,
+    "hipL": -0.28,
+    "kneeL": 0.34,
+    "hipR": 0.88,
+    "kneeR": 1.16
+  },
+  "expression": "focused",
+  "squash": 0.92
+}

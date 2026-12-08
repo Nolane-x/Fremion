@@ -1,0 +1,28 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "shock_recoil",
+  "name": "Giật mình lùi lại (Shock Recoil)",
+  "category": "Emotion & Beat Holds",
+  "tags": [
+    "shock",
+    "surprise",
+    "recoil",
+    "emotion",
+    "beat"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": -0.26,
+    "headTilt": -0.12,
+    "shoulderL": 1.86,
+    "elbowL": 0.96,
+    "shoulderR": 1.98,
+    "elbowR": 0.88,
+    "hipL": -0.34,
+    "kneeL": 0.54,
+    "hipR": 0.42,
+    "kneeR": 0.62
+  },
+  "expression": "shocked",
+  "squash": 0.9
+}

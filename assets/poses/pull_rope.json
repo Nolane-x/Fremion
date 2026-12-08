@@ -1,0 +1,27 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "pull_rope",
+  "name": "Kéo dây dồn lực (Pull Rope)",
+  "category": "Physical Interaction",
+  "tags": [
+    "pull",
+    "rope",
+    "tension",
+    "force",
+    "physics"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": -0.36,
+    "headTilt": 0.14,
+    "shoulderL": 1.38,
+    "elbowL": 0.45,
+    "shoulderR": 1.24,
+    "elbowR": 0.68,
+    "hipL": -0.34,
+    "kneeL": 0.84,
+    "hipR": 0.68,
+    "kneeR": 0.14
+  },
+  "expression": "focused"
+}

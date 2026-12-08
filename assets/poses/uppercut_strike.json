@@ -1,0 +1,28 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "uppercut_strike",
+  "name": "Đòn móc thẳng đứng (Uppercut Strike)",
+  "category": "Alan Becker Kinetic Extremes",
+  "tags": [
+    "strike",
+    "uppercut",
+    "punch",
+    "smear",
+    "becker"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": -0.14,
+    "headTilt": -0.16,
+    "shoulderL": -0.45,
+    "elbowL": 1.66,
+    "shoulderR": 2.86,
+    "elbowR": 0.12,
+    "hipL": -0.34,
+    "kneeL": 0.14,
+    "hipR": 0.42,
+    "kneeR": 0.22
+  },
+  "expression": "focused",
+  "squash": 1.16
+}

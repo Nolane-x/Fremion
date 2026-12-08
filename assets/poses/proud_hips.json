@@ -1,0 +1,27 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "proud_hips",
+  "name": "Chống nạnh tự hào (Proud Hips)",
+  "category": "Emotion & Beat Holds",
+  "tags": [
+    "proud",
+    "confident",
+    "hips",
+    "emotion",
+    "beat"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": -0.06,
+    "headTilt": -0.08,
+    "shoulderL": -0.58,
+    "elbowL": 1.48,
+    "shoulderR": 0.58,
+    "elbowR": 1.48,
+    "hipL": -0.22,
+    "kneeL": 0.1,
+    "hipR": 0.22,
+    "kneeR": 0.1
+  },
+  "expression": "proud"
+}

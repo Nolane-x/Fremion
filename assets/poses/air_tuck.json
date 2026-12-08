@@ -1,0 +1,28 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "air_tuck",
+  "name": "Cuộn tròn trên không (Air Tuck)",
+  "category": "Alan Becker Kinetic Extremes",
+  "tags": [
+    "air",
+    "tuck",
+    "flip",
+    "jump",
+    "becker"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": 0.48,
+    "headTilt": 0.34,
+    "shoulderL": 1.12,
+    "elbowL": 1.36,
+    "shoulderR": 1.18,
+    "elbowR": 1.36,
+    "hipL": 1.42,
+    "kneeL": 1.96,
+    "hipR": 1.36,
+    "kneeR": 1.9
+  },
+  "expression": "excited",
+  "squash": 0.88
+}

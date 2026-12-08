@@ -2187,7 +2187,9 @@ export class StickCharacterRig extends Node {
           if (sample.eyeLookOffset) {
             this.eyeLookOffset = sample.eyeLookOffset;
           }
-          if (safeOpts.showExpression !== false) {
+          if (safeOpts.showExpression !== undefined) {
+            this.showExpression = Boolean(safeOpts.showExpression);
+          } else {
             this.showExpression = true;
           }
         }

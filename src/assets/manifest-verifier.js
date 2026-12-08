@@ -218,6 +218,8 @@ function classifyCategory(relAssetPath) {
   if (top === 'maps') return 'map';
   if (top === 'sfx') return 'sfx';
   if (top === 'katex') return 'katex';
+  if (top === 'poses') return 'pose';
+  if (top === 'actions') return 'action';
   return null;
 }
 
@@ -249,6 +251,14 @@ function buildAssetId(category, relAssetPath) {
   if (category === 'katex') {
     const under = posix.replace(/^assets\/katex\//, '');
     return `katex/${under}`;
+  }
+  if (category === 'pose') {
+    const stem = path.posix.basename(posix, path.posix.extname(posix));
+    return `pose/${stem}`;
+  }
+  if (category === 'action') {
+    const stem = path.posix.basename(posix, path.posix.extname(posix));
+    return `action/${stem}`;
   }
   return posix;
 }
@@ -319,6 +329,54 @@ export async function generateAssetManifest(repoRoot = DEFAULT_REPO_ROOT, opts =
       entry.license = 'MIT';
     } else if (category === 'sfx') {
       entry.license = 'MIT';
+    } else if (category === 'pose') {
+      entry.license = 'MIT';
+      if (ext === '.json') {
+        try {
+          const parsed = JSON.parse(buffer.toString('utf8'));
+          if (typeof parsed?.license === 'string' && parsed.license.trim()) {
+            entry.license = parsed.license.trim().normalize('NFC');
+          }
+          if (typeof parsed?.name === 'string' && parsed.name.trim()) {
+            entry.name = parsed.name.trim().normalize('NFC');
+          }
+          if (typeof parsed?.category === 'string' && parsed.category.trim()) {
+            entry.poseCategory = parsed.category.trim().normalize('NFC');
+          }
+          if (Array.isArray(parsed?.tags)) {
+            entry.tags = parsed.tags.map((t) => String(t).normalize('NFC'));
+          }
+        } catch {
+          // leave minimal metadata if JSON invalid
+        }
+      }
+    } else if (category === 'action') {
+      entry.license = 'MIT';
+      if (ext === '.json') {
+        try {
+          const parsed = JSON.parse(buffer.toString('utf8'));
+          if (typeof parsed?.license === 'string' && parsed.license.trim()) {
+            entry.license = parsed.license.trim().normalize('NFC');
+          }
+          if (typeof parsed?.name === 'string' && parsed.name.trim()) {
+            entry.name = parsed.name.trim().normalize('NFC');
+          }
+          if (typeof parsed?.category === 'string' && parsed.category.trim()) {
+            entry.actionCategory = parsed.category.trim().normalize('NFC');
+          }
+          if (Array.isArray(parsed?.tags)) {
+            entry.tags = parsed.tags.map((t) => String(t).normalize('NFC'));
+          }
+          if (typeof parsed?.defaultFps === 'number' && Number.isFinite(parsed.defaultFps)) {
+            entry.defaultFps = parsed.defaultFps;
+          }
+          if (typeof parsed?.durationSec === 'number' && Number.isFinite(parsed.durationSec)) {
+            entry.durationSec = parsed.durationSec;
+          }
+        } catch {
+          // leave minimal metadata if JSON invalid
+        }
+      }
     }
 
     entries.push(entry);

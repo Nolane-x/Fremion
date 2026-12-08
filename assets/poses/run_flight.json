@@ -1,0 +1,28 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "run_flight",
+  "name": "Pha bay trên không (Run Flight)",
+  "category": "Locomotion",
+  "tags": [
+    "run",
+    "airborne",
+    "flight",
+    "locomotion",
+    "sprint"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": 0.42,
+    "headTilt": -0.2,
+    "shoulderL": -0.95,
+    "elbowL": 1.35,
+    "shoulderR": 1.15,
+    "elbowR": 1.3,
+    "hipL": -0.78,
+    "kneeL": 1.35,
+    "hipR": 0.78,
+    "kneeR": 0.42
+  },
+  "expression": "focused",
+  "squash": 1.06
+}

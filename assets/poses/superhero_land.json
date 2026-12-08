@@ -1,0 +1,28 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "superhero_land",
+  "name": "Tiếp đất ba điểm (Superhero Land)",
+  "category": "Alan Becker Kinetic Extremes",
+  "tags": [
+    "landing",
+    "impact",
+    "hero",
+    "squash",
+    "becker"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": 0.48,
+    "headTilt": -0.22,
+    "shoulderL": -1.26,
+    "elbowL": 0.34,
+    "shoulderR": 0.86,
+    "elbowR": 0.16,
+    "hipL": -0.68,
+    "kneeL": 0.46,
+    "hipR": 0.98,
+    "kneeR": 1.56
+  },
+  "expression": "proud",
+  "squash": 0.78
+}

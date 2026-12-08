@@ -1,0 +1,28 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "dodge_matrix",
+  "name": "Ngả né đòn cực đại (Dodge Matrix)",
+  "category": "Alan Becker Kinetic Extremes",
+  "tags": [
+    "dodge",
+    "evade",
+    "lean",
+    "extreme",
+    "becker"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": -0.78,
+    "headTilt": -0.2,
+    "shoulderL": 0.76,
+    "elbowL": 0.86,
+    "shoulderR": -0.66,
+    "elbowR": 0.96,
+    "hipL": 0.56,
+    "kneeL": 1.16,
+    "hipR": -0.16,
+    "kneeR": 0.96
+  },
+  "expression": "shocked",
+  "squash": 0.95
+}

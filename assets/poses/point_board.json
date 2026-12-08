@@ -1,0 +1,27 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "point_board",
+  "name": "Chỉ bảng giảng giải (Point Board)",
+  "category": "Explain & Present",
+  "tags": [
+    "explain",
+    "point",
+    "board",
+    "teach",
+    "present"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": 0.08,
+    "headTilt": -0.04,
+    "shoulderL": -0.24,
+    "elbowL": 0.32,
+    "shoulderR": 1.66,
+    "elbowR": 0.06,
+    "hipL": -0.16,
+    "kneeL": 0.1,
+    "hipR": 0.22,
+    "kneeR": 0.12
+  },
+  "expression": "focused"
+}

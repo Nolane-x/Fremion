@@ -1,0 +1,96 @@
+{
+  "schema": "fremion.action/v1",
+  "id": "sprint_dash_60",
+  "name": "Bứt tốc chạy nhanh (Sprint Dash 60fps)",
+  "category": "Locomotion",
+  "tags": [
+    "sprint",
+    "dash",
+    "run",
+    "60fps",
+    "fast"
+  ],
+  "license": "MIT",
+  "defaultFps": 60,
+  "durationSec": 0.65,
+  "interpolation": "catmull-rom",
+  "keyframes": [
+    {
+      "t": 0,
+      "poseId": "pose/crouch_anticipate",
+      "offsetX": 0,
+      "offsetY": 6,
+      "squash": 0.82,
+      "expression": "focused"
+    },
+    {
+      "t": 0.22,
+      "poseId": "pose/dash_lean",
+      "offsetX": 55,
+      "offsetY": -2,
+      "squash": 1.1,
+      "expression": "focused"
+    },
+    {
+      "t": 0.5,
+      "poseId": "pose/run_drive",
+      "offsetX": 130,
+      "offsetY": 0,
+      "squash": 1.06,
+      "expression": "focused"
+    },
+    {
+      "t": 0.78,
+      "poseId": "pose/run_flight",
+      "offsetX": 205,
+      "offsetY": -16,
+      "squash": 1.08,
+      "expression": "excited"
+    },
+    {
+      "t": 1,
+      "poseId": "pose/dash_lean",
+      "offsetX": 250,
+      "offsetY": 0,
+      "squash": 1.04,
+      "expression": "focused"
+    }
+  ],
+  "footLock": {
+    "left": [
+      [
+        0,
+        0.16
+      ]
+    ],
+    "right": [
+      [
+        0.46,
+        0.62
+      ]
+    ]
+  },
+  "smear": {
+    "enabled": true,
+    "limb": "footR",
+    "autoThresholdRadPerSec": 6.5,
+    "opacity": 0.55
+  },
+  "sfx": [
+    {
+      "u": 0.04,
+      "preset": "tick",
+      "volume": 0.42
+    },
+    {
+      "u": 0.18,
+      "preset": "whooshSharp",
+      "volume": 0.72
+    },
+    {
+      "u": 0.5,
+      "preset": "tick",
+      "volume": 0.5
+    }
+  ]
+}

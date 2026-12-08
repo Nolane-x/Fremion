@@ -1,0 +1,108 @@
+{
+  "schema": "fremion.action/v1",
+  "id": "lift_and_place",
+  "name": "Nâng lên và đặt xuống (Lift & Place)",
+  "category": "Physical Interaction",
+  "tags": [
+    "lift",
+    "place",
+    "carry",
+    "object",
+    "physics"
+  ],
+  "license": "MIT",
+  "defaultFps": 60,
+  "durationSec": 1.3,
+  "interpolation": "hermite",
+  "keyframes": [
+    {
+      "t": 0,
+      "poseId": "pose/idle_alert",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1,
+      "expression": "focused"
+    },
+    {
+      "t": 0.22,
+      "poseId": "pose/crouch_anticipate",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 0.84,
+      "expression": "focused"
+    },
+    {
+      "t": 0.54,
+      "poseId": "pose/lift_overhead",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1.02,
+      "expression": "focused"
+    },
+    {
+      "t": 0.8,
+      "poseId": "pose/present_two_hand",
+      "bones": {
+        "kneeL": 0.26,
+        "kneeR": 0.26
+      },
+      "offsetX": 16,
+      "offsetY": 0,
+      "squash": 0.96,
+      "expression": "proud",
+      "tangents": {
+        "x": 0
+      }
+    },
+    {
+      "t": 1,
+      "poseId": "pose/idle_relaxed",
+      "offsetX": 16,
+      "offsetY": 0,
+      "squash": 1,
+      "expression": "neutral",
+      "tangents": {
+        "x": 0
+      }
+    }
+  ],
+  "footLock": {
+    "left": [
+      [
+        0,
+        0.46
+      ],
+      [
+        0.8,
+        1
+      ]
+    ],
+    "right": [
+      [
+        0,
+        0.46
+      ],
+      [
+        0.8,
+        1
+      ]
+    ]
+  },
+  "sfx": [
+    {
+      "u": 0.24,
+      "preset": "subDrop",
+      "volume": 0.5
+    },
+    {
+      "u": 0.5,
+      "preset": "whoosh",
+      "volume": 0.52
+    },
+    {
+      "u": 0.8,
+      "preset": "latch",
+      "volume": 0.58
+    }
+  ]
+}

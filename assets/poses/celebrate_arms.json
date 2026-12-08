@@ -1,0 +1,28 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "celebrate_arms",
+  "name": "Giơ tay ăn mừng (Celebrate Arms)",
+  "category": "Emotion & Beat Holds",
+  "tags": [
+    "celebrate",
+    "victory",
+    "happy",
+    "excited",
+    "beat"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": -0.06,
+    "headTilt": -0.18,
+    "shoulderL": 2.56,
+    "elbowL": 0.22,
+    "shoulderR": 2.68,
+    "elbowR": 0.18,
+    "hipL": -0.24,
+    "kneeL": 0.12,
+    "hipR": 0.28,
+    "kneeR": 0.16
+  },
+  "expression": "excited",
+  "squash": 1.1
+}

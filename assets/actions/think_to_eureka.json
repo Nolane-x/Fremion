@@ -1,0 +1,90 @@
+{
+  "schema": "fremion.action/v1",
+  "id": "think_to_eureka",
+  "name": "Suy ngẫm đến bừng sáng (Think to Eureka)",
+  "category": "Emotion & Beat Holds",
+  "tags": [
+    "think",
+    "eureka",
+    "idea",
+    "discovery",
+    "explain"
+  ],
+  "license": "MIT",
+  "defaultFps": 60,
+  "durationSec": 1.35,
+  "interpolation": "catmull-rom",
+  "keyframes": [
+    {
+      "t": 0,
+      "poseId": "pose/think_chin",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 0.98,
+      "expression": "thinking"
+    },
+    {
+      "t": 0.38,
+      "poseId": "pose/curious_tilt",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 0.96,
+      "expression": "curious"
+    },
+    {
+      "t": 0.68,
+      "poseId": "pose/eureka_up",
+      "offsetX": 0,
+      "offsetY": -18,
+      "squash": 1.12,
+      "expression": "excited"
+    },
+    {
+      "t": 1,
+      "poseId": "pose/explain_open",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1,
+      "expression": "proud"
+    }
+  ],
+  "footLock": {
+    "left": [
+      [
+        0,
+        0.38
+      ],
+      [
+        0.88,
+        1
+      ]
+    ],
+    "right": [
+      [
+        0,
+        0.38
+      ],
+      [
+        0.88,
+        1
+      ]
+    ]
+  },
+  "sfx": [
+    {
+      "u": 0.1,
+      "preset": "tick",
+      "volume": 0.36
+    },
+    {
+      "u": 0.66,
+      "preset": "spark",
+      "volume": 0.62
+    },
+    {
+      "u": 0.7,
+      "preset": "chime",
+      "volume": 0.68
+    }
+  ]
+}

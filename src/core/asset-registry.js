@@ -6,9 +6,13 @@
  * - Integrates with Composition & RenderGate (`registerWithRenderGate`)
  */
 
-export const ASSET_CATEGORIES = Object.freeze(['font', 'icon', 'archival', 'map', 'sfx', 'katex']);
+export const ASSET_CATEGORIES = Object.freeze(['font', 'icon', 'archival', 'map', 'sfx', 'katex', 'pose', 'action']);
 const CATEGORY_SET = new Set(ASSET_CATEGORIES);
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const ENCODED_TRAVERSAL_RE = /%2e|%2f|%5c/i;
+const UNC_PATH_RE = /^\\\\|^\/\/[^/]/;
+const FILE_URL_RE = /^file:/i;
 
 function normalizeNfc(str) {
   return String(str ?? '').normalize('NFC');
@@ -20,6 +24,18 @@ function isRemoteUrl(src) {
   return /^(?:https?|wss?|ftp):\/\//i.test(s) || s.startsWith('//');
 }
 
+function assertNoForbiddenProtoKeys(obj, label = 'object') {
+  const proto = Object.getPrototypeOf(obj);
+  if (proto !== Object.prototype && proto !== null) {
+    throw new TypeError(`${label} must be a plain object`);
+  }
+  for (const k of Object.getOwnPropertyNames(obj)) {
+    if (FORBIDDEN_PROTO_KEYS.has(k)) {
+      throw new TypeError(`${label} contains forbidden prototype key "${k}"`);
+    }
+  }
+}
+
 function assertSafeManifestLocation(loc, label = 'manifestPath') {
   if (typeof loc !== 'string' || !loc.trim()) {
     throw new TypeError(`AssetRegistry ${label} must be a non-empty string`);
@@ -28,8 +44,17 @@ function assertSafeManifestLocation(loc, label = 'manifestPath') {
   if (normalized.includes('\0')) {
     throw new Error(`AssetRegistry ${label} contains null byte`);
   }
+  if (FILE_URL_RE.test(normalized)) {
+    throw new Error(`AssetRegistry forbids file: URLs in ${label}: "${normalized}"`);
+  }
   if (isRemoteUrl(normalized)) {
     throw new Error(`AssetRegistry forbids remote network URLs in ${label}: "${normalized}"`);
+  }
+  if (UNC_PATH_RE.test(normalized)) {
+    throw new Error(`AssetRegistry forbids UNC network paths in ${label}: "${normalized}"`);
+  }
+  if (ENCODED_TRAVERSAL_RE.test(normalized)) {
+    throw new Error(`AssetRegistry forbids encoded path traversal in ${label}: "${normalized}"`);
   }
   const posix = normalized.replace(/\\/g, '/');
   if (/(?:^|\/)\.\.(?:\/|$)/.test(posix)) {
@@ -46,11 +71,17 @@ function assertValidAssetRelPath(rawPath, label = 'path') {
   if (s.includes('\0')) {
     throw new Error(`AssetRegistry entry ${label} contains null byte`);
   }
+  if (FILE_URL_RE.test(s)) {
+    throw new Error(`AssetRegistry entry ${label} forbids file: URLs: "${s}"`);
+  }
   if (isRemoteUrl(s)) {
     throw new Error(`AssetRegistry entry ${label} forbids remote URLs: "${s}"`);
   }
-  if (s.includes('\\')) {
+  if (UNC_PATH_RE.test(s) || s.includes('\\')) {
     throw new RangeError(`AssetRegistry entry ${label} must use POSIX forward slashes: "${s}"`);
+  }
+  if (ENCODED_TRAVERSAL_RE.test(s)) {
+    throw new Error(`AssetRegistry entry ${label} forbids encoded path traversal: "${s}"`);
   }
   if (/^[a-zA-Z]:/.test(s) || s.startsWith('/')) {
     throw new RangeError(`AssetRegistry entry ${label} must be relative under assets/: "${s}"`);
@@ -69,11 +100,14 @@ function assertValidAssetId(rawId) {
     throw new RangeError('AssetRegistry entry "id" must be a non-empty string');
   }
   const id = normalizeNfc(rawId.trim());
-  if (id.includes('\0') || id.includes('\\')) {
+  if (id.includes('\0') || id.includes('\\') || UNC_PATH_RE.test(id)) {
     throw new RangeError(`AssetRegistry entry "id" contains illegal characters: "${id}"`);
   }
-  if (isRemoteUrl(id)) {
-    throw new Error(`AssetRegistry entry "id" cannot be a remote URL: "${id}"`);
+  if (FILE_URL_RE.test(id) || isRemoteUrl(id)) {
+    throw new Error(`AssetRegistry entry "id" cannot be a remote or file: URL: "${id}"`);
+  }
+  if (ENCODED_TRAVERSAL_RE.test(id)) {
+    throw new Error(`AssetRegistry entry "id" forbids encoded path traversal: "${id}"`);
   }
   if (/(?:^|\/)\.\.(?:\/|$)/.test(id)) {
     throw new Error(`AssetRegistry entry "id" forbids path traversal: "${id}"`);
@@ -85,6 +119,7 @@ function normalizeMetadataValue(val) {
   if (typeof val === 'string') return normalizeNfc(val);
   if (Array.isArray(val)) return Object.freeze(val.map((item) => normalizeMetadataValue(item)));
   if (val && typeof val === 'object') {
+    assertNoForbiddenProtoKeys(val, 'Asset manifest metadata');
     const out = {};
     for (const [k, v] of Object.entries(val)) {
       out[normalizeNfc(k)] = normalizeMetadataValue(v);
@@ -98,6 +133,7 @@ export function validateAssetManifest(rawManifest) {
   if (!rawManifest || typeof rawManifest !== 'object' || Array.isArray(rawManifest)) {
     throw new TypeError('Asset manifest must be a non-null plain object');
   }
+  assertNoForbiddenProtoKeys(rawManifest, 'Asset manifest');
   if (rawManifest.version !== 1) {
     throw new RangeError(`Asset manifest version must be 1, got ${String(rawManifest.version)}`);
   }
@@ -114,6 +150,7 @@ export function validateAssetManifest(rawManifest) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       throw new TypeError(`Asset manifest entry at index ${i} must be an object`);
     }
+    assertNoForbiddenProtoKeys(raw, `Asset manifest entry[${i}]`);
 
     const id = assertValidAssetId(raw.id);
     if (seenIds.has(id)) {
@@ -179,23 +216,10 @@ function resolveNodeCandidates(relOrLocalPath, baseUrl = null) {
   const urlMod = process.getBuiltinModule?.('node:url');
 
   const trimmed = relOrLocalPath.trim();
-  if (trimmed.startsWith('file://')) {
-    if (urlMod?.fileURLToPath) {
-      candidates.push(urlMod.fileURLToPath(trimmed));
-    }
-    return candidates;
-  }
-
   const normalizedRel = trimmed.startsWith('/assets/') ? trimmed.slice(1) : trimmed;
 
   if (baseUrl !== null && baseUrl !== undefined && String(baseUrl).trim() !== '') {
-    if (typeof baseUrl === 'string' && baseUrl.startsWith('file://') && urlMod?.fileURLToPath) {
-      try {
-        candidates.push(urlMod.fileURLToPath(new URL(normalizedRel, baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`)));
-      } catch {
-        // ignore invalid baseUrl
-      }
-    } else if (pathMod?.resolve && typeof baseUrl === 'string') {
+    if (pathMod?.resolve && typeof baseUrl === 'string') {
       candidates.push(pathMod.resolve(baseUrl, normalizedRel));
     }
     return [...new Set(candidates)];
@@ -415,11 +439,17 @@ export class AssetRegistry {
     if (raw.includes('\0')) {
       throw new Error(`AssetRegistry.resolve path contains null byte: "${raw}"`);
     }
+    if (FILE_URL_RE.test(raw)) {
+      throw new Error(`AssetRegistry.resolve forbids file: URLs: "${raw}"`);
+    }
     if (isRemoteUrl(raw)) {
       throw new Error(`AssetRegistry.resolve forbids remote URLs: "${raw}"`);
     }
-    if (raw.includes('\\') || /(?:^|\/)\.\.(?:\/|$)/.test(raw)) {
+    if (UNC_PATH_RE.test(raw) || raw.includes('\\') || /(?:^|\/)\.\.(?:\/|$)/.test(raw)) {
       throw new Error(`AssetRegistry.resolve forbids path traversal: "${raw}"`);
+    }
+    if (ENCODED_TRAVERSAL_RE.test(raw)) {
+      throw new Error(`AssetRegistry.resolve forbids encoded path traversal: "${raw}"`);
     }
     if (/^[a-zA-Z]:/.test(raw)) {
       throw new Error(`AssetRegistry.resolve forbids absolute drive paths: "${raw}"`);
@@ -447,10 +477,13 @@ export class AssetRegistry {
       throw new RangeError('AssetRegistry.verifyAsset requires a non-empty asset id or path');
     }
     const raw = normalizeNfc(idOrPath.trim());
+    if (FILE_URL_RE.test(raw)) {
+      throw new Error(`AssetRegistry.verifyAsset forbids file: URLs: "${raw}"`);
+    }
     if (isRemoteUrl(raw)) {
       throw new Error(`AssetRegistry.verifyAsset forbids remote URLs: "${raw}"`);
     }
-    if (raw.includes('\0') || raw.includes('\\') || /^[a-zA-Z]:/.test(raw) || /(?:^|\/)\.\.(?:\/|$)/.test(raw)) {
+    if (UNC_PATH_RE.test(raw) || ENCODED_TRAVERSAL_RE.test(raw) || raw.includes('\0') || raw.includes('\\') || /^[a-zA-Z]:/.test(raw) || /(?:^|\/)\.\.(?:\/|$)/.test(raw)) {
       throw new Error(`AssetRegistry.verifyAsset forbids path traversal: "${raw}"`);
     }
 
@@ -473,7 +506,7 @@ export class AssetRegistry {
       );
     }
 
-    return {
+    const result = {
       id: entry.id,
       path: entry.path,
       ok: true,
@@ -481,6 +514,8 @@ export class AssetRegistry {
       actualSha256,
       bytes: bytes.byteLength,
     };
+    Object.defineProperty(result, '_bytes', { value: bytes, enumerable: false });
+    return result;
   }
 
   async verifyAll(assetIds = null, opts = {}) {

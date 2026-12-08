@@ -1,0 +1,27 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "climb_reach",
+  "name": "Leo bậc với tay (Climb Reach)",
+  "category": "Physical Interaction",
+  "tags": [
+    "climb",
+    "axes",
+    "reach",
+    "vertical",
+    "scale"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": 0.14,
+    "headTilt": -0.2,
+    "shoulderL": 2.38,
+    "elbowL": 0.54,
+    "shoulderR": 1.2,
+    "elbowR": 1.24,
+    "hipL": 0.92,
+    "kneeL": 1.32,
+    "hipR": 0.12,
+    "kneeR": 0.28
+  },
+  "expression": "focused"
+}

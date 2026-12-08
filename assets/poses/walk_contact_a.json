@@ -1,0 +1,26 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "walk_contact_a",
+  "name": "Chạm bước đi (Walk Contact)",
+  "category": "Locomotion",
+  "tags": [
+    "walk",
+    "stride",
+    "contact",
+    "locomotion"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": 0.1,
+    "headTilt": -0.04,
+    "shoulderL": 0.48,
+    "elbowL": 0.42,
+    "shoulderR": -0.42,
+    "elbowR": 0.28,
+    "hipL": -0.42,
+    "kneeL": 0.2,
+    "hipR": 0.52,
+    "kneeR": 0.08
+  },
+  "expression": "focused"
+}

@@ -1,0 +1,26 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "salute_nod",
+  "name": "Chào gật đầu (Salute Nod)",
+  "category": "Explain & Present",
+  "tags": [
+    "greeting",
+    "salute",
+    "nod",
+    "acknowledgment"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": 0.12,
+    "headTilt": 0.22,
+    "shoulderL": -0.18,
+    "elbowL": 0.24,
+    "shoulderR": 1.35,
+    "elbowR": 1.78,
+    "hipL": -0.1,
+    "kneeL": 0.1,
+    "hipR": 0.14,
+    "kneeR": 0.1
+  },
+  "expression": "proud"
+}

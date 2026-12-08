@@ -1,0 +1,27 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "lean_back_chill",
+  "name": "Ngả lưng thư giãn (Lean Back Chill)",
+  "category": "Stance & Idle",
+  "tags": [
+    "chill",
+    "casual",
+    "lean",
+    "proud",
+    "idle"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": -0.22,
+    "headTilt": 0.12,
+    "shoulderL": -0.42,
+    "elbowL": 0.95,
+    "shoulderR": 0.35,
+    "elbowR": 1.15,
+    "hipL": -0.15,
+    "kneeL": 0.18,
+    "hipR": 0.36,
+    "kneeR": 0.08
+  },
+  "expression": "proud"
+}

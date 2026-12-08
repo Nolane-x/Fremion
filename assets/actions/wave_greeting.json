@@ -1,0 +1,89 @@
+{
+  "schema": "fremion.action/v1",
+  "id": "wave_greeting",
+  "name": "Vẫy tay chào hỏi (Wave Greeting)",
+  "category": "Explain & Present",
+  "tags": [
+    "wave",
+    "greeting",
+    "hello",
+    "salute",
+    "welcome"
+  ],
+  "license": "MIT",
+  "defaultFps": 60,
+  "durationSec": 1.1,
+  "interpolation": "catmull-rom",
+  "keyframes": [
+    {
+      "t": 0,
+      "poseId": "pose/idle_relaxed",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1,
+      "expression": "neutral"
+    },
+    {
+      "t": 0.26,
+      "poseId": "pose/salute_nod",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1.01,
+      "expression": "proud"
+    },
+    {
+      "t": 0.52,
+      "poseId": "pose/celebrate_arms",
+      "bones": {
+        "shoulderL": -0.2,
+        "elbowL": 0.3
+      },
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1.02,
+      "expression": "excited"
+    },
+    {
+      "t": 0.76,
+      "poseId": "pose/salute_nod",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1.01,
+      "expression": "proud"
+    },
+    {
+      "t": 1,
+      "poseId": "pose/idle_relaxed",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1,
+      "expression": "neutral"
+    }
+  ],
+  "footLock": {
+    "left": [
+      [
+        0,
+        1
+      ]
+    ],
+    "right": [
+      [
+        0,
+        1
+      ]
+    ]
+  },
+  "sfx": [
+    {
+      "u": 0.24,
+      "preset": "whoosh",
+      "volume": 0.42
+    },
+    {
+      "u": 0.52,
+      "preset": "pop",
+      "volume": 0.46
+    }
+  ]
+}

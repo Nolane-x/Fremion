@@ -1,0 +1,105 @@
+{
+  "schema": "fremion.action/v1",
+  "id": "hero_leap_land",
+  "name": "Nhảy vọt tiếp đất anh hùng (Hero Leap & Land)",
+  "category": "Alan Becker Kinetic Extremes",
+  "tags": [
+    "jump",
+    "leap",
+    "landing",
+    "superhero",
+    "becker"
+  ],
+  "license": "MIT",
+  "defaultFps": 60,
+  "durationSec": 1.1,
+  "interpolation": "catmull-rom",
+  "keyframes": [
+    {
+      "t": 0,
+      "poseId": "pose/idle_alert",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1,
+      "expression": "focused"
+    },
+    {
+      "t": 0.2,
+      "poseId": "pose/crouch_anticipate",
+      "offsetX": 10,
+      "offsetY": 0,
+      "squash": 0.8,
+      "expression": "focused"
+    },
+    {
+      "t": 0.52,
+      "poseId": "pose/air_tuck",
+      "offsetX": 95,
+      "offsetY": -125,
+      "squash": 1.12,
+      "expression": "excited"
+    },
+    {
+      "t": 0.78,
+      "poseId": "pose/superhero_land",
+      "offsetX": 170,
+      "offsetY": 0,
+      "squash": 0.78,
+      "expression": "proud"
+    },
+    {
+      "t": 1,
+      "poseId": "pose/ready_stance",
+      "offsetX": 175,
+      "offsetY": 0,
+      "squash": 1,
+      "expression": "focused"
+    }
+  ],
+  "footLock": {
+    "left": [
+      [
+        0,
+        0.2
+      ]
+    ],
+    "right": [
+      [
+        0,
+        0.2
+      ],
+      [
+        0.78,
+        1
+      ]
+    ]
+  },
+  "smear": {
+    "enabled": true,
+    "limb": "handR",
+    "autoThresholdRadPerSec": 6,
+    "opacity": 0.52
+  },
+  "sfx": [
+    {
+      "u": 0.18,
+      "preset": "tick",
+      "volume": 0.45
+    },
+    {
+      "u": 0.25,
+      "preset": "whoosh",
+      "volume": 0.7
+    },
+    {
+      "u": 0.78,
+      "preset": "impact",
+      "volume": 0.82
+    },
+    {
+      "u": 0.79,
+      "preset": "subDrop",
+      "volume": 0.55
+    }
+  ]
+}

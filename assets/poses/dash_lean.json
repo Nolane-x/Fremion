@@ -1,0 +1,28 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "dash_lean",
+  "name": "Lướt tốc độ cao (Dash Lean)",
+  "category": "Alan Becker Kinetic Extremes",
+  "tags": [
+    "dash",
+    "speed",
+    "sprint",
+    "lean",
+    "becker"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": 0.68,
+    "headTilt": -0.34,
+    "shoulderL": -1.2,
+    "elbowL": 0.2,
+    "shoulderR": -1.06,
+    "elbowR": 0.24,
+    "hipL": -0.86,
+    "kneeL": 0.16,
+    "hipR": 0.86,
+    "kneeR": 1.12
+  },
+  "expression": "focused",
+  "squash": 1.12
+}

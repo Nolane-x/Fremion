@@ -50,6 +50,7 @@ export * from './primitives/geo-map-2d.js';
 export * from './primitives/system-architecture.js';
 export * from './primitives/stick-character-rig.js';
 export * from './primitives/stick-kinematics.js';
+export * from './primitives/stick-action-library.js';
 export * from './primitives/ink-stroke.js';
 export * from './primitives/transform-matching-math.js';
 export * from './primitives/code-block.js';

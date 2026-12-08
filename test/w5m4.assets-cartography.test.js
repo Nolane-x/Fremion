@@ -183,7 +183,7 @@ test('assets/manifest.json passes 100% SHA-256 disk verification and Vietnamese 
 });
 
 test('AssetRegistry validates manifests, resolves IDs/paths, rejects network/traversal, and cancels RenderGate on corruption', async () => {
-  assert.deepEqual(ASSET_CATEGORIES, ['font', 'icon', 'archival', 'map', 'sfx', 'katex']);
+  assert.deepEqual(ASSET_CATEGORIES, ['font', 'icon', 'archival', 'map', 'sfx', 'katex', 'pose', 'action']);
 
   const registry = await loadAssetManifest({ verifySha256: true });
   assert.equal(registry.has('icon/compass'), true);
@@ -242,12 +242,46 @@ test('AssetRegistry validates manifests, resolves IDs/paths, rejects network/tra
     assets: [{ id: 'a', category: 'icon', path: 'assets/icons/a.svg', sha256: 'xyz', bytes: 1 }],
   }), RangeError);
 
-  for (const badLoc of ['https://example.com/a.json', 'http://localhost/a.json', '//cdn.test/a.json', '../outside.json']) {
+  for (const badLoc of [
+    'https://example.com/a.json',
+    'http://localhost/a.json',
+    '//cdn.test/a.json',
+    '../outside.json',
+    'file:///etc/passwd',
+    '\\\\server\\share\\manifest.json',
+    'assets/%2e%2e/secret.json',
+    'assets/%2fmanifest.json',
+    'assets/%5cmanifest.json',
+  ]) {
     assert.throws(() => new AssetRegistry({ manifestPath: badLoc }), Error);
+    assert.throws(() => new AssetRegistry({ baseUrl: badLoc }), Error);
   }
   assert.throws(() => registry.resolve('icon/does-not-exist'), RangeError);
   assert.throws(() => registry.resolve('https://evil.test/icon.svg'), Error);
   assert.throws(() => registry.resolve('assets/icons/../../etc/passwd'), Error);
+  assert.throws(() => registry.resolve('file:///etc/passwd'), Error);
+  assert.throws(() => registry.resolve('\\\\server\\share\\assets\\icons\\atom.svg'), Error);
+  assert.throws(() => registry.resolve('assets/%2e%2e/secret.svg'), Error);
+  assert.throws(() => registry.resolve('assets/icons/%5catom.svg'), Error);
+
+  // Prototype pollution rejection in validateAssetManifest & normalizeMetadataValue
+  assert.throws(() => validateAssetManifest(JSON.parse('{"version":1,"assets":[],"__proto__":{"polluted":true}}')), TypeError);
+  assert.throws(() => validateAssetManifest({ version: 1, assets: [], constructor: 'evil' }), TypeError);
+  assert.throws(() => validateAssetManifest({
+    version: 1,
+    assets: [JSON.parse('{"id":"a","category":"icon","path":"assets/icons/a.svg","sha256":"' + '0'.repeat(64) + '","bytes":1,"__proto__":{"p":1}}')],
+  }), TypeError);
+  assert.throws(() => validateAssetManifest({
+    version: 1,
+    assets: [{
+      id: 'a',
+      category: 'icon',
+      path: 'assets/icons/a.svg',
+      sha256: '0'.repeat(64),
+      bytes: 1,
+      meta: JSON.parse('{"__proto__":{"polluted":true}}'),
+    }],
+  }), TypeError);
 
   // Tampered SHA-256 & missing file cancel RenderGate loudly (both standalone & inside Composition.setup)
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fm-asset-tamper-'));

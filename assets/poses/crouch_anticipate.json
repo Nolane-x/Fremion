@@ -1,0 +1,28 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "crouch_anticipate",
+  "name": "Nén người lấy đà (Crouch Anticipate)",
+  "category": "Alan Becker Kinetic Extremes",
+  "tags": [
+    "anticipation",
+    "crouch",
+    "squash",
+    "spring",
+    "becker"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": 0.54,
+    "headTilt": -0.28,
+    "shoulderL": -0.96,
+    "elbowL": 0.56,
+    "shoulderR": -0.82,
+    "elbowR": 0.66,
+    "hipL": 0.94,
+    "kneeL": 1.76,
+    "hipR": 0.84,
+    "kneeR": 1.66
+  },
+  "expression": "focused",
+  "squash": 0.8
+}

@@ -1,0 +1,94 @@
+{
+  "schema": "fremion.action/v1",
+  "id": "dramatic_reveal_turn",
+  "name": "Quay người hé lộ kịch tính (Dramatic Reveal Turn)",
+  "category": "Explain & Present",
+  "tags": [
+    "reveal",
+    "turn",
+    "dramatic",
+    "present",
+    "facing"
+  ],
+  "license": "MIT",
+  "defaultFps": 60,
+  "durationSec": 0.95,
+  "interpolation": "hermite",
+  "keyframes": [
+    {
+      "t": 0,
+      "poseId": "pose/lean_back_chill",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1,
+      "facing": -1,
+      "expression": "neutral"
+    },
+    {
+      "t": 0.32,
+      "poseId": "pose/curious_tilt",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 0.96,
+      "facing": -1,
+      "expression": "curious"
+    },
+    {
+      "t": 0.62,
+      "poseId": "pose/shock_recoil",
+      "offsetX": 0,
+      "offsetY": -6,
+      "squash": 1.06,
+      "facing": 1,
+      "expression": "shocked"
+    },
+    {
+      "t": 1,
+      "poseId": "pose/present_two_hand",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1,
+      "facing": 1,
+      "expression": "proud"
+    }
+  ],
+  "footLock": {
+    "left": [
+      [
+        0,
+        0.35
+      ],
+      [
+        0.72,
+        1
+      ]
+    ],
+    "right": [
+      [
+        0,
+        0.35
+      ],
+      [
+        0.72,
+        1
+      ]
+    ]
+  },
+  "sfx": [
+    {
+      "u": 0.34,
+      "preset": "whoosh",
+      "volume": 0.56
+    },
+    {
+      "u": 0.6,
+      "preset": "shutterSnap",
+      "volume": 0.64
+    },
+    {
+      "u": 0.85,
+      "preset": "chime",
+      "volume": 0.55
+    }
+  ]
+}

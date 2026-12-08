@@ -42,7 +42,27 @@ const ASSET_REF_PROPS = [
   'audioSrc',
   'dataSrc',
   'manifestPath',
+  'poseId',
+  'actionId',
+  'poseAssetId',
+  'actionAssetId',
 ];
+
+const POSE_ACTION_PROP_SET = new Set([
+  'poseId',
+  'actionId',
+  'poseAssetId',
+  'actionAssetId',
+  '_appliedAssetIds',
+]);
+
+const ENCODED_TRAVERSAL_RE = /%2e|%2f|%5c/i;
+const UNC_PATH_RE = /^\\\\|^\/\/[^/]/;
+const FILE_URL_RE = /^file:/i;
+const LOCAL_REPO_FILE_URL_RE = /^file:\/\/\/[^?#]*\/assets\/(?!.*\.\.)/i;
+const CLEAN_REPO_REL_ASSETS_RE = /^(?:\.\.\/)+assets\/(?!.*\.\.)/;
+const REPO_REL_COMPAT_TYPES = new Set(['ArchivalMedia', 'GeoMap2D', 'MultiPlaneMedia', 'BgmTrack', 'SfxEvent']);
+const FILE_URL_COMPAT_TYPES = new Set(['ArchivalMedia', 'GeoMap2D']);
 
 const FONT_FAMILY_PROPS = [
   'fontFamily',
@@ -55,7 +75,7 @@ const FONT_FAMILY_PROPS = [
   'labelFontFamily',
 ];
 
-const ASSET_CATEGORY_PREFIX_RE = /^(?:font|icon|archival|map|sfx|katex)\//;
+const ASSET_CATEGORY_PREFIX_RE = /^(?:font|icon|archival|map|sfx|katex|pose|action)\//;
 
 function nfc(val) {
   return String(val ?? '').normalize('NFC');
@@ -73,6 +93,91 @@ function isRemoteUrl(val) {
   if (typeof val !== 'string') return false;
   const s = val.trim();
   return REMOTE_URL_RE.test(s);
+}
+
+function hasAssetPathTraversal(val) {
+  if (typeof val !== 'string') return false;
+  return (
+    val.includes('\0')
+    || FILE_URL_RE.test(val)
+    || UNC_PATH_RE.test(val)
+    || ENCODED_TRAVERSAL_RE.test(val)
+    || val.includes('\\')
+    || /^[a-zA-Z]:/.test(val)
+    || val.includes('..')
+    || /(?:^|\/)\.\.(?:\/|$)/.test(val)
+  );
+}
+
+function hasUnsafeManifestPathOpt(val) {
+  if (typeof val !== 'string') return false;
+  const s = val.trim();
+  if (!s) return false;
+  if (
+    s.includes('\0')
+    || FILE_URL_RE.test(s)
+    || isRemoteUrl(s)
+    || UNC_PATH_RE.test(s)
+    || ENCODED_TRAVERSAL_RE.test(s)
+  ) {
+    return true;
+  }
+  const posix = s.replace(/\\/g, '/');
+  return /(?:^|\/)\.\.(?:\/|$)/.test(posix);
+}
+
+function hasUnsafeAssetRef(ar) {
+  if (!ar || typeof ar.value !== 'string') return false;
+  const val = ar.value;
+  if (!val || val.startsWith('<') || val.startsWith('data:') || val.startsWith('blob:')) {
+    return false;
+  }
+
+  // Always forbid null bytes, UNC paths, and percent-encoded traversal tokens across all refs
+  if (val.includes('\0') || UNC_PATH_RE.test(val) || ENCODED_TRAVERSAL_RE.test(val)) {
+    return true;
+  }
+
+  // Strict enforcement on pose/action props, manifestPath, and StickCharacterRig asset refs
+  const isStrictRef = (
+    POSE_ACTION_PROP_SET.has(ar.prop)
+    || ar.prop === 'manifestPath'
+    || ar.nodeType === 'StickCharacterRig'
+  );
+  if (isStrictRef) {
+    return hasAssetPathTraversal(val);
+  }
+
+  // file: URLs are strictly forbidden except local repo file:///.../assets/... on GeoMap2D / ArchivalMedia (T3-P5 compatibility)
+  if (FILE_URL_RE.test(val)) {
+    if (
+      FILE_URL_COMPAT_TYPES.has(ar.nodeType)
+      && LOCAL_REPO_FILE_URL_RE.test(val)
+      && !val.includes('\\')
+      && !val.includes('..')
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  // Allow local OS VoiceoverAdapter temp paths on VoiceTrack (no traversal, no UNC, no encoded tokens)
+  if (!(ar.nodeType === 'VoiceTrack' && ar.prop === 'audioPath')) {
+    if (val.includes('\\') || /^[a-zA-Z]:/.test(val)) {
+      return true;
+    }
+  }
+
+  // Check ".." traversal: reject internal ".." and non-assets/ relative ".." everywhere;
+  // allow clean repo-relative ^(?:../)+assets/(?!.*..) only on compatible scene media/audio types (w5m6/w5m5 compatibility)
+  if (val.includes('..') || /(?:^|\/)\.\.(?:\/|$)/.test(val)) {
+    if (REPO_REL_COMPAT_TYPES.has(ar.nodeType) && CLEAN_REPO_REL_ASSETS_RE.test(val) && !val.includes('\\')) {
+      return false;
+    }
+    return true;
+  }
+
+  return false;
 }
 
 function isDangerousDataSvg(val) {
@@ -147,6 +252,14 @@ function collectStageAssetRefs(stage, timeline = null) {
 
     if (typeof node.icon === 'string' && node.icon.trim()) {
       pushRef(nodeId, nodeType, 'icon', node.icon);
+    }
+
+    if (node._appliedAssetIds instanceof Set || Array.isArray(node._appliedAssetIds)) {
+      for (const appliedId of node._appliedAssetIds) {
+        if (typeof appliedId === 'string' && appliedId.trim()) {
+          pushRef(nodeId, nodeType, '_appliedAssetIds', appliedId);
+        }
+      }
     }
 
     if (node._iconNode && typeof node._iconNode === 'object') {
@@ -227,6 +340,23 @@ function collectStageAssetRefs(stage, timeline = null) {
         pushRef(`timeline_ambient_${i}`, 'AmbientScore', 'audioPath', p);
       }
     }
+    const actions = Array.isArray(timeline.actions) ? timeline.actions : [];
+    for (let i = 0; i < actions.length; i++) {
+      const ac = actions[i];
+      if (!ac || typeof ac !== 'object') continue;
+      if (ac.target && typeof ac.target === 'object') inspectNode(ac.target);
+      if (Array.isArray(ac.meta?.targets)) {
+        for (const t of ac.meta.targets) {
+          if (t && typeof t === 'object') inspectNode(t);
+        }
+      }
+      if (typeof ac.meta?.actionId === 'string' && ac.meta.actionId.trim()) {
+        pushRef(ac.label || `timeline_action_${i}`, 'TimelineAction', 'actionId', ac.meta.actionId);
+      }
+      if (typeof ac.meta?.poseId === 'string' && ac.meta.poseId.trim()) {
+        pushRef(ac.label || `timeline_action_${i}`, 'TimelineAction', 'poseId', ac.meta.poseId);
+      }
+    }
   }
 
   return { assetRefs, fontRefs };
@@ -237,6 +367,9 @@ function resolveRefInRegistry(registry, ref) {
   const raw = ref.value;
   if (raw.startsWith('<') || raw.startsWith('data:') || raw.startsWith('blob:')) {
     return { checked: false, found: true, entry: null };
+  }
+  if (hasUnsafeAssetRef(ref)) {
+    return { checked: true, found: false, entry: null };
   }
 
   // SvgIcon short names (e.g., "book-open") or raw SVG path data ("M0 0...")
@@ -251,6 +384,39 @@ function resolveRefInRegistry(registry, ref) {
   if ((ref.prop === 'icon') && !raw.includes('/') && !raw.includes('.')) {
     const byIconId = registry.get(`icon/${raw}`);
     if (byIconId) return { checked: true, found: true, entry: byIconId };
+    return { checked: true, found: false, entry: null };
+  }
+
+  if (POSE_ACTION_PROP_SET.has(ref.prop)) {
+    if (hasAssetPathTraversal(raw)) {
+      return { checked: true, found: false, entry: null };
+    }
+    const isPoseProp = ref.prop === 'poseId' || ref.prop === 'poseAssetId';
+    const isActionProp = ref.prop === 'actionId' || ref.prop === 'actionAssetId';
+    const matchesCategory = (entry) => (
+      isPoseProp ? entry?.category === 'pose'
+        : isActionProp ? entry?.category === 'action'
+          : Boolean(entry)
+    );
+    if (isPoseProp && !raw.includes('/') && !raw.includes('.')) {
+      const byPoseId = registry.get(`pose/${raw}`);
+      if (byPoseId && matchesCategory(byPoseId)) return { checked: true, found: true, entry: byPoseId };
+      return { checked: true, found: false, entry: null };
+    }
+    if (isActionProp && !raw.includes('/') && !raw.includes('.')) {
+      const byActionId = registry.get(`action/${raw}`);
+      if (byActionId && matchesCategory(byActionId)) return { checked: true, found: true, entry: byActionId };
+      return { checked: true, found: false, entry: null };
+    }
+    const direct = registry.get(raw);
+    if (direct && matchesCategory(direct)) return { checked: true, found: true, entry: direct };
+    const normPoseAction = normalizeAssetPathCandidate(raw);
+    if (normPoseAction) {
+      const byPath = registry.findByPath(normPoseAction);
+      if (byPath && matchesCategory(byPath)) return { checked: true, found: true, entry: byPath };
+      const byNorm = registry.get(normPoseAction);
+      if (byNorm && matchesCategory(byNorm)) return { checked: true, found: true, entry: byNorm };
+    }
     return { checked: true, found: false, entry: null };
   }
 
@@ -432,7 +598,25 @@ export async function auditAssets(opts = {}) {
         message: nfc(`Node "${ar.nodeId}" (${ar.prop}) contains unsafe scriptable data: SVG payload`),
         details: { nodeId: ar.nodeId, nodeType: ar.nodeType, prop: ar.prop },
       });
+    } else if (hasUnsafeAssetRef(ar)) {
+      violations.push({
+        rule: 'asset-path-traversal-forbidden',
+        severity: 'error',
+        nodeId: ar.nodeId,
+        message: nfc(`Node "${ar.nodeId}" (${ar.prop}) contains forbidden path traversal "${ar.value}"`),
+        details: { nodeId: ar.nodeId, nodeType: ar.nodeType, prop: ar.prop, assetRef: ar.value },
+      });
     }
+  }
+
+  const unsafeManifestPathOpt = o.manifestPath !== null && hasUnsafeManifestPathOpt(o.manifestPath);
+  if (unsafeManifestPathOpt) {
+    violations.push({
+      rule: 'asset-path-traversal-forbidden',
+      severity: 'error',
+      message: nfc(`AssetAuditor opts.manifestPath contains forbidden path traversal "${o.manifestPath}"`),
+      details: { prop: 'manifestPath', manifestPath: o.manifestPath },
+    });
   }
 
   // 3. Resolve & validate AssetRegistry / Manifest
@@ -506,7 +690,7 @@ export async function auditAssets(opts = {}) {
       : (o.assetsDir ? pathMod.resolve(o.assetsDir, '..') : defaultRepoRoot);
     const resolvedManifestRel = o.manifestPath ?? 'assets/manifest.json';
 
-    const shouldRunDiskManifest = (
+    const shouldRunDiskManifest = !unsafeManifestPathOpt && (
       o.checkDisk === true
       || o.rootDir !== null
       || o.manifestPath !== null
@@ -618,7 +802,14 @@ export async function auditAssets(opts = {}) {
     if (shouldCheckLocalPaths && pathMod && fsPromises) {
       const checkedLocalPaths = new Set();
       for (const ar of assetRefs) {
-        if (isRemoteUrl(ar.value) || ar.value.startsWith('<') || ar.value.startsWith('data:') || ar.value.startsWith('blob:')) {
+        if (
+          isRemoteUrl(ar.value)
+          || isDangerousDataSvg(ar.value)
+          || hasUnsafeAssetRef(ar)
+          || ar.value.startsWith('<')
+          || ar.value.startsWith('data:')
+          || ar.value.startsWith('blob:')
+        ) {
           continue;
         }
         const looksLikeFilePath = (
@@ -626,12 +817,18 @@ export async function auditAssets(opts = {}) {
           || ar.value.startsWith('/assets/')
           || ar.value.startsWith('./')
           || ar.value.startsWith('../')
+          || FILE_URL_RE.test(ar.value)
           || /\.(?:png|jpe?g|webp|svg|woff2?|css|geojson|json|wav|mp3|ogg)$/i.test(ar.value)
         );
         if (!looksLikeFilePath) continue;
 
         let candidatePath = null;
-        if (ar.value.startsWith('./') || ar.value.startsWith('../')) {
+        if (FILE_URL_RE.test(ar.value)) {
+          const normAssetsRel = normalizeAssetPathCandidate(ar.value);
+          if (normAssetsRel && normAssetsRel.startsWith('assets/')) {
+            candidatePath = pathMod.resolve(resolvedRoot, normAssetsRel);
+          }
+        } else if (ar.value.startsWith('./') || ar.value.startsWith('../')) {
           const normAssetsRel = normalizeAssetPathCandidate(ar.value);
           if (o.sceneDir) {
             candidatePath = pathMod.resolve(o.sceneDir, ar.value);
@@ -767,7 +964,7 @@ export async function auditAssets(opts = {}) {
   const referencedIds = new Set();
   if (registry && registry.manifest && manifestValid) {
     for (const ar of assetRefs) {
-      if (isRemoteUrl(ar.value) || isDangerousDataSvg(ar.value)) continue;
+      if (isRemoteUrl(ar.value) || isDangerousDataSvg(ar.value) || hasUnsafeAssetRef(ar)) continue;
       const resolved = resolveRefInRegistry(registry, ar);
       if (resolved.checked && !resolved.found) {
         violations.push({

@@ -1,0 +1,26 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "idle_alert",
+  "name": "Tư thế cảnh giác (Idle Alert)",
+  "category": "Stance & Idle",
+  "tags": [
+    "idle",
+    "alert",
+    "attentive",
+    "stance"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": 0.1,
+    "headTilt": -0.06,
+    "shoulderL": -0.32,
+    "elbowL": 0.65,
+    "shoulderR": 0.42,
+    "elbowR": 0.72,
+    "hipL": -0.24,
+    "kneeL": 0.22,
+    "hipR": 0.28,
+    "kneeR": 0.24
+  },
+  "expression": "curious"
+}

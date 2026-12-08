@@ -1,0 +1,28 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "lift_overhead",
+  "name": "Nâng bổng qua đầu (Lift Overhead)",
+  "category": "Physical Interaction",
+  "tags": [
+    "lift",
+    "carry",
+    "overhead",
+    "strength",
+    "physics"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": 0.04,
+    "headTilt": -0.18,
+    "shoulderL": 2.82,
+    "elbowL": 0.28,
+    "shoulderR": 2.88,
+    "elbowR": 0.24,
+    "hipL": -0.26,
+    "kneeL": 0.48,
+    "hipR": 0.3,
+    "kneeR": 0.48
+  },
+  "expression": "focused",
+  "squash": 0.94
+}

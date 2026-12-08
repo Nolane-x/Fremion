@@ -1,0 +1,100 @@
+{
+  "schema": "fremion.action/v1",
+  "id": "dodge_and_counter",
+  "name": "Né đòn phản công (Dodge & Counter)",
+  "category": "Alan Becker Kinetic Extremes",
+  "tags": [
+    "dodge",
+    "counter",
+    "kick",
+    "combat",
+    "becker"
+  ],
+  "license": "MIT",
+  "defaultFps": 60,
+  "durationSec": 1,
+  "interpolation": "catmull-rom",
+  "keyframes": [
+    {
+      "t": 0,
+      "poseId": "pose/ready_stance",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 0.96,
+      "expression": "focused"
+    },
+    {
+      "t": 0.28,
+      "poseId": "pose/dodge_matrix",
+      "offsetX": -18,
+      "offsetY": 0,
+      "squash": 0.94,
+      "expression": "shocked"
+    },
+    {
+      "t": 0.52,
+      "poseId": "pose/crouch_anticipate",
+      "offsetX": -8,
+      "offsetY": 0,
+      "squash": 0.82,
+      "expression": "focused"
+    },
+    {
+      "t": 0.74,
+      "poseId": "pose/kick_extend",
+      "offsetX": 38,
+      "offsetY": -6,
+      "squash": 1.1,
+      "expression": "focused"
+    },
+    {
+      "t": 1,
+      "poseId": "pose/ready_stance",
+      "offsetX": 32,
+      "offsetY": 0,
+      "squash": 1,
+      "expression": "proud"
+    }
+  ],
+  "footLock": {
+    "left": [
+      [
+        0,
+        0.16
+      ],
+      [
+        0.8,
+        1
+      ]
+    ],
+    "right": [
+      [
+        0,
+        0.12
+      ]
+    ]
+  },
+  "smear": {
+    "enabled": true,
+    "limb": "footR",
+    "autoThresholdRadPerSec": 6,
+    "opacity": 0.58
+  },
+  "sfx": [
+    {
+      "u": 0.24,
+      "preset": "whoosh",
+      "volume": 0.58
+    },
+    {
+      "u": 0.64,
+      "preset": "whooshSharp",
+      "volume": 0.72
+    },
+    {
+      "u": 0.74,
+      "preset": "impact",
+      "volume": 0.76
+    }
+  ]
+}

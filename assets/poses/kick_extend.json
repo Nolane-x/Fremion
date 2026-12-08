@@ -1,0 +1,28 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "kick_extend",
+  "name": "Cú đá duỗi thẳng (Kick Extend)",
+  "category": "Alan Becker Kinetic Extremes",
+  "tags": [
+    "kick",
+    "strike",
+    "extend",
+    "combat",
+    "becker"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": -0.36,
+    "headTilt": 0.18,
+    "shoulderL": -0.58,
+    "elbowL": 1.25,
+    "shoulderR": 0.92,
+    "elbowR": 1.15,
+    "hipL": -0.12,
+    "kneeL": 0.18,
+    "hipR": 1.54,
+    "kneeR": 0.06
+  },
+  "expression": "focused",
+  "squash": 1.08
+}

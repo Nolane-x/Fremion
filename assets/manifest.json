@@ -3,6 +3,365 @@
   "generatedBy": "fremion-manifest-v1",
   "assets": [
     {
+      "id": "action/anticipation_strike",
+      "path": "assets/actions/anticipation_strike.json",
+      "category": "action",
+      "mimeType": "application/json",
+      "sha256": "fa35e97ea0f84f34d655b4a54733f52ebff205728b41ba43f3e09c2e759d0520",
+      "bytes": 1629,
+      "license": "MIT",
+      "name": "Lấy đà tung đòn (Anticipation Strike)",
+      "actionCategory": "Alan Becker Kinetic Extremes",
+      "tags": [
+        "strike",
+        "anticipation",
+        "uppercut",
+        "smear",
+        "becker"
+      ],
+      "defaultFps": 60,
+      "durationSec": 0.75
+    },
+    {
+      "id": "action/backflip_settle",
+      "path": "assets/actions/backflip_settle.json",
+      "category": "action",
+      "mimeType": "application/json",
+      "sha256": "e7695a86907b932158e5184dcf515cd120643d6442b8d3db1c8307c5664243a2",
+      "bytes": 1553,
+      "license": "MIT",
+      "name": "Lộn ngược tiếp đất (Backflip Settle)",
+      "actionCategory": "Alan Becker Kinetic Extremes",
+      "tags": [
+        "backflip",
+        "acrobatics",
+        "tuck",
+        "land",
+        "becker"
+      ],
+      "defaultFps": 60,
+      "durationSec": 1
+    },
+    {
+      "id": "action/celebrate_jump",
+      "path": "assets/actions/celebrate_jump.json",
+      "category": "action",
+      "mimeType": "application/json",
+      "sha256": "7346bb6e9460fb5a7b4409c14e1191e5bd5822f131c3948a8b26c94e01d5c962",
+      "bytes": 1766,
+      "license": "MIT",
+      "name": "Nhảy cao ăn mừng (Celebrate Jump)",
+      "actionCategory": "Emotion & Beat Holds",
+      "tags": [
+        "celebrate",
+        "jump",
+        "happy",
+        "victory",
+        "excited"
+      ],
+      "defaultFps": 60,
+      "durationSec": 1
+    },
+    {
+      "id": "action/climb_axis_rungs",
+      "path": "assets/actions/climb_axis_rungs.json",
+      "category": "action",
+      "mimeType": "application/json",
+      "sha256": "fb405fa8b7c116ffacbd6dd4e1164ef423dcba21cec17d492ca45b80dc33d771",
+      "bytes": 1728,
+      "license": "MIT",
+      "name": "Leo trục tọa độ (Climb Axis Rungs)",
+      "actionCategory": "Physical Interaction",
+      "tags": [
+        "climb",
+        "axes",
+        "vertical",
+        "math",
+        "rungs"
+      ],
+      "defaultFps": 60,
+      "durationSec": 1.2
+    },
+    {
+      "id": "action/dodge_and_counter",
+      "path": "assets/actions/dodge_and_counter.json",
+      "category": "action",
+      "mimeType": "application/json",
+      "sha256": "4bc48d90d88705982d5668982d46513ca0032ab1e96d5633947bf1aa3d4e5423",
+      "bytes": 1704,
+      "license": "MIT",
+      "name": "Né đòn phản công (Dodge & Counter)",
+      "actionCategory": "Alan Becker Kinetic Extremes",
+      "tags": [
+        "dodge",
+        "counter",
+        "kick",
+        "combat",
+        "becker"
+      ],
+      "defaultFps": 60,
+      "durationSec": 1
+    },
+    {
+      "id": "action/double_take_shock",
+      "path": "assets/actions/double_take_shock.json",
+      "category": "action",
+      "mimeType": "application/json",
+      "sha256": "f8764e5de7a543b8d67eac2e527250d8f2dd732d2fea5c007afce722be4df8ab",
+      "bytes": 1375,
+      "license": "MIT",
+      "name": "Nhìn lại giật mình (Double Take Shock)",
+      "actionCategory": "Emotion & Beat Holds",
+      "tags": [
+        "shock",
+        "double-take",
+        "reaction",
+        "surprise"
+      ],
+      "defaultFps": 60,
+      "durationSec": 0.95
+    },
+    {
+      "id": "action/dramatic_reveal_turn",
+      "path": "assets/actions/dramatic_reveal_turn.json",
+      "category": "action",
+      "mimeType": "application/json",
+      "sha256": "4f06bec78606ab9dfa9c1143e136881ab164b8227454669223d67705c1b14255",
+      "bytes": 1558,
+      "license": "MIT",
+      "name": "Quay người hé lộ kịch tính (Dramatic Reveal Turn)",
+      "actionCategory": "Explain & Present",
+      "tags": [
+        "reveal",
+        "turn",
+        "dramatic",
+        "present",
+        "facing"
+      ],
+      "defaultFps": 60,
+      "durationSec": 0.95
+    },
+    {
+      "id": "action/drop_in_landing",
+      "path": "assets/actions/drop_in_landing.json",
+      "category": "action",
+      "mimeType": "application/json",
+      "sha256": "335944f52754d3c8d0c06f3a4f75dc6df913f300de21153db8fe41a4579e40be",
+      "bytes": 1454,
+      "license": "MIT",
+      "name": "Đáp xuống từ trên cao (Drop-In Landing)",
+      "actionCategory": "Alan Becker Kinetic Extremes",
+      "tags": [
+        "drop",
+        "entrance",
+        "landing",
+        "impact",
+        "becker"
+      ],
+      "defaultFps": 60,
+      "durationSec": 0.9
+    },
+    {
+      "id": "action/hero_leap_land",
+      "path": "assets/actions/hero_leap_land.json",
+      "category": "action",
+      "mimeType": "application/json",
+      "sha256": "4a24c749ec552550ee481a961d92f2798d1edb649a4f8a1650782df1f0ea740d",
+      "bytes": 1785,
+      "license": "MIT",
+      "name": "Nhảy vọt tiếp đất anh hùng (Hero Leap & Land)",
+      "actionCategory": "Alan Becker Kinetic Extremes",
+      "tags": [
+        "jump",
+        "leap",
+        "landing",
+        "superhero",
+        "becker"
+      ],
+      "defaultFps": 60,
+      "durationSec": 1.1
+    },
+    {
+      "id": "action/lift_and_place",
+      "path": "assets/actions/lift_and_place.json",
+      "category": "action",
+      "mimeType": "application/json",
+      "sha256": "5ffcf9822b1a92eb56124f51c8a3c55a2ebf68e0280fbd80bd8283faf9b03a0b",
+      "bytes": 1769,
+      "license": "MIT",
+      "name": "Nâng lên và đặt xuống (Lift & Place)",
+      "actionCategory": "Physical Interaction",
+      "tags": [
+        "lift",
+        "place",
+        "carry",
+        "object",
+        "physics"
+      ],
+      "defaultFps": 60,
+      "durationSec": 1.3
+    },
+    {
+      "id": "action/pace_while_thinking",
+      "path": "assets/actions/pace_while_thinking.json",
+      "category": "action",
+      "mimeType": "application/json",
+      "sha256": "bfd6eb30a7238cc1d4b11e65ea5101d8d66d9100347d51e51cff0aca0da09d0f",
+      "bytes": 1744,
+      "license": "MIT",
+      "name": "Đi qua lại suy nghĩ (Pace While Thinking)",
+      "actionCategory": "Emotion & Beat Holds",
+      "tags": [
+        "pace",
+        "thinking",
+        "walk",
+        "turn",
+        "ponder"
+      ],
+      "defaultFps": 60,
+      "durationSec": 1.5
+    },
+    {
+      "id": "action/point_and_explain",
+      "path": "assets/actions/point_and_explain.json",
+      "category": "action",
+      "mimeType": "application/json",
+      "sha256": "e557ae7b423c926f35c71227f4ecd9361dddba910438401e1e0dede6fc4b2373",
+      "bytes": 1295,
+      "license": "MIT",
+      "name": "Chỉ bảng và thuyết trình (Point & Explain)",
+      "actionCategory": "Explain & Present",
+      "tags": [
+        "point",
+        "explain",
+        "present",
+        "board",
+        "teach"
+      ],
+      "defaultFps": 60,
+      "durationSec": 1.4
+    },
+    {
+      "id": "action/push_equation",
+      "path": "assets/actions/push_equation.json",
+      "category": "action",
+      "mimeType": "application/json",
+      "sha256": "07cda33694cd17dcd7a08baed9892552aa38f589178aed97c2ef3b853b68e94d",
+      "bytes": 1543,
+      "license": "MIT",
+      "name": "Đẩy phương trình dịch chuyển (Push Equation)",
+      "actionCategory": "Physical Interaction",
+      "tags": [
+        "push",
+        "equation",
+        "math",
+        "effort",
+        "physics"
+      ],
+      "defaultFps": 60,
+      "durationSec": 1.25
+    },
+    {
+      "id": "action/slide_stop_skid",
+      "path": "assets/actions/slide_stop_skid.json",
+      "category": "action",
+      "mimeType": "application/json",
+      "sha256": "a87a2c9ba73781d08ff6a1bace3f32e0df3f9c64f695a03c44baa0fb3b193540",
+      "bytes": 1308,
+      "license": "MIT",
+      "name": "Phanh trượt dừng gấp (Slide Stop Skid)",
+      "actionCategory": "Alan Becker Kinetic Extremes",
+      "tags": [
+        "slide",
+        "skid",
+        "stop",
+        "brake",
+        "becker"
+      ],
+      "defaultFps": 60,
+      "durationSec": 0.85
+    },
+    {
+      "id": "action/sprint_dash_60",
+      "path": "assets/actions/sprint_dash_60.json",
+      "category": "action",
+      "mimeType": "application/json",
+      "sha256": "0126470e2306e3ff00cf73115fbcbf9831d107da2444e045a728e989051d6c5c",
+      "bytes": 1641,
+      "license": "MIT",
+      "name": "Bứt tốc chạy nhanh (Sprint Dash 60fps)",
+      "actionCategory": "Locomotion",
+      "tags": [
+        "sprint",
+        "dash",
+        "run",
+        "60fps",
+        "fast"
+      ],
+      "defaultFps": 60,
+      "durationSec": 0.65
+    },
+    {
+      "id": "action/think_to_eureka",
+      "path": "assets/actions/think_to_eureka.json",
+      "category": "action",
+      "mimeType": "application/json",
+      "sha256": "fe60a1e3b0760418112057e4c143e7645360140a40a30e07dd62178fe8d84d61",
+      "bytes": 1456,
+      "license": "MIT",
+      "name": "Suy ngẫm đến bừng sáng (Think to Eureka)",
+      "actionCategory": "Emotion & Beat Holds",
+      "tags": [
+        "think",
+        "eureka",
+        "idea",
+        "discovery",
+        "explain"
+      ],
+      "defaultFps": 60,
+      "durationSec": 1.35
+    },
+    {
+      "id": "action/walk_cycle_60",
+      "path": "assets/actions/walk_cycle_60.json",
+      "category": "action",
+      "mimeType": "application/json",
+      "sha256": "696eac0a520635b058a7295f170bcd9255c45cdcfe7a16e1436738cbb9be63be",
+      "bytes": 1888,
+      "license": "MIT",
+      "name": "Chu kỳ bước đi 60fps (Walk Cycle 60fps)",
+      "actionCategory": "Locomotion",
+      "tags": [
+        "walk",
+        "cycle",
+        "60fps",
+        "footlock",
+        "locomotion"
+      ],
+      "defaultFps": 60,
+      "durationSec": 0.8
+    },
+    {
+      "id": "action/wave_greeting",
+      "path": "assets/actions/wave_greeting.json",
+      "category": "action",
+      "mimeType": "application/json",
+      "sha256": "22b3afdeb8d101af9dfa97a882ce87c90846a1467a06a8d66ee54b227cf680a8",
+      "bytes": 1505,
+      "license": "MIT",
+      "name": "Vẫy tay chào hỏi (Wave Greeting)",
+      "actionCategory": "Explain & Present",
+      "tags": [
+        "wave",
+        "greeting",
+        "hello",
+        "salute",
+        "welcome"
+      ],
+      "defaultFps": 60,
+      "durationSec": 1.1
+    },
+    {
       "id": "archival/archival-grid-plate",
       "path": "assets/archival/archival-grid-plate.png",
       "category": "archival",
@@ -2224,6 +2583,576 @@
       "bytes": 6624,
       "license": "MIT",
       "featureCount": 6
+    },
+    {
+      "id": "pose/air_tuck",
+      "path": "assets/poses/air_tuck.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "5c26c677c7dec38029e6c9bccda4202f2230f5d5bb1e154b3ff9140bccc888a8",
+      "bytes": 513,
+      "license": "MIT",
+      "name": "Cuộn tròn trên không (Air Tuck)",
+      "poseCategory": "Alan Becker Kinetic Extremes",
+      "tags": [
+        "air",
+        "tuck",
+        "flip",
+        "jump",
+        "becker"
+      ]
+    },
+    {
+      "id": "pose/balance_beam",
+      "path": "assets/poses/balance_beam.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "7dcfbcc58f4f9c9a3b441fc0c6a730d9317c15a1b6678483721508e169684821",
+      "bytes": 494,
+      "license": "MIT",
+      "name": "Giữ thăng bằng (Balance Beam)",
+      "poseCategory": "Physical Interaction",
+      "tags": [
+        "balance",
+        "equilibrium",
+        "careful",
+        "physics"
+      ]
+    },
+    {
+      "id": "pose/celebrate_arms",
+      "path": "assets/poses/celebrate_arms.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "eb719d630fb37727d9fecd50473f611087deb596ad01164ba683faf16aa1bd68",
+      "bytes": 525,
+      "license": "MIT",
+      "name": "Giơ tay ăn mừng (Celebrate Arms)",
+      "poseCategory": "Emotion & Beat Holds",
+      "tags": [
+        "celebrate",
+        "victory",
+        "happy",
+        "excited",
+        "beat"
+      ]
+    },
+    {
+      "id": "pose/climb_reach",
+      "path": "assets/poses/climb_reach.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "161ab5116db940d77a2ca5db57273ea72cea005c8ab4ac73e1662a72c1fa36bf",
+      "bytes": 493,
+      "license": "MIT",
+      "name": "Leo bậc với tay (Climb Reach)",
+      "poseCategory": "Physical Interaction",
+      "tags": [
+        "climb",
+        "axes",
+        "reach",
+        "vertical",
+        "scale"
+      ]
+    },
+    {
+      "id": "pose/crouch_anticipate",
+      "path": "assets/poses/crouch_anticipate.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "33506d793d42f80827a31dfae96f979f0a247d3841f4f9a576d60f61fcad501f",
+      "bytes": 548,
+      "license": "MIT",
+      "name": "Nén người lấy đà (Crouch Anticipate)",
+      "poseCategory": "Alan Becker Kinetic Extremes",
+      "tags": [
+        "anticipation",
+        "crouch",
+        "squash",
+        "spring",
+        "becker"
+      ]
+    },
+    {
+      "id": "pose/curious_tilt",
+      "path": "assets/poses/curious_tilt.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "d1b604ea69ad6a3739bb112b802fbb3ef2d50c986d2f9e6215234e79f26df0da",
+      "bytes": 506,
+      "license": "MIT",
+      "name": "Nghiêng đầu tò mò (Curious Tilt)",
+      "poseCategory": "Emotion & Beat Holds",
+      "tags": [
+        "curious",
+        "question",
+        "tilt",
+        "emotion",
+        "beat"
+      ]
+    },
+    {
+      "id": "pose/dash_lean",
+      "path": "assets/poses/dash_lean.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "675b16d2631bfaf95d3b0f768c634cba5ee61ab90ab06a5adf0bf8bcc57038f8",
+      "bytes": 520,
+      "license": "MIT",
+      "name": "Lướt tốc độ cao (Dash Lean)",
+      "poseCategory": "Alan Becker Kinetic Extremes",
+      "tags": [
+        "dash",
+        "speed",
+        "sprint",
+        "lean",
+        "becker"
+      ]
+    },
+    {
+      "id": "pose/dodge_matrix",
+      "path": "assets/poses/dodge_matrix.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "448e03dc88bf050a31bfad0da14ea12a213e76297119da4443b2984658a43219",
+      "bytes": 534,
+      "license": "MIT",
+      "name": "Ngả né đòn cực đại (Dodge Matrix)",
+      "poseCategory": "Alan Becker Kinetic Extremes",
+      "tags": [
+        "dodge",
+        "evade",
+        "lean",
+        "extreme",
+        "becker"
+      ]
+    },
+    {
+      "id": "pose/eureka_up",
+      "path": "assets/poses/eureka_up.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "1e7ef5f23e16996a1f799acb1c8ef1bbce109b7e7b9b6aba2efa210455cdc948",
+      "bytes": 518,
+      "license": "MIT",
+      "name": "Bừng sáng ý tưởng (Eureka Up)",
+      "poseCategory": "Explain & Present",
+      "tags": [
+        "eureka",
+        "idea",
+        "insight",
+        "excited",
+        "explain"
+      ]
+    },
+    {
+      "id": "pose/exhausted_slump",
+      "path": "assets/poses/exhausted_slump.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "29a85635e92dcb45e4e37c85d032fc13fec83f13cf80cdaa1ab75ce6633ce12e",
+      "bytes": 530,
+      "license": "MIT",
+      "name": "Rũ người kiệt sức (Exhausted Slump)",
+      "poseCategory": "Emotion & Beat Holds",
+      "tags": [
+        "exhausted",
+        "tired",
+        "slump",
+        "emotion",
+        "beat"
+      ]
+    },
+    {
+      "id": "pose/explain_open",
+      "path": "assets/poses/explain_open.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "091650d4badc8e917e7887e58305eaa18a3dfd71c6842177089fd0245f5fe14c",
+      "bytes": 492,
+      "license": "MIT",
+      "name": "Giải thích đối thoại (Explain Open)",
+      "poseCategory": "Explain & Present",
+      "tags": [
+        "explain",
+        "talk",
+        "gesture",
+        "teach"
+      ]
+    },
+    {
+      "id": "pose/idle_alert",
+      "path": "assets/poses/idle_alert.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "7603574fa9011f9a7437599a52c2f2aee3471d8dbe00e58046aacfdc928777bf",
+      "bytes": 479,
+      "license": "MIT",
+      "name": "Tư thế cảnh giác (Idle Alert)",
+      "poseCategory": "Stance & Idle",
+      "tags": [
+        "idle",
+        "alert",
+        "attentive",
+        "stance"
+      ]
+    },
+    {
+      "id": "pose/idle_relaxed",
+      "path": "assets/poses/idle_relaxed.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "079fe3cd7329628e07831aa5b602987507da7eb01599dd2f310df898331174ca",
+      "bytes": 492,
+      "license": "MIT",
+      "name": "Thả lỏng tự nhiên (Idle Relaxed)",
+      "poseCategory": "Stance & Idle",
+      "tags": [
+        "idle",
+        "stance",
+        "neutral",
+        "relaxed",
+        "hold"
+      ]
+    },
+    {
+      "id": "pose/kick_extend",
+      "path": "assets/poses/kick_extend.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "a1aa8f1d4f99bab807ba7f971bb8c22c74651b829f1f99610475ec2fb816be6c",
+      "bytes": 528,
+      "license": "MIT",
+      "name": "Cú đá duỗi thẳng (Kick Extend)",
+      "poseCategory": "Alan Becker Kinetic Extremes",
+      "tags": [
+        "kick",
+        "strike",
+        "extend",
+        "combat",
+        "becker"
+      ]
+    },
+    {
+      "id": "pose/lean_back_chill",
+      "path": "assets/poses/lean_back_chill.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "36dfa4ad3dab3394b84cf9926a6cff7dba4b48fd53637f3b3ffcc0593eff7186",
+      "bytes": 496,
+      "license": "MIT",
+      "name": "Ngả lưng thư giãn (Lean Back Chill)",
+      "poseCategory": "Stance & Idle",
+      "tags": [
+        "chill",
+        "casual",
+        "lean",
+        "proud",
+        "idle"
+      ]
+    },
+    {
+      "id": "pose/lift_overhead",
+      "path": "assets/poses/lift_overhead.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "15e537293a15b27a92b94b3d3a1f35e82b1147e2fb65689216dd170703786bb2",
+      "bytes": 526,
+      "license": "MIT",
+      "name": "Nâng bổng qua đầu (Lift Overhead)",
+      "poseCategory": "Physical Interaction",
+      "tags": [
+        "lift",
+        "carry",
+        "overhead",
+        "strength",
+        "physics"
+      ]
+    },
+    {
+      "id": "pose/point_board",
+      "path": "assets/poses/point_board.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "9a7bafa8d1ce1860373e7c0d6b7706efd3c126985769a6421a1b884efc6e8b80",
+      "bytes": 503,
+      "license": "MIT",
+      "name": "Chỉ bảng giảng giải (Point Board)",
+      "poseCategory": "Explain & Present",
+      "tags": [
+        "explain",
+        "point",
+        "board",
+        "teach",
+        "present"
+      ]
+    },
+    {
+      "id": "pose/present_two_hand",
+      "path": "assets/poses/present_two_hand.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "a450996089ce1b3ee63470258ae4899310ee33edbd9287b50da7d29cd6f406f1",
+      "bytes": 513,
+      "license": "MIT",
+      "name": "Mở hai tay giới thiệu (Present Two-Hand)",
+      "poseCategory": "Explain & Present",
+      "tags": [
+        "present",
+        "reveal",
+        "explain",
+        "open",
+        "welcome"
+      ]
+    },
+    {
+      "id": "pose/proud_hips",
+      "path": "assets/poses/proud_hips.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "996aabf154194190f0992989d94c9d51d6025b468c0df9fd4522931002b93b78",
+      "bytes": 499,
+      "license": "MIT",
+      "name": "Chống nạnh tự hào (Proud Hips)",
+      "poseCategory": "Emotion & Beat Holds",
+      "tags": [
+        "proud",
+        "confident",
+        "hips",
+        "emotion",
+        "beat"
+      ]
+    },
+    {
+      "id": "pose/pull_rope",
+      "path": "assets/poses/pull_rope.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "c79e8b76d3b6f765b71247dde3076a00786dbe76b155c49d9e156f36a8622977",
+      "bytes": 494,
+      "license": "MIT",
+      "name": "Kéo dây dồn lực (Pull Rope)",
+      "poseCategory": "Physical Interaction",
+      "tags": [
+        "pull",
+        "rope",
+        "tension",
+        "force",
+        "physics"
+      ]
+    },
+    {
+      "id": "pose/push_heavy",
+      "path": "assets/poses/push_heavy.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "bd6e3341345c856a331fb7d2aa9a9cfeed0b9c690d5ba317701f6a031d2c6a9f",
+      "bytes": 496,
+      "license": "MIT",
+      "name": "Đẩy vật nặng (Push Heavy)",
+      "poseCategory": "Physical Interaction",
+      "tags": [
+        "push",
+        "heavy",
+        "force",
+        "equation",
+        "physics"
+      ]
+    },
+    {
+      "id": "pose/ready_stance",
+      "path": "assets/poses/ready_stance.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "334aec0307430bccd855e01573dbd372d6448914d3650b0baaae91bf3421dc25",
+      "bytes": 516,
+      "license": "MIT",
+      "name": "Tư thế thủ sẵn sàng (Ready Stance)",
+      "poseCategory": "Stance & Idle",
+      "tags": [
+        "combat",
+        "ready",
+        "stance",
+        "becker",
+        "guard"
+      ]
+    },
+    {
+      "id": "pose/run_drive",
+      "path": "assets/poses/run_drive.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "78e90aa8034686763bb895bbbcf4266d020a083f2e2b7d9496a5b4d1eb31a2a5",
+      "bytes": 513,
+      "license": "MIT",
+      "name": "Đạp đà chạy nước rút (Run Drive)",
+      "poseCategory": "Locomotion",
+      "tags": [
+        "run",
+        "sprint",
+        "drive",
+        "locomotion",
+        "fast"
+      ]
+    },
+    {
+      "id": "pose/run_flight",
+      "path": "assets/poses/run_flight.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "5c853dca624d08abf8a423af791bb0b22ece077b075476afd03b479ced4bd3c9",
+      "bytes": 508,
+      "license": "MIT",
+      "name": "Pha bay trên không (Run Flight)",
+      "poseCategory": "Locomotion",
+      "tags": [
+        "run",
+        "airborne",
+        "flight",
+        "locomotion",
+        "sprint"
+      ]
+    },
+    {
+      "id": "pose/salute_nod",
+      "path": "assets/poses/salute_nod.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "18f832e69d9f240908e26136a5cb44f860f4a5ee7ed795e88a331d7539773dca",
+      "bytes": 481,
+      "license": "MIT",
+      "name": "Chào gật đầu (Salute Nod)",
+      "poseCategory": "Explain & Present",
+      "tags": [
+        "greeting",
+        "salute",
+        "nod",
+        "acknowledgment"
+      ]
+    },
+    {
+      "id": "pose/shock_recoil",
+      "path": "assets/poses/shock_recoil.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "711e014bd51c775d6c7366e985accdb46b7389bf253f474aa1092d722cb02f67",
+      "bytes": 523,
+      "license": "MIT",
+      "name": "Giật mình lùi lại (Shock Recoil)",
+      "poseCategory": "Emotion & Beat Holds",
+      "tags": [
+        "shock",
+        "surprise",
+        "recoil",
+        "emotion",
+        "beat"
+      ]
+    },
+    {
+      "id": "pose/superhero_land",
+      "path": "assets/poses/superhero_land.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "f41b566e544a3cfbc9aa436253618a997b45d0d02d3cf94fa7052b7b210efdb4",
+      "bytes": 534,
+      "license": "MIT",
+      "name": "Tiếp đất ba điểm (Superhero Land)",
+      "poseCategory": "Alan Becker Kinetic Extremes",
+      "tags": [
+        "landing",
+        "impact",
+        "hero",
+        "squash",
+        "becker"
+      ]
+    },
+    {
+      "id": "pose/think_chin",
+      "path": "assets/poses/think_chin.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "1640fcf07c2e9751fd19c2f09bbae96a85dd74d28c3c55f74d94a20920c93d49",
+      "bytes": 498,
+      "license": "MIT",
+      "name": "Chống cằm suy ngẫm (Think Chin)",
+      "poseCategory": "Emotion & Beat Holds",
+      "tags": [
+        "think",
+        "ponder",
+        "chin",
+        "emotion",
+        "beat"
+      ]
+    },
+    {
+      "id": "pose/uppercut_strike",
+      "path": "assets/poses/uppercut_strike.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "a0c4276209bc05c6d760556f242c7f802440bf3f71e99882c61957e6e0c60c61",
+      "bytes": 542,
+      "license": "MIT",
+      "name": "Đòn móc thẳng đứng (Uppercut Strike)",
+      "poseCategory": "Alan Becker Kinetic Extremes",
+      "tags": [
+        "strike",
+        "uppercut",
+        "punch",
+        "smear",
+        "becker"
+      ]
+    },
+    {
+      "id": "pose/walk_contact_a",
+      "path": "assets/poses/walk_contact_a.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "20301b7e83973318711ea7998557be524340df2e44cc5d4cd896207e14a0fa16",
+      "bytes": 480,
+      "license": "MIT",
+      "name": "Chạm bước đi (Walk Contact)",
+      "poseCategory": "Locomotion",
+      "tags": [
+        "walk",
+        "stride",
+        "contact",
+        "locomotion"
+      ]
+    },
+    {
+      "id": "pose/walk_pass_a",
+      "path": "assets/poses/walk_pass_a.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "5c2c3246268fbbec93ec351454234b75079c82e688da480e21546a7a5fa54d82",
+      "bytes": 477,
+      "license": "MIT",
+      "name": "Pha lướt chân (Walk Passing)",
+      "poseCategory": "Locomotion",
+      "tags": [
+        "walk",
+        "passing",
+        "stride",
+        "locomotion"
+      ]
+    },
+    {
+      "id": "pose/wall_brace",
+      "path": "assets/poses/wall_brace.json",
+      "category": "pose",
+      "mimeType": "application/json",
+      "sha256": "f4ee4dda7e59a9bb555501c4eac95af3cf2ed3182d73170acfa20305ecadcf07",
+      "bytes": 525,
+      "license": "MIT",
+      "name": "Chống tường phanh gấp (Wall Brace)",
+      "poseCategory": "Alan Becker Kinetic Extremes",
+      "tags": [
+        "brace",
+        "skid",
+        "stop",
+        "wall",
+        "becker"
+      ]
     },
     {
       "id": "sfx/ambient_pad",

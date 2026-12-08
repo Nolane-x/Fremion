@@ -1,0 +1,27 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "present_two_hand",
+  "name": "Mở hai tay giới thiệu (Present Two-Hand)",
+  "category": "Explain & Present",
+  "tags": [
+    "present",
+    "reveal",
+    "explain",
+    "open",
+    "welcome"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": -0.04,
+    "headTilt": -0.05,
+    "shoulderL": 1.08,
+    "elbowL": 0.42,
+    "shoulderR": 1.34,
+    "elbowR": 0.34,
+    "hipL": -0.2,
+    "kneeL": 0.14,
+    "hipR": 0.24,
+    "kneeR": 0.14
+  },
+  "expression": "proud"
+}

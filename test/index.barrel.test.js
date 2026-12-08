@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 65 M2-M5 + Wave 2-6 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 66 M2-M5 + Wave 2-6 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,7 +53,7 @@ test('src/index.js re-exports every public named symbol from all 65 M2-M5 + Wave
     }
   }
 
-  assert.equal(moduleCount, 65, `Expected 65 modules across M2-M5 and Wave 2-6, found ${moduleCount}`);
+  assert.equal(moduleCount, 66, `Expected 66 modules across M2-M5 and Wave 2-6, found ${moduleCount}`);
   assert.ok(expectedExports.size >= 200, `Expected >= 200 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
@@ -78,6 +78,8 @@ test('src/index.js re-exports every public named symbol from all 65 M2-M5 + Wave
     'VALID_CHARACTER_FPS', 'CHARACTER_EXPRESSIONS', 'validateCharacterFps', 'validateCharacterExpression',
     'quantizeCharacterFrame', 'quantizeCharacterTime', 'evaluateCubicHermite', 'evaluateCatmullRom',
     'evaluatePoseTrack', 'computeVolumePreservingScale', 'clampGroundY', 'normalizeFootLockConfig', 'solveFootLockTargets',
+    'POSE_SCHEMA_VERSION', 'ACTION_SCHEMA_VERSION', 'validatePosePreset', 'validateActionClip',
+    'PoseActionLibrary', 'loadPosePreset', 'loadActionClip', 'applyPosePreset', 'playCharacterAction', 'sequenceCharacterActions',
     'SpringRibbon', 'createVerletRibbon',
     'INK_MODES', 'computeVariableWidthStroke', 'InkStroke',
     'autoInstrumentLatex', 'matchMathTokens', 'TransformMatchingMath', 'MathDerivation', 'transformMatchingMath',
@@ -165,7 +167,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 66, `Expected >= 66 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 67, `Expected >= 67 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {

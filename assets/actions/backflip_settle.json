@@ -1,0 +1,86 @@
+{
+  "schema": "fremion.action/v1",
+  "id": "backflip_settle",
+  "name": "Lộn ngược tiếp đất (Backflip Settle)",
+  "category": "Alan Becker Kinetic Extremes",
+  "tags": [
+    "backflip",
+    "acrobatics",
+    "tuck",
+    "land",
+    "becker"
+  ],
+  "license": "MIT",
+  "defaultFps": 60,
+  "durationSec": 1,
+  "interpolation": "catmull-rom",
+  "keyframes": [
+    {
+      "t": 0,
+      "poseId": "pose/crouch_anticipate",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 0.82,
+      "expression": "focused"
+    },
+    {
+      "t": 0.3,
+      "poseId": "pose/air_tuck",
+      "offsetX": -45,
+      "offsetY": -115,
+      "squash": 0.9,
+      "expression": "excited"
+    },
+    {
+      "t": 0.56,
+      "poseId": "pose/kick_extend",
+      "offsetX": -85,
+      "offsetY": -82,
+      "squash": 1.08,
+      "expression": "focused"
+    },
+    {
+      "t": 0.8,
+      "poseId": "pose/superhero_land",
+      "offsetX": -120,
+      "offsetY": 0,
+      "squash": 0.78,
+      "expression": "proud"
+    },
+    {
+      "t": 1,
+      "poseId": "pose/idle_alert",
+      "offsetX": -120,
+      "offsetY": 0,
+      "squash": 1,
+      "expression": "neutral"
+    }
+  ],
+  "footLock": {
+    "left": [],
+    "right": [
+      [
+        0.8,
+        1
+      ]
+    ]
+  },
+  "smear": {
+    "enabled": true,
+    "limb": "footR",
+    "autoThresholdRadPerSec": 6.5,
+    "opacity": 0.55
+  },
+  "sfx": [
+    {
+      "u": 0.18,
+      "preset": "whooshSharp",
+      "volume": 0.72
+    },
+    {
+      "u": 0.8,
+      "preset": "impact",
+      "volume": 0.78
+    }
+  ]
+}

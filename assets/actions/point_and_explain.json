@@ -1,0 +1,77 @@
+{
+  "schema": "fremion.action/v1",
+  "id": "point_and_explain",
+  "name": "Chỉ bảng và thuyết trình (Point & Explain)",
+  "category": "Explain & Present",
+  "tags": [
+    "point",
+    "explain",
+    "present",
+    "board",
+    "teach"
+  ],
+  "license": "MIT",
+  "defaultFps": 60,
+  "durationSec": 1.4,
+  "interpolation": "hermite",
+  "keyframes": [
+    {
+      "t": 0,
+      "poseId": "pose/idle_relaxed",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1,
+      "expression": "neutral"
+    },
+    {
+      "t": 0.3,
+      "poseId": "pose/explain_open",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1.01,
+      "expression": "curious"
+    },
+    {
+      "t": 0.65,
+      "poseId": "pose/point_board",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1.02,
+      "expression": "focused"
+    },
+    {
+      "t": 1,
+      "poseId": "pose/present_two_hand",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1,
+      "expression": "proud"
+    }
+  ],
+  "footLock": {
+    "left": [
+      [
+        0,
+        1
+      ]
+    ],
+    "right": [
+      [
+        0,
+        1
+      ]
+    ]
+  },
+  "sfx": [
+    {
+      "u": 0.32,
+      "preset": "whoosh",
+      "volume": 0.42
+    },
+    {
+      "u": 0.65,
+      "preset": "uiConfirm",
+      "volume": 0.55
+    }
+  ]
+}

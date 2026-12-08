@@ -1,0 +1,28 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "eureka_up",
+  "name": "Bừng sáng ý tưởng (Eureka Up)",
+  "category": "Explain & Present",
+  "tags": [
+    "eureka",
+    "idea",
+    "insight",
+    "excited",
+    "explain"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": -0.08,
+    "headTilt": -0.24,
+    "shoulderL": -0.38,
+    "elbowL": 0.65,
+    "shoulderR": 2.94,
+    "elbowR": 0.12,
+    "hipL": -0.16,
+    "kneeL": 0.08,
+    "hipR": 0.26,
+    "kneeR": 0.16
+  },
+  "expression": "excited",
+  "squash": 1.08
+}

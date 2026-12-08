@@ -1,0 +1,28 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "exhausted_slump",
+  "name": "Rũ người kiệt sức (Exhausted Slump)",
+  "category": "Emotion & Beat Holds",
+  "tags": [
+    "exhausted",
+    "tired",
+    "slump",
+    "emotion",
+    "beat"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": 0.44,
+    "headTilt": 0.38,
+    "shoulderL": 0.28,
+    "elbowL": 0.12,
+    "shoulderR": 0.32,
+    "elbowR": 0.12,
+    "hipL": -0.12,
+    "kneeL": 0.42,
+    "hipR": 0.22,
+    "kneeR": 0.48
+  },
+  "expression": "neutral",
+  "squash": 0.92
+}

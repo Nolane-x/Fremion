@@ -1,0 +1,95 @@
+{
+  "schema": "fremion.action/v1",
+  "id": "climb_axis_rungs",
+  "name": "Leo trục tọa độ (Climb Axis Rungs)",
+  "category": "Physical Interaction",
+  "tags": [
+    "climb",
+    "axes",
+    "vertical",
+    "math",
+    "rungs"
+  ],
+  "license": "MIT",
+  "defaultFps": 60,
+  "durationSec": 1.2,
+  "interpolation": "catmull-rom",
+  "keyframes": [
+    {
+      "t": 0,
+      "poseId": "pose/idle_alert",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1,
+      "expression": "focused"
+    },
+    {
+      "t": 0.28,
+      "poseId": "pose/climb_reach",
+      "offsetX": 0,
+      "offsetY": -40,
+      "squash": 1.04,
+      "expression": "focused"
+    },
+    {
+      "t": 0.56,
+      "poseId": "pose/climb_reach",
+      "bones": {
+        "shoulderL": 1.2,
+        "elbowL": 1.24,
+        "shoulderR": 2.38,
+        "elbowR": 0.54,
+        "hipL": 0.12,
+        "kneeL": 0.28,
+        "hipR": 0.92,
+        "kneeR": 1.32
+      },
+      "offsetX": 0,
+      "offsetY": -85,
+      "squash": 1.04,
+      "expression": "focused"
+    },
+    {
+      "t": 0.82,
+      "poseId": "pose/climb_reach",
+      "offsetX": 0,
+      "offsetY": -125,
+      "squash": 1.02,
+      "expression": "curious"
+    },
+    {
+      "t": 1,
+      "poseId": "pose/eureka_up",
+      "offsetX": 0,
+      "offsetY": -135,
+      "squash": 1.06,
+      "expression": "excited"
+    }
+  ],
+  "footLock": {
+    "left": [],
+    "right": []
+  },
+  "sfx": [
+    {
+      "u": 0.25,
+      "preset": "tick",
+      "volume": 0.48
+    },
+    {
+      "u": 0.55,
+      "preset": "tick",
+      "volume": 0.48
+    },
+    {
+      "u": 0.8,
+      "preset": "tick",
+      "volume": 0.48
+    },
+    {
+      "u": 0.96,
+      "preset": "chime",
+      "volume": 0.58
+    }
+  ]
+}

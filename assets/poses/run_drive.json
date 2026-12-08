@@ -1,0 +1,28 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "run_drive",
+  "name": "Đạp đà chạy nước rút (Run Drive)",
+  "category": "Locomotion",
+  "tags": [
+    "run",
+    "sprint",
+    "drive",
+    "locomotion",
+    "fast"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": 0.46,
+    "headTilt": -0.24,
+    "shoulderL": 1.05,
+    "elbowL": 1.55,
+    "shoulderR": -0.85,
+    "elbowR": 1.4,
+    "hipL": -0.72,
+    "kneeL": 0.24,
+    "hipR": 0.94,
+    "kneeR": 1.26
+  },
+  "expression": "focused",
+  "squash": 1.04
+}

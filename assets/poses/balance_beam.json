@@ -1,0 +1,26 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "balance_beam",
+  "name": "Giữ thăng bằng (Balance Beam)",
+  "category": "Physical Interaction",
+  "tags": [
+    "balance",
+    "equilibrium",
+    "careful",
+    "physics"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": 0.04,
+    "headTilt": 0.08,
+    "shoulderL": -1.42,
+    "elbowL": 0.14,
+    "shoulderR": 1.42,
+    "elbowR": 0.14,
+    "hipL": -0.14,
+    "kneeL": 0.18,
+    "hipR": 0.3,
+    "kneeR": 0.24
+  },
+  "expression": "curious"
+}

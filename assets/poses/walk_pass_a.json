@@ -1,0 +1,26 @@
+{
+  "schema": "fremion.pose/v1",
+  "id": "walk_pass_a",
+  "name": "Pha lướt chân (Walk Passing)",
+  "category": "Locomotion",
+  "tags": [
+    "walk",
+    "passing",
+    "stride",
+    "locomotion"
+  ],
+  "license": "MIT",
+  "bones": {
+    "torsoTilt": 0.08,
+    "headTilt": -0.02,
+    "shoulderL": -0.12,
+    "elbowL": 0.35,
+    "shoulderR": 0.16,
+    "elbowR": 0.45,
+    "hipL": 0.06,
+    "kneeL": 0.14,
+    "hipR": 0.46,
+    "kneeR": 1.02
+  },
+  "expression": "neutral"
+}

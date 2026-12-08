@@ -1,0 +1,105 @@
+{
+  "schema": "fremion.action/v1",
+  "id": "walk_cycle_60",
+  "name": "Chu kỳ bước đi 60fps (Walk Cycle 60fps)",
+  "category": "Locomotion",
+  "tags": [
+    "walk",
+    "cycle",
+    "60fps",
+    "footlock",
+    "locomotion"
+  ],
+  "license": "MIT",
+  "defaultFps": 60,
+  "durationSec": 0.8,
+  "interpolation": "catmull-rom",
+  "keyframes": [
+    {
+      "t": 0,
+      "poseId": "pose/walk_contact_a",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1,
+      "expression": "focused"
+    },
+    {
+      "t": 0.25,
+      "poseId": "pose/walk_pass_a",
+      "offsetX": 20,
+      "offsetY": -4,
+      "squash": 1.02,
+      "expression": "neutral"
+    },
+    {
+      "t": 0.5,
+      "poseId": "pose/walk_contact_a",
+      "bones": {
+        "shoulderL": -0.42,
+        "elbowL": 0.28,
+        "shoulderR": 0.48,
+        "elbowR": 0.42,
+        "hipL": 0.52,
+        "kneeL": 0.08,
+        "hipR": -0.42,
+        "kneeR": 0.2
+      },
+      "offsetX": 40,
+      "offsetY": 0,
+      "squash": 1,
+      "expression": "focused"
+    },
+    {
+      "t": 0.75,
+      "poseId": "pose/walk_pass_a",
+      "bones": {
+        "shoulderL": 0.16,
+        "elbowL": 0.45,
+        "shoulderR": -0.12,
+        "elbowR": 0.35,
+        "hipL": 0.46,
+        "kneeL": 1.02,
+        "hipR": 0.06,
+        "kneeR": 0.14
+      },
+      "offsetX": 60,
+      "offsetY": -4,
+      "squash": 1.02,
+      "expression": "neutral"
+    },
+    {
+      "t": 1,
+      "poseId": "pose/walk_contact_a",
+      "offsetX": 80,
+      "offsetY": 0,
+      "squash": 1,
+      "expression": "focused"
+    }
+  ],
+  "footLock": {
+    "left": [
+      [
+        0.5,
+        0.92
+      ]
+    ],
+    "right": [
+      [
+        0,
+        0.42
+      ]
+    ]
+  },
+  "sfx": [
+    {
+      "u": 0.02,
+      "preset": "tick",
+      "volume": 0.45
+    },
+    {
+      "u": 0.52,
+      "preset": "tick",
+      "volume": 0.45
+    }
+  ]
+}

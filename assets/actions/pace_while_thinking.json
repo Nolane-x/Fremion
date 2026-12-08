@@ -1,0 +1,102 @@
+{
+  "schema": "fremion.action/v1",
+  "id": "pace_while_thinking",
+  "name": "Đi qua lại suy nghĩ (Pace While Thinking)",
+  "category": "Emotion & Beat Holds",
+  "tags": [
+    "pace",
+    "thinking",
+    "walk",
+    "turn",
+    "ponder"
+  ],
+  "license": "MIT",
+  "defaultFps": 60,
+  "durationSec": 1.5,
+  "interpolation": "catmull-rom",
+  "keyframes": [
+    {
+      "t": 0,
+      "poseId": "pose/think_chin",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1,
+      "facing": 1,
+      "expression": "thinking"
+    },
+    {
+      "t": 0.25,
+      "poseId": "pose/walk_pass_a",
+      "bones": {
+        "shoulderR": 0.94,
+        "elbowR": 1.88
+      },
+      "offsetX": 22,
+      "offsetY": -2,
+      "squash": 1,
+      "expression": "thinking",
+      "facing": 1
+    },
+    {
+      "t": 0.5,
+      "poseId": "pose/think_chin",
+      "offsetX": 42,
+      "offsetY": 0,
+      "squash": 1,
+      "expression": "thinking",
+      "facing": 1
+    },
+    {
+      "t": 0.75,
+      "poseId": "pose/walk_pass_a",
+      "bones": {
+        "shoulderR": 0.94,
+        "elbowR": 1.88
+      },
+      "offsetX": 21,
+      "offsetY": -2,
+      "squash": 1,
+      "expression": "curious",
+      "facing": -1
+    },
+    {
+      "t": 1,
+      "poseId": "pose/think_chin",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 1,
+      "expression": "thinking",
+      "facing": -1
+    }
+  ],
+  "footLock": {
+    "left": [
+      [
+        0.48,
+        0.56
+      ]
+    ],
+    "right": [
+      [
+        0.24,
+        0.38
+      ],
+      [
+        0.76,
+        0.92
+      ]
+    ]
+  },
+  "sfx": [
+    {
+      "u": 0.25,
+      "preset": "tick",
+      "volume": 0.36
+    },
+    {
+      "u": 0.75,
+      "preset": "tick",
+      "volume": 0.36
+    }
+  ]
+}

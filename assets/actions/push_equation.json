@@ -1,0 +1,91 @@
+{
+  "schema": "fremion.action/v1",
+  "id": "push_equation",
+  "name": "Đẩy phương trình dịch chuyển (Push Equation)",
+  "category": "Physical Interaction",
+  "tags": [
+    "push",
+    "equation",
+    "math",
+    "effort",
+    "physics"
+  ],
+  "license": "MIT",
+  "defaultFps": 60,
+  "durationSec": 1.25,
+  "interpolation": "catmull-rom",
+  "keyframes": [
+    {
+      "t": 0,
+      "poseId": "pose/ready_stance",
+      "offsetX": 0,
+      "offsetY": 0,
+      "squash": 0.96,
+      "expression": "focused"
+    },
+    {
+      "t": 0.25,
+      "poseId": "pose/push_heavy",
+      "offsetX": 10,
+      "offsetY": 0,
+      "squash": 0.95,
+      "expression": "focused"
+    },
+    {
+      "t": 0.65,
+      "poseId": "pose/push_heavy",
+      "bones": {
+        "hipL": -0.45,
+        "kneeL": 0.28,
+        "hipR": 0.64,
+        "kneeR": 0.62
+      },
+      "offsetX": 36,
+      "offsetY": 0,
+      "squash": 0.98,
+      "expression": "focused"
+    },
+    {
+      "t": 1,
+      "poseId": "pose/proud_hips",
+      "offsetX": 48,
+      "offsetY": 0,
+      "squash": 1.02,
+      "expression": "proud"
+    }
+  ],
+  "footLock": {
+    "left": [],
+    "right": [
+      [
+        0,
+        0.16
+      ],
+      [
+        0.25,
+        0.55
+      ],
+      [
+        0.65,
+        0.95
+      ]
+    ]
+  },
+  "sfx": [
+    {
+      "u": 0.22,
+      "preset": "subDrop",
+      "volume": 0.62
+    },
+    {
+      "u": 0.45,
+      "preset": "whoosh",
+      "volume": 0.48
+    },
+    {
+      "u": 0.92,
+      "preset": "latch",
+      "volume": 0.55
+    }
+  ]
+}
