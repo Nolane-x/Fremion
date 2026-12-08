@@ -35,6 +35,32 @@ function createSvgEl(svgRoot, tag, attrs = {}) {
 }
 
 const CONTAINER_SKIP_TYPES = new Set(['Group', 'RiemannGroup', 'ShutterMotionBlur', 'Stack', 'FlexRow', 'FlexCol']);
+const IK_HANDLE_LIMBS = Object.freeze([
+  ['handL', 'shoulderL', 'HL'],
+  ['handR', 'shoulderR', 'HR'],
+  ['footL', 'hipL', 'FL'],
+  ['footR', 'hipR', 'FR'],
+]);
+
+function isCharacterRigNode(node) {
+  if (!node || typeof node !== 'object') return false;
+  return (
+    node.type === 'StickCharacterRig'
+    || node.constructor?.name === 'StickCharacterRig'
+    || typeof node.setIkTarget === 'function'
+  );
+}
+
+function cloneIkTargets(ik) {
+  const src = ik && typeof ik === 'object' ? ik : {};
+  const clonePt = (p) => (p && Number.isFinite(p.x) && Number.isFinite(p.y) ? { x: p.x, y: p.y } : null);
+  return {
+    handL: clonePt(src.handL),
+    handR: clonePt(src.handR),
+    footL: clonePt(src.footL),
+    footR: clonePt(src.footR),
+  };
+}
 
 export class StageGizmoController {
   constructor(opts = {}) {
@@ -48,6 +74,8 @@ export class StageGizmoController {
     this.getStageContext = opts.getStageContext ?? (() => ({}));
     this.onPreviewTransform = opts.onPreviewTransform ?? (() => {});
     this.onCommitTransform = opts.onCommitTransform ?? (async () => {});
+    this.onPreviewCharacterIk = opts.onPreviewCharacterIk ?? (() => {});
+    this.onCommitCharacterIk = opts.onCommitCharacterIk ?? (async () => {});
     this.onSelectTarget = opts.onSelectTarget ?? (() => {});
 
     this.snapEnabled = Boolean(opts.snapEnabled ?? false);
@@ -55,20 +83,22 @@ export class StageGizmoController {
     this.selected = null; // { kind: 'node' | 'waypoint', id: string }
     this._drag = null;
     this._activeDragCleanup = null;
+    this._ac = new AbortController();
 
     this._bindEvents();
     this.render();
   }
 
   _bindEvents() {
+    const sig = this._ac.signal;
     this.snapBtn?.addEventListener('click', () => {
       this.snapEnabled = !this.snapEnabled;
       this.snapBtn.setAttribute('aria-pressed', String(this.snapEnabled));
-    });
+    }, { signal: sig });
 
     this.resetBtn?.addEventListener('click', () => {
       this.clearSelection();
-    });
+    }, { signal: sig });
 
     this._onSvgPointerDown = (e) => {
       if (e.button !== undefined && e.button !== 0) return;
@@ -337,6 +367,30 @@ export class StageGizmoController {
     this.render();
   }
 
+  _computeRigMatrices(node, entry, camera, W, H, t) {
+    const effParallax = entry?.hostParallax ?? (
+      typeof node.getEffectiveParallax === 'function'
+        ? node.getEffectiveParallax()
+        : (Number.isFinite(node.parallax) ? node.parallax : 1)
+    );
+    const camMat = camera && typeof camera.getTransformMatrix === 'function'
+      ? camera.getTransformMatrix(W, H, t, effParallax)
+      : [1, 0, 0, 1, W * 0.5, H * 0.5];
+    const nodeWorld = typeof node.getWorldMatrix === 'function'
+      ? node.getWorldMatrix()
+      : [1, 0, 0, 1, node.x ?? 0, node.y ?? 0];
+    const rigWorldMat = entry?.hostMatrix ? mulMatrix(entry.hostMatrix, nodeWorld) : nodeWorld;
+    const rigScreenMat = mulMatrix(camMat, rigWorldMat);
+    return {
+      effParallax,
+      camMat,
+      invCamMat: invertMatrix(camMat),
+      rigWorldMat,
+      invRigMat: invertMatrix(rigWorldMat),
+      rigScreenMat,
+    };
+  }
+
   _startDrag(e, mode, opts = {}) {
     const ctx = this.getStageContext();
     if (!ctx?.stage || !this.selected) return;
@@ -352,11 +406,16 @@ export class StageGizmoController {
     let parentInv = null;
     let parallax = 1;
     let invCamMat = null;
+    let invRigMat = null;
+    let rigNode = null;
+    let ikSnapshot = null;
+    let headLookSnapshot = null;
 
     if (this.selected.kind === 'node') {
       const entry = this._findNodeEntryById(ctx.stage, this.selected.id, t);
       const node = entry?.node ?? null;
       if (!node) return;
+      rigNode = node;
       parallax = entry.hostParallax ?? (
         typeof node.getEffectiveParallax === 'function'
           ? node.getEffectiveParallax()
@@ -383,6 +442,22 @@ export class StageGizmoController {
       }
       if (camera && typeof camera.getTransformMatrix === 'function') {
         invCamMat = invertMatrix(camera.getTransformMatrix(W, H, t, parallax));
+      } else {
+        invCamMat = invertMatrix([1, 0, 0, 1, W * 0.5, H * 0.5]);
+      }
+      if (mode.startsWith('ik-')) {
+        const mats = this._computeRigMatrices(node, entry, camera, W, H, t);
+        invCamMat = mats.invCamMat;
+        invRigMat = mats.invRigMat;
+        ikSnapshot = cloneIkTargets(node.ikTargets);
+        const hCfg = node.headLookConfig;
+        headLookSnapshot = hCfg && typeof hCfg === 'object'
+          ? {
+              ...hCfg,
+              point: hCfg.point ? { ...hCfg.point } : null,
+              fallbackPoint: hCfg.fallbackPoint ? { ...hCfg.fallbackPoint } : null,
+            }
+          : null;
       }
     } else if (this.selected.kind === 'waypoint') {
       const wp = (ctx.waypoints || []).find((w) => nfc(w.id) === this.selected.id);
@@ -413,9 +488,14 @@ export class StageGizmoController {
       centerStage,
       parentInv,
       invCamMat,
+      invRigMat,
+      rigNode,
+      ikSnapshot,
+      headLookSnapshot,
       parallax,
       moved: !opts.requireThreshold,
       lastPatch: { ...snapshot },
+      lastIkPatch: null,
     };
 
     const cleanupListeners = () => {
@@ -442,11 +522,20 @@ export class StageGizmoController {
       if (!drag) return;
       if (drag.moved) {
         this._applyDrag(ev.clientX, ev.clientY, drag);
-        this.onCommitTransform({
-          kind: drag.target.kind,
-          id: drag.target.id,
-          patch: drag.lastPatch,
-        });
+        if (drag.mode.startsWith('ik-')) {
+          this.onCommitCharacterIk({
+            kind: 'character-ik',
+            id: drag.target.id,
+            rig: drag.rigNode,
+            ...(drag.lastIkPatch || {}),
+          });
+        } else {
+          this.onCommitTransform({
+            kind: drag.target.kind,
+            id: drag.target.id,
+            patch: drag.lastPatch,
+          });
+        }
       }
     };
 
@@ -463,6 +552,37 @@ export class StageGizmoController {
     const drag = this._drag;
     this._drag = null;
     if (!drag) return;
+    if (drag.mode.startsWith('ik-') && drag.rigNode) {
+      if (drag.ikSnapshot) {
+        for (const limb of ['handL', 'handR', 'footL', 'footR']) {
+          drag.rigNode.setIkTarget?.(limb, drag.ikSnapshot[limb] ?? null);
+        }
+      }
+      if (drag.headLookSnapshot) {
+        drag.rigNode.headLookConfig = {
+          ...drag.headLookSnapshot,
+          ...(drag.headLookSnapshot.point ? { point: { ...drag.headLookSnapshot.point } } : {}),
+          ...(drag.headLookSnapshot.fallbackPoint ? { fallbackPoint: { ...drag.headLookSnapshot.fallbackPoint } } : {}),
+        };
+        drag.rigNode._syncJointNodes?.(drag.rigNode._solveJoints?.());
+      } else if (typeof drag.rigNode.setHeadLookAt === 'function') {
+        drag.rigNode.setHeadLookAt(null);
+      } else if (typeof drag.rigNode.headLookAt === 'function') {
+        drag.rigNode.headLookAt(null);
+      }
+      const restorePt = drag.headLookSnapshot?.point ?? drag.headLookSnapshot?.fallbackPoint ?? null;
+      this.onPreviewCharacterIk({
+        kind: 'character-ik',
+        id: drag.target.id,
+        rig: drag.rigNode,
+        limb: drag.mode === 'ik-headLookAt' ? 'headLookAt' : drag.mode.slice(3),
+        ikTargets: cloneIkTargets(drag.ikSnapshot),
+        headLookAt: restorePt ? { ...restorePt } : null,
+        cancelled: true,
+      });
+      this.render();
+      return;
+    }
     this.onPreviewTransform({
       kind: drag.target.kind,
       id: drag.target.id,
@@ -476,6 +596,73 @@ export class StageGizmoController {
     if (!drag) return;
     const ctx = this.getStageContext();
     const pt = this._clientToStage(clientX, clientY, ctx);
+
+    if (drag.mode.startsWith('ik-') && drag.rigNode) {
+      const rig = drag.rigNode;
+      let worldPt = drag.invCamMat
+        ? transformPoint(drag.invCamMat, pt.x, pt.y)
+        : { x: pt.x, y: pt.y };
+
+      if (drag.mode === 'ik-headLookAt') {
+        if (this.snapEnabled) {
+          worldPt = {
+            x: Math.round(worldPt.x / this.snapGridPx) * this.snapGridPx,
+            y: Math.round(worldPt.y / this.snapGridPx) * this.snapGridPx,
+          };
+        }
+        const snappedWorld = { x: roundTo(worldPt.x, 2), y: roundTo(worldPt.y, 2) };
+        if (typeof rig.setHeadLookAt === 'function') {
+          rig.setHeadLookAt(snappedWorld);
+        } else if (typeof rig.headLookAt === 'function') {
+          rig.headLookAt(snappedWorld);
+        }
+        drag.lastIkPatch = {
+          limb: 'headLookAt',
+          worldPt: snappedWorld,
+          localPt: null,
+        };
+        this.onPreviewCharacterIk({
+          kind: 'character-ik',
+          id: drag.target.id,
+          rig,
+          limb: 'headLookAt',
+          worldPt: snappedWorld,
+          localPt: null,
+        });
+        this.render();
+        return;
+      }
+
+      const limb = drag.mode.slice(3);
+      let localPt = drag.invRigMat
+        ? transformPoint(drag.invRigMat, worldPt.x, worldPt.y)
+        : { x: worldPt.x - (rig.x ?? 0), y: worldPt.y - (rig.y ?? 0) };
+      if (this.snapEnabled) {
+        localPt = {
+          x: Math.round(localPt.x / this.snapGridPx) * this.snapGridPx,
+          y: Math.round(localPt.y / this.snapGridPx) * this.snapGridPx,
+        };
+      }
+      const snappedLocal = { x: roundTo(localPt.x, 2), y: roundTo(localPt.y, 2) };
+      const cleanWorld = { x: roundTo(worldPt.x, 2), y: roundTo(worldPt.y, 2) };
+      rig.setIkTarget?.(limb, snappedLocal);
+      drag.lastIkPatch = {
+        limb,
+        localPt: snappedLocal,
+        worldPt: cleanWorld,
+      };
+      this.onPreviewCharacterIk({
+        kind: 'character-ik',
+        id: drag.target.id,
+        rig,
+        limb,
+        localPt: snappedLocal,
+        worldPt: cleanWorld,
+      });
+      this.render();
+      return;
+    }
+
     const snap = drag.snapshot;
     let patch = { ...snap };
 
@@ -655,6 +842,107 @@ export class StageGizmoController {
           }));
         }
 
+        if (isCharacterRigNode(node)) {
+          const pts = typeof node.getJointPositions === 'function'
+            ? node.getJointPositions()
+            : (typeof node._solveJoints === 'function' ? node._solveJoints() : null);
+          const mats = this._computeRigMatrices(node, entry, camera, W, H, t);
+
+          for (const [limb, anchorJoint, shortTag] of IK_HANDLE_LIMBS) {
+            const targetLocal = node.ikTargets?.[limb] ?? pts?.[limb] ?? null;
+            if (!targetLocal || !Number.isFinite(targetLocal.x) || !Number.isFinite(targetLocal.y)) continue;
+            const stagePt = transformPoint(mats.rigScreenMat, targetLocal.x, targetLocal.y);
+            const sx = clamp(stagePt.x, 12, W - 12);
+            const sy = clamp(stagePt.y, 12, H - 12);
+
+            const anchorLocal = pts?.[anchorJoint] ?? null;
+            if (anchorLocal && Number.isFinite(anchorLocal.x) && Number.isFinite(anchorLocal.y)) {
+              const aStage = transformPoint(mats.rigScreenMat, anchorLocal.x, anchorLocal.y);
+              g.appendChild(createSvgEl(this.svg, 'line', {
+                x1: aStage.x,
+                y1: aStage.y,
+                x2: sx,
+                y2: sy,
+                stroke: '#14B8A6',
+                'stroke-width': 1.5,
+                'stroke-dasharray': '4 4',
+                opacity: 0.75,
+                'pointer-events': 'none',
+              }));
+            }
+
+            g.appendChild(createSvgEl(this.svg, 'circle', {
+              cx: sx,
+              cy: sy,
+              r: 11,
+              fill: 'rgba(20, 184, 166, 0.28)',
+              stroke: '#14B8A6',
+              'stroke-width': 2.5,
+              'data-gizmo-handle': `ik-${limb}`,
+              style: 'cursor: crosshair;',
+            }));
+            const lbl = createSvgEl(this.svg, 'text', {
+              x: sx + 14,
+              y: sy + 4,
+              fill: '#14B8A6',
+              'font-size': 13,
+              'font-family': 'JetBrains Mono, monospace',
+              'pointer-events': 'none',
+            });
+            lbl.textContent = shortTag;
+            g.appendChild(lbl);
+          }
+
+          const headLocal = pts?.head ?? { x: 0, y: -80 };
+          const headStage = transformPoint(mats.rigScreenMat, headLocal.x, headLocal.y);
+          let lookStage;
+          const hCfg = node.headLookConfig;
+          const rawLookPt = hCfg?.point ?? hCfg?.fallbackPoint ?? null;
+          if (rawLookPt && Number.isFinite(rawLookPt.x) && Number.isFinite(rawLookPt.y)) {
+            lookStage = hCfg?.space === 'local'
+              ? transformPoint(mats.rigScreenMat, rawLookPt.x, rawLookPt.y)
+              : transformPoint(mats.camMat, rawLookPt.x, rawLookPt.y);
+          } else {
+            const f = node.facing === -1 ? -1 : 1;
+            const hr = Number.isFinite(node.headRadius) ? node.headRadius : 18;
+            lookStage = transformPoint(mats.rigScreenMat, headLocal.x + f * (hr + 40), headLocal.y - 6);
+          }
+          const lx = clamp(lookStage.x, 12, W - 12);
+          const ly = clamp(lookStage.y, 12, H - 12);
+
+          g.appendChild(createSvgEl(this.svg, 'line', {
+            x1: headStage.x,
+            y1: headStage.y,
+            x2: lx,
+            y2: ly,
+            stroke: '#60A5FA',
+            'stroke-width': 1.5,
+            'stroke-dasharray': '5 4',
+            opacity: 0.85,
+            'pointer-events': 'none',
+          }));
+          g.appendChild(createSvgEl(this.svg, 'circle', {
+            cx: lx,
+            cy: ly,
+            r: 10,
+            fill: 'rgba(96, 165, 250, 0.28)',
+            stroke: '#60A5FA',
+            'stroke-width': 2.5,
+            'data-gizmo-handle': 'ik-headLookAt',
+            style: 'cursor: crosshair;',
+          }));
+          const lookLbl = createSvgEl(this.svg, 'text', {
+            x: lx + 13,
+            y: ly + 4,
+            fill: '#60A5FA',
+            'font-size': 13,
+            'font-family': 'JetBrains Mono, monospace',
+            'pointer-events': 'none',
+          });
+          lookLbl.textContent = 'LOOK';
+          g.appendChild(lookLbl);
+        }
+
         this.svg.appendChild(g);
         const deg = roundTo(((Number.isFinite(node.rotation) ? node.rotation : 0) * 180) / Math.PI, 1);
         this._updateReadout(
@@ -678,6 +966,7 @@ export class StageGizmoController {
       this._activeDragCleanup();
     }
     this._drag = null;
+    this._ac.abort();
     this.svg.removeEventListener('pointerdown', this._onSvgPointerDown);
     window.removeEventListener('keydown', this._onKeyDown);
   }

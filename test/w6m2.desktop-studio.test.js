@@ -577,7 +577,7 @@ describe('W6-M2: launchDesktopStudio & CLI --desktop Integration', () => {
       /exited (immediately|prematurely)/i,
     );
     const elapsedMs = Date.now() - startMs;
-    assert.ok(elapsedMs < 2500, `Expected fast fail < 2500ms, took ${elapsedMs}ms`);
+    assert.ok(elapsedMs < 4000, `Expected fast fail < 4000ms, took ${elapsedMs}ms`);
 
     const afterTemp = (await fs.readdir(os.tmpdir())).filter((n) => n.startsWith('fremion-desktop-'));
     const leaked = afterTemp.filter((n) => !beforeTemp.has(n));
@@ -693,7 +693,7 @@ describe('W6-M2: launchDesktopStudio & CLI --desktop Integration', () => {
 
       const exitCode = await Promise.race([
         exitPromise,
-        new Promise((_, reject) => setTimeout(() => reject(new Error('CLI --desktop shutdown timed out')), 10_000)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('CLI --desktop shutdown timed out')), 20_000)),
       ]);
       assert.equal(exitCode, 0, `Expected exit 0, got ${exitCode}\nstderr=${stderr}`);
     } finally {

@@ -3174,6 +3174,76 @@ export class StickCharacterRig extends Node {
     if (tl && typeof tl.evaluateTime === 'function') {
       const prevTlTime = tl._lastEvaluatedTime;
       const hadPrevEval = typeof prevTlTime === 'number' && Number.isFinite(prevTlTime);
+      let liveSnapshots = null;
+      if (hadPrevEval) {
+        const rigsToPreserve = new Set([this]);
+        const collectRigTargets = (node, seen = new WeakSet()) => {
+          if (!node || typeof node !== 'object' || seen.has(node)) return;
+          seen.add(node);
+          if (typeof node.setIkTarget === 'function') {
+            rigsToPreserve.add(node);
+          }
+          if (Array.isArray(node.children)) {
+            for (const child of node.children) collectRigTargets(child, seen);
+          }
+        };
+        if (tl._targets instanceof Set || Array.isArray(tl._targets)) {
+          for (const target of tl._targets) {
+            if (target && typeof target === 'object' && typeof target.setIkTarget === 'function') {
+              rigsToPreserve.add(target);
+            }
+          }
+        }
+        if (tl._rootNodes instanceof Set || Array.isArray(tl._rootNodes)) {
+          for (const rootNode of tl._rootNodes) collectRigTargets(rootNode);
+        } else if (tl._rootNode) {
+          collectRigTargets(tl._rootNode);
+        }
+        liveSnapshots = [];
+        for (const rig of rigsToPreserve) {
+          liveSnapshots.push({
+            rig,
+            x: rig.x,
+            y: rig.y,
+            scaleX: rig.scaleX,
+            scaleY: rig.scaleY,
+            rotation: rig.rotation,
+            facing: rig.facing,
+            pose: { ...rig.pose },
+            poseLayers: Array.isArray(rig.poseLayers)
+              ? rig.poseLayers.map((l) => (l && typeof l === 'object' ? { ...l, pose: l.pose ? { ...l.pose } : l.pose } : l))
+              : rig.poseLayers,
+            ikTargets: normalizeIkTargets(rig.ikTargets),
+            ikBendOverrides: rig.ikBendOverrides ? { ...rig.ikBendOverrides } : null,
+            footLock: rig.footLock
+              ? {
+                  left: Array.isArray(rig.footLock.left) ? rig.footLock.left.map((w) => (Array.isArray(w) ? [...w] : { ...w })) : [],
+                  right: Array.isArray(rig.footLock.right) ? rig.footLock.right.map((w) => (Array.isArray(w) ? [...w] : { ...w })) : [],
+                  ...(typeof rig.footLock.sampleAt === 'function' ? { sampleAt: rig.footLock.sampleAt } : {}),
+                }
+              : null,
+            headLookConfig: rig.headLookConfig
+              ? {
+                  ...rig.headLookConfig,
+                  ...(rig.headLookConfig.point ? { point: { ...rig.headLookConfig.point } } : {}),
+                  ...(rig.headLookConfig.fallbackPoint ? { fallbackPoint: { ...rig.headLookConfig.fallbackPoint } } : {}),
+                }
+              : null,
+            expression: rig.expression,
+            expressionColor: rig.expressionColor,
+            showExpression: rig.showExpression,
+            characterFps: rig.characterFps,
+            fpsStep: rig.fpsStep,
+            walkPhase: rig.walkPhase,
+            groundY: rig.groundY,
+            groundSpace: rig.groundSpace,
+            eyeLookOffset: rig.eyeLookOffset ? { ...rig.eyeLookOffset } : null,
+            swingSmearConfig: rig.swingSmearConfig ? { ...rig.swingSmearConfig } : null,
+            smearColor: rig.smearColor,
+            evalTime: rig._evalTime,
+          });
+        }
+      }
       try {
         tl.evaluateTime(t - dt);
         prevPair = readPair();
@@ -3183,6 +3253,38 @@ export class StickCharacterRig extends Node {
         if (hadPrevEval) {
           if (Math.abs(prevTlTime - t) > 1e-9) {
             tl.evaluateTime(prevTlTime);
+          }
+          if (liveSnapshots) {
+            for (const snap of liveSnapshots) {
+              const r = snap.rig;
+              r.x = snap.x;
+              r.y = snap.y;
+              r.scaleX = snap.scaleX;
+              r.scaleY = snap.scaleY;
+              r.rotation = snap.rotation;
+              r.facing = snap.facing;
+              r.pose = snap.pose;
+              r.poseLayers = snap.poseLayers;
+              r.ikTargets = snap.ikTargets;
+              if (snap.ikBendOverrides) r.ikBendOverrides = snap.ikBendOverrides;
+              r.footLock = snap.footLock;
+              r.headLookConfig = snap.headLookConfig;
+              r.expression = snap.expression;
+              r.expressionColor = snap.expressionColor;
+              r.showExpression = snap.showExpression;
+              r.characterFps = snap.characterFps;
+              r.fpsStep = snap.fpsStep;
+              r.walkPhase = snap.walkPhase;
+              r.groundY = snap.groundY;
+              r.groundSpace = snap.groundSpace;
+              r.eyeLookOffset = snap.eyeLookOffset;
+              r.swingSmearConfig = snap.swingSmearConfig;
+              r.smearColor = snap.smearColor;
+              r._evalTime = snap.evalTime;
+              if (r._joints) {
+                r._syncJointNodes(r._solveJoints());
+              }
+            }
           }
         } else {
           if (typeof tl.reset === 'function') {

@@ -1273,10 +1273,10 @@ test('W6-M4 DeepInvestigator QA remediations (HIGH 1-4, MEDIUM 1-5, LOW 1-3)', a
   }
 
   // -------------------------------------------------------------------------
-  // LOW-3: docs/ROADMAP.md references ADR (001–024)
+  // LOW-3: docs/ROADMAP.md references ADR (001–024+)
   // -------------------------------------------------------------------------
   {
     const roadmap = await fs.readFile(path.join(REPO_ROOT, 'docs', 'ROADMAP.md'), 'utf8');
-    assert.match(roadmap, /\(`001`–`024`\)/);
+    assert.match(roadmap, /\(`001`–`02[45]`\)/);
   }
 });

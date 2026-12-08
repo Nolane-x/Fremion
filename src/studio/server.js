@@ -1725,6 +1725,7 @@ export async function startStudioServer(scenePath, opts = {}) {
         || pathname === '/stage-gizmo.js'
         || pathname === '/dope-sheet.js'
         || pathname === '/spatial-minimap.js'
+        || pathname === '/character-panel.js'
       )) {
         await serveStaticFile(res, path.join(UI_DIR, pathname.slice(1)), 'no-store');
         return;

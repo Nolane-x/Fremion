@@ -1443,6 +1443,58 @@ function coupleRibbonToRig(ribbon, rig, timeline, endTimeSec, fps, bakeRibbon) {
   }
 }
 
+function shiftFootLockListInRange(list, rangeStart, rangeEnd, delta) {
+  if (!Array.isArray(list) || Math.abs(delta) <= 1e-12) return list;
+  const out = [];
+  for (const w of list) {
+    if (Array.isArray(w) && w.length >= 2) {
+      const t0 = w[0];
+      const t1 = w[1];
+      if (Number.isFinite(t0) && Number.isFinite(t1) && t1 >= rangeStart - 1e-6 && t0 <= rangeEnd + 1e-6) {
+        const nt0 = normZero(Math.max(0, t0 + delta));
+        const nt1 = normZero(Math.max(nt0, t1 + delta));
+        out.push(w.length > 2 ? [nt0, nt1, w[2]] : [nt0, nt1]);
+      } else {
+        out.push([...w]);
+      }
+    } else if (w && typeof w === 'object') {
+      const t0 = w.t0 ?? w.start;
+      const t1 = w.t1 ?? w.end;
+      if (Number.isFinite(t0) && Number.isFinite(t1) && t1 >= rangeStart - 1e-6 && t0 <= rangeEnd + 1e-6) {
+        const nt0 = normZero(Math.max(0, t0 + delta));
+        const nt1 = normZero(Math.max(nt0, t1 + delta));
+        out.push({
+          ...w,
+          ...(Object.hasOwn(w, 't0') ? { t0: nt0 } : { start: nt0 }),
+          ...(Object.hasOwn(w, 't1') ? { t1: nt1 } : { end: nt1 }),
+        });
+      } else {
+        out.push({ ...w });
+      }
+    }
+  }
+  return out;
+}
+
+function shiftRigFootLockAndSfx(rig, sfxEvents, rangeStart, rangeEnd, delta) {
+  if (!Number.isFinite(delta) || Math.abs(delta) <= 1e-12) return;
+  const shiftObj = (fl) => {
+    if (!fl || typeof fl !== 'object') return;
+    fl.left = shiftFootLockListInRange(fl.left, rangeStart, rangeEnd, delta);
+    fl.right = shiftFootLockListInRange(fl.right, rangeStart, rangeEnd, delta);
+  };
+  shiftObj(rig?.footLock);
+  shiftObj(rig?._initialState?.footLock);
+  rig?._footLockPinCache?.clear?.();
+  if (Array.isArray(sfxEvents)) {
+    for (const ev of sfxEvents) {
+      if (ev && Number.isFinite(ev.time)) {
+        ev.time = normZero(Math.max(0, ev.time + delta));
+      }
+    }
+  }
+}
+
 function getRigPlayState(rig, timeline) {
   let tlMap = RIG_PLAY_STATE.get(rig);
   if (!tlMap) {
@@ -1465,6 +1517,9 @@ function getRigPlayState(rig, timeline) {
       windows: [],
     };
     tlMap.set(timeline, state);
+  } else if (Array.isArray(timeline?.actions)) {
+    // Prune windows whose Timeline action descriptor was truncated (e.g. Studio transient preview clear)
+    state.windows = state.windows.filter((w) => !w.actionRef || timeline.actions.includes(w.actionRef));
   }
   return state;
 }
@@ -1614,6 +1669,7 @@ export function playCharacterAction(rig, timeline, actionOrId, opts = {}) {
     persist,
     endX,
     endY,
+    actionRef: null,
   };
   state.windows.push(win);
 
@@ -1625,22 +1681,29 @@ export function playCharacterAction(rig, timeline, actionOrId, opts = {}) {
   rig.setCharacterFps(rigCadenceFps);
 
   const addedAction = timeline.actions[timeline.actions.length - 1];
+  win.actionRef = addedAction ?? null;
   if (addedAction && typeof addedAction.fn === 'function') {
     const innerFn = addedAction.fn;
     addedAction.fn = (p, tEff) => {
-      const evalTime = Number.isFinite(tEff) ? tEff : (startAt + p * totalDur);
-      const inWindow = evalTime <= endAt + 1e-9;
-      const laterActive = state.windows.some(
-        (w) => w !== win && w.startAt <= evalTime + 1e-9 && (w.persist || evalTime <= w.endAt + 1e-9),
-      );
+      const curStart = Number.isFinite(addedAction.start) ? addedAction.start : win.startAt;
+      const curEnd = Number.isFinite(addedAction.end) ? Math.max(curStart + 1e-6, addedAction.end) : (curStart + win.duration);
+      const curDur = Math.max(1e-6, curEnd - curStart);
+      const evalTime = Number.isFinite(tEff) ? tEff : (curStart + p * curDur);
+      const inWindow = evalTime <= curEnd + 1e-9;
+      const laterActive = state.windows.some((w) => {
+        if (w === win) return false;
+        const wStart = Number.isFinite(w.actionRef?.start) ? w.actionRef.start : w.startAt;
+        const wEnd = Number.isFinite(w.actionRef?.end) ? w.actionRef.end : w.endAt;
+        return wStart <= evalTime + 1e-9 && (w.persist || evalTime <= wEnd + 1e-9);
+      });
 
       let effP = p;
-      const relT = Math.max(0, evalTime - startAt);
-      if (relT >= totalDur - 1e-9) {
+      const relT = Math.max(0, evalTime - curStart);
+      if (relT >= curDur - 1e-9) {
         effP = 1;
       } else if (effCharFps < sceneFps) {
-        const qRelT = Math.min(totalDur, quantizeCharacterTime(relT, effCharFps, sceneFps));
-        effP = clipEaseFn(clamp(qRelT / totalDur, 0, 1));
+        const qRelT = Math.min(curDur, quantizeCharacterTime(relT, effCharFps, sceneFps));
+        effP = clipEaseFn(clamp(qRelT / curDur, 0, 1));
       }
 
       if (applyRootOffset && applySquash) {
@@ -1669,8 +1732,25 @@ export function playCharacterAction(rig, timeline, actionOrId, opts = {}) {
     };
   }
 
+  const sfxBefore = Array.isArray(timeline.sfxEvents) ? timeline.sfxEvents.length : 0;
   if (safeOpts.muteSfx !== true && safeOpts.sfx !== false) {
     scheduleClipSfx(clip, rig, timeline, startAt, totalDur, loopCount);
+  }
+  const ownedSfxEvents = Array.isArray(timeline.sfxEvents) ? timeline.sfxEvents.slice(sfxBefore) : [];
+
+  if (addedAction) {
+    Object.defineProperty(addedAction, '_shiftCharacterWindow', {
+      value: (deltaSec) => {
+        if (!Number.isFinite(deltaSec) || Math.abs(deltaSec) <= 1e-12) return;
+        const prevWinStart = win.startAt;
+        const prevWinEnd = win.endAt;
+        shiftRigFootLockAndSfx(rig, ownedSfxEvents, prevWinStart, prevWinEnd, deltaSec);
+        win.startAt = normZero(Math.max(0, prevWinStart + deltaSec));
+        win.endAt = normZero(Math.max(win.startAt + 0.05, prevWinEnd + deltaSec));
+      },
+      enumerable: false,
+      configurable: true,
+    });
   }
 
   if (safeOpts.advance !== false && safeOpts.at === undefined) {
@@ -1909,9 +1989,15 @@ export function sequenceCharacterActions(rig, timeline, entries, opts = {}) {
   rig._activeTimeline = timeline;
   rig.setFootLock(mergedFootLock, { timeline });
 
+  let seqTrackedStart = seqStart;
+  let seqTrackedEnd = seqEnd;
+  let seqActionRef = null;
+
   timeline.action(
     (p) => {
-      const t = seqStart + p * seqDur;
+      const curStart = Number.isFinite(seqActionRef?.start) ? seqActionRef.start : seqTrackedStart;
+      const curEnd = Number.isFinite(seqActionRef?.end) ? Math.max(curStart + 0.05, seqActionRef.end) : (curStart + seqDur);
+      const t = curStart + p * Math.max(0.05, curEnd - curStart);
 
       // Determine active segment at time t (latest segment whose startAt <= t)
       let activeIdx = 0;
@@ -1998,7 +2084,9 @@ export function sequenceCharacterActions(rig, timeline, entries, opts = {}) {
       label: safeOpts.label ?? 'action_sequence',
     },
   );
+  seqActionRef = timeline.actions[timeline.actions.length - 1] ?? null;
 
+  const seqSfxBefore = Array.isArray(timeline.sfxEvents) ? timeline.sfxEvents.length : 0;
   for (const seg of segments) {
     if (!seg.muteSfx && safeOpts.sfx !== false) {
       scheduleClipSfx(seg.clip, rig, timeline, seg.startAt, seg.duration, seg.loopCount);
@@ -2007,6 +2095,24 @@ export function sequenceCharacterActions(rig, timeline, entries, opts = {}) {
     for (const stem of seg.poseMap.keys()) {
       recordAppliedAssetId(rig, `pose/${stem}`);
     }
+  }
+  const ownedSeqSfxEvents = Array.isArray(timeline.sfxEvents) ? timeline.sfxEvents.slice(seqSfxBefore) : [];
+
+  if (seqActionRef) {
+    Object.defineProperty(seqActionRef, '_shiftCharacterWindow', {
+      value: (deltaSec) => {
+        if (!Number.isFinite(deltaSec) || Math.abs(deltaSec) <= 1e-12) return;
+        shiftRigFootLockAndSfx(rig, ownedSeqSfxEvents, seqTrackedStart, seqTrackedEnd, deltaSec);
+        for (const seg of segments) {
+          seg.startAt = normZero(Math.max(0, seg.startAt + deltaSec));
+          seg.endAt = normZero(Math.max(seg.startAt + 0.05, seg.endAt + deltaSec));
+        }
+        seqTrackedStart = normZero(Math.max(0, seqTrackedStart + deltaSec));
+        seqTrackedEnd = normZero(Math.max(seqTrackedStart + 0.05, seqTrackedEnd + deltaSec));
+      },
+      enumerable: false,
+      configurable: true,
+    });
   }
 
   if (safeOpts.advance !== false && safeOpts.at === undefined) {

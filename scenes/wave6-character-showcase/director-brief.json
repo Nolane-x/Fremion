@@ -1,0 +1,161 @@
+{
+  "id": "wave6-character-showcase",
+  "title": "Kỹ Thuật Diễn Hoạt 60fps & Studio v4",
+  "language": "vi",
+  "domain": "mathematics",
+  "fps": 60,
+  "width": 1920,
+  "height": 1080,
+  "durationSec": 30,
+  "totalDurationSec": 30,
+  "hookParadox": "Cùng một chuỗi hành động Alan Becker, nhưng 12fps giật từng nấc đối đầu trực diện 60fps mượt mà không trượt gót chân và khớp hoàn toàn vật lý.",
+  "accentBudget": [
+    "#EAB308",
+    "#60A5FA"
+  ],
+  "chapters": [
+    {
+      "id": "ch_01",
+      "title": "I. Đấu Nhịp 12 vs 60fps",
+      "startSec": 0
+    },
+    {
+      "id": "ch_02",
+      "title": "II. Đẩy Phương Trình",
+      "startSec": 7.5
+    },
+    {
+      "id": "ch_03",
+      "title": "III. Động Lực & Va Chạm",
+      "startSec": 15.5
+    },
+    {
+      "id": "ch_04",
+      "title": "IV. Chiến Thắng 60fps",
+      "startSec": 23.5
+    }
+  ],
+  "beats": [
+    {
+      "id": "beat_01",
+      "chapter": "ch_01",
+      "start": 0.0,
+      "end": 2.1,
+      "narration": "Cùng một chuỗi động tác bước vào đối đầu trực diện giữa hai nhịp độ khung hình.",
+      "visualIntent": "Act 1 dual rig walk_cycle_60 side-by-side 12fps vs 60fps",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "hold",
+      "sfx": ["tick"]
+    },
+    {
+      "id": "beat_02",
+      "chapter": "ch_01",
+      "start": 2.1,
+      "end": 5.3,
+      "narration": "Đường cong Hermite C1 cùng vệt SwingSmear làm đòn đánh sáu mươi khung hình sắc bén.",
+      "visualIntent": "anticipation_strike with SpringRibbon and SwingSmear",
+      "camera": { "x": 0, "y": 0, "zoom": 1.02 },
+      "cameraMotion": "push",
+      "sfx": ["whooshSharp", "impact"]
+    },
+    {
+      "id": "beat_03",
+      "chapter": "ch_01",
+      "start": 5.3,
+      "end": 7.5,
+      "narration": "Mỗi bước dừng đều giữ nguyên tính tất định trên từng khung hình nguyên.",
+      "visualIntent": "point_and_explain cadence settle before Act 2",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "pan",
+      "sfx": ["chime"]
+    },
+    {
+      "id": "beat_04",
+      "chapter": "ch_02",
+      "start": 7.5,
+      "end": 10.9,
+      "narration": "Nhân vật tiến vào với khóa gót chân footLock triệt tiêu hoàn toàn hiện tượng trượt sàn.",
+      "visualIntent": "Act 2 footLock walk-in <= 0.01px skate toward MathExpr",
+      "camera": { "x": 0, "y": 0, "zoom": 1.02 },
+      "cameraMotion": "push",
+      "sfx": ["tick"]
+    },
+    {
+      "id": "beat_05",
+      "chapter": "ch_02",
+      "start": 10.9,
+      "end": 13.0,
+      "narration": "Hai tay bám sát phương trình KaTeX rồi đẩy khối công thức dịch chuyển mượt mà.",
+      "visualIntent": "push_equation slides MathExpr to the right",
+      "camera": { "x": 0, "y": 0, "zoom": 1.03 },
+      "cameraMotion": "push",
+      "sfx": ["subDrop", "whoosh"]
+    },
+    {
+      "id": "beat_06",
+      "chapter": "ch_02",
+      "start": 13.0,
+      "end": 15.5,
+      "narration": "Khoảnh khắc suy tư chuyển sang bừng sáng ý tưởng với biểu cảm hình học tối giản.",
+      "visualIntent": "think_to_eureka expression transition",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "pan",
+      "sfx": ["chime"]
+    },
+    {
+      "id": "beat_07",
+      "chapter": "ch_03",
+      "start": 15.5,
+      "end": 18.8,
+      "narration": "Giữa trường dòng VectorField2D và mô phỏng vật lý, cú nhảy bật đà khóa khớp đàn hồi.",
+      "visualIntent": "Act 3 VectorField2D + PhysicsWorld2D + hero_leap_land",
+      "camera": { "x": 0, "y": 0, "zoom": 1.02 },
+      "cameraMotion": "push",
+      "sfx": ["whoosh", "impact"]
+    },
+    {
+      "id": "beat_08",
+      "chapter": "ch_03",
+      "start": 18.8,
+      "end": 21.0,
+      "narration": "Phản xạ né đòn và khung dừng ImpactFrame tạo điểm nhấn động học rõ rệt.",
+      "visualIntent": "dodge_and_counter with ImpactFrameFX + SwingSmear",
+      "camera": { "x": 0, "y": 0, "zoom": 1.04 },
+      "cameraMotion": "push",
+      "sfx": ["impact"]
+    },
+    {
+      "id": "beat_09",
+      "chapter": "ch_03",
+      "start": 21.0,
+      "end": 23.5,
+      "narration": "Cú lộn ngược tiếp đất giữ trọn thể tích nén giãn trước khi bước vào màn kết.",
+      "visualIntent": "backflip_settle with SpringRibbon follow-through",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "pan",
+      "sfx": ["whoosh", "chime"]
+    },
+    {
+      "id": "beat_10",
+      "chapter": "ch_04",
+      "start": 23.5,
+      "end": 26.9,
+      "narration": "Ba mươi hai tư thế và mười tám chuỗi hành động sẵn sàng cho đạo diễn Studio v4.",
+      "visualIntent": "Act 4 celebrate_jump + wave_greeting + EditorialCallout",
+      "camera": { "x": 0, "y": 0, "zoom": 1.01 },
+      "cameraMotion": "push",
+      "sfx": ["chime"]
+    },
+    {
+      "id": "beat_11",
+      "chapter": "ch_04",
+      "start": 26.9,
+      "end": 30.0,
+      "narration": "Tất định trên từng khung hình nguyên, âm thanh chuẩn phát sóng âm mười bốn LUFS.",
+      "visualIntent": "dramatic_reveal_turn + proud salute_nod + CitationBadge",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "hold",
+      "sfx": ["chime"]
+    }
+  ]
+}

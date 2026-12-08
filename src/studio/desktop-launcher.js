@@ -337,8 +337,14 @@ export async function launchDesktopStudio(opts = {}) {
 
         if (userDataDir) {
           try {
-            await waitForProfileSubprocessesGoneWindows(userDataDir, 15_000);
-            await removeDirWithRetries(userDataDir);
+            try {
+              await fs.rm(userDataDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 75 });
+            } catch (rmErr) {
+              const retryable = rmErr && ['EBUSY', 'EPERM', 'ENOTEMPTY', 'EACCES'].includes(rmErr.code);
+              if (!retryable) throw rmErr;
+              await waitForProfileSubprocessesGoneWindows(userDataDir, 15_000);
+              await removeDirWithRetries(userDataDir);
+            }
           } catch {
             // best-effort temp cleanup; never prevent studio.close()
           }
@@ -406,6 +412,7 @@ export async function launchDesktopStudio(opts = {}) {
         browserStderrChunks.push(chunk.toString('utf8'));
       }
     });
+    browserExited = !browserChild.pid;
     browserExitPromise = new Promise((resolve) => {
       browserChild.once('error', (err) => {
         spawnError = err;
@@ -432,10 +439,9 @@ export async function launchDesktopStudio(opts = {}) {
     }
 
     activeDesktopPids.add(browserChild.pid);
-    browserExited = false;
 
     // Give browser a brief startup window to detect immediate launch crashes
-    await sleep(150);
+    await Promise.race([browserExitPromise, sleep(1000)]);
     if (spawnError) {
       throw spawnError;
     }

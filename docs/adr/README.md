@@ -36,6 +36,7 @@
 | [ADR-022](./022-desktop-studio-exe.md) | Lightweight Windows Desktop Studio `.exe` & `--desktop` Mode (`W6-M2`) | Wave 6 (M2) | `desktop/FremionStudioLauncher.cs`, `scripts/build-studio-exe.mjs`, `src/studio/{desktop-launcher,server}.js`, `src/studio/ui/{index.html,studio.js}`, `bin/fremion.js`, `test/w6m2.desktop-studio.test.js` | Accepted |
 | [ADR-023](./023-high-fps-character-kinematics.md) | High-FPS (`12–60fps`) Character Kinematics, Splines, Foot-Lock IK & Expressive Face Grammar (`W6-M3`) | Wave 6 (M3) | `src/core/{easing,timeline}.js`, `src/primitives/{stick-kinematics,stick-character-rig,motion-fx}.js`, `src/qa/visual-auditor.js`, `src/index.js`, `test/w6m3.character-kinematics.test.js` | Accepted |
 | [ADR-024](./024-alan-becker-pose-action-library.md) | Offline Alan Becker Pose (`32`) & Action (`18`) Asset Library (`W6-M4`) | Wave 6 (M4) | `assets/{poses,actions,manifest.json}`, `src/core/asset-registry.js`, `src/assets/manifest-verifier.js`, `src/qa/asset-auditor.js`, `src/primitives/stick-action-library.js`, `src/index.js`, `test/w6m4.pose-action-library.test.js` | Accepted |
+| [ADR-025](./025-studio-v4-character-showcase.md) | Browser Studio v4 Character Director UI & 60fps Flagship Showcase (`W6-M5`) | Wave 6 (M5) | `src/studio/server.js`, `src/studio/ui/{index.html,studio.css,studio.js,character-panel.js,stage-gizmo.js,dope-sheet.js}`, `scenes/wave6-character-showcase/{director-brief.json,scene.js}`, `test/w6m5.studio-v4.test.js`, `test/e2e/tier4/s15-wave6-character.e2e.mjs` | Accepted |
 
 ---
 

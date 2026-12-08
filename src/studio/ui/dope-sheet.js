@@ -45,10 +45,12 @@ export class DopeSheetController {
     this.beats = [];
     this.markers = [];
     this.waypoints = [];
+    this.characterActions = [];
     this.collapsed = Boolean(opts.collapsed ?? false);
     this._playheadEl = null;
     this._drag = null;
     this._activeDragCleanup = null;
+    this._ac = new AbortController();
 
     this._bindEvents();
     this.setCollapsed(this.collapsed);
@@ -57,7 +59,7 @@ export class DopeSheetController {
   _bindEvents() {
     this.toggleBtn?.addEventListener('click', () => {
       this.setCollapsed(!this.collapsed);
-    });
+    }, { signal: this._ac.signal });
   }
 
   setCollapsed(collapsed) {
@@ -70,11 +72,12 @@ export class DopeSheetController {
     }
   }
 
-  setData({ tweens = [], beats = [], markers = [], waypoints = [] } = {}) {
+  setData({ tweens = [], beats = [], markers = [], waypoints = [], characterActions = [] } = {}) {
     this.tweens = Array.isArray(tweens) ? tweens : [];
     this.beats = Array.isArray(beats) ? beats : [];
     this.markers = Array.isArray(markers) ? markers : [];
     this.waypoints = Array.isArray(waypoints) ? waypoints : [];
+    this.characterActions = Array.isArray(characterActions) ? characterActions : [];
     this.render();
   }
 
@@ -230,6 +233,89 @@ export class DopeSheetController {
     }
     frag.appendChild(camRow.row);
 
+    // 4. Character Actions row (footLock ticks, expression beat indicators, drag-to-nudge)
+    if (this.characterActions.length > 0) {
+      const actionsRow = this._buildRow('Actions', 'character-actions');
+      for (let i = 0; i < this.characterActions.length; i++) {
+        const act = this.characterActions[i];
+        const actId = nfc(act?.id || act?.label || `action_${i}`);
+        const rigId = nfc(act?.rigId ?? '');
+        const label = nfc(act?.label || actId);
+        const start = Number.isFinite(act?.start) ? act.start : 0;
+        const end = Number.isFinite(act?.end) ? Math.max(start + 0.05, act.end) : start + 0.5;
+        const leftPct = clamp((start / dur) * 100, 0, 99);
+        const widthPct = clamp(((end - start) / dur) * 100, 1.5, 100 - leftPct);
+
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'fm-ds-block fm-ds-char-action';
+        item.dataset.dsCharAction = actId;
+        if (rigId) item.dataset.rigId = rigId;
+        if (Number.isInteger(act?.actionIndex)) {
+          item.dataset.actionIndex = String(act.actionIndex);
+        }
+        if (Number.isInteger(act?.actionOrder)) {
+          item.dataset.actionOrder = String(act.actionOrder);
+        }
+        item.style.left = `${leftPct}%`;
+        item.style.width = `${widthPct}%`;
+        item.title = `${label} (${start.toFixed(2)}s–${end.toFixed(2)}s · drag to nudge)`;
+        item.textContent = label;
+        this._bindNudgeDrag(item, actionsRow.lane, {
+          kind: 'characterAction',
+          id: actId,
+          rigId,
+          actionIndex: act?.actionIndex ?? null,
+          actionOrder: act?.actionOrder ?? null,
+          origStart: start,
+          origEnd: end,
+        });
+        actionsRow.lane.appendChild(item);
+
+        // footLock contact ticks
+        if (act?.footLock && typeof act.footLock === 'object') {
+          for (const side of ['left', 'right']) {
+            const wins = Array.isArray(act.footLock[side]) ? act.footLock[side] : [];
+            for (const win of wins) {
+              const t0 = Array.isArray(win) ? win[0] : (win?.t0 ?? win?.start);
+              const t1 = Array.isArray(win) ? win[1] : (win?.t1 ?? win?.end);
+              if (!Number.isFinite(t0) || !Number.isFinite(t1)) continue;
+              const flLeft = clamp((t0 / dur) * 100, 0, 99.5);
+              const flWidth = clamp(((Math.max(t0, t1) - t0) / dur) * 100, 0.5, 100 - flLeft);
+              const tick = document.createElement('span');
+              tick.className = `fm-ds-footlock fm-ds-footlock-${side}`;
+              tick.dataset.dsFootlock = side;
+              tick.dataset.dsParentAction = actId;
+              tick.dataset.origLeftPct = String(flLeft);
+              tick.style.left = `${flLeft}%`;
+              tick.style.width = `${flWidth}%`;
+              tick.title = `footLock ${side} (${t0.toFixed(2)}s–${t1.toFixed(2)}s)`;
+              actionsRow.lane.appendChild(tick);
+            }
+          }
+        }
+
+        // Expression beat indicators
+        const exprBeats = Array.isArray(act?.expressionBeats) ? act.expressionBeats : [];
+        for (const eb of exprBeats) {
+          const ebTime = Number.isFinite(eb?.time) ? eb.time : (Number.isFinite(eb?.t) ? eb.t : null);
+          const exprName = nfc(eb?.expression ?? '');
+          if (ebTime === null || !exprName) continue;
+          const ebLeft = clamp((ebTime / dur) * 100, 0, 100);
+          const marker = document.createElement('span');
+          marker.className = 'fm-ds-expr-tick';
+          marker.dataset.dsExpression = exprName;
+          marker.dataset.dsParentAction = actId;
+          marker.dataset.origLeftPct = String(ebLeft);
+          marker.style.left = `${ebLeft}%`;
+          marker.title = `expr: ${exprName} @ ${ebTime.toFixed(2)}s`;
+          marker.textContent = '•';
+          actionsRow.lane.appendChild(marker);
+        }
+      }
+      frag.appendChild(actionsRow.row);
+    }
+
     const playhead = document.createElement('div');
     playhead.className = 'fm-ds-playhead';
     playhead.setAttribute('aria-hidden', 'true');
@@ -294,12 +380,32 @@ export class DopeSheetController {
         const computed = computeDeltaSec(ev.clientX);
         const deltaSec = computed !== null ? computed : lastDeltaSec;
         lastDeltaSec = deltaSec;
-        if (info.kind === 'beat') {
+        if (info.kind === 'beat' || info.kind === 'characterAction') {
           const span = Math.max(0.05, info.origEnd - info.origStart);
           const nextStart = Math.max(0, info.origStart + deltaSec);
           const nextEnd = nextStart + span;
           el.style.left = `${clamp((nextStart / dur) * 100, 0, 99)}%`;
-          this.onNudgePreview({ kind: 'beat', id: info.id, start: nextStart, end: nextEnd });
+          if (info.kind === 'characterAction') {
+            const actualDeltaPct = ((nextStart - info.origStart) / dur) * 100;
+            for (const sub of lane.querySelectorAll('[data-ds-parent-action]')) {
+              if (sub.dataset.dsParentAction !== info.id) continue;
+              const basePct = Number(sub.dataset.origLeftPct);
+              if (Number.isFinite(basePct)) {
+                const maxPct = sub.classList.contains('fm-ds-footlock') ? 99.5 : 100;
+                sub.style.left = `${clamp(basePct + actualDeltaPct, 0, maxPct)}%`;
+              }
+            }
+          }
+          this.onNudgePreview({
+            kind: info.kind,
+            id: info.id,
+            ...(info.rigId ? { rigId: info.rigId } : {}),
+            ...(info.actionIndex !== undefined && info.actionIndex !== null ? { actionIndex: info.actionIndex } : {}),
+            ...(info.actionOrder !== undefined && info.actionOrder !== null ? { actionOrder: info.actionOrder } : {}),
+            start: nextStart,
+            end: nextEnd,
+            deltaSec: nextStart - info.origStart,
+          });
         } else {
           const nextTime = Math.max(0, info.origTime + deltaSec);
           el.style.left = `${clamp((nextTime / dur) * 100, 0, 100)}%`;
@@ -315,16 +421,27 @@ export class DopeSheetController {
           // ignore
         }
         if (!moved) {
-          const targetT = info.kind === 'beat' ? info.origStart : info.origTime;
+          const targetT = (info.kind === 'beat' || info.kind === 'characterAction')
+            ? info.origStart
+            : info.origTime;
           this.onSeek(clampInt(Math.round(targetT * fps), 0, maxFrame));
           return;
         }
         const computed = computeDeltaSec(ev.clientX);
         const deltaSec = computed !== null ? computed : lastDeltaSec;
-        if (info.kind === 'beat') {
+        if (info.kind === 'beat' || info.kind === 'characterAction') {
           const span = Math.max(0.05, info.origEnd - info.origStart);
           const nextStart = Math.max(0, info.origStart + deltaSec);
-          this.onNudgeCommit({ kind: 'beat', id: info.id, start: nextStart, end: nextStart + span });
+          this.onNudgeCommit({
+            kind: info.kind,
+            id: info.id,
+            ...(info.rigId ? { rigId: info.rigId } : {}),
+            ...(info.actionIndex !== undefined && info.actionIndex !== null ? { actionIndex: info.actionIndex } : {}),
+            ...(info.actionOrder !== undefined && info.actionOrder !== null ? { actionOrder: info.actionOrder } : {}),
+            start: nextStart,
+            end: nextStart + span,
+            deltaSec: nextStart - info.origStart,
+          });
         } else {
           const nextTime = Math.max(0, info.origTime + deltaSec);
           this.onNudgeCommit({ kind: 'marker', id: info.id, time: nextTime });
@@ -349,6 +466,7 @@ export class DopeSheetController {
   }
 
   dispose() {
+    this._ac.abort();
     if (typeof this._activeDragCleanup === 'function') {
       this._activeDragCleanup();
     }

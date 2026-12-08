@@ -15,6 +15,8 @@ import {
   WebAudioPlayer,
   mulMatrix,
   transformPoint,
+  applyPosePreset,
+  playCharacterAction,
 } from '/src/index.js';
 import { WaveformStripController } from '/waveform.js';
 import { CurveEditorPopover } from '/curve-editor.js';
@@ -26,6 +28,7 @@ import {
 import { StageGizmoController } from '/stage-gizmo.js';
 import { DopeSheetController } from '/dope-sheet.js';
 import { SpatialMinimapController } from '/spatial-minimap.js';
+import { CharacterPanelController, detectStickCharacterRigs } from '/character-panel.js';
 
 function nfc(val) {
   if (val === undefined || val === null) return '';
@@ -70,6 +73,7 @@ const dom = {
   gizmoSvg: document.getElementById('stage-gizmo-overlay'),
   gizmoSnapBtn: document.getElementById('gizmo-snap-btn'),
   gizmoReadout: document.getElementById('gizmo-readout'),
+  characterDirectorPanel: document.getElementById('character-director-panel'),
   spatialMinimapSection: document.getElementById('spatial-minimap-section'),
   spatialMinimapToggleBtn: document.getElementById('spatial-minimap-toggle-btn'),
   spatialMinimapCanvas: document.getElementById('spatial-minimap-canvas'),
@@ -134,6 +138,9 @@ const state = {
   gizmo: null,
   dopeSheet: null,
   minimap: null,
+  characterPanel: null,
+  characterOverrides: new Map(),
+  previewCharacterSlot: null,
   dopeDragSnapshot: null,
   layoutSidecar: { version: 1, nodes: {}, waypoints: {} },
   spatialWorld: { zones: [], waypoints: [], overviewCamera: null },
@@ -508,12 +515,180 @@ function renderMarkers() {
   const tweens = tl && typeof tl.exportTimings === 'function'
     ? tl.exportTimings().tweens
     : (state.sceneMeta?.tweens ?? []);
+  const characterActions = extractCharacterActions(state.compCtx?.stage, tl);
   state.dopeSheet?.setData({
     tweens,
     beats,
     markers,
     waypoints: state.spatialWorld?.waypoints ?? [],
+    characterActions,
   });
+}
+
+function isStickCharacterRigNode(node) {
+  if (!node || typeof node !== 'object') return false;
+  return (
+    node.type === 'StickCharacterRig'
+    || node.constructor?.name === 'StickCharacterRig'
+    || typeof node.setIkTarget === 'function'
+  );
+}
+
+function extractCharacterActions(stage, timeline) {
+  const rigs = detectStickCharacterRigs(stage);
+  if (!timeline || !Array.isArray(timeline.actions) || rigs.length === 0) {
+    return [];
+  }
+  const rigSet = new Set(rigs);
+  const lib = state.characterPanel?.library ?? null;
+  const out = [];
+
+  for (let i = 0; i < timeline.actions.length; i++) {
+    const act = timeline.actions[i];
+    if (!act) continue;
+    let rig = isStickCharacterRigNode(act.target) ? act.target : null;
+    if (!rig && Array.isArray(act.meta?.targets)) {
+      rig = act.meta.targets.find((t) => rigSet.has(t) || isStickCharacterRigNode(t)) ?? null;
+    }
+    if (!rig) continue;
+
+    const start = Number.isFinite(act.start) ? act.start : 0;
+    const end = Number.isFinite(act.end) ? Math.max(start + 0.05, act.end) : (start + Math.max(0.05, act.duration || 0.5));
+    const label = nfc(act.label || `action_${i}`);
+
+    const footLock = { left: [], right: [] };
+    if (rig.footLock && typeof rig.footLock === 'object') {
+      for (const side of ['left', 'right']) {
+        const wins = Array.isArray(rig.footLock[side]) ? rig.footLock[side] : [];
+        for (const win of wins) {
+          const t0 = Array.isArray(win) ? win[0] : (win?.t0 ?? win?.start);
+          const t1 = Array.isArray(win) ? win[1] : (win?.t1 ?? win?.end);
+          if (Number.isFinite(t0) && Number.isFinite(t1) && t1 >= start - 1e-6 && t0 <= end + 1e-6) {
+            footLock[side].push([Math.max(start, t0), Math.min(end, t1)]);
+          }
+        }
+      }
+    }
+
+    const expressionBeats = [];
+    if (lib && label.startsWith('action_')) {
+      const clipId = label.slice('action_'.length);
+      const clip = lib.getAction?.(clipId);
+      if (clip && Array.isArray(clip.keyframes)) {
+        const span = Math.max(0.05, end - start);
+        let lastExpr = null;
+        for (const kf of clip.keyframes) {
+          if (kf.expression && kf.expression !== lastExpr) {
+            lastExpr = kf.expression;
+            expressionBeats.push({
+              time: start + (Number.isFinite(kf.t) ? kf.t : 0) * span,
+              expression: nfc(kf.expression),
+            });
+          }
+        }
+      }
+    }
+    if (expressionBeats.length === 0 && typeof rig.expression === 'string') {
+      expressionBeats.push({ time: start, expression: nfc(rig.expression) });
+    }
+
+    out.push({
+      id: `${nfc(rig.id)}::${i}::${label}`,
+      actionIndex: i,
+      actionOrder: Number.isInteger(act._order) ? act._order : null,
+      rigId: nfc(rig.id),
+      label,
+      start,
+      end,
+      footLock,
+      expressionBeats,
+      appliedAssetIds: rig._appliedAssetIds instanceof Set ? Array.from(rig._appliedAssetIds) : [],
+    });
+  }
+
+  return out;
+}
+
+function getOrCreateCharacterOverride(rigId) {
+  const key = nfc(rigId);
+  let ov = state.characterOverrides.get(key);
+  if (!ov) {
+    ov = {};
+    state.characterOverrides.set(key, ov);
+  }
+  return ov;
+}
+
+function applyCharacterOverrides() {
+  if (!state.compCtx?.stage || state.characterOverrides.size === 0) return;
+  const rigs = detectStickCharacterRigs(state.compCtx.stage);
+  if (rigs.length === 0) return;
+  const byId = new Map(rigs.map((r) => [nfc(r.id), r]));
+
+  for (const [rigId, ov] of state.characterOverrides.entries()) {
+    const rig = byId.get(rigId);
+    if (!rig || !ov) continue;
+
+    if (ov.characterFps != null) {
+      if (typeof rig.setCharacterFps === 'function') {
+        rig.setCharacterFps(ov.characterFps);
+      } else {
+        rig.characterFps = ov.characterFps;
+        rig.fpsStep = ov.characterFps;
+      }
+    }
+    if (ov.pose && state.characterPanel?.library) {
+      try {
+        applyPosePreset(rig, ov.pose, {
+          library: state.characterPanel.library,
+          preserveIk: true,
+          applyExpression: ov.expression == null,
+        });
+      } catch {
+        // ignore stale pose id across scene switch
+      }
+    }
+    if (ov.expression != null) {
+      if (typeof rig.setExpression === 'function') {
+        rig.setExpression(ov.expression, { showExpression: true });
+      } else {
+        rig.expression = ov.expression;
+        rig.showExpression = true;
+      }
+    }
+    if (ov.ikTargets && typeof rig.setIkTarget === 'function') {
+      if (rig.footLock && typeof rig.footLock === 'object') {
+        const nextLock = {
+          left: Array.isArray(rig.footLock.left) ? rig.footLock.left : [],
+          right: Array.isArray(rig.footLock.right) ? rig.footLock.right : [],
+        };
+        let lockMutated = false;
+        if (ov.ikTargets.footL) {
+          nextLock.left = [];
+          lockMutated = true;
+        }
+        if (ov.ikTargets.footR) {
+          nextLock.right = [];
+          lockMutated = true;
+        }
+        if (lockMutated) {
+          rig.footLock = nextLock;
+        }
+      }
+      for (const limb of ['handL', 'handR', 'footL', 'footR']) {
+        if (Object.hasOwn(ov.ikTargets, limb)) {
+          rig.setIkTarget(limb, ov.ikTargets[limb]);
+        }
+      }
+    }
+    if (Object.hasOwn(ov, 'headLookAt')) {
+      if (typeof rig.setHeadLookAt === 'function') {
+        rig.setHeadLookAt(ov.headLookAt);
+      } else if (typeof rig.headLookAt === 'function') {
+        rig.headLookAt(ov.headLookAt);
+      }
+    }
+  }
 }
 
 function syncSceneDurationFromTimeline() {
@@ -594,6 +769,7 @@ function renderCurrentFrame() {
   const t = frame / fps;
 
   state.comp.evaluate(frame, state.compCtx);
+  applyCharacterOverrides();
   applyProxyCanvasDimensions();
   canvasCtx.save();
   canvasCtx.setTransform(state.proxyScale, 0, 0, state.proxyScale, 0, 0);
@@ -604,6 +780,7 @@ function renderCurrentFrame() {
   canvasCtx.restore();
 
   renderInspector();
+  applyCharacterOverrides();
   state.waveform?.draw();
   state.gizmo?.render();
   state.minimap?.draw();
@@ -1045,11 +1222,20 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
 
   state.comp = comp;
   state.compCtx = compCtx;
+  state.characterOverrides.clear();
+  state.previewCharacterSlot = null;
   state.spatialWorld = extractClientSpatialWorld(compCtx.stage, timeline, meta.spatialWorld);
   applyLayoutToStage(compCtx.stage, timeline, state.layoutSidecar);
 
   const maxFrame = Math.max(0, durationInFrames - 1);
   state.currentFrame = preserveFrame ? clampInt(state.currentFrame, 0, maxFrame) : 0;
+
+  if (state.characterPanel) {
+    state.characterPanel.refresh({ stage: compCtx.stage, timeline });
+    await state.characterPanel.loadLibrary().catch(() => {});
+    if (loadSeq !== state.loadSeq) return;
+    state.characterPanel.refresh({ stage: compCtx.stage, timeline });
+  }
 
   renderMarkers();
   renderCurrentFrame();
@@ -1312,7 +1498,78 @@ function initStudioControllers() {
       onSelectTarget: (sel) => {
         if (sel?.kind === 'waypoint') {
           state.minimap?.setSelectedWaypoint(sel.id);
+        } else if (sel?.kind === 'node') {
+          state.characterPanel?.setSelectedRig(sel.id);
         }
+      },
+      onPreviewCharacterIk: ({ id, limb, localPt, worldPt, ikTargets, headLookAt, cancelled }) => {
+        if (!id) return;
+        const ov = getOrCreateCharacterOverride(id);
+        const UNSET = Symbol.for('fremion.unsetHeadLook');
+        if (cancelled) {
+          if (limb === 'headLookAt') {
+            const hadPrev = Object.hasOwn(ov, '_preDragHeadLook');
+            const prev = ov._preDragHeadLook;
+            delete ov._preDragHeadLook;
+            if (hadPrev) {
+              if (prev === UNSET) {
+                delete ov.headLookAt;
+              } else {
+                ov.headLookAt = prev ? { ...prev } : prev;
+              }
+            } else if (headLookAt) {
+              ov.headLookAt = { ...headLookAt };
+            } else {
+              delete ov.headLookAt;
+            }
+          } else if (ikTargets && typeof ikTargets === 'object') {
+            const restored = {};
+            let any = false;
+            for (const l of ['handL', 'handR', 'footL', 'footR']) {
+              if (ikTargets[l]) {
+                restored[l] = { ...ikTargets[l] };
+                any = true;
+              }
+            }
+            if (any) {
+              ov.ikTargets = restored;
+            } else {
+              delete ov.ikTargets;
+            }
+          } else if (limb) {
+            if (ov.ikTargets) {
+              delete ov.ikTargets[limb];
+              if (Object.keys(ov.ikTargets).length === 0) delete ov.ikTargets;
+            }
+          }
+        } else if (limb) {
+          if (limb === 'headLookAt') {
+            if (!Object.hasOwn(ov, '_preDragHeadLook')) {
+              ov._preDragHeadLook = Object.hasOwn(ov, 'headLookAt')
+                ? (ov.headLookAt ? { ...ov.headLookAt } : ov.headLookAt)
+                : UNSET;
+            }
+            ov.headLookAt = worldPt ? { ...worldPt } : null;
+          } else {
+            ov.ikTargets = ov.ikTargets || {};
+            ov.ikTargets[limb] = localPt ? { ...localPt } : null;
+          }
+        }
+        renderCurrentFrame();
+      },
+      onCommitCharacterIk: ({ id, limb, localPt, worldPt }) => {
+        if (!id || !limb) return;
+        const ov = getOrCreateCharacterOverride(id);
+        if (limb === 'headLookAt') {
+          delete ov._preDragHeadLook;
+          ov.headLookAt = worldPt ? { ...worldPt } : null;
+          setStatus(`IK ${id}.headLookAt -> (${safeNum(worldPt?.x, 1)}, ${safeNum(worldPt?.y, 1)})`);
+        } else {
+          ov.ikTargets = ov.ikTargets || {};
+          ov.ikTargets[limb] = localPt ? { ...localPt } : null;
+          setStatus(`IK ${id}.${limb} -> (${safeNum(localPt?.x, 1)}, ${safeNum(localPt?.y, 1)})`);
+        }
+        renderCurrentFrame();
       },
       onPreviewTransform: ({ kind, id, patch }) => {
         if (!state.compCtx?.stage || !patch) return;
@@ -1400,6 +1657,13 @@ function initStudioControllers() {
       onNudgeStart: () => {
         const tl = state.compCtx?.timeline;
         state.dopeDragSnapshot = tl ? tl.captureTimingSnapshot() : null;
+        if (state.dopeDragSnapshot && Array.isArray(tl?.actions)) {
+          state.dopeDragSnapshot._actions = tl.actions.map((a) => ({
+            action: a,
+            start: a.start,
+            end: a.end,
+          }));
+        }
       },
       onNudgePreview: (nudge) => {
         const tl = state.compCtx?.timeline;
@@ -1413,6 +1677,20 @@ function initStudioControllers() {
             b.end = nudge.end;
             b.duration = Math.max(0.05, b.end - b.start);
           }
+        } else if (nudge.kind === 'characterAction') {
+          const act = (Number.isInteger(nudge.actionOrder)
+            ? tl.actions?.find((a) => a?._order === nudge.actionOrder)
+            : null) ?? (Number.isInteger(nudge.actionIndex) ? tl.actions?.[nudge.actionIndex] : null);
+          if (act) {
+            const prevStart = Number.isFinite(act.start) ? act.start : 0;
+            const stepDelta = nudge.start - prevStart;
+            act.start = nudge.start;
+            act.end = nudge.end;
+            act.duration = Math.max(0.05, nudge.end - nudge.start);
+            if (Math.abs(stepDelta) > 1e-9 && typeof act._shiftCharacterWindow === 'function') {
+              act._shiftCharacterWindow(stepDelta);
+            }
+          }
         }
         tl.bake();
         renderCurrentFrame();
@@ -1422,6 +1700,27 @@ function initStudioControllers() {
         if (!tl || !nudge) return;
         const preDrag = state.dopeDragSnapshot;
         state.dopeDragSnapshot = null;
+        if (nudge.kind === 'characterAction') {
+          const act = (Number.isInteger(nudge.actionOrder)
+            ? tl.actions?.find((a) => a?._order === nudge.actionOrder)
+            : null) ?? (Number.isInteger(nudge.actionIndex) ? tl.actions?.[nudge.actionIndex] : null);
+          if (act) {
+            const prevStart = Number.isFinite(act.start) ? act.start : 0;
+            const stepDelta = nudge.start - prevStart;
+            act.start = nudge.start;
+            act.end = nudge.end;
+            act.duration = Math.max(0.05, nudge.end - nudge.start);
+            if (Math.abs(stepDelta) > 1e-9 && typeof act._shiftCharacterWindow === 'function') {
+              act._shiftCharacterWindow(stepDelta);
+            }
+          }
+          tl.bake();
+          syncSceneDurationFromTimeline();
+          renderMarkers();
+          renderCurrentFrame();
+          setStatus(`Nudged ${nfc(nudge.rigId || 'rig')} action -> ${nudge.start.toFixed(2)}s`);
+          return;
+        }
         if (nudge.kind === 'marker') {
           tl.updateMarker(nudge.id, nudge.time, { upsert: true, ripple: false });
         } else if (nudge.kind === 'beat') {
@@ -1475,6 +1774,149 @@ function initStudioControllers() {
           setStatus(`Timings commit error: ${err?.message || 'error'}`, true);
         }
       },
+    });
+  }
+
+  const clearTransientPreviewSlot = (tl) => {
+    const slot = state.previewCharacterSlot;
+    state.previewCharacterSlot = null;
+    if (!slot || !tl || slot.timeline !== tl) return;
+    if (Array.isArray(tl.actions)) {
+      tl.actions.length = Math.min(tl.actions.length, slot.prevActionCount);
+    }
+    if (Array.isArray(tl.sfxEvents)) {
+      const removedSfx = tl.sfxEvents.slice(slot.prevSfxCount);
+      tl.sfxEvents.length = Math.min(tl.sfxEvents.length, slot.prevSfxCount);
+      for (const ev of removedSfx) tl._sfxTargets?.delete?.(ev);
+    }
+    tl.cursor = slot.prevCursor;
+    const pr = slot.rig;
+    if (pr) {
+      pr.footLock = slot.prevFootLock;
+      pr.characterFps = slot.prevCharFps;
+      pr.fpsStep = slot.prevFpsStep;
+      pr._footLockPinCache?.clear?.();
+      if (pr._initialState) {
+        pr._initialState.footLock = slot.prevInitialFootLock;
+        pr._initialState.characterFps = slot.prevInitialCharFps;
+        pr._initialState.fpsStep = slot.prevInitialFpsStep;
+      }
+      if (slot.prevAppliedIds) {
+        pr._appliedAssetIds = new Set(slot.prevAppliedIds);
+      }
+    }
+  };
+
+  if (dom.characterDirectorPanel && !state.characterPanel) {
+    state.characterPanel = new CharacterPanelController({
+      container: dom.characterDirectorPanel,
+      getStage: () => state.compCtx?.stage ?? null,
+      getTimeline: () => state.compCtx?.timeline ?? null,
+      getCurrentTime: () => state.currentFrame / (state.fps > 0 ? state.fps : 60),
+      onSelectRig: (rig) => {
+        if (rig?.id) {
+          state.gizmo?.selectNode(rig.id);
+        }
+      },
+      onChangeFps: (rig, fpsVal) => {
+        if (!rig?.id) return;
+        const ov = getOrCreateCharacterOverride(rig.id);
+        ov.characterFps = fpsVal;
+      },
+      onChangeExpression: (rig, expr) => {
+        if (!rig?.id) return;
+        const ov = getOrCreateCharacterOverride(rig.id);
+        ov.expression = expr;
+      },
+      onApplyPose: (rig, pose) => {
+        if (!rig?.id) return;
+        const ov = getOrCreateCharacterOverride(rig.id);
+        ov.pose = pose.id;
+        delete ov.ikTargets;
+        if (pose.expression) ov.expression = pose.expression;
+        renderMarkers();
+      },
+      onClearPreview: () => {
+        clearTransientPreviewSlot(state.compCtx?.timeline ?? null);
+      },
+      onPreviewAction: (rig, action) => {
+        const tl = state.compCtx?.timeline;
+        if (!rig || !tl) return;
+        const cloneFootLockSnap = (fl) => (fl
+          ? {
+              left: Array.isArray(fl.left) ? fl.left.map((w) => (Array.isArray(w) ? [...w] : { ...w })) : [],
+              right: Array.isArray(fl.right) ? fl.right.map((w) => (Array.isArray(w) ? [...w] : { ...w })) : [],
+              ...(typeof fl.sampleAt === 'function' ? { sampleAt: fl.sampleAt } : {}),
+            }
+          : null);
+        clearTransientPreviewSlot(tl);
+        if (rig.id) {
+          const ov = state.characterOverrides.get(nfc(rig.id));
+          if (ov) {
+            delete ov.pose;
+            delete ov.expression;
+            delete ov.ikTargets;
+          }
+        }
+        if (rig._initialState && typeof rig.resetToInitialState === 'function') {
+          rig.resetToInitialState();
+        }
+        state.previewCharacterSlot = {
+          timeline: tl,
+          rig,
+          prevActionCount: tl.actions.length,
+          prevSfxCount: tl.sfxEvents.length,
+          prevCursor: tl.cursor,
+          prevFootLock: cloneFootLockSnap(rig.footLock),
+          prevCharFps: rig.characterFps,
+          prevFpsStep: rig.fpsStep,
+          prevInitialFootLock: cloneFootLockSnap(rig._initialState?.footLock),
+          prevInitialCharFps: rig._initialState?.characterFps,
+          prevInitialFpsStep: rig._initialState?.fpsStep,
+          prevAppliedIds: rig._appliedAssetIds instanceof Set ? Array.from(rig._appliedAssetIds) : null,
+        };
+        const fps = state.fps > 0 ? state.fps : 60;
+        const at = Math.max(0, state.currentFrame / fps);
+        const res = playCharacterAction(rig, tl, action.id, {
+          at,
+          library: state.characterPanel.library,
+        });
+        if (rig._initialState && typeof rig.captureInitialState === 'function') {
+          rig.captureInitialState();
+        }
+        tl.bake();
+        syncSceneDurationFromTimeline();
+        renderMarkers();
+        const previewSec = at + Math.max(0.05, (res?.duration ?? action?.durationSec ?? 0.5) * 0.35);
+        state.currentFrame = clampInt(Math.round(previewSec * fps), 0, Math.max(0, state.durationInFrames - 1));
+        renderCurrentFrame();
+      },
+      onScheduleAction: (rig) => {
+        const tl = state.compCtx?.timeline;
+        if (rig?.id) {
+          const ov = state.characterOverrides.get(nfc(rig.id));
+          if (ov) {
+            delete ov.pose;
+            delete ov.expression;
+            delete ov.ikTargets;
+          }
+        }
+        tl?.bake?.();
+        syncSceneDurationFromTimeline();
+        renderMarkers();
+      },
+      onClearIk: (rig) => {
+        if (!rig?.id) return;
+        const ov = state.characterOverrides.get(nfc(rig.id));
+        if (ov) {
+          delete ov.ikTargets;
+          delete ov.headLookAt;
+        }
+      },
+      onRender: () => {
+        renderCurrentFrame();
+      },
+      onStatus: (msg, isErr = false) => setStatus(msg, isErr),
     });
   }
 
@@ -1817,6 +2259,12 @@ function bindEvents() {
       state.minimap.dispose();
       state.minimap = null;
     }
+    if (state.characterPanel) {
+      state.characterPanel.destroy();
+      state.characterPanel = null;
+    }
+    state.characterOverrides.clear();
+    state.previewCharacterSlot = null;
     if (state.player) {
       try {
         state.player.dispose();
