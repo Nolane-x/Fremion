@@ -12,12 +12,13 @@ export function quantizeFrame(frame, compositionFps = 60, fpsStep = null, phaseF
   }
   const baseFrame = Math.round(frame);
   if (!fpsStep || !Number.isFinite(fpsStep) || fpsStep <= 0 || fpsStep >= compositionFps) {
-    return baseFrame;
+    return baseFrame === 0 ? 0 : baseFrame;
   }
   const phase = Math.round(phaseFrames || 0);
   const shifted = Math.max(0, baseFrame - phase);
-  const bucket = Math.floor((shifted * fpsStep) / compositionFps);
-  return Math.floor((bucket * compositionFps) / fpsStep) + phase;
+  const bucket = Math.floor((shifted * fpsStep) / compositionFps + 1e-9);
+  const res = bucket === 0 ? phase : Math.ceil((bucket * compositionFps) / fpsStep - 1e-9) + phase;
+  return res === 0 ? 0 : res;
 }
 
 export function quantizeTime(t, compositionFps = 60, fpsStep = null, phaseFrames = 0) {

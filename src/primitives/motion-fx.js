@@ -711,6 +711,16 @@ export class SmearWedge extends Node {
     }
 
     const pts = [geom.p0Start, geom.p0End, geom.p1Start, geom.p1End];
+    const leadLen = Math.hypot(geom.p1End.x - geom.p1Start.x, geom.p1End.y - geom.p1Start.y)
+      + Math.hypot(geom.p0End.x - geom.p0Start.x, geom.p0End.y - geom.p0Start.y);
+    if (geom._suppressed || leadLen < 1e-6) {
+      return {
+        x: normZero(geom.p1End.x),
+        y: normZero(geom.p1End.y),
+        width: 0,
+        height: 0,
+      };
+    }
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -988,6 +998,14 @@ export class SwingSmear extends SmearWedge {
     this.lookbackFrames = lookbackFrames;
     this.fps = fps;
     this.space = safeOpts.space === 'local' ? 'local' : 'world';
+    let autoThresholdRadPerSec = null;
+    if (safeOpts.autoThresholdRadPerSec !== undefined && safeOpts.autoThresholdRadPerSec !== null) {
+      if (typeof safeOpts.autoThresholdRadPerSec !== 'number' || !Number.isFinite(safeOpts.autoThresholdRadPerSec) || safeOpts.autoThresholdRadPerSec < 0) {
+        throw new RangeError(`SwingSmear autoThresholdRadPerSec must be null or finite >= 0, got ${safeOpts.autoThresholdRadPerSec}`);
+      }
+      autoThresholdRadPerSec = normZero(safeOpts.autoThresholdRadPerSec);
+    }
+    this.autoThresholdRadPerSec = autoThresholdRadPerSec;
 
     this._rig = safeOpts.rig ?? null;
     this._timeline = safeOpts.timeline ?? null;
@@ -1004,12 +1022,29 @@ export class SwingSmear extends SmearWedge {
     if (this._sampleFn) {
       const sample = this._sampleFn(safeT, dt, stage);
       if (sample && typeof sample === 'object') {
+        const effDt = Math.max(1e-9, dt);
         const mode = sample.mode ?? this.mode;
         if (mode === 'quad' || mode === 'limb') {
           const p0s = sample.p0Start ?? this.p0Start;
           const p0e = sample.p0End ?? this.p0End;
           const p1s = sample.p1Start ?? this.p1Start;
           const p1e = sample.p1End ?? this.p1End;
+          if (this.autoThresholdRadPerSec != null) {
+            const angVel = Number.isFinite(sample.angularVelocity)
+              ? Math.abs(sample.angularVelocity)
+              : (Number.isFinite(sample.sweep) ? Math.abs(sample.sweep) / effDt : null);
+            if (angVel != null && angVel < this.autoThresholdRadPerSec) {
+              const collapsed = p1e ?? p1s ?? { x: 0, y: 0 };
+              return {
+                mode,
+                p0Start: collapsed,
+                p0End: collapsed,
+                p1Start: collapsed,
+                p1End: collapsed,
+                _suppressed: true,
+              };
+            }
+          }
           return {
             mode,
             p0Start: p0s,
@@ -1020,9 +1055,27 @@ export class SwingSmear extends SmearWedge {
         }
         const sAng = Number.isFinite(sample.startAngle) ? sample.startAngle : this.startAngle;
         const eAng = Number.isFinite(sample.endAngle) ? sample.endAngle : this.endAngle;
+        const center = sample.center ?? this.center;
+        if (this.autoThresholdRadPerSec != null) {
+          const angVel = Number.isFinite(sample.angularVelocity)
+            ? Math.abs(sample.angularVelocity)
+            : Math.abs(eAng - sAng) / effDt;
+          if (angVel < this.autoThresholdRadPerSec) {
+            return {
+              mode: 'arc',
+              center,
+              radiusInner: 0,
+              radiusOuter: 0,
+              startAngle: eAng,
+              endAngle: eAng,
+              arcSegments: this.arcSegments,
+              _suppressed: true,
+            };
+          }
+        }
         return {
           mode: 'arc',
-          center: sample.center ?? this.center,
+          center,
           radiusInner: Number.isFinite(sample.radiusInner) ? Math.max(0, sample.radiusInner) : this.radiusInner,
           radiusOuter: Number.isFinite(sample.radiusOuter)
             ? Math.max(0, sample.radiusOuter)
@@ -1037,12 +1090,26 @@ export class SwingSmear extends SmearWedge {
     if (this._angleFn) {
       const cur = this._angleFn(safeT);
       const prev = this._angleFn(safeT - dt);
+      const effDt = Math.max(1e-9, dt);
       if (cur && typeof cur === 'object') {
         const sAng = Number.isFinite(cur.startAngle) ? cur.startAngle : this.startAngle;
         const eAng = Number.isFinite(cur.endAngle) ? cur.endAngle : this.endAngle;
+        const center = cur.center ?? this.center;
+        if (this.autoThresholdRadPerSec != null && Math.abs(eAng - sAng) / effDt < this.autoThresholdRadPerSec) {
+          return {
+            mode: 'arc',
+            center,
+            radiusInner: 0,
+            radiusOuter: 0,
+            startAngle: eAng,
+            endAngle: eAng,
+            arcSegments: this.arcSegments,
+            _suppressed: true,
+          };
+        }
         return {
           mode: 'arc',
-          center: cur.center ?? this.center,
+          center,
           radiusInner: Number.isFinite(cur.radiusInner) ? Math.max(0, cur.radiusInner) : this.radiusInner,
           radiusOuter: Number.isFinite(cur.radiusOuter) ? Math.max(0, cur.radiusOuter) : this.radiusOuter,
           startAngle: sAng,
@@ -1051,7 +1118,21 @@ export class SwingSmear extends SmearWedge {
         };
       }
       const sAng = Number.isFinite(prev) ? prev : this.startAngle;
-      const eAng = Number.isFinite(cur) ? cur : this.endAngle;
+      const rawEAng = Number.isFinite(cur) ? cur : this.endAngle;
+      const delta = Math.atan2(Math.sin(rawEAng - sAng), Math.cos(rawEAng - sAng));
+      const eAng = sAng + delta;
+      if (this.autoThresholdRadPerSec != null && Math.abs(delta) / effDt < this.autoThresholdRadPerSec) {
+        return {
+          mode: 'arc',
+          center: this.center,
+          radiusInner: 0,
+          radiusOuter: 0,
+          startAngle: eAng,
+          endAngle: eAng,
+          arcSegments: this.arcSegments,
+          _suppressed: true,
+        };
+      }
       return {
         mode: 'arc',
         center: this.center,
@@ -1071,12 +1152,35 @@ export class SwingSmear extends SmearWedge {
         space: this.parent === this._rig ? 'local' : this.space,
       });
       if (this.mode === 'quad' || this.mode === 'limb') {
+        if (this.autoThresholdRadPerSec != null && Math.abs(arc.sweep) / dt < this.autoThresholdRadPerSec) {
+          const collapsed = arc.p1End ?? arc.center ?? { x: 0, y: 0 };
+          return {
+            mode: this.mode,
+            p0Start: collapsed,
+            p0End: collapsed,
+            p1Start: collapsed,
+            p1End: collapsed,
+            _suppressed: true,
+          };
+        }
         return {
           mode: this.mode,
           p0Start: arc.p0Start,
           p0End: { x: lerp(arc.p0Start.x, arc.p0End.x, prog), y: lerp(arc.p0Start.y, arc.p0End.y, prog) },
           p1Start: arc.p1Start,
           p1End: { x: lerp(arc.p1Start.x, arc.p1End.x, prog), y: lerp(arc.p1Start.y, arc.p1End.y, prog) },
+        };
+      }
+      if (this.autoThresholdRadPerSec != null && Math.abs(arc.sweep) / dt < this.autoThresholdRadPerSec) {
+        return {
+          mode: 'arc',
+          center: arc.center,
+          radiusInner: 0,
+          radiusOuter: 0,
+          startAngle: arc.endAngle,
+          endAngle: arc.endAngle,
+          arcSegments: this.arcSegments,
+          _suppressed: true,
         };
       }
       return {

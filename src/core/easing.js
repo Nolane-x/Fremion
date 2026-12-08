@@ -592,3 +592,274 @@ export function describeEasing(easeOrFn, rawInput = null) {
   const name = typeof raw === 'string' && raw.length > 0 ? raw : (fn.name || 'custom');
   return { kind: 'custom', name };
 }
+
+function isPlainNumericObj(val) {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+function splineValueKind(val, label) {
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) {
+      throw new RangeError(`${label} must be finite, got ${val}`);
+    }
+    return 'number';
+  }
+  if (isPlainNumericObj(val)) {
+    const keys = Object.keys(val);
+    if (keys.length === 0) {
+      throw new RangeError(`${label} object must have at least one numeric key`);
+    }
+    for (const k of keys) {
+      if (typeof val[k] !== 'number' || !Number.isFinite(val[k])) {
+        throw new RangeError(`${label}.${k} must be a finite number, got ${val[k]}`);
+      }
+    }
+    return 'object';
+  }
+  throw new TypeError(`${label} must be a finite number or plain numeric object`);
+}
+
+function cloneSplinePoint(pt, keys = null) {
+  if (typeof pt === 'number') return pt;
+  const out = {};
+  const ks = keys ?? Object.keys(pt);
+  for (const k of ks) out[k] = pt[k];
+  return out;
+}
+
+function splineDist(a, b, keys) {
+  if (typeof a === 'number') return Math.abs(b - a);
+  let sumSq = 0;
+  for (const k of keys) {
+    const d = (b[k] ?? 0) - (a[k] ?? 0);
+    sumSq += d * d;
+  }
+  return Math.sqrt(sumSq);
+}
+
+function splineAddScaled(a, b, wa, wb, keys) {
+  if (typeof a === 'number') return wa * a + wb * b;
+  const out = {};
+  for (const k of keys) {
+    out[k] = wa * (a[k] ?? 0) + wb * (b[k] ?? 0);
+  }
+  return out;
+}
+
+function splineReflectPhantom(anchor, neighbor, keys) {
+  if (typeof anchor === 'number') return 2 * anchor - neighbor;
+  const out = {};
+  for (const k of keys) {
+    out[k] = 2 * (anchor[k] ?? 0) - (neighbor[k] ?? 0);
+  }
+  return out;
+}
+
+/**
+ * Evaluate a Cubic Hermite spline segment on u in [0, 1]:
+ *   H(u) = (2u^3 - 3u^2 + 1) p0 + (u^3 - 2u^2 + u) m0 + (-2u^3 + 3u^2) p1 + (u^3 - u^2) m1
+ * Supports finite scalar numbers and plain numeric objects (e.g. { x, y } or pose dicts).
+ */
+export function evaluateCubicHermite(p0, m0, p1, m1, u, opts = {}) {
+  if (typeof u !== 'number' || !Number.isFinite(u)) {
+    throw new RangeError(`evaluateCubicHermite u must be a finite number, got ${u}`);
+  }
+  if (opts !== undefined && !isPlainNumericObj(opts)) {
+    throw new TypeError('evaluateCubicHermite opts must be a plain object');
+  }
+  const kind = splineValueKind(p0, 'evaluateCubicHermite p0');
+  if (splineValueKind(m0, 'evaluateCubicHermite m0') !== kind) {
+    throw new TypeError('evaluateCubicHermite p0 and m0 must have matching scalar/object types');
+  }
+  if (splineValueKind(p1, 'evaluateCubicHermite p1') !== kind) {
+    throw new TypeError('evaluateCubicHermite p0 and p1 must have matching scalar/object types');
+  }
+  if (splineValueKind(m1, 'evaluateCubicHermite m1') !== kind) {
+    throw new TypeError('evaluateCubicHermite p0 and m1 must have matching scalar/object types');
+  }
+
+  const doClamp = (opts ?? {}).clamp !== false;
+  const t = doClamp ? clamp(u, 0, 1) : u;
+  const t2 = t * t;
+  const t3 = t2 * t;
+  const h00 = 2 * t3 - 3 * t2 + 1;
+  const h10 = t3 - 2 * t2 + t;
+  const h01 = -2 * t3 + 3 * t2;
+  const h11 = t3 - t2;
+
+  if (kind === 'number') {
+    return h00 * p0 + h10 * m0 + h01 * p1 + h11 * m1;
+  }
+
+  const keys = Object.keys(p0);
+  const keySet = new Set(keys);
+  for (const [argName, obj] of [['m0', m0], ['p1', p1], ['m1', m1]]) {
+    const objKeys = Object.keys(obj);
+    if (objKeys.length !== keys.length) {
+      throw new RangeError(
+        `evaluateCubicHermite ${argName} keys must match p0 keys (${keys.join(', ')})`,
+      );
+    }
+    for (const k of objKeys) {
+      if (!keySet.has(k)) {
+        throw new RangeError(
+          `evaluateCubicHermite ${argName} has mismatched key "${k}" (expected ${keys.join(', ')})`,
+        );
+      }
+    }
+  }
+
+  const out = {};
+  for (const k of keys) {
+    out[k] = (
+      h00 * p0[k]
+      + h10 * m0[k]
+      + h01 * p1[k]
+      + h11 * m1[k]
+    );
+  }
+  return out;
+}
+
+function evalBarryGoldmanSegment(p0, p1, p2, p3, s, alpha, eps, keys) {
+  const rawD1 = splineDist(p1, p2, keys);
+  if (rawD1 < 1e-12) {
+    return cloneSplinePoint(p1, keys);
+  }
+  const rawD0 = splineDist(p0, p1, keys);
+  const rawD2 = splineDist(p2, p3, keys);
+
+  const d0 = alpha === 0 ? 1 : Math.max(eps, Math.pow(rawD0, alpha));
+  const d1 = alpha === 0 ? 1 : Math.max(eps, Math.pow(rawD1, alpha));
+  const d2 = alpha === 0 ? 1 : Math.max(eps, Math.pow(rawD2, alpha));
+
+  const t0 = 0;
+  const t1 = t0 + d0;
+  const t2 = t1 + d1;
+  const t3 = t2 + d2;
+  const t = t1 + s * d1;
+
+  const a1 = splineAddScaled(p0, p1, (t1 - t) / d0, (t - t0) / d0, keys);
+  const a2 = splineAddScaled(p1, p2, (t2 - t) / d1, (t - t1) / d1, keys);
+  const a3 = splineAddScaled(p2, p3, (t3 - t) / d2, (t - t2) / d2, keys);
+
+  const d02 = t2 - t0;
+  const d13 = t3 - t1;
+  const b1 = splineAddScaled(a1, a2, (t2 - t) / d02, (t - t0) / d02, keys);
+  const b2 = splineAddScaled(a2, a3, (t3 - t) / d13, (t - t1) / d13, keys);
+
+  return splineAddScaled(b1, b2, (t2 - t) / d1, (t - t1) / d1, keys);
+}
+
+/**
+ * Evaluate a Centripetal (default alpha = 0.5) Catmull-Rom spline over `points` at `u` in [0, 1].
+ * Zero cusps/self-intersections on uneven chord lengths and safe on duplicate points.
+ */
+export function evaluateCatmullRom(points, u, opts = {}) {
+  if (!Array.isArray(points)) {
+    throw new TypeError('evaluateCatmullRom points must be an Array');
+  }
+  if (points.length < 2) {
+    throw new RangeError(`evaluateCatmullRom requires at least 2 points, got ${points.length}`);
+  }
+  if (typeof u !== 'number' || !Number.isFinite(u)) {
+    throw new RangeError(`evaluateCatmullRom u must be a finite number, got ${u}`);
+  }
+  if (opts !== undefined && !isPlainNumericObj(opts)) {
+    throw new TypeError('evaluateCatmullRom opts must be a plain object');
+  }
+  const safeOpts = opts ?? {};
+  const alpha = safeOpts.alpha ?? 0.5;
+  if (typeof alpha !== 'number' || !Number.isFinite(alpha) || alpha < 0 || alpha > 1) {
+    throw new RangeError(`evaluateCatmullRom alpha must be finite in [0, 1], got ${alpha}`);
+  }
+  const eps = safeOpts.eps ?? 1e-6;
+  if (typeof eps !== 'number' || !Number.isFinite(eps) || eps <= 0) {
+    throw new RangeError(`evaluateCatmullRom eps must be positive finite, got ${eps}`);
+  }
+  const closed = Boolean(safeOpts.closed ?? false);
+  const parameterize = safeOpts.parameterize ?? 'uniform';
+  if (parameterize !== 'uniform' && parameterize !== 'knot') {
+    throw new RangeError(`evaluateCatmullRom parameterize must be 'uniform' or 'knot', got "${parameterize}"`);
+  }
+
+  const kind = splineValueKind(points[0], 'evaluateCatmullRom points[0]');
+  const keys = kind === 'object' ? Object.keys(points[0]) : null;
+  const keySet = keys ? new Set(keys) : null;
+  for (let i = 1; i < points.length; i++) {
+    if (splineValueKind(points[i], `evaluateCatmullRom points[${i}]`) !== kind) {
+      throw new TypeError(`evaluateCatmullRom points[${i}] type mismatch`);
+    }
+    if (kind === 'object') {
+      const ptKeys = Object.keys(points[i]);
+      if (ptKeys.length !== keys.length) {
+        throw new RangeError(
+          `evaluateCatmullRom points[${i}] keys must match points[0] keys (${keys.join(', ')})`,
+        );
+      }
+      for (const k of ptKeys) {
+        if (!keySet.has(k)) {
+          throw new RangeError(
+            `evaluateCatmullRom points[${i}] has mismatched key "${k}" (expected ${keys.join(', ')})`,
+          );
+        }
+      }
+    }
+  }
+
+  const n = points.length;
+  const segCount = closed ? n : n - 1;
+  const uClamped = clamp(u, 0, 1);
+
+  const getPt = (idx) => {
+    if (closed) {
+      return points[((idx % n) + n) % n];
+    }
+    if (idx < 0) return splineReflectPhantom(points[0], points[1], keys);
+    if (idx >= n) return splineReflectPhantom(points[n - 1], points[n - 2], keys);
+    return points[idx];
+  };
+
+  let seg = 0;
+  let localU = 0;
+  if (parameterize === 'knot') {
+    const cumT = new Array(segCount + 1);
+    cumT[0] = 0;
+    for (let i = 0; i < segCount; i++) {
+      const dRaw = splineDist(getPt(i), getPt(i + 1), keys);
+      const dt = alpha === 0 ? 1 : Math.max(eps, Math.pow(dRaw, alpha));
+      cumT[i + 1] = cumT[i] + dt;
+    }
+    const totalT = cumT[segCount];
+    if (totalT <= 1e-12) {
+      return cloneSplinePoint(points[0], keys);
+    }
+    const targetT = uClamped * totalT;
+    seg = segCount - 1;
+    for (let i = 0; i < segCount; i++) {
+      if (targetT <= cumT[i + 1]) {
+        seg = i;
+        break;
+      }
+    }
+    const span = cumT[seg + 1] - cumT[seg];
+    localU = span > 1e-12 ? clamp((targetT - cumT[seg]) / span, 0, 1) : 0;
+  } else {
+    const scaled = uClamped * segCount;
+    seg = Math.min(segCount - 1, Math.floor(scaled));
+    localU = clamp(scaled - seg, 0, 1);
+  }
+
+  return evalBarryGoldmanSegment(
+    getPt(seg - 1),
+    getPt(seg),
+    getPt(seg + 1),
+    getPt(seg + 2),
+    localU,
+    alpha,
+    eps,
+    keys,
+  );
+}

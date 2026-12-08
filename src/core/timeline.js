@@ -611,6 +611,7 @@ export class Timeline {
     this._baked = false;
     this._hasFpsStepOps = false;
     this._evalCount = 0;
+    this._evaluatingTime = null;
     this._choreographies = [];
     this._choreoSeq = 0;
     this._activeChoreoId = null;
@@ -633,9 +634,30 @@ export class Timeline {
     return this;
   }
 
+  _bindSubtreeFootLockTargets(node, visited = new Set()) {
+    if (!node || typeof node !== 'object' || visited.has(node)) return;
+    visited.add(node);
+    if (typeof node._resolveFootLockPin === 'function') {
+      node._activeTimeline = this;
+      if (node._footLockPinCache instanceof Map) {
+        for (const [k, entry] of node._footLockPinCache.entries()) {
+          if (!entry?.fromTimeline) {
+            node._footLockPinCache.delete(k);
+          }
+        }
+      }
+    }
+    if (Array.isArray(node.children)) {
+      for (const ch of node.children) {
+        this._bindSubtreeFootLockTargets(ch, visited);
+      }
+    }
+  }
+
   registerRoot(node) {
     if (node) {
       this._rootNodes.add(node);
+      this._bindSubtreeFootLockTargets(node);
       this._baked = false;
     }
     return this;
@@ -649,9 +671,15 @@ export class Timeline {
     return this;
   }
 
+  _bindTarget(target) {
+    if (!target || typeof target !== 'object') return;
+    this._targets.add(target);
+    this._bindSubtreeFootLockTargets(target);
+  }
+
   registerTarget(target) {
     if (target && typeof target === 'object') {
-      this._targets.add(target);
+      this._bindTarget(target);
       this._baked = false;
     }
     return this;
@@ -1076,7 +1104,7 @@ export class Timeline {
     const desc = describeEasing(easeFn, rawEase);
     const easeName = desc.kind === 'custom' && typeof opts.ease !== 'string' ? 'custom' : desc.name;
 
-    this._targets.add(target);
+    this._bindTarget(target);
     const tw = {
       _kind: 'tween',
       _order: this._opSeq++,
@@ -1123,7 +1151,7 @@ export class Timeline {
       throw new TypeError('Timeline.set requires a target object');
     }
     const startTime = opts.at !== undefined ? opts.at : this.cursor;
-    this._targets.add(target);
+    this._bindTarget(target);
     const tw = {
       _kind: 'tween',
       _order: this._opSeq++,
@@ -1247,7 +1275,7 @@ export class Timeline {
     const easeFn = resolveEasing(opts.ease ?? 'linear');
     const actionTarget = opts.target && typeof opts.target === 'object' ? opts.target : null;
     if (actionTarget) {
-      this._targets.add(actionTarget);
+      this._bindTarget(actionTarget);
     }
     let clonedMeta = opts?.meta ? deepClone(opts.meta) : undefined;
     if (clonedMeta && Array.isArray(opts.meta?.targets)) {
@@ -1858,12 +1886,19 @@ export class Timeline {
       }
     };
 
-    for (const root of this._rootNodes) captureTarget(root);
+    const bindVisited = new Set();
+    for (const root of this._rootNodes) {
+      this._bindSubtreeFootLockTargets(root, bindVisited);
+      captureTarget(root);
+    }
     for (const cam of this._cameras) captureTarget(cam);
-    for (const target of this._targets) captureTarget(target);
+    for (const target of this._targets) {
+      this._bindSubtreeFootLockTargets(target, bindVisited);
+      captureTarget(target);
+    }
     for (const ac of this.actions) {
       for (const t of getActionTargets(ac)) {
-        this._targets.add(t);
+        this._bindTarget(t);
         captureTarget(t);
       }
     }
@@ -2074,66 +2109,72 @@ export class Timeline {
   }
 
   _evaluateOpsAt(t) {
-    this._resetAllTargets();
+    const prevEvaluatingTime = this._evaluatingTime;
+    this._evaluatingTime = t;
+    try {
+      this._resetAllTargets();
 
-    for (const op of this._ops) {
-      const step = typeof op.target?.getEffectiveFpsStep === 'function'
-        ? op.target.getEffectiveFpsStep()
-        : op.target?.fpsStep;
-      const phase = typeof op.target?.getEffectiveFpsPhase === 'function'
-        ? op.target.getEffectiveFpsPhase()
-        : (op.target?.fpsPhase ?? 0);
-      const hasFpsStep = typeof step === 'number' && Number.isFinite(step) && step > 0 && step < this.fps;
-      const tEff = hasFpsStep
-        ? quantizeTime(t, this.fps, step, phase)
-        : t;
+      for (const op of this._ops) {
+        const step = typeof op.target?.getEffectiveFpsStep === 'function'
+          ? op.target.getEffectiveFpsStep()
+          : op.target?.fpsStep;
+        const phase = typeof op.target?.getEffectiveFpsPhase === 'function'
+          ? op.target.getEffectiveFpsPhase()
+          : (op.target?.fpsPhase ?? 0);
+        const hasFpsStep = typeof step === 'number' && Number.isFinite(step) && step > 0 && step < this.fps;
+        const tEff = hasFpsStep
+          ? quantizeTime(t, this.fps, step, phase)
+          : t;
 
-      if (tEff + TIME_EPS < op.start) {
-        if (hasFpsStep || this._hasFpsStepOps) continue;
-        break;
-      }
+        if (tEff + TIME_EPS < op.start) {
+          if (hasFpsStep || this._hasFpsStepOps) continue;
+          break;
+        }
 
-      if (op._kind === 'tween') {
-        if (op.duration === 0 || tEff >= op.end - TIME_EPS) {
-          for (const [k, endVal] of Object.entries(op.props)) {
-            op.target[k] = typeof endVal === 'object' && endVal !== null ? deepClone(endVal) : endVal;
+        if (op._kind === 'tween') {
+          if (op.duration === 0 || tEff >= op.end - TIME_EPS) {
+            for (const [k, endVal] of Object.entries(op.props)) {
+              op.target[k] = typeof endVal === 'object' && endVal !== null ? deepClone(endVal) : endVal;
+            }
+          } else {
+            const rawP = clamp((tEff - op.start) / op.duration, 0, 1);
+            const eased = op.easeFn(rawP);
+            for (const [k, endVal] of Object.entries(op.props)) {
+              const startVal = op._resolvedFrom[k];
+              op.target[k] = interpolateProp(startVal, endVal, rawP, eased);
+            }
           }
         } else {
-          const rawP = clamp((tEff - op.start) / op.duration, 0, 1);
-          const eased = op.easeFn(rawP);
-          for (const [k, endVal] of Object.entries(op.props)) {
-            const startVal = op._resolvedFrom[k];
-            op.target[k] = interpolateProp(startVal, endVal, rawP, eased);
+          // Unified chronological action callback
+          if (tEff >= op.end - TIME_EPS) {
+            if (op.persist) {
+              op.fn(1, tEff);
+            } else if (tEff <= op.end + TIME_EPS) {
+              op.fn(op.easeFn(1), tEff);
+            }
+          } else {
+            const rawP = clamp((tEff - op.start) / op.duration, 0, 1);
+            op.fn(op.easeFn(rawP), tEff);
           }
-        }
-      } else {
-        // Unified chronological action callback
-        if (tEff >= op.end - TIME_EPS) {
-          if (op.persist) {
-            op.fn(1, tEff);
-          } else if (tEff <= op.end + TIME_EPS) {
-            op.fn(op.easeFn(1), tEff);
-          }
-        } else {
-          const rawP = clamp((tEff - op.start) / op.duration, 0, 1);
-          op.fn(op.easeFn(rawP), tEff);
         }
       }
+
+      const evalVisited = new Set();
+      const notifyEval = (obj) => {
+        if (!obj || typeof obj !== 'object' || evalVisited.has(obj)) return;
+        evalVisited.add(obj);
+        if (typeof obj.onTimelineEvaluate === 'function') {
+          obj.onTimelineEvaluate(t, this);
+        }
+        if (Array.isArray(obj.children)) {
+          for (const ch of obj.children) notifyEval(ch);
+        }
+      };
+      for (const root of this._rootNodes) notifyEval(root);
+      for (const target of this._targets) notifyEval(target);
+    } finally {
+      this._evaluatingTime = prevEvaluatingTime;
     }
-
-    const evalVisited = new Set();
-    const notifyEval = (obj) => {
-      if (!obj || typeof obj !== 'object' || evalVisited.has(obj)) return;
-      evalVisited.add(obj);
-      if (typeof obj.onTimelineEvaluate === 'function') {
-        obj.onTimelineEvaluate(t);
-      }
-      if (Array.isArray(obj.children)) {
-        for (const ch of obj.children) notifyEval(ch);
-      }
-    };
-    for (const root of this._rootNodes) notifyEval(root);
-    for (const target of this._targets) notifyEval(target);
   }
 
   captureTimingSnapshot() {

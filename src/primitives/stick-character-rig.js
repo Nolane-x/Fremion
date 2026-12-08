@@ -7,11 +7,26 @@
  * - Zero 3D/mesh rigging, deterministic integer-frame evaluation, zero unseeded randomness or platform-only imports
  */
 
-import { Node, invertMatrix, transformPoint } from '../core/node.js';
+import { Node, invertMatrix, transformPoint, quantizeTime } from '../core/node.js';
 import { PALETTE, LAYOUT } from '../core/palette.js';
 import { clamp, lerp, resolveEasing } from '../core/easing.js';
 import { resolveFoleyPreset } from '../audio/foley.js';
 import { squashStretch, arcMove, followThrough, hitStop } from './motion-fx.js';
+import {
+  VALID_CHARACTER_FPS,
+  CHARACTER_EXPRESSIONS,
+  validateCharacterFps,
+  validateCharacterExpression,
+  quantizeCharacterFrame,
+  quantizeCharacterTime,
+  evaluatePoseTrack,
+  computeVolumePreservingScale,
+  clampGroundY,
+  normalizeFootLockConfig,
+  solveFootLockTargets,
+} from './stick-kinematics.js';
+
+export { VALID_CHARACTER_FPS, CHARACTER_EXPRESSIONS };
 
 const JOINT_NAMES = Object.freeze([
   'pelvis',
@@ -550,8 +565,9 @@ function drawCircleFallback(ctx, cx, cy, r) {
  * Clamped analytical 2-bone law-of-cosines IK solver.
  * Guarantees exact bone lengths |mid - root| = l1, |end - mid| = l2,
  * and zero NaNs for coincident (dRaw === 0) or over-extended (dRaw >> l1 + l2) targets.
+ * Supports numeric `bendDir` or options `{ bendDir, kneeBend, elbowBend, eps, groundY }`.
  */
-export function solveTwoBoneIK(root, target, l1, l2, bendDir = 1, eps = 1e-4) {
+export function solveTwoBoneIK(root, target, l1, l2, bendDirOrOpts = 1, eps = 1e-4) {
   if (!root || typeof root !== 'object' || !Number.isFinite(root.x) || !Number.isFinite(root.y)) {
     throw new RangeError('solveTwoBoneIK requires finite root { x, y }');
   }
@@ -560,23 +576,53 @@ export function solveTwoBoneIK(root, target, l1, l2, bendDir = 1, eps = 1e-4) {
   }
   assertPositiveFinite(l1, 'solveTwoBoneIK l1');
   assertPositiveFinite(l2, 'solveTwoBoneIK l2');
-  assertNonNegativeFinite(eps, 'solveTwoBoneIK eps');
-  if (!Number.isFinite(bendDir)) {
+
+  let bendDir = 1;
+  let effEpsArg = eps;
+  let groundY = null;
+  if (bendDirOrOpts && typeof bendDirOrOpts === 'object' && !Array.isArray(bendDirOrOpts)) {
+    bendDir = bendDirOrOpts.bendDir
+      ?? bendDirOrOpts.kneeBend
+      ?? bendDirOrOpts.elbowBend
+      ?? bendDirOrOpts.bend
+      ?? 1;
+    if (bendDirOrOpts.eps !== undefined) {
+      effEpsArg = bendDirOrOpts.eps;
+    }
+    if (bendDirOrOpts.groundY !== undefined && bendDirOrOpts.groundY !== null) {
+      if (typeof bendDirOrOpts.groundY !== 'number' || !Number.isFinite(bendDirOrOpts.groundY)) {
+        throw new RangeError(`solveTwoBoneIK groundY must be finite, got ${bendDirOrOpts.groundY}`);
+      }
+      groundY = bendDirOrOpts.groundY;
+    }
+  } else {
+    bendDir = bendDirOrOpts;
+  }
+
+  assertNonNegativeFinite(effEpsArg, 'solveTwoBoneIK eps');
+  if (typeof bendDir !== 'number' || !Number.isFinite(bendDir)) {
     throw new RangeError(`solveTwoBoneIK bendDir must be finite, got ${bendDir}`);
   }
 
+  const effectiveTarget = groundY != null ? clampGroundY(target, groundY) : target;
   const s = bendDir >= 0 ? 1 : -1;
-  const dx = target.x - root.x;
-  const dy = target.y - root.y;
+  const dx = effectiveTarget.x - root.x;
+  const dy = effectiveTarget.y - root.y;
   const dRaw = Math.hypot(dx, dy);
 
-  const effEps = Math.min(eps, Math.min(l1, l2) * 0.25);
+  const effEps = Math.min(effEpsArg, Math.min(l1, l2) * 0.25);
   const dMin = Math.abs(l1 - l2) + effEps;
   const dMax = l1 + l2 - effEps;
   const d = dMin >= dMax ? 0.5 * (dMin + dMax) : clamp(dRaw, dMin, dMax);
   const phi = dRaw < 1e-9 ? Math.PI * 0.5 : Math.atan2(dy, dx);
 
-  const cosAlpha = clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1);
+  const cosAlphaDenom = 2 * l1 * d;
+  let cosAlpha;
+  if (cosAlphaDenom < 1e-12) {
+    cosAlpha = Math.abs(l1 - l2) < 1e-12 ? 0 : (l1 > l2 ? 1 : -1);
+  } else {
+    cosAlpha = clamp((l1 * l1 + d * d - l2 * l2) / cosAlphaDenom, -1, 1);
+  }
   const alpha = Math.acos(cosAlpha);
   const theta1 = phi + s * alpha;
 
@@ -585,7 +631,10 @@ export function solveTwoBoneIK(root, target, l1, l2, bendDir = 1, eps = 1e-4) {
     y: root.y + l1 * Math.sin(theta1),
   };
 
-  const cosGamma = clamp((l1 * l1 + l2 * l2 - d * d) / (2 * l1 * l2), -1, 1);
+  const cosGammaDenom = 2 * l1 * l2;
+  const cosGamma = cosGammaDenom < 1e-24
+    ? 1
+    : clamp((l1 * l1 + l2 * l2 - d * d) / cosGammaDenom, -1, 1);
   const gamma = Math.acos(cosGamma);
   const theta2 = theta1 - s * (Math.PI - gamma);
 
@@ -644,10 +693,118 @@ export class StickCharacterRig extends Node {
       legR: -1,
       ...(opts.bendDirs && typeof opts.bendDirs === 'object' ? opts.bendDirs : {}),
     };
+    if (opts.kneeBend !== undefined && opts.kneeBend !== null) {
+      if (typeof opts.kneeBend === 'number') {
+        if (!Number.isFinite(opts.kneeBend)) throw new RangeError(`StickCharacterRig kneeBend must be finite, got ${opts.kneeBend}`);
+        const kb = opts.kneeBend >= 0 ? 1 : -1;
+        this.bendDirs.legL = kb;
+        this.bendDirs.legR = kb;
+      } else if (typeof opts.kneeBend === 'object' && !Array.isArray(opts.kneeBend)) {
+        if (opts.kneeBend.left !== undefined) {
+          if (!Number.isFinite(opts.kneeBend.left)) throw new RangeError('kneeBend.left must be finite');
+          this.bendDirs.legL = opts.kneeBend.left >= 0 ? 1 : -1;
+        }
+        if (opts.kneeBend.right !== undefined) {
+          if (!Number.isFinite(opts.kneeBend.right)) throw new RangeError('kneeBend.right must be finite');
+          this.bendDirs.legR = opts.kneeBend.right >= 0 ? 1 : -1;
+        }
+      } else {
+        throw new TypeError('StickCharacterRig kneeBend must be a number or { left, right } object');
+      }
+    }
+    if (opts.elbowBend !== undefined && opts.elbowBend !== null) {
+      if (typeof opts.elbowBend === 'number') {
+        if (!Number.isFinite(opts.elbowBend)) throw new RangeError(`StickCharacterRig elbowBend must be finite, got ${opts.elbowBend}`);
+        const eb = opts.elbowBend >= 0 ? 1 : -1;
+        this.bendDirs.armL = eb;
+        this.bendDirs.armR = eb;
+      } else if (typeof opts.elbowBend === 'object' && !Array.isArray(opts.elbowBend)) {
+        if (opts.elbowBend.left !== undefined) {
+          if (!Number.isFinite(opts.elbowBend.left)) throw new RangeError('elbowBend.left must be finite');
+          this.bendDirs.armL = opts.elbowBend.left >= 0 ? 1 : -1;
+        }
+        if (opts.elbowBend.right !== undefined) {
+          if (!Number.isFinite(opts.elbowBend.right)) throw new RangeError('elbowBend.right must be finite');
+          this.bendDirs.armR = opts.elbowBend.right >= 0 ? 1 : -1;
+        }
+      } else {
+        throw new TypeError('StickCharacterRig elbowBend must be a number or { left, right } object');
+      }
+    }
+
+    if (opts.characterFps !== undefined && opts.characterFps !== null) {
+      const cFps = validateCharacterFps(opts.characterFps);
+      if (opts.fpsStep !== undefined && opts.fpsStep !== null && opts.fpsStep !== cFps) {
+        throw new RangeError(
+          `StickCharacterRig characterFps (${cFps}) and fpsStep (${opts.fpsStep}) conflict; omit one or pass equal values`,
+        );
+      }
+      this.characterFps = cFps;
+      this.fpsStep = cFps;
+    } else if (this.fpsStep != null) {
+      this.characterFps = VALID_CHARACTER_FPS.includes(this.fpsStep) ? this.fpsStep : 60;
+    } else {
+      this.characterFps = 60;
+    }
+
+    if (opts.groundY !== undefined && opts.groundY !== null) {
+      if (typeof opts.groundY !== 'number' || !Number.isFinite(opts.groundY)) {
+        throw new RangeError(`StickCharacterRig groundY must be null or finite number, got ${opts.groundY}`);
+      }
+      this.groundY = normZero(opts.groundY);
+    } else {
+      this.groundY = null;
+    }
+    const groundSpace = opts.groundSpace ?? 'world';
+    if (groundSpace !== 'world' && groundSpace !== 'local') {
+      throw new RangeError(`StickCharacterRig groundSpace must be 'world' or 'local', got "${groundSpace}"`);
+    }
+    this.groundSpace = groundSpace;
+
+    this.footLock = normalizeFootLockConfig(opts.footLock ?? null);
+    let footLockSampleAt = null;
+    if (opts.footLockSampleAt !== undefined && opts.footLockSampleAt !== null) {
+      if (typeof opts.footLockSampleAt !== 'function') {
+        throw new TypeError('StickCharacterRig footLockSampleAt must be a function');
+      }
+      footLockSampleAt = opts.footLockSampleAt;
+    } else if (opts.sampleAt !== undefined && opts.sampleAt !== null) {
+      if (typeof opts.sampleAt !== 'function') {
+        throw new TypeError('StickCharacterRig sampleAt must be a function');
+      }
+      footLockSampleAt = opts.sampleAt;
+    } else if (this.footLock?.sampleAt) {
+      footLockSampleAt = this.footLock.sampleAt;
+    }
+    this._footLockSampleAt = footLockSampleAt;
+
+    if (opts.expression !== undefined && opts.expression !== null) {
+      this.expression = validateCharacterExpression(opts.expression);
+      this.showExpression = opts.showExpression !== false;
+    } else {
+      this.expression = 'neutral';
+      this.showExpression = Boolean(opts.showExpression ?? false);
+    }
+    this.expressionColor = opts.expressionColor ?? null;
+
+    if (opts.eyeLookOffset !== undefined && opts.eyeLookOffset !== null) {
+      if (typeof opts.eyeLookOffset !== 'object' || Array.isArray(opts.eyeLookOffset)
+        || typeof opts.eyeLookOffset.x !== 'number' || !Number.isFinite(opts.eyeLookOffset.x)
+        || typeof opts.eyeLookOffset.y !== 'number' || !Number.isFinite(opts.eyeLookOffset.y)) {
+        throw new RangeError('StickCharacterRig eyeLookOffset must have finite numeric { x, y }');
+      }
+      this.eyeLookOffset = {
+        x: normZero(clamp(opts.eyeLookOffset.x, -1, 1)),
+        y: normZero(clamp(opts.eyeLookOffset.y, -1, 1)),
+      };
+    } else {
+      this.eyeLookOffset = { x: 0, y: 0 };
+    }
 
     this.pose = normalizePoseInput(opts.pose, STICK_POSES.idle);
     this.poseLayers = normalizePoseLayers(opts.poseLayers ?? []);
     this.ikTargets = normalizeIkTargets(opts.ikTargets);
+    this.ikBendOverrides = { handL: null, handR: null, footL: null, footR: null };
     this.headLookConfig = null;
     this.swingSmearConfig = null;
     this.smearColor = null;
@@ -659,9 +816,12 @@ export class StickCharacterRig extends Node {
     this._limbTrajectoryHistory = new Map();
     this._prevJointPts = null;
     this._lastJointPts = null;
-    this._activeTimeline = null;
+    this._activeTimeline = opts.timeline ?? null;
     this._swingSmearTimeline = null;
     this._inSwingSmearSample = false;
+    this._footLockPinCache = new Map();
+    this._evalTime = 0;
+    this._resolvingFootLockPin = false;
 
     // Build genuine 15-joint hierarchical Node tree inside _joints (underscore-prefixed
     // so Node.captureInitialState() / resetToInitialState() never wipes joints to {}).
@@ -703,6 +863,7 @@ export class StickCharacterRig extends Node {
 
   captureInitialState() {
     this._initialHeadLookNode = this._headLookNode;
+    this._footLockPinCache?.clear();
     return super.captureInitialState();
   }
 
@@ -712,10 +873,280 @@ export class StickCharacterRig extends Node {
     }
     this._prevJointPts = null;
     this._lastJointPts = null;
+    this._evalTime = 0;
+    if (!this._activeTimeline) {
+      this._footLockPinCache?.clear();
+    }
     this._limbTrajectoryHistory?.clear();
     super.resetToInitialState();
     if (this._joints) {
+      const prevResolving = this._resolvingFootLockPin;
+      this._resolvingFootLockPin = true;
+      try {
+        this._syncJointNodes(this._solveJoints());
+      } finally {
+        this._resolvingFootLockPin = prevResolving;
+      }
+    }
+  }
+
+  setCharacterFps(fps, opts = {}) {
+    if (opts !== undefined && (!opts || typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('StickCharacterRig.setCharacterFps opts must be a plain object');
+    }
+    const valid = validateCharacterFps(fps);
+    if (opts?.fpsStep !== undefined && opts?.fpsStep !== null && opts.fpsStep !== valid) {
+      throw new RangeError(
+        `StickCharacterRig.setCharacterFps characterFps (${valid}) and fpsStep (${opts.fpsStep}) conflict`,
+      );
+    }
+    this.characterFps = valid;
+    this.fpsStep = valid;
+    if (this._activeTimeline && !this._resolvingFootLockPin && typeof this._activeTimeline._lastEvaluatedTime !== 'number') {
+      this._activeTimeline._baked = false;
+    }
+    return this;
+  }
+
+  quantizeFrame(frame, sceneFps = this._stage?.fps ?? LAYOUT.fps ?? 60) {
+    return quantizeCharacterFrame(frame, sceneFps, this.characterFps);
+  }
+
+  quantizeTime(t, sceneFps = this._stage?.fps ?? LAYOUT.fps ?? 60) {
+    return quantizeCharacterTime(t, this.characterFps, sceneFps);
+  }
+
+  setExpression(expression, opts = {}) {
+    if (opts !== undefined && (!opts || typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('StickCharacterRig.setExpression opts must be a plain object');
+    }
+    const safeOpts = opts ?? {};
+    this.expression = validateCharacterExpression(expression);
+    this.showExpression = safeOpts.showExpression !== false;
+    if (Object.hasOwn(safeOpts, 'expressionColor')) {
+      this.expressionColor = safeOpts.expressionColor ?? null;
+    }
+    if (Object.hasOwn(safeOpts, 'eyeLookOffset')) {
+      this.setEyeLookOffset(safeOpts.eyeLookOffset);
+    }
+    return this;
+  }
+
+  setEyeLookOffset(offset) {
+    if (offset === null || offset === undefined) {
+      this.eyeLookOffset = { x: 0, y: 0 };
+      return this;
+    }
+    if (typeof offset !== 'object' || Array.isArray(offset)
+      || typeof offset.x !== 'number' || !Number.isFinite(offset.x)
+      || typeof offset.y !== 'number' || !Number.isFinite(offset.y)) {
+      throw new RangeError('StickCharacterRig.setEyeLookOffset requires finite numeric { x, y } or null');
+    }
+    this.eyeLookOffset = {
+      x: normZero(clamp(offset.x, -1, 1)),
+      y: normZero(clamp(offset.y, -1, 1)),
+    };
+    return this;
+  }
+
+  setGroundY(groundY, groundSpace = this.groundSpace) {
+    if (groundY !== null && groundY !== undefined) {
+      if (typeof groundY !== 'number' || !Number.isFinite(groundY)) {
+        throw new RangeError(`StickCharacterRig.setGroundY requires null or finite number, got ${groundY}`);
+      }
+      this.groundY = normZero(groundY);
+    } else {
+      this.groundY = null;
+    }
+    if (groundSpace !== 'world' && groundSpace !== 'local') {
+      throw new RangeError(`StickCharacterRig.setGroundY groundSpace must be 'world' or 'local', got "${groundSpace}"`);
+    }
+    this.groundSpace = groundSpace;
+    if (this._joints) {
       this._syncJointNodes(this._solveJoints());
+    }
+    return this;
+  }
+
+  setFootLock(footLock, opts = {}) {
+    if (opts !== undefined && (!opts || typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('StickCharacterRig.setFootLock opts must be a plain object');
+    }
+    this.footLock = normalizeFootLockConfig(footLock);
+    this._footLockPinCache?.clear();
+    if (opts?.sampleAt !== undefined) {
+      if (opts.sampleAt !== null && typeof opts.sampleAt !== 'function') {
+        throw new TypeError('StickCharacterRig.setFootLock opts.sampleAt must be a function or null');
+      }
+      this._footLockSampleAt = opts.sampleAt;
+    } else if (this.footLock?.sampleAt) {
+      this._footLockSampleAt = this.footLock.sampleAt;
+    }
+    if (opts?.timeline) {
+      this._activeTimeline = opts.timeline;
+    }
+    if (this._joints) {
+      this._syncJointNodes(this._solveJoints());
+    }
+    return this;
+  }
+
+  clearFootLock() {
+    this.footLock = null;
+    this._footLockSampleAt = null;
+    this._footLockPinCache?.clear();
+    if (this._joints) {
+      this._syncJointNodes(this._solveJoints());
+    }
+    return this;
+  }
+
+  setTime(t, opts = {}) {
+    if (typeof t !== 'number' || !Number.isFinite(t)) {
+      throw new RangeError(`StickCharacterRig.setTime requires finite t, got ${t}`);
+    }
+    const sceneFps = opts?.sceneFps ?? this._stage?.fps ?? this._activeTimeline?.fps ?? LAYOUT.fps ?? 60;
+    const effFpsStep = typeof this.getEffectiveFpsStep === 'function'
+      ? this.getEffectiveFpsStep()
+      : (this.fpsStep ?? this.characterFps);
+    const effFpsPhase = typeof this.getEffectiveFpsPhase === 'function'
+      ? this.getEffectiveFpsPhase()
+      : (this.fpsPhase ?? 0);
+    const effT = quantizeTime(t, sceneFps, effFpsStep, effFpsPhase);
+    this._evalTime = normZero(effT);
+    if (this._joints) {
+      this._syncJointNodes(this._solveJoints());
+    }
+    return this;
+  }
+
+  setSquash(squashRatio, opts = {}) {
+    const bounds = this.getLocalBounds();
+    const res = computeVolumePreservingScale(squashRatio, bounds, opts);
+    const anchor = opts?.anchor ?? 'center';
+    const prevSy = Number.isFinite(this.scaleY) ? this.scaleY : 1;
+    const prevSx = Number.isFinite(this.scaleX) ? this.scaleX : 1;
+    if (anchor === 'bottom') {
+      this.y = normZero(num(this.y, 0) + (bounds.y + bounds.height) * (prevSy - res.scaleY));
+    } else if (anchor === 'top') {
+      this.y = normZero(num(this.y, 0) + bounds.y * (prevSy - res.scaleY));
+    } else if (anchor === 'left') {
+      this.x = normZero(num(this.x, 0) + bounds.x * (prevSx - res.scaleX));
+    } else if (anchor === 'right') {
+      this.x = normZero(num(this.x, 0) + (bounds.x + bounds.width) * (prevSx - res.scaleX));
+    }
+    this.scaleX = res.scaleX;
+    this.scaleY = res.scaleY;
+    return this;
+  }
+
+  _resolveFootLockPin(side, win, t = this._evalTime) {
+    const key = `${side}:${win.t0}:${win.t1}`;
+    const tl = this._activeTimeline ?? this._swingSmearTimeline ?? null;
+    const cached = this._footLockPinCache.get(key);
+    if (cached && (cached.fromTimeline || !tl)) {
+      return cached.pin;
+    }
+
+    const jointName = side === 'left' ? 'footL' : 'footR';
+    if (tl && typeof tl._evaluateOpsAt === 'function') {
+      const prevResolving = this._resolvingFootLockPin;
+      const prevEvalTime = this._evalTime;
+      const hasTlEvalTime = typeof tl._evaluatingTime === 'number' && Number.isFinite(tl._evaluatingTime);
+      const hasTlTime = typeof tl._lastEvaluatedTime === 'number' && Number.isFinite(tl._lastEvaluatedTime);
+      const restoreT = hasTlEvalTime
+        ? tl._evaluatingTime
+        : (hasTlTime
+          ? tl._lastEvaluatedTime
+          : (typeof prevEvalTime === 'number' && Number.isFinite(prevEvalTime) ? prevEvalTime : null));
+      this._resolvingFootLockPin = true;
+      try {
+        tl._evaluateOpsAt(win.t0);
+        this._evalTime = win.t0;
+        const ptsT0 = this._solveJoints();
+        const m0 = this.getWorldMatrix();
+        const worldPin = transformPoint(m0, ptsT0[jointName].x, ptsT0[jointName].y);
+        const clampedPin = (this.groundY != null && this.groundSpace === 'world')
+          ? clampGroundY(worldPin, this.groundY)
+          : worldPin;
+        const pinObj = { x: normZero(clampedPin.x), y: normZero(clampedPin.y) };
+        this._footLockPinCache.set(key, { pin: pinObj, fromTimeline: true });
+        if (restoreT !== null) {
+          tl._evaluateOpsAt(restoreT);
+        } else if (typeof tl._resetAllTargets === 'function') {
+          tl._resetAllTargets();
+        }
+        this._evalTime = prevEvalTime;
+        return pinObj;
+      } finally {
+        this._resolvingFootLockPin = prevResolving;
+      }
+    }
+
+    // Imperative / non-Timeline touchdown resolution
+    const sampleFn = win.sampleAt ?? this.footLock?.sampleAt ?? this._footLockSampleAt ?? null;
+    const evalT = typeof t === 'number' && Number.isFinite(t)
+      ? t
+      : (Number.isFinite(this._evalTime) ? this._evalTime : 0);
+
+    if (typeof sampleFn === 'function') {
+      const prevResolving = this._resolvingFootLockPin;
+      const prevEvalTime = this._evalTime;
+      this._resolvingFootLockPin = true;
+      try {
+        const ret = sampleFn(win.t0, side, win);
+        let worldPin;
+        if (
+          ret
+          && typeof ret === 'object'
+          && ret !== this
+          && !ret._joints
+          && typeof ret.getWorldMatrix !== 'function'
+          && Number.isFinite(ret.x)
+          && Number.isFinite(ret.y)
+        ) {
+          worldPin = { x: Number(ret.x), y: Number(ret.y) };
+        } else {
+          this._evalTime = win.t0;
+          const ptsT0 = this._solveJoints();
+          const m0 = this.getWorldMatrix();
+          worldPin = transformPoint(m0, ptsT0[jointName].x, ptsT0[jointName].y);
+          if (Math.abs(evalT - win.t0) > 1e-9) {
+            sampleFn(evalT, side, win);
+          }
+        }
+        const clampedPin = (this.groundY != null && this.groundSpace === 'world')
+          ? clampGroundY(worldPin, this.groundY)
+          : worldPin;
+        const pinObj = { x: normZero(clampedPin.x), y: normZero(clampedPin.y) };
+        this._footLockPinCache.set(key, { pin: pinObj, fromTimeline: false });
+        this._evalTime = prevEvalTime;
+        return pinObj;
+      } finally {
+        this._resolvingFootLockPin = prevResolving;
+      }
+    }
+
+    if (Math.abs(evalT - win.t0) > 1e-6) {
+      throw new Error(
+        `StickCharacterRig imperative footLock (${side}: [${win.t0}, ${win.t1}]) without explicit { x, y } pin or sampleAt(t) callback cannot be first evaluated at t=${evalT} (must evaluate at t0=${win.t0} first, bind a Timeline, or provide an explicit pin)`,
+      );
+    }
+
+    const prevResolving = this._resolvingFootLockPin;
+    this._resolvingFootLockPin = true;
+    try {
+      const ptsNow = this._solveJoints();
+      const mNow = this.getWorldMatrix();
+      const worldPin = transformPoint(mNow, ptsNow[jointName].x, ptsNow[jointName].y);
+      const clampedPin = (this.groundY != null && this.groundSpace === 'world')
+        ? clampGroundY(worldPin, this.groundY)
+        : worldPin;
+      const pinObj = { x: normZero(clampedPin.x), y: normZero(clampedPin.y) };
+      this._footLockPinCache.set(key, { pin: pinObj, fromTimeline: false });
+      return pinObj;
+    } finally {
+      this._resolvingFootLockPin = prevResolving;
     }
   }
 
@@ -1047,13 +1478,19 @@ export class StickCharacterRig extends Node {
 
     // Analytical 2-bone IK overrides
     const ik = this.ikTargets || {};
+    const bendOv = this.ikBendOverrides || {};
+    const armLBend = (bendOv.handL ?? num(this.bendDirs?.armL, 1)) * f;
+    const armRBend = (bendOv.handR ?? num(this.bendDirs?.armR, 1)) * f;
+    const legLBend = (bendOv.footL ?? num(this.bendDirs?.legL, -1)) * f;
+    const legRBend = (bendOv.footR ?? num(this.bendDirs?.legR, -1)) * f;
+
     if (ik.handL && Number.isFinite(ik.handL.x) && Number.isFinite(ik.handL.y)) {
       const res = solveTwoBoneIK(
         shoulderL,
         ik.handL,
         this.upperArmLength,
         this.forearmLength,
-        num(this.bendDirs?.armL, 1) * f,
+        armLBend,
       );
       elbowL = res.mid;
       handL = res.end;
@@ -1064,7 +1501,7 @@ export class StickCharacterRig extends Node {
         ik.handR,
         this.upperArmLength,
         this.forearmLength,
-        num(this.bendDirs?.armR, 1) * f,
+        armRBend,
       );
       elbowR = res.mid;
       handR = res.end;
@@ -1075,7 +1512,7 @@ export class StickCharacterRig extends Node {
         ik.footL,
         this.thighLength,
         this.shinLength,
-        num(this.bendDirs?.legL, -1) * f,
+        legLBend,
       );
       kneeL = res.mid;
       footL = res.end;
@@ -1086,10 +1523,92 @@ export class StickCharacterRig extends Node {
         ik.footR,
         this.thighLength,
         this.shinLength,
-        num(this.bendDirs?.legR, -1) * f,
+        legRBend,
       );
       kneeR = res.mid;
       footR = res.end;
+    }
+
+    // Active anti-skate footLock world-pin overrides
+    if (!this._resolvingFootLockPin && this.footLock) {
+      let tLock = Number.isFinite(this._evalTime) ? this._evalTime : 0;
+      const tlEvalT = this._activeTimeline?._evaluatingTime;
+      if (typeof tlEvalT === 'number' && Number.isFinite(tlEvalT)) {
+        const sceneFps = this._activeTimeline?.fps ?? this._stage?.fps ?? LAYOUT.fps ?? 60;
+        const effFpsStep = typeof this.getEffectiveFpsStep === 'function'
+          ? this.getEffectiveFpsStep()
+          : (this.fpsStep ?? this.characterFps);
+        const effFpsPhase = typeof this.getEffectiveFpsPhase === 'function'
+          ? this.getEffectiveFpsPhase()
+          : (this.fpsPhase ?? 0);
+        tLock = normZero(quantizeTime(tlEvalT, sceneFps, effFpsStep, effFpsPhase));
+      }
+      const lockRes = solveFootLockTargets(this.footLock, tLock, {
+        groundY: this.groundSpace === 'world' ? this.groundY : null,
+        resolvePin: (side, win) => this._resolveFootLockPin(side, win, tLock),
+        worldToLocal: (worldPt) => worldToRigLocal(this, worldPt),
+      });
+      if (lockRes.left && lockRes.left.localTarget) {
+        const res = solveTwoBoneIK(
+          hipL,
+          lockRes.left.localTarget,
+          this.thighLength,
+          this.shinLength,
+          legLBend,
+        );
+        kneeL = res.mid;
+        footL = res.end;
+      }
+      if (lockRes.right && lockRes.right.localTarget) {
+        const res = solveTwoBoneIK(
+          hipR,
+          lockRes.right.localTarget,
+          this.thighLength,
+          this.shinLength,
+          legRBend,
+        );
+        kneeR = res.mid;
+        footR = res.end;
+      }
+    }
+
+    // Ground-plane floor clamp (prevents ankle penetration below groundY)
+    if (this.groundY != null && Number.isFinite(this.groundY)) {
+      if (this.groundSpace === 'local') {
+        if (footL.y > this.groundY) {
+          const clamped = clampGroundY(footL, this.groundY);
+          const res = solveTwoBoneIK(hipL, clamped, this.thighLength, this.shinLength, legLBend);
+          kneeL = res.mid;
+          footL = res.end;
+        }
+        if (footR.y > this.groundY) {
+          const clamped = clampGroundY(footR, this.groundY);
+          const res = solveTwoBoneIK(hipR, clamped, this.thighLength, this.shinLength, legRBend);
+          kneeR = res.mid;
+          footR = res.end;
+        }
+      } else {
+        const wm = this.getWorldMatrix();
+        const inv = invertMatrix(wm);
+        if (inv) {
+          const wFootL = transformPoint(wm, footL.x, footL.y);
+          if (wFootL.y > this.groundY) {
+            const clampedW = clampGroundY(wFootL, this.groundY);
+            const localTarget = transformPoint(inv, clampedW.x, clampedW.y);
+            const res = solveTwoBoneIK(hipL, localTarget, this.thighLength, this.shinLength, legLBend);
+            kneeL = res.mid;
+            footL = res.end;
+          }
+          const wFootR = transformPoint(wm, footR.x, footR.y);
+          if (wFootR.y > this.groundY) {
+            const clampedW = clampGroundY(wFootR, this.groundY);
+            const localTarget = transformPoint(inv, clampedW.x, clampedW.y);
+            const res = solveTwoBoneIK(hipR, localTarget, this.thighLength, this.shinLength, legRBend);
+            kneeR = res.mid;
+            footR = res.end;
+          }
+        }
+      }
     }
 
     return {
@@ -1410,12 +1929,55 @@ export class StickCharacterRig extends Node {
     return this;
   }
 
-  onTimelineEvaluate() {
-    this.syncAttachedProps();
+  onTimelineEvaluate(t = null, timeline = null) {
+    if (timeline && this._activeTimeline !== timeline) {
+      const prevTl = this._activeTimeline;
+      this._activeTimeline = timeline;
+      if (this._footLockPinCache) {
+        if (prevTl && prevTl !== timeline) {
+          this._footLockPinCache.clear();
+        } else {
+          for (const [k, entry] of this._footLockPinCache.entries()) {
+            if (!entry?.fromTimeline) {
+              this._footLockPinCache.delete(k);
+            }
+          }
+        }
+      }
+    }
+    if (typeof t === 'number' && Number.isFinite(t)) {
+      const sceneFps = timeline?.fps ?? this._stage?.fps ?? this._activeTimeline?.fps ?? LAYOUT.fps ?? 60;
+      const effFpsStep = typeof this.getEffectiveFpsStep === 'function'
+        ? this.getEffectiveFpsStep()
+        : (this.fpsStep ?? this.characterFps);
+      const effFpsPhase = typeof this.getEffectiveFpsPhase === 'function'
+        ? this.getEffectiveFpsPhase()
+        : (this.fpsPhase ?? 0);
+      this._evalTime = normZero(quantizeTime(t, sceneFps, effFpsStep, effFpsPhase));
+    }
+    if (!this._resolvingFootLockPin && (this.footLock || this.groundY != null)) {
+      this._syncJointNodes(this._solveJoints());
+    } else {
+      this.syncAttachedProps();
+    }
   }
 
-  onBeforeRender() {
-    this.syncAttachedProps();
+  onBeforeRender(t = null) {
+    if (typeof t === 'number' && Number.isFinite(t)) {
+      const sceneFps = this._stage?.fps ?? this._activeTimeline?.fps ?? LAYOUT.fps ?? 60;
+      const effFpsStep = typeof this.getEffectiveFpsStep === 'function'
+        ? this.getEffectiveFpsStep()
+        : (this.fpsStep ?? this.characterFps);
+      const effFpsPhase = typeof this.getEffectiveFpsPhase === 'function'
+        ? this.getEffectiveFpsPhase()
+        : (this.fpsPhase ?? 0);
+      this._evalTime = normZero(quantizeTime(t, sceneFps, effFpsStep, effFpsPhase));
+    }
+    if (!this._resolvingFootLockPin && (this.footLock || this.groundY != null)) {
+      this._syncJointNodes(this._solveJoints());
+    } else {
+      this.syncAttachedProps();
+    }
   }
 
   _syncPropAttachments(pts = null) {
@@ -1534,15 +2096,145 @@ export class StickCharacterRig extends Node {
     return this;
   }
 
-  setIkTarget(limbName, targetPtOrNull) {
+  setIkTarget(limbName, targetPtOrNull, opts = {}) {
     if (typeof limbName !== 'string' || !IK_LIMBS.has(limbName)) {
       throw new RangeError(
         `Unknown IK limb "${limbName}"; expected one of: handL, handR, footL, footR`,
       );
     }
+    if (opts !== undefined && (!opts || typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('StickCharacterRig.setIkTarget opts must be a plain object');
+    }
     this.ikTargets[limbName] = targetPtOrNull == null ? null : clonePoint(targetPtOrNull);
+    if (!this.ikBendOverrides) {
+      this.ikBendOverrides = { handL: null, handR: null, footL: null, footR: null };
+    }
+    if (targetPtOrNull == null) {
+      this.ikBendOverrides[limbName] = null;
+    } else {
+      const bendOpt = opts?.kneeBend ?? opts?.elbowBend ?? opts?.bendDir;
+      if (bendOpt !== undefined && bendOpt !== null) {
+        if (typeof bendOpt !== 'number' || !Number.isFinite(bendOpt)) {
+          throw new RangeError(`setIkTarget bendDir must be finite, got ${bendOpt}`);
+        }
+        this.ikBendOverrides[limbName] = bendOpt >= 0 ? 1 : -1;
+      }
+    }
     this._syncJointNodes(this._solveJoints());
     return this;
+  }
+
+  /**
+   * Schedule a deterministic C1 spline pose-track clip onto a Timeline.
+   */
+  playPoseTrack(timeline, keyframes, opts = {}) {
+    if (!timeline || typeof timeline.action !== 'function') {
+      throw new TypeError('StickCharacterRig.playPoseTrack requires a Timeline instance');
+    }
+    if (opts !== undefined && (!opts || typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('StickCharacterRig.playPoseTrack opts must be a plain object');
+    }
+    const safeOpts = opts ?? {};
+    const interpolation = safeOpts.interpolation ?? 'catmull-rom';
+    const alpha = safeOpts.alpha ?? 0.5;
+    const ease = safeOpts.ease ?? 'linear';
+    resolveEasing(ease);
+
+    if (safeOpts.at !== undefined && (typeof safeOpts.at !== 'number' || !Number.isFinite(safeOpts.at))) {
+      throw new RangeError(`StickCharacterRig.playPoseTrack at must be finite, got ${safeOpts.at}`);
+    }
+    if (safeOpts.duration !== undefined && (typeof safeOpts.duration !== 'number' || !Number.isFinite(safeOpts.duration) || safeOpts.duration < 0)) {
+      throw new RangeError(`StickCharacterRig.playPoseTrack duration must be non-negative finite, got ${safeOpts.duration}`);
+    }
+
+    // Eagerly validate keyframes & pose track options before mutating timeline/rig state
+    evaluatePoseTrack(keyframes, 0, {
+      interpolation,
+      alpha,
+      posePresets: STICK_POSES,
+      basePose: this.pose,
+    });
+
+    const nextFootLock = safeOpts.footLock !== undefined ? normalizeFootLockConfig(safeOpts.footLock) : undefined;
+
+    const startAt = safeOpts.at !== undefined ? Math.max(0, num(safeOpts.at, timeline.cursor)) : timeline.cursor;
+    const duration = Math.max(0.05, num(safeOpts.duration, 1.0));
+    const baseX = num(this.x, 0);
+    const baseY = num(this.y, 0);
+    const anchor = safeOpts.anchor ?? 'bottom';
+    const applyRootOffset = safeOpts.applyRootOffset !== false;
+    const applySquash = safeOpts.applySquash !== false;
+    const applyExpression = safeOpts.applyExpression !== false;
+
+    timeline.action(
+      (p) => {
+        const sample = evaluatePoseTrack(keyframes, p, {
+          interpolation,
+          alpha,
+          posePresets: STICK_POSES,
+          basePose: this.pose,
+        });
+        this.pose = sample.pose;
+        if (applyRootOffset) {
+          this.x = normZero(baseX + sample.x);
+          this.y = normZero(baseY + sample.y);
+        }
+        if (applySquash) {
+          this.setSquash(sample.squash, { anchor });
+        }
+        if (applyExpression) {
+          this.expression = sample.expression;
+          if (sample.eyeLookOffset) {
+            this.eyeLookOffset = sample.eyeLookOffset;
+          }
+          if (safeOpts.showExpression !== false) {
+            this.showExpression = true;
+          }
+        }
+        if (safeOpts.applyFacing === true) {
+          this.facing = sample.facing;
+        }
+        this._syncJointNodes(this._solveJoints());
+      },
+      {
+        target: this,
+        at: startAt,
+        duration,
+        ease,
+        persist: safeOpts.persist ?? true,
+        advance: false,
+        sfx: safeOpts.sfx,
+        label: safeOpts.label || 'stick_pose_track',
+      },
+    );
+
+    timeline.registerTarget(this);
+    this._activeTimeline = timeline;
+
+    if (safeOpts.replaceFootLock === true) {
+      if (nextFootLock) {
+        this.setFootLock(nextFootLock, { timeline });
+      } else if (safeOpts.footLock === null) {
+        this.clearFootLock();
+      }
+    } else if (nextFootLock) {
+      if (this.footLock) {
+        const merged = {
+          left: [...(this.footLock.left || []), ...nextFootLock.left],
+          right: [...(this.footLock.right || []), ...nextFootLock.right],
+        };
+        if (nextFootLock.sampleAt) merged.sampleAt = nextFootLock.sampleAt;
+        else if (this.footLock.sampleAt) merged.sampleAt = this.footLock.sampleAt;
+        this.setFootLock(merged, { timeline });
+      } else {
+        this.setFootLock(nextFootLock, { timeline });
+      }
+    }
+
+    if (safeOpts.advance !== false && safeOpts.at === undefined) {
+      timeline.cursor = Math.max(timeline.cursor, startAt + duration);
+    }
+    return timeline;
   }
 
   walkCycle(phase = this.walkPhase) {
@@ -2380,6 +3072,16 @@ export class StickCharacterRig extends Node {
     }
     this._swingSmearTimeline = smearTimeline;
 
+    let autoThresholdRadPerSec = null;
+    if (safeOpts.autoThresholdRadPerSec !== undefined && safeOpts.autoThresholdRadPerSec !== null) {
+      if (typeof safeOpts.autoThresholdRadPerSec !== 'number' || !Number.isFinite(safeOpts.autoThresholdRadPerSec) || safeOpts.autoThresholdRadPerSec < 0) {
+        throw new RangeError(
+          `StickCharacterRig.enableSwingSmear autoThresholdRadPerSec must be null or finite >= 0, got ${safeOpts.autoThresholdRadPerSec}`,
+        );
+      }
+      autoThresholdRadPerSec = normZero(safeOpts.autoThresholdRadPerSec);
+    }
+
     this.swingSmearConfig = {
       enabled: safeOpts.enabled !== false,
       limb,
@@ -2387,9 +3089,32 @@ export class StickCharacterRig extends Node {
       opacity,
       lookbackFrames,
       subArcs,
+      autoThresholdRadPerSec,
     };
     this.smearColor = this.swingSmearConfig.enabled ? color : null;
     return this;
+  }
+
+  getLimbAngularVelocity(limbName = 'handR', t = 0, fps = 60, opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const lookbackFrames = safeOpts.lookbackFrames ?? this.swingSmearConfig?.lookbackFrames ?? 2;
+    const timeline = safeOpts.timeline ?? this._swingSmearTimeline ?? this._activeTimeline ?? null;
+    const arc = this.getLimbArcSample(limbName, t, fps, {
+      ...safeOpts,
+      lookbackFrames,
+      timeline,
+    });
+    const dt = Math.max(1e-9, lookbackFrames / fps);
+    const angularVelocity = Math.abs(arc.sweep) / dt;
+    const threshold = safeOpts.thresholdRadPerSec ?? this.swingSmearConfig?.autoThresholdRadPerSec ?? null;
+    const active = threshold == null ? Math.abs(arc.sweep) > 1e-3 : angularVelocity >= threshold;
+    return {
+      limb: limbName,
+      angularVelocity: normZero(angularVelocity),
+      sweep: arc.sweep,
+      dt: normZero(dt),
+      active,
+    };
   }
 
   getLimbArcSample(limbName = 'handR', t = 0, fps = 60, opts = {}) {
@@ -2538,14 +3263,266 @@ export class StickCharacterRig extends Node {
     };
   }
 
+  getAuditSubBounds(frame = 0) {
+    if (!this.visible || this.opacity <= 0.001) return [];
+    const safeFrame = Number.isFinite(frame) ? frame : 0;
+    const effFps = Number.isFinite(this._stage?.fps) && this._stage.fps > 0
+      ? this._stage.fps
+      : (Number.isFinite(this._activeTimeline?.fps) && this._activeTimeline.fps > 0
+        ? this._activeTimeline.fps
+        : LAYOUT.fps);
+    const effFpsStep = typeof this.getEffectiveFpsStep === 'function'
+      ? this.getEffectiveFpsStep()
+      : (this.fpsStep ?? this.characterFps);
+    const effFpsPhase = typeof this.getEffectiveFpsPhase === 'function'
+      ? this.getEffectiveFpsPhase()
+      : (this.fpsPhase ?? 0);
+    const t = quantizeTime(safeFrame / effFps, effFps, effFpsStep, effFpsPhase);
+    const pts = this._solveJoints();
+    const m = this.getWorldMatrix();
+    const pad = Math.max(0, this.strokeWidth * 0.5);
+
+    const mapLocalBox = (minX, minY, maxX, maxY) => {
+      const p1 = transformPoint(m, minX, minY);
+      const p2 = transformPoint(m, maxX, minY);
+      const p3 = transformPoint(m, maxX, maxY);
+      const p4 = transformPoint(m, minX, maxY);
+      const x0 = Math.min(p1.x, p2.x, p3.x, p4.x);
+      const y0 = Math.min(p1.y, p2.y, p3.y, p4.y);
+      const x1 = Math.max(p1.x, p2.x, p3.x, p4.x);
+      const y1 = Math.max(p1.y, p2.y, p3.y, p4.y);
+      return {
+        x: normZero(x0),
+        y: normZero(y0),
+        width: normZero(Math.max(0, x1 - x0)),
+        height: normZero(Math.max(0, y1 - y0)),
+      };
+    };
+
+    const hr = this.headRadius + pad;
+    const headBox = mapLocalBox(pts.head.x - hr, pts.head.y - hr, pts.head.x + hr, pts.head.y + hr);
+
+    let bMinX = Infinity;
+    let bMinY = Infinity;
+    let bMaxX = -Infinity;
+    let bMaxY = -Infinity;
+    for (const name of JOINT_NAMES) {
+      if (name === 'head') continue;
+      const p = pts[name];
+      if (p.x - pad < bMinX) bMinX = p.x - pad;
+      if (p.y - pad < bMinY) bMinY = p.y - pad;
+      if (p.x + pad > bMaxX) bMaxX = p.x + pad;
+      if (p.y + pad > bMaxY) bMaxY = p.y + pad;
+    }
+    const bodyBox = mapLocalBox(bMinX, bMinY, bMaxX, bMaxY);
+
+    const out = [
+      { id: `${this.id}_head`, kind: 'character-head', allowOverlap: true, ...headBox },
+      { id: `${this.id}_body`, kind: 'character-body', allowOverlap: true, ...bodyBox },
+    ];
+
+    const cfg = this.swingSmearConfig;
+    const smearTl = this._swingSmearTimeline ?? this._activeTimeline ?? null;
+    if (cfg?.enabled && cfg.opacity > 0 && smearTl && !this._inSwingSmearSample) {
+      this._inSwingSmearSample = true;
+      try {
+        const arc = this.getLimbArcSample(cfg.limb, t, effFps, {
+          lookbackFrames: cfg.lookbackFrames,
+          space: 'local',
+          timeline: smearTl,
+        });
+        const dt = Math.max(1e-9, cfg.lookbackFrames / effFps);
+        const angVel = Math.abs(arc.sweep) / dt;
+        const thresholdOk = cfg.autoThresholdRadPerSec == null || angVel >= cfg.autoThresholdRadPerSec;
+        if (thresholdOk && Math.abs(arc.sweep) > 1e-3 && arc.radiusOuter > 1e-3) {
+          const rOut = arc.radiusOuter;
+          const smearBox = mapLocalBox(
+            arc.center.x - rOut,
+            arc.center.y - rOut,
+            arc.center.x + rOut,
+            arc.center.y + rOut,
+          );
+          out.push({ id: `${this.id}_smear`, kind: 'smear-wedge', allowOverlap: true, ...smearBox });
+        }
+      } finally {
+        this._inSwingSmearSample = false;
+      }
+    }
+
+    return out;
+  }
+
+  _drawExpression(ctx, headCenter, headAngle, f, effPose) {
+    const r = this.headRadius;
+    if (!Number.isFinite(r) || r <= 1) return;
+
+    const expr = this.expression || 'neutral';
+    const isLightFill = typeof this.headFill === 'string'
+      && (this.headFill.toLowerCase() === '#ffffff' || this.headFill.toLowerCase() === '#f5f5f7');
+    const ink = this.expressionColor || (isLightFill ? PALETTE.bg : this.stroke);
+    const lw = Math.max(1.2, Math.min(this.strokeWidth * 0.65, r * 0.13));
+
+    let lookShiftX = 0;
+    let lookShiftY = 0;
+    if (this.headLookConfig) {
+      const spineAngle = -Math.PI * 0.5 + f * num(effPose.torsoTilt, 0);
+      const relTilt = Math.atan2(Math.sin(headAngle - spineAngle), Math.cos(headAngle - spineAngle));
+      lookShiftX += clamp(relTilt * 0.35, -0.22, 0.22) * r;
+    }
+    const eyeOx = clamp(num(this.eyeLookOffset?.x, 0), -1, 1);
+    const eyeOy = clamp(num(this.eyeLookOffset?.y, 0), -1, 1);
+    lookShiftX += eyeOx * r * 0.24;
+    lookShiftY += eyeOy * r * 0.20;
+
+    const baseFacingShiftX = f * r * 0.14;
+    let gx = baseFacingShiftX + lookShiftX;
+    let gy = lookShiftY;
+    const gMag = Math.hypot(gx, gy);
+    const maxG = r * 0.26;
+    if (gMag > maxG && gMag > 1e-6) {
+      gx = (gx / gMag) * maxG;
+      gy = (gy / gMag) * maxG;
+    }
+
+    const eyeSpan = r * 0.30;
+    const eyeY = -r * 0.08 + gy;
+    const lx = gx - eyeSpan;
+    const rx = gx + eyeSpan;
+    const eyeR = Math.max(1.2, r * 0.095);
+    const mouthY = r * 0.30 + gy * 0.45;
+
+    ctx.save();
+    ctx.translate(headCenter.x, headCenter.y);
+    ctx.rotate(headAngle + Math.PI * 0.5);
+    ctx.strokeStyle = ink;
+    ctx.fillStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const drawDot = (cx, cy, rad) => {
+      ctx.beginPath();
+      drawCircleFallback(ctx, cx, cy, rad);
+      ctx.fill();
+    };
+
+    const drawArcStroke = (x0, y0, cx, cy, x1, y1) => {
+      const c1x = x0 + (2 / 3) * (cx - x0);
+      const c1y = y0 + (2 / 3) * (cy - y0);
+      const c2x = x1 + (2 / 3) * (cx - x1);
+      const c2y = y1 + (2 / 3) * (cy - y1);
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.bezierCurveTo(c1x, c1y, c2x, c2y, x1, y1);
+      ctx.stroke();
+    };
+
+    if (expr === 'neutral') {
+      drawDot(lx, eyeY, eyeR);
+      drawDot(rx, eyeY, eyeR);
+      ctx.beginPath();
+      ctx.moveTo(gx - r * 0.18, mouthY);
+      ctx.lineTo(gx + r * 0.18, mouthY);
+      ctx.stroke();
+    } else if (expr === 'curious') {
+      drawDot(lx, eyeY, eyeR * 0.9);
+      drawDot(rx, eyeY - r * 0.02, eyeR * 1.25);
+      // Raised eyebrow on right eye
+      drawArcStroke(rx - r * 0.14, eyeY - r * 0.24, rx, eyeY - r * 0.36, rx + r * 0.14, eyeY - r * 0.22);
+      ctx.beginPath();
+      ctx.moveTo(lx - r * 0.12, eyeY - r * 0.20);
+      ctx.lineTo(lx + r * 0.12, eyeY - r * 0.20);
+      ctx.stroke();
+      // Small open 'o' mouth
+      ctx.beginPath();
+      drawCircleFallback(ctx, gx + f * r * 0.06, mouthY + r * 0.02, Math.max(1.5, r * 0.09));
+      ctx.stroke();
+    } else if (expr === 'focused') {
+      // Narrowed horizontal slit eyes + V-shaped determined brows
+      ctx.beginPath();
+      ctx.moveTo(lx - r * 0.12, eyeY);
+      ctx.lineTo(lx + r * 0.10, eyeY);
+      ctx.moveTo(rx - r * 0.10, eyeY);
+      ctx.lineTo(rx + r * 0.12, eyeY);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(lx - r * 0.16, eyeY - r * 0.22);
+      ctx.lineTo(lx + r * 0.12, eyeY - r * 0.12);
+      ctx.moveTo(rx + r * 0.16, eyeY - r * 0.22);
+      ctx.lineTo(rx - r * 0.12, eyeY - r * 0.12);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(gx - r * 0.20, mouthY + r * 0.02);
+      ctx.lineTo(gx + r * 0.20, mouthY + r * 0.02);
+      ctx.stroke();
+    } else if (expr === 'excited') {
+      // Happy ^ ^ arched eyes + wide upward smile
+      drawArcStroke(lx - r * 0.13, eyeY + r * 0.04, lx, eyeY - r * 0.16, lx + r * 0.13, eyeY + r * 0.04);
+      drawArcStroke(rx - r * 0.13, eyeY + r * 0.04, rx, eyeY - r * 0.16, rx + r * 0.13, eyeY + r * 0.04);
+      drawArcStroke(gx - r * 0.28, mouthY - r * 0.04, gx, mouthY + r * 0.28, gx + r * 0.28, mouthY - r * 0.04);
+    } else if (expr === 'shocked') {
+      // Wide circular rings + pinpoint pupils + high brows + 'O' mouth
+      const bigEyeR = r * 0.16;
+      ctx.beginPath();
+      drawCircleFallback(ctx, lx, eyeY - r * 0.02, bigEyeR);
+      ctx.stroke();
+      ctx.beginPath();
+      drawCircleFallback(ctx, rx, eyeY - r * 0.02, bigEyeR);
+      ctx.stroke();
+      drawDot(lx, eyeY - r * 0.02, eyeR * 0.45);
+      drawDot(rx, eyeY - r * 0.02, eyeR * 0.45);
+      drawArcStroke(lx - r * 0.13, eyeY - r * 0.28, lx, eyeY - r * 0.38, lx + r * 0.13, eyeY - r * 0.28);
+      drawArcStroke(rx - r * 0.13, eyeY - r * 0.28, rx, eyeY - r * 0.38, rx + r * 0.13, eyeY - r * 0.28);
+      ctx.beginPath();
+      drawCircleFallback(ctx, gx, mouthY + r * 0.06, Math.max(1.8, r * 0.15));
+      ctx.stroke();
+    } else if (expr === 'proud') {
+      // Confident half-closed relaxed eyes + asymmetric smirk
+      drawArcStroke(lx - r * 0.12, eyeY - r * 0.02, lx, eyeY + r * 0.08, lx + r * 0.12, eyeY - r * 0.02);
+      drawArcStroke(rx - r * 0.12, eyeY - r * 0.02, rx, eyeY + r * 0.08, rx + r * 0.12, eyeY - r * 0.02);
+      ctx.beginPath();
+      ctx.moveTo(lx - r * 0.12, eyeY - r * 0.18);
+      ctx.lineTo(lx + r * 0.12, eyeY - r * 0.22);
+      ctx.moveTo(rx - r * 0.12, eyeY - r * 0.22);
+      ctx.lineTo(rx + r * 0.12, eyeY - r * 0.18);
+      ctx.stroke();
+      drawArcStroke(gx - r * 0.20, mouthY + r * 0.02, gx + f * r * 0.08, mouthY + r * 0.16, gx + r * 0.24, mouthY - r * 0.06);
+    } else if (expr === 'thinking') {
+      // Upward-glancing eyes + asymmetric thinking brow + offset wavy/short mouth
+      drawDot(lx + f * r * 0.04, eyeY - r * 0.06, eyeR * 0.95);
+      drawDot(rx + f * r * 0.04, eyeY - r * 0.06, eyeR * 0.95);
+      ctx.beginPath();
+      ctx.moveTo(lx - r * 0.14, eyeY - r * 0.22);
+      ctx.lineTo(lx + r * 0.12, eyeY - r * 0.26);
+      ctx.stroke();
+      drawArcStroke(rx - r * 0.14, eyeY - r * 0.22, rx, eyeY - r * 0.34, rx + r * 0.14, eyeY - r * 0.22);
+      ctx.beginPath();
+      ctx.moveTo(gx - r * 0.14, mouthY + r * 0.04);
+      ctx.lineTo(gx + r * 0.16, mouthY - r * 0.02);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
   draw(ctx, t = 0, stage = null) {
     if (!ctx) return;
+    const rawT = typeof t === 'number' && Number.isFinite(t) ? t : 0;
+    const effFps = stage?.fps ?? this._stage?.fps ?? this._activeTimeline?.fps ?? LAYOUT.fps ?? 60;
+    const effFpsStep = typeof this.getEffectiveFpsStep === 'function'
+      ? this.getEffectiveFpsStep()
+      : (this.fpsStep ?? this.characterFps);
+    const effFpsPhase = typeof this.getEffectiveFpsPhase === 'function'
+      ? this.getEffectiveFpsPhase()
+      : (this.fpsPhase ?? 0);
+    const effT = quantizeTime(rawT, effFps, effFpsStep, effFpsPhase);
+    if ((this.footLock || this.groundY != null) && Math.abs(effT - this._evalTime) > 1e-9) {
+      this._evalTime = effT;
+    }
     const pts = this._solveJoints();
     this._syncJointNodes(pts);
 
     const cfg = this.swingSmearConfig;
-    const effT = typeof t === 'number' && Number.isFinite(t) ? t : 0;
-    const effFps = stage?.fps ?? this._stage?.fps ?? LAYOUT.fps ?? 60;
     const frameIdx = Math.round(effT * effFps);
     if (this._limbTrajectoryHistory) {
       this._limbTrajectoryHistory.set(frameIdx, cloneJointPts(pts));
@@ -2606,6 +3583,14 @@ export class StickCharacterRig extends Node {
             endAngle: startAngle + sweep,
             sweep,
           };
+        }
+      }
+
+      if (smearArc && cfg.autoThresholdRadPerSec != null) {
+        const dtSmear = Math.max(1e-9, cfg.lookbackFrames / effFps);
+        const angVel = Math.abs(smearArc.sweep) / dtSmear;
+        if (angVel < cfg.autoThresholdRadPerSec) {
+          smearArc = null;
         }
       }
     }
@@ -2699,6 +3684,12 @@ export class StickCharacterRig extends Node {
     }
     if (this.stroke && this.strokeWidth > 0) {
       ctx.stroke();
+    }
+
+    // Minimal Obsidian facial expression grammar (strictly inside head circle)
+    if (this.showExpression) {
+      const headAngle = hLen > 1e-6 ? Math.atan2(dyH, dxH) : (-Math.PI * 0.5);
+      this._drawExpression(ctx, pts.head, headAngle, f, this.evaluatePose(this.pose));
     }
 
     // Optional single surgical accent headband

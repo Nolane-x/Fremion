@@ -672,7 +672,10 @@ function collectNodeChromaticColors(node) {
   } else if (type === 'StickCharacterRig') {
     add(node.stroke);
     if (node.showAccentBand) add(node.accentColor);
-    if (node.swingSmearConfig || node.smearColor) add(node.smearColor);
+    if (node.showExpression !== false && node.expressionColor) add(node.expressionColor);
+    if ((node.swingSmearConfig && node.swingSmearConfig.enabled !== false) || node.smearColor) {
+      add(node.smearColor ?? node.swingSmearConfig?.color);
+    }
   } else if (type === 'SpringRibbon') {
     add(node.color);
     if ((node.strokeWidth ?? 0) > 0) add(node.strokeColor);
@@ -4179,6 +4182,7 @@ import * as VectorPathMod from '/src/primitives/vector-path.js';
 import * as VectorField2DMod from '/src/primitives/vector-field-2d.js';
 import * as Molecule2DMod from '/src/primitives/molecule-2d.js';
 import * as StickCharacterRigMod from '/src/primitives/stick-character-rig.js';
+import * as StickKinematicsMod from '/src/primitives/stick-kinematics.js';
 import * as SpringRibbonMod from '/src/primitives/spring-ribbon.js';
 import * as InkStrokeMod from '/src/primitives/ink-stroke.js';
 import * as TransformMatchingMathMod from '/src/primitives/transform-matching-math.js';
@@ -4204,7 +4208,7 @@ ${includeSpatialWorld ? "import * as SpatialWorldMod from '/src/director/spatial
 const { Camera } = CameraMod;
 const { CHOREO_EFFECT, all, chain, sequence, waitFor, waitUntil, runChoreography } = ChoreographyMod;
 const { Composition, RenderGate, Sequence, Series, TransitionSeries, resolveSceneMetadata } = CompositionMod;
-const { resolveEasing, clamp, lerp, cubicBezier, spring, springEasing, describeEasing } = EasingMod;
+const { resolveEasing, clamp, lerp, cubicBezier, spring, springEasing, describeEasing, evaluateCubicHermite, evaluateCatmullRom } = EasingMod;
 const { nextTo, alignTo, arrange, arrangeInGrid, fitIntoSafeArea, fitText, Stack, FlexRow, FlexCol } = LayoutMod;
 const { Node, Group, quantizeFrame, quantizeTime } = NodeMod;
 const { PALETTE, TYPOGRAPHY, LAYOUT } = PaletteMod;
@@ -4227,6 +4231,7 @@ const { VectorPath } = VectorPathMod;
 const { VectorField2D, integrateStreamlineRK4, sampleScalarOperator, computeLinearEigenmodes } = VectorField2DMod;
 const { Molecule2D, BOND_TYPES, ORBITAL_TYPES, createReactionCoordinatePlot, syncStoichiometry } = Molecule2DMod;
 const { StickCharacterRig, STICK_POSE_BONE_KEYS, STICK_BONE_GROUPS, STICK_PROP_SOCKETS, STICK_POSES, normalizeBoneMask, normalizePartialPoseInput, solveTwoBoneIK } = StickCharacterRigMod;
+const { VALID_CHARACTER_FPS, CHARACTER_EXPRESSIONS, validateCharacterFps, validateCharacterExpression, quantizeCharacterFrame, quantizeCharacterTime, evaluatePoseTrack, computeVolumePreservingScale, clampGroundY, normalizeFootLockConfig, solveFootLockTargets } = StickKinematicsMod;
 const { SpringRibbon, createVerletRibbon } = SpringRibbonMod;
 const { INK_MODES, computeVariableWidthStroke, InkStroke } = InkStrokeMod;
 const { autoInstrumentLatex, matchMathTokens, TransformMatchingMath, MathDerivation, transformMatchingMath } = TransformMatchingMathMod;

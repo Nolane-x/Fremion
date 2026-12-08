@@ -34,6 +34,7 @@
 | [ADR-020](./020-wave5-flagship-living-explainer.md) | Wave 5 90-Second Flagship Living Explainer (`W5-M6`) | Wave 5 (M6) | `scenes/wave5-living-explainer/{scene.js,director-brief.json,captions.vtt,scene.timings.json,scene.layout.json}`, `test/w5m6.living-explainer.test.js`, `test/e2e/tier4/s13-wave5-living-explainer.e2e.mjs` | Accepted |
 | [ADR-021](./021-resilient-render-audio-peak.md) | Resilient Chunked Rendering & `OfflineMixer` True-Peak Safety (`W6-M1`) | Wave 6 (M1) | `src/render/{cdp-client,headless-renderer}.js`, `src/audio/offline-mixer.js`, `bin/fremion.js`, `test/w6m1.render-resilience.test.js` | Accepted |
 | [ADR-022](./022-desktop-studio-exe.md) | Lightweight Windows Desktop Studio `.exe` & `--desktop` Mode (`W6-M2`) | Wave 6 (M2) | `desktop/FremionStudioLauncher.cs`, `scripts/build-studio-exe.mjs`, `src/studio/{desktop-launcher,server}.js`, `src/studio/ui/{index.html,studio.js}`, `bin/fremion.js`, `test/w6m2.desktop-studio.test.js` | Accepted |
+| [ADR-023](./023-high-fps-character-kinematics.md) | High-FPS (`12–60fps`) Character Kinematics, Splines, Foot-Lock IK & Expressive Face Grammar (`W6-M3`) | Wave 6 (M3) | `src/core/{easing,timeline}.js`, `src/primitives/{stick-kinematics,stick-character-rig,motion-fx}.js`, `src/qa/visual-auditor.js`, `src/index.js`, `test/w6m3.character-kinematics.test.js` | Accepted |
 
 ---
 
