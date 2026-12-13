@@ -6,19 +6,36 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
-  verify-core:
-    runs-on: ubuntu-latest
+  unit-matrix:
+    name: Unit & Hygiene (${{ matrix.os }} / Node ${{ matrix.node-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
     strategy:
+      fail-fast: false
       matrix:
-        node-version: [22, 24]
+        include:
+          - os: ubuntu-latest
+            node-version: 22
+          - os: ubuntu-latest
+            node-version: 24
+          - os: windows-latest
+            node-version: 22
+          - os: macos-latest
+            node-version: 22
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
@@ -28,64 +45,607 @@ jobs:
 
       - name: Syntax check all JS and MJS files
         run: |
-          node -e "
-            const fs = require('fs');
-            const path = require('path');
-            const { execFileSync } = require('child_process');
-            const files = [];
-            function walk(d) {
-              for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-                const p = path.join(d, e.name);
-                if (e.isDirectory()) {
-                  if (e.name !== 'node_modules' && e.name !== '.git') walk(p);
-                } else if (/\.(js|mjs)$/i.test(e.name)) {
-                  files.push(p);
-                }
+          node --input-type=module - <<'EOF'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import { execFileSync } from 'node:child_process';
+
+          const files = [];
+          function walk(dir) {
+            if (!fs.existsSync(dir)) return;
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) {
+                if (entry.name !== 'node_modules' && entry.name !== '.git') walk(full);
+              } else if (/\.(js|mjs)$/i.test(entry.name)) {
+                files.push(full);
               }
             }
-            for (const root of ['src', 'bin', 'scenes', 'test']) walk(root);
-            for (const f of files) execFileSync(process.execPath, ['--check', f], { stdio: 'inherit' });
-            console.log('Syntax OK across', files.length, 'files');
-          "
+          }
+
+          for (const root of ['src', 'bin', 'scenes', 'scripts', 'test']) {
+            walk(root);
+          }
+          files.sort();
+          for (const file of files) {
+            execFileSync(process.execPath, ['--check', file], { stdio: 'inherit' });
+          }
+          console.log('Syntax OK across', files.length, 'files');
+          EOF
 
       - name: Constitutional static invariant checks
         run: |
-          node -e "
-            const fs = require('fs');
-            const path = require('path');
-            function walk(d, out = []) {
-              for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-                const p = path.join(d, e.name);
-                if (e.isDirectory()) {
-                  if (e.name !== 'node_modules' && e.name !== '.git') walk(p, out);
-                } else if (/\.(js|mjs|css|html)$/i.test(e.name)) {
-                  out.push(p);
+          node --input-type=module - <<'EOF'
+          import fs from 'node:fs';
+          import { isBuiltin } from 'node:module';
+          import path from 'node:path';
+
+          const REPO_ROOT = process.cwd();
+          const GEORGIA_VALIDATOR_ALLOWLIST = new Set([
+            'src/assets/manifest-verifier.js',
+            'src/qa/asset-auditor.js',
+          ]);
+          const FONT_FAMILY_GEORGIA_RE = /(?:(?:^|[\s{;'"(])font(?:-family)?\s*:\s*[^;}]*\bgeorgia\b|\bfont(?:Family)?\s*[:=]\s*[^;\n,}]*\bgeorgia\b|['"][^'"\n]*,\s*['"]?\bgeorgia\b['"]?|['"]?\bgeorgia\b['"]?[ \t]*,[ \t]*(?:['"][a-z][^'"\n]*['"]|[a-z][a-z0-9-]*))/i;
+          const PERSONAL_WIN_USER_PATH_RE = /[A-Z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/)[A-Za-z0-9._-]+/i;
+          const PERSONAL_POSIX_USER_PATH_RE = /(?<![A-Za-z0-9._-])\/(?:Users|home)\/[A-Za-z0-9._-]+\//;
+          const REGEX_PRECEDING_KEYWORDS = new Set([
+            'return', 'throw', 'case', 'in', 'of', 'typeof', 'void',
+            'delete', 'yield', 'await', 'else', 'do', 'new', 'instanceof',
+          ]);
+          const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+
+          function tokenizeJsForStaticImports(src) {
+            const tokens = [];
+            let i = 0;
+            const n = src.length;
+            function scan(stopAtBrace, emit) {
+              let expectRegex = true;
+              let braceDepth = 0;
+              let prevControlKw = false;
+              let prevDot = false;
+              const parenStack = [];
+              while (i < n) {
+                const ch = src[i];
+                const next = src[i + 1];
+                if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+                  i++;
+                  continue;
+                }
+                if (ch === '/' && next === '/') {
+                  i += 2;
+                  while (i < n && src[i] !== '\n') i++;
+                  continue;
+                }
+                if (ch === '/' && next === '*') {
+                  i += 2;
+                  while (i < n && !(src[i] === '*' && src[i + 1] === '/')) i++;
+                  i += 2;
+                  continue;
+                }
+                if (ch === '/' && expectRegex) {
+                  let j = i + 1;
+                  let inClass = false;
+                  let closed = false;
+                  while (j < n && src[j] !== '\n' && src[j] !== '\r') {
+                    if (src[j] === '\\' && j + 1 < n) {
+                      j += 2;
+                      continue;
+                    }
+                    if (src[j] === '[') inClass = true;
+                    else if (src[j] === ']') inClass = false;
+                    else if (src[j] === '/' && !inClass) {
+                      j++;
+                      while (j < n && /[a-z]/i.test(src[j])) j++;
+                      closed = true;
+                      break;
+                    }
+                    j++;
+                  }
+                  if (closed) {
+                    if (emit) tokens.push({ type: 'regex', value: '' });
+                    i = j;
+                    expectRegex = false;
+                    prevControlKw = false;
+                    prevDot = false;
+                    continue;
+                  }
+                }
+                if (ch === "'" || ch === '"') {
+                  const q = ch;
+                  let val = '';
+                  i++;
+                  while (i < n && src[i] !== q && src[i] !== '\n') {
+                    if (src[i] === '\\' && i + 1 < n) {
+                      if (src[i + 1] === '\n') {
+                        i += 2;
+                        continue;
+                      }
+                      if (src[i + 1] === '\r' && src[i + 2] === '\n') {
+                        i += 3;
+                        continue;
+                      }
+                      val += src[i + 1];
+                      i += 2;
+                      continue;
+                    }
+                    val += src[i];
+                    i++;
+                  }
+                  if (i < n && src[i] === q) i++;
+                  if (emit) tokens.push({ type: 'str', value: val });
+                  expectRegex = false;
+                  prevControlKw = false;
+                  prevDot = false;
+                  continue;
+                }
+                if (ch === '`') {
+                  i++;
+                  while (i < n) {
+                    const tc = src[i];
+                    if (tc === '\\' && i + 1 < n) {
+                      i += 2;
+                      continue;
+                    }
+                    if (tc === '`') {
+                      i++;
+                      break;
+                    }
+                    if (tc === '$' && src[i + 1] === '{') {
+                      i += 2;
+                      scan(true, false);
+                      continue;
+                    }
+                    i++;
+                  }
+                  if (emit) tokens.push({ type: 'tpl', value: '' });
+                  expectRegex = false;
+                  prevControlKw = false;
+                  prevDot = false;
+                  continue;
+                }
+                if (stopAtBrace) {
+                  if (ch === '{') braceDepth++;
+                  else if (ch === '}') {
+                    if (braceDepth === 0) {
+                      i++;
+                      return;
+                    }
+                    braceDepth--;
+                  }
+                }
+                if (/[A-Za-z_$]/.test(ch)) {
+                  let j = i + 1;
+                  while (j < n && /[A-Za-z0-9_$]/.test(src[j])) j++;
+                  const word = src.slice(i, j);
+                  if (emit) tokens.push({ type: 'id', value: word });
+                  i = j;
+                  expectRegex = !prevDot && REGEX_PRECEDING_KEYWORDS.has(word);
+                  prevControlKw = !prevDot && CONTROL_PAREN_KEYWORDS.has(word);
+                  prevDot = false;
+                  continue;
+                }
+                if (/[0-9]/.test(ch)) {
+                  let j = i + 1;
+                  while (j < n && /[0-9a-fA-FxXoObBn._]/.test(src[j])) j++;
+                  if (emit) tokens.push({ type: 'num', value: '' });
+                  i = j;
+                  expectRegex = false;
+                  prevControlKw = false;
+                  prevDot = false;
+                  continue;
+                }
+                if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
+                  if (emit) tokens.push({ type: 'punct', value: ch + next });
+                  i += 2;
+                  expectRegex = false;
+                  prevControlKw = false;
+                  prevDot = false;
+                  continue;
+                }
+                if (ch === '(') {
+                  parenStack.push(prevControlKw);
+                  if (emit) tokens.push({ type: 'punct', value: '(' });
+                  i++;
+                  expectRegex = true;
+                  prevControlKw = false;
+                  prevDot = false;
+                  continue;
+                }
+                if (ch === ')') {
+                  const wasControl = parenStack.pop() || false;
+                  if (emit) tokens.push({ type: 'punct', value: ')' });
+                  i++;
+                  expectRegex = wasControl;
+                  prevControlKw = false;
+                  prevDot = false;
+                  continue;
+                }
+                if (emit) tokens.push({ type: 'punct', value: ch });
+                i++;
+                expectRegex = ch !== ']';
+                prevControlKw = false;
+                prevDot = ch === '.';
+              }
+            }
+            scan(false, true);
+            return tokens;
+          }
+
+          function extractStaticModuleSpecifiers(src) {
+            const tokens = tokenizeJsForStaticImports(src);
+            const specs = [];
+            let braceDepth = 0;
+            for (let idx = 0; idx < tokens.length; idx++) {
+              const tok = tokens[idx];
+              if (tok.type === 'punct' && tok.value === '{') {
+                braceDepth++;
+                continue;
+              }
+              if (tok.type === 'punct' && tok.value === '}') {
+                braceDepth = Math.max(0, braceDepth - 1);
+                continue;
+              }
+              if (braceDepth !== 0) continue;
+              const prev = tokens[idx - 1];
+              if (prev && prev.type === 'punct' && prev.value === '.') continue;
+              if (tok.type === 'id' && tok.value === 'import') {
+                const next = tokens[idx + 1];
+                if (!next) continue;
+                if (next.type === 'str') {
+                  specs.push(next.value);
+                  idx++;
+                  continue;
+                }
+                if (next.type === 'punct' && (next.value === '(' || next.value === '.')) continue;
+                let k = idx + 1;
+                let innerBrace = 0;
+                while (k < tokens.length) {
+                  const t = tokens[k];
+                  if (t.type === 'punct' && t.value === '{') innerBrace++;
+                  else if (t.type === 'punct' && t.value === '}') innerBrace = Math.max(0, innerBrace - 1);
+                  else if (innerBrace === 0 && t.type === 'punct' && t.value === ';') break;
+                  else if (innerBrace === 0 && t.type === 'id' && t.value === 'from' && tokens[k + 1]?.type === 'str') {
+                    specs.push(tokens[k + 1].value);
+                    idx = k + 1;
+                    break;
+                  }
+                  k++;
+                }
+                continue;
+              }
+              if (tok.type === 'id' && tok.value === 'export') {
+                const next = tokens[idx + 1];
+                if (!next) continue;
+                if (next.type === 'punct' && next.value === '*') {
+                  let k = idx + 2;
+                  if (
+                    tokens[k]?.type === 'id'
+                    && tokens[k].value === 'as'
+                    && (tokens[k + 1]?.type === 'id' || tokens[k + 1]?.type === 'str')
+                  ) {
+                    k += 2;
+                  }
+                  if (tokens[k]?.type === 'id' && tokens[k].value === 'from' && tokens[k + 1]?.type === 'str') {
+                    specs.push(tokens[k + 1].value);
+                    idx = k + 1;
+                  }
+                  continue;
+                }
+                if (next.type === 'punct' && next.value === '{') {
+                  let k = idx + 2;
+                  let innerBrace = 1;
+                  while (k < tokens.length && innerBrace > 0) {
+                    if (tokens[k].type === 'punct' && tokens[k].value === '{') innerBrace++;
+                    else if (tokens[k].type === 'punct' && tokens[k].value === '}') innerBrace--;
+                    k++;
+                  }
+                  if (tokens[k]?.type === 'id' && tokens[k].value === 'from' && tokens[k + 1]?.type === 'str') {
+                    specs.push(tokens[k + 1].value);
+                    idx = k + 1;
+                  } else {
+                    idx = k - 1;
+                  }
                 }
               }
-              return out;
             }
-            for (const f of [...walk('src'), ...walk('bin'), ...walk('scenes')]) {
-              const s = fs.readFileSync(f, 'utf8');
-              if (/Math\.random\s*\(/.test(s)) throw new Error('Forbidden Math.random() in ' + f);
-              if (/georgia/i.test(s) && !f.endsWith('axes.js') && !f.endsWith('text-node.js')) {
-                throw new Error('Unauthorized Georgia reference in ' + f);
+            return specs;
+          }
+
+          function toPosix(p) {
+            return path.relative(REPO_ROOT, p).replace(/\\/g, '/');
+          }
+
+          function walk(dir, extRe, out = []) {
+            if (!fs.existsSync(dir)) return out;
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) {
+                if (entry.name !== 'node_modules' && entry.name !== '.git') walk(full, extRe, out);
+              } else if (extRe.test(entry.name)) {
+                out.push(full);
               }
             }
-            console.log('Static invariants clean');
-          "
+            return out;
+          }
 
-      - name: Run pure-Node unit tests (Core, Bridge, Director, Barrel)
+          // 1. Determinism (zero Math.random) & strict zero-Georgia enforcement
+          const codeFiles = [
+            ...walk('src', /\.(js|mjs|css|html)$/i),
+            ...walk('bin', /\.(js|mjs|css|html)$/i),
+            ...walk('scenes', /\.(js|mjs|css|html)$/i),
+            ...walk('scripts', /\.(js|mjs|css|html)$/i),
+          ];
+          for (const file of codeFiles) {
+            const rel = toPosix(file);
+            const src = fs.readFileSync(file, 'utf8');
+            if (/Math\.random\s*\(/.test(src)) {
+              throw new Error(`Forbidden Math.random() in ${rel}`);
+            }
+            if (FONT_FAMILY_GEORGIA_RE.test(src)) {
+              throw new Error(`Forbidden Georgia font-family declaration in ${rel}`);
+            }
+            if (/georgia/i.test(src) && !GEORGIA_VALIDATOR_ALLOWLIST.has(rel)) {
+              throw new Error(`Unauthorized Georgia reference in ${rel}`);
+            }
+          }
+
+          // 2. src/index.js static dependency graph must remain 100% browser-safe
+          const indexEntry = path.resolve(REPO_ROOT, 'src', 'index.js');
+          const visited = new Set();
+          const queue = [indexEntry];
+
+          while (queue.length > 0) {
+            const current = queue.shift();
+            if (visited.has(current)) continue;
+            visited.add(current);
+            const rel = toPosix(current);
+            const raw = fs.readFileSync(current, 'utf8');
+            for (const spec of extractStaticModuleSpecifiers(raw)) {
+              if (spec.startsWith('node:') || isBuiltin(spec)) {
+                throw new Error(`Browser-safe purity violation: ${rel} statically imports Node built-in ${spec}`);
+              }
+              if (/(?:^|\/)(?:render|studio)(?:\/|$)/.test(spec) || /manifest-verifier\.js/i.test(spec)) {
+                throw new Error(`Browser-safe purity violation: ${rel} imports Node-only ${spec}`);
+              }
+              if (!spec.startsWith('./') && !spec.startsWith('../') && !spec.startsWith('/src/')) {
+                throw new Error(`Browser-safe purity violation: ${rel} uses non-relative bare specifier ${spec}`);
+              }
+              const target = spec.startsWith('/src/')
+                ? path.resolve(REPO_ROOT, spec.slice(1))
+                : path.resolve(path.dirname(current), spec);
+              if (!fs.existsSync(target)) {
+                throw new Error(`Browser-safe graph error: ${rel} references missing target ${spec}`);
+              }
+              queue.push(target);
+            }
+          }
+          if (visited.size < 67) {
+            throw new Error(`Expected >= 67 modules in src/index.js static graph, found ${visited.size}`);
+          }
+
+          // 3. Zero personal Windows/POSIX home path leaks across tracked source/config/docs/tests
+          const rootPrivacyFiles = [
+            'README.md',
+            'AGENTS.md',
+            'CLAUDE.md',
+            'CONTRIBUTING.md',
+            'package.json',
+            '.gitattributes',
+            'assets/manifest.json',
+          ]
+            .map((f) => path.resolve(REPO_ROOT, f))
+            .filter((f) => fs.existsSync(f));
+          const privacyFiles = [
+            ...rootPrivacyFiles,
+            ...walk('src', /\.(js|mjs|cjs|css|html|json)$/i),
+            ...walk('bin', /\.(js|mjs|cjs)$/i),
+            ...walk('scenes', /\.(js|mjs|json|vtt|excalidraw)$/i),
+            ...walk('scripts', /\.(js|mjs|cjs|sh)$/i),
+            ...walk('desktop', /\.(cs|txt|md)$/i),
+            ...walk('docs', /\.(md|json)$/i),
+            ...walk('test', /\.(js|mjs|cjs|json|md)$/i),
+            ...walk('.github', /\.(yml|yaml)$/i),
+          ];
+          for (const file of privacyFiles) {
+            const rel = toPosix(file);
+            const content = fs.readFileSync(file, 'utf8');
+            const winLeak = content.match(PERSONAL_WIN_USER_PATH_RE);
+            if (winLeak) {
+              throw new Error(`Personal Windows path leak "${winLeak[0]}" found in ${rel}`);
+            }
+            const posixLeak = content.match(PERSONAL_POSIX_USER_PATH_RE);
+            if (posixLeak) {
+              throw new Error(`Personal POSIX home path leak "${posixLeak[0]}" found in ${rel}`);
+            }
+          }
+
+          console.log(
+            `Static invariants clean (${codeFiles.length} code files, ${visited.size} browser-safe graph modules, ${privacyFiles.length} privacy-scanned files)`,
+          );
+          EOF
+
+      - name: Verify offline asset manifest & Vietnamese WOFF2 coverage
         run: |
-          node --test \
-            test/core.*.test.js \
-            test/bridge.*.test.js \
-            test/director.*.test.js \
-            test/index.barrel.test.js \
+          node --input-type=module - <<'EOF'
+          import assert from 'node:assert/strict';
+          import {
+            verifyAssetManifestDisk,
+            verifyFontVietnameseNfcCoverage,
+          } from './src/assets/manifest-verifier.js';
+          import { createDefaultAssetRegistry } from './src/core/asset-registry.js';
+
+          const disk = await verifyAssetManifestDisk(process.cwd());
+          assert.equal(disk.valid, true, `Asset manifest disk mismatch: ${JSON.stringify(disk)}`);
+          assert.deepEqual(disk.missing, []);
+          assert.deepEqual(disk.mismatched, []);
+          assert.deepEqual(disk.extra, []);
+
+          const fontCov = await verifyFontVietnameseNfcCoverage();
+          assert.equal(fontCov.valid, true, `Vietnamese WOFF2 coverage errors: ${fontCov.errors.join('; ')}`);
+          assert.equal(fontCov.hasGeorgia, false, 'fonts.css must not reference Georgia');
+          assert.equal(fontCov.hasRemoteUrl, false, 'fonts.css must not reference remote URLs');
+          assert.deepEqual(fontCov.invalidFiles, []);
+          assert.deepEqual(fontCov.missingByFamily, {});
+          assert.deepEqual(fontCov.missingCmapByFamily, {});
+
+          const registry = createDefaultAssetRegistry();
+          const regRes = await registry.verifyAll();
+          assert.equal(regRes.valid, true, `AssetRegistry.verifyAll failed: ${JSON.stringify(regRes.errors)}`);
+          assert.equal(regRes.checked, disk.checked);
+
+          console.log(
+            `Offline assets & fonts verified (${disk.checked} SHA-256 assets, ${fontCov.woff2Count} WOFF2 files, hasGeorgia=${fontCov.hasGeorgia})`,
+          );
+          EOF
+
+      - name: Run pure-Node unit tests (zero Chrome/FFmpeg)
+        run: |
+          node --test --test-concurrency=4 \
+            test/audio.custom-tts-adapter.test.js \
             test/audio.foley.test.js \
+            test/audio.loudness.test.js \
+            test/audio.reverb.test.js \
+            test/audio.spatial.test.js \
+            test/audio.voiceover-adapter.test.js \
             test/audio.wav-encoder.test.js \
+            test/bridge.excalidraw-codec.test.js \
+            test/core.camera.test.js \
+            test/core.choreography.test.js \
+            test/core.composition.test.js \
+            test/core.determinism.test.js \
+            test/core.easing.test.js \
+            test/core.layout.test.js \
+            test/core.node-group-bounds.test.js \
+            test/core.node.test.js \
+            test/core.palette.test.js \
+            test/core.prng.test.js \
+            test/core.signal.test.js \
+            test/core.stage.test.js \
+            test/core.timeline.test.js \
+            test/director.spatial-world.test.js \
+            test/index.barrel.test.js \
+            test/primitives.annotations.test.js \
+            test/primitives.cinema-optics.test.js \
+            test/primitives.code-block.test.js \
+            test/primitives.data-series.test.js \
+            test/primitives.geo-map-2d.test.js \
+            test/primitives.ink-and-morph.test.js \
             test/primitives.iso3d.test.js \
+            test/primitives.math-code-diff.test.js \
+            test/primitives.molecule-2d.test.js \
             test/primitives.motion-fx.test.js \
+            test/primitives.multi-plane-media.test.js \
             test/primitives.particles.test.js \
+            test/primitives.stick-character-rig.test.js \
+            test/primitives.system-architecture.test.js \
             test/primitives.table.test.js \
             test/primitives.timeline-ruler.test.js \
-            test/primitives.annotations.test.js
+            test/primitives.transform-matching-math.test.js \
+            test/primitives.vector-field-2d.test.js \
+            test/primitives.vector-path.test.js \
+            test/primitives.w5m3-acting.test.js \
+            test/primitives.w5m3-science-craft.test.js \
+            test/primitives.wave-optics.test.js \
+            test/qa.visual-momentum.test.js \
+            test/qa.w5m5.test.js \
+            test/sim.agent-sim-histogram.test.js \
+            test/sim.algo-neural.test.js \
+            test/sim.physics-world-2d.test.js \
+            test/sim.sim-trace.test.js \
+            test/w5m4.audio-editorial.test.js \
+            test/w7m1.ci-hygiene.test.js
+
+  linux-integration:
+    name: Linux Chrome + FFmpeg Integration (ubuntu-latest / Node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CI: 'true'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify or install Chrome and FFmpeg
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg
+          fi
+          CHROME_BIN="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || command -v microsoft-edge || true)"
+          if [ -z "$CHROME_BIN" ]; then
+            sudo apt-get update
+            (curl -fsSL https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -o /tmp/chrome.deb && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/chrome.deb) || true
+            rm -f /tmp/chrome.deb
+            CHROME_BIN="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || command -v microsoft-edge || true)"
+          fi
+          if [ -z "$CHROME_BIN" ]; then
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y chromium-browser || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y chromium || true
+            CHROME_BIN="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || command -v microsoft-edge || true)"
+          fi
+          if [ -z "$CHROME_BIN" ]; then
+            echo "Failed to locate Chrome or Chromium binary on Linux runner" >&2
+            exit 1
+          fi
+          echo "FREMION_CHROME_PATH=$CHROME_BIN" >> "$GITHUB_ENV"
+          "$CHROME_BIN" --version
+          ffmpeg -version | awk 'NR==1'
+          ffprobe -version | awk 'NR==1'
+
+      - name: Run Chrome/FFmpeg integration tests
+        run: |
+          node --test --test-concurrency=2 \
+            test/w5m4.assets-cartography.test.js \
+            test/w6m1.render-resilience.test.js \
+            test/w6m3.character-kinematics.test.js \
+            test/w6m4.pose-action-library.test.js \
+            test/w6m5.studio-v4.test.js \
+            test/studio.v3.test.js
+
+  windows-desktop:
+    name: Windows Desktop Studio EXE (windows-latest / Node 22)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Windows Desktop Studio EXE and verify size < 200 KB
+        run: |
+          npm run build:studio-exe
+          node --input-type=module - <<'EOF'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs/promises';
+          import path from 'node:path';
+
+          const exePath = path.resolve(process.cwd(), 'dist', 'fremion-studio.exe');
+          const stat = await fs.stat(exePath);
+          assert.equal(stat.isFile(), true, 'dist/fremion-studio.exe must be a file');
+          assert.ok(stat.size > 0 && stat.size < 204800, `Expected dist/fremion-studio.exe < 200 KB (204800 B), got ${stat.size} B`);
+          console.log(`dist/fremion-studio.exe verified: ${stat.size} bytes (< 200 KB)`);
+          EOF
+
+      - name: Run Windows Desktop Studio test suite
+        run: node --test test/w6m2.desktop-studio.test.js

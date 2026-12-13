@@ -10,6 +10,17 @@ const execFileAsync = promisify(execFile);
 
 const CHROME_SLOT_PORTS = [47911, 47912, 47913];
 
+export function getLinuxCiSandboxFlags(opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const platform = safeOpts.platform !== undefined ? safeOpts.platform : process.platform;
+  const env = Object.prototype.hasOwnProperty.call(safeOpts, 'env') ? safeOpts.env : process.env;
+  const safeEnv = env && typeof env === 'object' ? env : {};
+  if (platform === 'linux' && (safeEnv.CI === 'true' || safeEnv.FREMION_CHROME_NO_SANDBOX === '1')) {
+    return ['--no-sandbox', '--disable-dev-shm-usage'];
+  }
+  return [];
+}
+
 function tryBindChromeSlotPort(port) {
   return new Promise((resolve, reject) => {
     const srv = net.createServer((socket) => {
@@ -530,6 +541,7 @@ export async function launchBrowser(opts = {}) {
       '--no-first-run',
       '--no-default-browser-check',
       ...(opts.disableGpu ? ['--disable-gpu'] : []),
+      ...getLinuxCiSandboxFlags(),
       '--disable-background-networking',
       '--disable-extensions',
       '--mute-audio',

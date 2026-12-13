@@ -8,9 +8,11 @@ import { promisify } from 'node:util';
 
 import {
   discoverChromeBinary,
+  getLinuxCiSandboxFlags,
   killPidTreeAsync,
   killPidTreeSync,
 } from '../render/cdp-client.js';
+export { getLinuxCiSandboxFlags };
 import { startStudioServer } from './server.js';
 
 const execFileAsync = promisify(execFile);
@@ -387,6 +389,7 @@ export async function launchDesktopStudio(opts = {}) {
       ...(headless
         ? ['--headless=new', '--disable-gpu', '--mute-audio', '--remote-debugging-port=0']
         : []),
+      ...getLinuxCiSandboxFlags(),
       `--app=${appUrl}`,
       `--user-data-dir=${userDataDir}`,
       `--window-size=${windowWidth},${windowHeight}`,

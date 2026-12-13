@@ -1,0 +1,40 @@
+# Fremion — Cross-Platform Line-Ending & Binary Asset Policy (ADR-026 / W7-M1)
+# Enforce LF line endings across Linux, macOS, and Windows to preserve SHA-256 asset digests.
+
+* text=auto eol=lf
+
+# Assets under assets/ use binary auto-detection with LF for text files to prevent Windows CRLF SHA-256 drift.
+# Explicit text/binary extensions below override this rule via gitattributes last-match-wins precedence.
+assets/** text=auto eol=lf
+
+# Explicit LF for source, configuration, documentation, and text asset formats
+*.js text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.json text eol=lf
+*.geojson text eol=lf
+*.topojson text eol=lf
+*.svg text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.cs text eol=lf
+*.sh text eol=lf
+*.vtt text eol=lf
+
+# Explicit binary formats (must appear after assets/** so binary assets are never LF/CRLF converted)
+*.woff2 binary
+*.woff binary
+*.ttf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.wav binary
+*.mp3 binary
+*.ogg binary
+*.mp4 binary
+*.ico binary
+*.exe binary

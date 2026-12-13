@@ -24,10 +24,14 @@ const STANDARD_WINDOWS_BROWSERS = [
 
 const STANDARD_POSIX_BROWSERS = [
   { kind: 'chrome', path: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' },
+  { kind: 'edge', path: '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge' },
+  { kind: 'chrome', path: '/Applications/Chromium.app/Contents/MacOS/Chromium' },
   { kind: 'chrome', path: '/usr/bin/google-chrome' },
+  { kind: 'chrome', path: '/usr/bin/google-chrome-stable' },
   { kind: 'chrome', path: '/usr/bin/chromium' },
   { kind: 'chrome', path: '/usr/bin/chromium-browser' },
   { kind: 'edge', path: '/usr/bin/microsoft-edge' },
+  { kind: 'chrome', path: '/snap/bin/chromium' },
 ];
 
 async function pathExists(accessFn, filePath) {
@@ -280,7 +284,7 @@ async function probeBrowser({ env, platform, accessFn, execFn }) {
   const pathNames =
     platform === 'win32'
       ? ['chrome.exe', 'chrome', 'msedge.exe', 'msedge']
-      : ['google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge'];
+      : ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge'];
   const fromPath = await lookupOnPath(pathNames, { platform, accessFn, env });
   if (fromPath) {
     const version =

@@ -4296,32 +4296,94 @@ async function resolveBinaryExecutable(names, envKeys, explicitPath, fsPromises,
   return null;
 }
 
+function getWin32EnvValue(env, key) {
+  if (!env || typeof env !== 'object') return '';
+  if (Object.prototype.hasOwnProperty.call(env, key) && env[key] !== undefined) {
+    return env[key];
+  }
+  const target = key.toLowerCase();
+  for (const k of Object.keys(env)) {
+    if (k.toLowerCase() === target && env[k] !== undefined) {
+      return env[k];
+    }
+  }
+  return '';
+}
+
+export function getLinuxCiSandboxFlags(opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const defaultPlatform = typeof process !== 'undefined' && process && typeof process.platform === 'string'
+    ? process.platform
+    : '';
+  const defaultEnv = typeof process !== 'undefined' && process && process.env && typeof process.env === 'object'
+    ? process.env
+    : {};
+  const platform = safeOpts.platform !== undefined ? safeOpts.platform : defaultPlatform;
+  const env = Object.prototype.hasOwnProperty.call(safeOpts, 'env') ? safeOpts.env : defaultEnv;
+  const safeEnv = env && typeof env === 'object' ? env : {};
+  if (platform === 'linux' && (safeEnv.CI === 'true' || safeEnv.FREMION_CHROME_NO_SANDBOX === '1')) {
+    return ['--no-sandbox', '--disable-dev-shm-usage'];
+  }
+  return [];
+}
+
+export function getChromeDiscoveryCandidates(opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const defaultPlatform = typeof process !== 'undefined' && process && typeof process.platform === 'string'
+    ? process.platform
+    : '';
+  const defaultEnv = typeof process !== 'undefined' && process && process.env && typeof process.env === 'object'
+    ? process.env
+    : {};
+  const platform = safeOpts.platform !== undefined ? safeOpts.platform : defaultPlatform;
+  const env = Object.prototype.hasOwnProperty.call(safeOpts, 'env') ? safeOpts.env : defaultEnv;
+  const safeEnv = env && typeof env === 'object' ? env : {};
+  if (platform === 'win32') {
+    const localAppData = String(getWin32EnvValue(safeEnv, 'LOCALAPPDATA') || '').trim().replace(/[\\/]+$/, '');
+    return {
+      pathNames: ['chrome.exe', 'chrome', 'msedge.exe', 'msedge'],
+      standardCandidates: [
+        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+        localAppData ? `${localAppData}\\Google\\Chrome\\Application\\chrome.exe` : '',
+        'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+        'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+        localAppData ? `${localAppData}\\Microsoft\\Edge\\Application\\msedge.exe` : '',
+      ].filter(Boolean),
+    };
+  }
+
+  const linuxStandard = [
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/microsoft-edge',
+    '/snap/bin/chromium',
+  ];
+  const macStandard = [
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  ];
+
+  return {
+    pathNames: ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge'],
+    standardCandidates: platform === 'darwin'
+      ? [...macStandard, ...linuxStandard]
+      : [...linuxStandard, ...macStandard],
+  };
+}
+
 async function discoverChromeBinary(explicitPath, fsPromises, pathMod) {
-  const names = process.platform === 'win32'
-    ? ['chrome.exe', 'chrome', 'msedge.exe', 'msedge']
-    : ['google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge'];
+  const { pathNames: names, standardCandidates } = getChromeDiscoveryCandidates({
+    platform: process.platform,
+    env: process.env,
+  });
   const fromPath = await resolveBinaryExecutable(names, ['FREMION_CHROME_PATH', 'CHROME_PATH'], explicitPath, fsPromises, pathMod);
   if (fromPath) return fromPath;
 
-  const localAppData = process.env.LOCALAPPDATA || '';
-  const standardCandidates = process.platform === 'win32'
-    ? [
-      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-      localAppData ? pathMod.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
-      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-      localAppData ? pathMod.join(localAppData, 'Microsoft', 'Edge', 'Application', 'msedge.exe') : '',
-    ]
-    : [
-      '/usr/bin/google-chrome',
-      '/usr/bin/chromium',
-      '/usr/bin/chromium-browser',
-      '/usr/bin/microsoft-edge',
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    ];
-
-  for (const candidate of standardCandidates.filter(Boolean)) {
+  for (const candidate of standardCandidates) {
     try {
       await fsPromises.access(candidate);
       const st = await fsPromises.stat(candidate);
@@ -5074,6 +5136,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       '--no-first-run',
       '--no-default-browser-check',
       ...(disableGpu ? ['--disable-gpu'] : []),
+      ...getLinuxCiSandboxFlags(),
       '--disable-background-networking',
       '--disable-extensions',
       '--mute-audio',

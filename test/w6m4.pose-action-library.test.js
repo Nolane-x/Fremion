@@ -1277,6 +1277,10 @@ test('W6-M4 DeepInvestigator QA remediations (HIGH 1-4, MEDIUM 1-5, LOW 1-3)', a
   // -------------------------------------------------------------------------
   {
     const roadmap = await fs.readFile(path.join(REPO_ROOT, 'docs', 'ROADMAP.md'), 'utf8');
-    assert.match(roadmap, /\(`001`–`02[45]`\)/);
+    const adrRange = roadmap.match(/\(`001`–`(\d{3})`\)/);
+    assert.ok(
+      adrRange && Number.parseInt(adrRange[1], 10) >= 24,
+      `docs/ROADMAP.md must reference ADR range 001–024+, got ${adrRange ? adrRange[0] : 'no match'}`,
+    );
   }
 });

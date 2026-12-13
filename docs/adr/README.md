@@ -1,4 +1,4 @@
-# Fremion Architecture Decision Records (ADRs) — Wave 2 → Wave 6
+# Fremion Architecture Decision Records (ADRs) — Wave 2 → Wave 7
 
 **Status:** Authoritative Design Specifications (Milestone M1)  
 **Parent Research:** [`../RESEARCH_COMPARISON.md`](../RESEARCH_COMPARISON.md)  
@@ -37,6 +37,7 @@
 | [ADR-023](./023-high-fps-character-kinematics.md) | High-FPS (`12–60fps`) Character Kinematics, Splines, Foot-Lock IK & Expressive Face Grammar (`W6-M3`) | Wave 6 (M3) | `src/core/{easing,timeline}.js`, `src/primitives/{stick-kinematics,stick-character-rig,motion-fx}.js`, `src/qa/visual-auditor.js`, `src/index.js`, `test/w6m3.character-kinematics.test.js` | Accepted |
 | [ADR-024](./024-alan-becker-pose-action-library.md) | Offline Alan Becker Pose (`32`) & Action (`18`) Asset Library (`W6-M4`) | Wave 6 (M4) | `assets/{poses,actions,manifest.json}`, `src/core/asset-registry.js`, `src/assets/manifest-verifier.js`, `src/qa/asset-auditor.js`, `src/primitives/stick-action-library.js`, `src/index.js`, `test/w6m4.pose-action-library.test.js` | Accepted |
 | [ADR-025](./025-studio-v4-character-showcase.md) | Browser Studio v4 Character Director UI & 60fps Flagship Showcase (`W6-M5`) | Wave 6 (M5) | `src/studio/server.js`, `src/studio/ui/{index.html,studio.css,studio.js,character-panel.js,stage-gizmo.js,dope-sheet.js}`, `scenes/wave6-character-showcase/{director-brief.json,scene.js}`, `test/w6m5.studio-v4.test.js`, `test/e2e/tier4/s15-wave6-character.e2e.mjs` | Accepted |
+| [ADR-026](./026-ci-cross-platform-hardening.md) | Cross-Platform CI, `.gitattributes` & Browser Launcher Hardening (`W7-M1`) | Wave 7 (M1) | `.gitattributes`, `.github/workflows/ci.yml`, `src/render/cdp-client.js`, `src/qa/visual-auditor.js`, `src/studio/desktop-launcher.js`, `test/e2e/lib/{cdp-browser,toolchain}.mjs`, `README.md`, `test/w7m1.ci-hygiene.test.js` | Accepted |
 
 ---
 

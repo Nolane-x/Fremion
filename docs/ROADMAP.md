@@ -1,14 +1,14 @@
-# Fremion Studio — Multi-Phase Development Roadmap (Wave 1 → Wave 6)
+# Fremion Studio — Multi-Phase Development Roadmap (Wave 1 → Wave 7)
 
-**Document Status:** Wave 1 (`M1`–`M7`), Wave 2, Wave 3, Wave 4 (`W4-M1`–`W4-M5`), Wave 5 (`W5-M1`–`W5-M6`), and **Wave 6 (`W6-M1`–`W6-M5`)** Shipped & Verified  
+**Document Status:** Wave 1 (`M1`–`M7`), Wave 2, Wave 3, Wave 4 (`W4-M1`–`W4-M5`), Wave 5 (`W5-M1`–`W5-M6`), Wave 6 (`W6-M1`–`W6-M5`), and **Wave 7 Milestone 1 (`W7-M1`)** Shipped & Verified; `W7-M2`–`W7-M5` Planned  
 **Governance:** Controlled Scope Progression (R5) — Zero Hollow Shells, Contract-Locked Core, Anti-Bloat Entry Gates  
-**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`025`) for locked contracts covering Wave 2 → Wave 6; Wave 6 (`ADR-021`–`ADR-025`) specified in [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md).
+**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`026`) for locked contracts covering Wave 2 → Wave 7; Wave 6 (`ADR-021`–`ADR-025`) specified in [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md).
 
 ---
 
 ## 1. Roadmap Architecture & Contract Stability
 
-Fremion Studio scales across six sequential **Waves**:
+Fremion Studio scales across seven sequential **Waves**:
 
 - **Wave 1 (`M1`–`M7`, Completed):** Establishes the immutable core contracts (`Composition`, `AudioEventGraph` & `VoiceoverAdapter`, `ExcalidrawCodec`, `VisualAuditReport`, `CLI & Studio`), bundles offline Vietnamese/KaTeX fonts, implements domain-native Math/Physics primitives, ships Studio + Headless 1080p60 MP4 export + 2-pass `VisualAuditor`, and proves the entire pipeline end-to-end with `scenes/wave1-physics-math/`.
 - **Wave 2 (Completed — Chemistry, Wave Optics, 3D Conics & Autonomous Self-Repair):** Adds specialized STEM visualization modules (`Molecule2D`, `VectorField2D`, `WaveOptics`, expanded `Iso3D`), closes the automated AI Director self-repair loop (`repairSceneBlueprint()` in `src/director/director-pipeline.js`) atop Wave 1 contracts, and ships `scenes/wave2-stem/`.
@@ -16,8 +16,9 @@ Fremion Studio scales across six sequential **Waves**:
 - **Wave 4 (Completed — Hyper-Cinema & Director v2, `W4-M1`–`W4-M5`):** Delivers the Hyper-Render chunked CDP/JPEG/resume engine (`ADR-010`), Cinema Optics, variable-width `InkStroke`, Patience Diff `CodeBlock`, Flubber contour morphing & `12fps` `fpsStep` (`ADR-011`), Broadcast Audio with 28 Foley presets, spatial panning, convolution reverb & ITU-R BS.1770-4 `-14 LUFS` mastering (`ADR-012`), Voice-Locked Generator Choreography DSL & Browser Studio v2 (`ADR-013`), and AI Director v2 Continuous 2D `SpatialWorld` + `CameraJourney` + `auditVisualMomentum` + 60-second showcase `scenes/wave4-cinema-showcase/` (`ADR-014`).
 - **Wave 5 (Completed — Cinema Polish, Pre-Baked Simulations, Offline Media & QA Suite v2, `W5-M1`–`W5-M6`):** Resolves Wave 4 runtime/optics defects and WinGet FFmpeg discovery (`ADR-015`), adds declarative `layout.js` + `resolveSceneMetadata()` + `SimWorld` pre-baked XPBD/Agent/Algo/NN engine (`ADR-016`), elevates `StickCharacterRig` pose layers / `SpringRibbon` & domain craft (`ADR-017`), adds `AssetRegistry` SHA-256 verification + offline fonts/cartography/`AmbientScore` (`ADR-018`), ships `AudioAuditor`/`SimAuditor`/`AssetAuditor` + Browser Studio v3 direct gizmos (`ADR-019`), and proves 90s production in `scenes/wave5-living-explainer/` (`ADR-020`). See [docs/WAVE5_DEEP_RESEARCH.md](WAVE5_DEEP_RESEARCH.md).
 - **Wave 6 (Completed — Lightweight Desktop Studio `.exe`, High-FPS Character Kinematics & Alan Becker Library, `W6-M1`–`W6-M5`):** Adds resilient chunk worker recycling (`--recycle-every`, `--cdp-timeout`) & `OfflineMixer` peak-safety alignment (`ADR-021`), a `< 200 KB` `csc.exe` Windows Desktop Studio launcher (`dist/fremion-studio.exe`) + cross-platform `--desktop` mode (`ADR-022`), selectable `12–60fps` character kinematics with Cubic Hermite/Catmull-Rom splines, anti-skate `footLock` IK & expression grammar (`ADR-023`), `>= 32` offline poses & `>= 18` Alan Becker actions under `assets/poses/` & `assets/actions/` (`ADR-024`), and Browser Studio v4 Character Director UI + 60fps showcase (`ADR-025`). See [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md).
+- **Wave 7 (In Progress — Cross-Platform Hardening, Release Engineering & Authoring Ergonomics, `W7-M1`–`W7-M5`):** Hardens cross-OS CI (`ubuntu`/`windows`/`macos`), `.gitattributes` LF/binary asset integrity, Linux CI Chrome sandboxing & macOS/Linux browser discovery (`ADR-026`, `W7-M1`), followed by Studio persistence/export ergonomics (`W7-M2`), cross-platform render telemetry & diagnostics (`W7-M3`), Director v3 multi-character choreography & reusable templates (`W7-M4`), and release packaging / benchmark regression gates (`W7-M5`).
 
-**Dependency DAG:** `M1 -> M2 -> { M3, M4 } -> M5 -> M6 -> M7 -> Wave 2 -> Wave 3 -> Wave 4 -> Wave 5 -> Wave 6`.
+**Dependency DAG:** `M1 -> M2 -> { M3, M4 } -> M5 -> M6 -> M7 -> Wave 2 -> Wave 3 -> Wave 4 -> Wave 5 -> Wave 6 -> Wave 7`.
 
 ---
 
@@ -96,9 +97,21 @@ Full research, tooling probe, and R5 gate analysis are specified in [docs/WAVE6_
 
 ---
 
-## 7. R5 Anti-Bloat Entry Gates (Mandatory for All Wave 2 → Wave 6 Features)
+## 7. Wave 7 (In Progress) — Cross-Platform Hardening, Release Engineering & Authoring Ergonomics (`W7-M1` → `W7-M5`)
 
-Before any Wave 2–6 module enters implementation, it must pass **all six** R5 architectural gates:
+| Milestone | ADR | Status | Core Deliverables | Dependencies | Primary Exit Criteria |
+|---|---|---|---|---|---|
+| **`W7-M1`** | [ADR-026](adr/026-ci-cross-platform-hardening.md) | **Completed** | **Cross-Platform CI, `.gitattributes` & Browser Launcher Hardening:** `.gitattributes` LF/binary policy preserving `assets/manifest.json` SHA-256 digests; opt-in Linux CI sandbox flags (`--no-sandbox`, `--disable-dev-shm-usage`) across all 4 Chrome launchers; `google-chrome-stable` (Linux) and Edge/Chromium (macOS) browser discovery across all 3 helpers; 3-job `.github/workflows/ci.yml` (`unit-matrix` Ubuntu/Windows/macOS + Node 22/24, `linux-integration`, `windows-desktop` `< 200 KB` `.exe`); refreshed `README.md`; `test/w7m1.ci-hygiene.test.js`. | `W6-M5` | All 3 CI jobs green across Linux/macOS/Windows; `verifyAssetManifestDisk()` & `verifyFontVietnameseNfcCoverage()` (`hasGeorgia === false`) pass 100%; `test/w7m1.ci-hygiene.test.js` passes pure-Node. |
+| **`W7-M2`** | TBD | **Planned** | **Studio v4 Persistence & Sidecar Export Ergonomics:** Persist Character Director pose/IK/action overrides cleanly into deterministic sidecars (`*.timings.json` / `*.layout.json`) with undo/redo checkpoints and lossless CLI round-trip. | `W7-M1` | Round-trip Studio v4 -> sidecar -> `fremion render` -> `fremion audit --full` produces byte-identical frames with zero manual edits. |
+| **`W7-M3`** | TBD | **Planned** | **Render Telemetry, Diagnostics & Cross-OS Toolchain Doctor:** `fremion doctor` diagnostic command verifying Node, Chrome/Edge, FFmpeg/ffprobe, bundled WOFF2 fonts, and `assets/manifest.json` SHA-256 integrity across Linux, macOS, and Windows; structured per-chunk render telemetry JSON. | `W7-M1` | `fremion doctor` exits `0` on healthy hosts and emits actionable remediation diagnostics on missing/misconfigured toolchains. |
+| **`W7-M4`** | TBD | **Planned** | **Director v3 Multi-Character & Reusable Scene Templates:** Multi-actor `StickCharacterRig` interaction presets, dialogue/beat synchronization templates, and expanded `fremion new --template <stem\|explainer\|character>` scaffolds. | `W7-M2` | Generated scaffolds pass `audit --full` out of the box with `0` errors and `<= 2` chromatic accents. |
+| **`W7-M5`** | TBD | **Planned** | **Release Packaging, Determinism Benchmarks & Versioned Checksums:** Automated release workflow publishing signed checksums, Windows `fremion-studio.exe` `< 200 KB` release artifacts, and render/audio performance regression guards. | `W7-M3`, `W7-M4` | Tag release artifacts verified end-to-end with zero R5 anti-bloat regressions. |
+
+---
+
+## 8. R5 Anti-Bloat Entry Gates (Mandatory for All Wave 2 → Wave 7 Features)
+
+Before any Wave 2–7 module enters implementation, it must pass **all six** R5 architectural gates:
 
 | Gate | Requirement | Rejection Criterion |
 |---|---|---|
@@ -111,7 +124,7 @@ Before any Wave 2–6 module enters implementation, it must pass **all six** R5 
 
 ---
 
-## 8. Hardware & Environment Risk Matrix
+## 9. Hardware & Environment Risk Matrix
 
 | Verified Host Risk | Empirical Constraint | Engine Mitigation Built Into Roadmap |
 |---|---|---|
