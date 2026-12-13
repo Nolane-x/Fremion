@@ -318,9 +318,15 @@ function decodeDataSvgUrl(src) {
 function resolveNodeIconCandidatePaths(iconOrPath) {
   const pathMod = process.getBuiltinModule?.('node:path');
   const urlMod = process.getBuiltinModule?.('node:url');
-  const clean = iconOrPath.replace(/\\/g, '/').replace(/^\/+/, '');
-  const relPath = clean.endsWith('.svg') ? clean : `assets/icons/${clean}.svg`;
+  const trimmed = String(iconOrPath).trim();
   const candidates = [];
+
+  if (pathMod?.isAbsolute?.(trimmed)) {
+    candidates.push(trimmed);
+  }
+
+  const clean = trimmed.replace(/\\/g, '/').replace(/^\/+/, '');
+  const relPath = clean.endsWith('.svg') ? clean : `assets/icons/${clean}.svg`;
 
   if (pathMod?.resolve) {
     candidates.push(pathMod.resolve(process.cwd(), relPath));
