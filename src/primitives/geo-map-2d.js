@@ -1,12 +1,16 @@
 /**
- * Browser-Safe GeoMap2D Primitive (Wave 3 History & Documentary)
- * - Offline simplified GeoJSON (FeatureCollection/Feature/Polygon/MultiPolygon), JSON regions, and SVG maps
+ * Browser-Safe GeoMap2D v2 Primitive (Wave 3 History & Documentary + Wave 7 Cinema Cartography / ADR-028)
+ * - Offline TopoJSON v1, GeoJSON (FeatureCollection/Feature/Polygon/MultiPolygon/LineString/Point/GeometryCollection),
+ *   regional JSON, and SVG maps
  * - Loudly rejects remote http(s)/ws(s)/ftp:// URLs (strict zero-network guarantee)
  * - Dual Node (process.getBuiltinModule) + Browser (fetch) + data: URL offline loader with RenderGate barrier
- * - Deterministic Equirectangular & pole-safe Mercator projections + inverse unproject
- * - Spherical SLERP great-circle waypoints (incl. coincident & antipodal guards) + antimeridian subpath splitting
- * - Catmull-Rom cubic Bezier route compilation via VectorPath.subcurve(0, routeProgress)
- * - TimelineRuler era pairing & ArchivalMedia vignette pairing + AudioEventGraph SFX cues
+ * - 5 Canonical Projections: Equirectangular, Mercator, Natural Earth I, Equal Earth, and 3D Rotating Orthographic Globe
+ * - Curved Graticules, Globe/Map Boundary Rims, True Polygon Holes (`evenodd`), & Antimeridian Ring Safety
+ * - Bounded LRU Viewport Cache (`<= 4` viewports) + Fast Polyline / `Path2D` Coastline Renderer
+ * - Zoomed Editorial Inset Map Panels (`insets` + `createVietnamSovereigntyInsets()` for Hoàng Sa & Trường Sa)
+ * - Choropleth `featureStyles`, Pole-of-Inaccessibility Visual-Centroid Labels & Greedy AABB Collision Avoidance
+ * - Opt-in Cartographic Chrome (`showScaleBar`, `showCompassRose`, `showGraticuleLabels`)
+ * - Deterministic Seek-Invariant `flyTo()`, `rotateGlobe()`, `animateRoute()`, & `AudioEventGraph` SFX cues
  */
 
 import { Node } from '../core/node.js';
@@ -16,20 +20,66 @@ import { VectorPath, parseSvgPath, cubicPointAt } from './vector-path.js';
 import { normalizeNfc, resolveFontFamily } from './text-node.js';
 import { parseSvgDimensions } from './archival-media.js';
 import { isTopoJson, decodeTopoJson } from './geo-topo.js';
+import {
+  MAP_PROJECTIONS,
+  DEFAULT_GEO_BOUNDS,
+  MERC_MAX_LAT,
+  wrapLonDeg,
+  mercatorPsi,
+  validateGeoBounds,
+  validateProjectionOpts,
+  naturalEarthForwardRaw,
+  equalEarthForwardRaw,
+  computePseudoCylTransform,
+  orthographicUnitVec,
+  getOrthographicRadius,
+  projectGeoCoord,
+  unprojectGeoCoord,
+  clipOrthographicPolyline,
+  clipOrthographicRing,
+  buildProjectionBoundary,
+  haversineDistanceKm,
+} from './geo-projections.js';
 import { resolveFoleyPreset } from '../audio/foley.js';
 
-export const MAP_PROJECTIONS = Object.freeze(['equirectangular', 'mercator']);
+export {
+  MAP_PROJECTIONS,
+  DEFAULT_GEO_BOUNDS,
+  projectGeoCoord,
+  unprojectGeoCoord,
+  haversineDistanceKm,
+};
 
-const MERC_MAX_LAT = 85.05112878;
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
+const DEFAULT_MAX_VIEWPORT_CACHE = 4;
 
-export const DEFAULT_GEO_BOUNDS = Object.freeze({
-  minLon: -180,
-  maxLon: 180,
-  minLat: -70,
-  maxLat: 80,
-});
+const SCALE_BAR_NICE_KM = Object.freeze([
+  0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000,
+]);
+
+const VALID_INSET_POSITIONS = Object.freeze([
+  'top-left',
+  'top-right',
+  'bottom-left',
+  'bottom-right',
+]);
+
+const INSET_PROJECTIONS = Object.freeze([
+  'mercator',
+  'equirectangular',
+]);
+
+function finiteOr(val, fallback) {
+  if (val === undefined || val === null || val === '') return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function isFeatureKeyTarget(target) {
+  return typeof target === 'string'
+    || (Array.isArray(target) && target.length > 0 && target.every((x) => typeof x === 'string'));
+}
 
 function normZero(v) {
   return Object.is(v, -0) || v === 0 ? 0 : v;
@@ -39,99 +89,6 @@ function isRemoteUrl(src) {
   if (typeof src !== 'string') return false;
   const s = src.trim();
   return /^(?:https?|wss?|ftp):\/\//i.test(s) || s.startsWith('//');
-}
-
-function validateBounds(rawBounds) {
-  const b = rawBounds ?? DEFAULT_GEO_BOUNDS;
-  if (!b || typeof b !== 'object') {
-    throw new RangeError('GeoMap2D bounds must be an object { minLon, maxLon, minLat, maxLat }');
-  }
-  const minLon = Number(b.minLon);
-  const maxLon = Number(b.maxLon);
-  const minLat = Number(b.minLat);
-  const maxLat = Number(b.maxLat);
-  if (
-    !Number.isFinite(minLon) || !Number.isFinite(maxLon)
-    || !Number.isFinite(minLat) || !Number.isFinite(maxLat)
-    || maxLon <= minLon || maxLat <= minLat
-  ) {
-    throw new RangeError(
-      `GeoMap2D invalid bounds: minLon=${b.minLon}, maxLon=${b.maxLon}, minLat=${b.minLat}, maxLat=${b.maxLat}`,
-    );
-  }
-  return { minLon, maxLon, minLat, maxLat };
-}
-
-function validateProjectionOpts(opts = {}) {
-  const width = opts.width ?? 1120;
-  const height = opts.height ?? 560;
-  const projection = opts.projection ?? 'equirectangular';
-  if (!Number.isFinite(width) || width <= 0) {
-    throw new RangeError(`GeoMap2D width must be > 0, got ${width}`);
-  }
-  if (!Number.isFinite(height) || height <= 0) {
-    throw new RangeError(`GeoMap2D height must be > 0, got ${height}`);
-  }
-  if (!MAP_PROJECTIONS.includes(projection)) {
-    throw new RangeError(`GeoMap2D unknown projection "${String(projection)}"; expected one of ${MAP_PROJECTIONS.join(', ')}`);
-  }
-  const bounds = validateBounds(opts.bounds);
-  return { width, height, projection, bounds };
-}
-
-function mercatorPsi(latDeg) {
-  const phi = clamp(latDeg, -MERC_MAX_LAT, MERC_MAX_LAT) * DEG2RAD;
-  return Math.log(Math.tan(Math.PI * 0.25 + phi * 0.5));
-}
-
-/**
- * Project geographic (lon, lat) degrees to local 2D viewport coordinates centered at (0, 0).
- */
-export function projectGeoCoord(lon, lat, opts = {}) {
-  if (!Number.isFinite(lon) || !Number.isFinite(lat)) {
-    throw new RangeError(`projectGeoCoord requires finite (lon, lat), got (${lon}, ${lat})`);
-  }
-  const { width, height, projection, bounds } = validateProjectionOpts(opts);
-  const u = (lon - bounds.minLon) / (bounds.maxLon - bounds.minLon);
-  let v;
-  if (projection === 'mercator') {
-    const psiMin = mercatorPsi(bounds.minLat);
-    const psiMax = mercatorPsi(bounds.maxLat);
-    const denom = psiMax - psiMin;
-    v = Math.abs(denom) > 1e-12 ? (mercatorPsi(lat) - psiMin) / denom : 0.5;
-  } else {
-    v = (lat - bounds.minLat) / (bounds.maxLat - bounds.minLat);
-  }
-  return {
-    x: normZero((u - 0.5) * width),
-    y: normZero((0.5 - v) * height),
-  };
-}
-
-/**
- * Inverse projection from local 2D viewport coordinates (px, py) back to { lon, lat } degrees.
- */
-export function unprojectGeoCoord(px, py, opts = {}) {
-  if (!Number.isFinite(px) || !Number.isFinite(py)) {
-    throw new RangeError(`unprojectGeoCoord requires finite (px, py), got (${px}, ${py})`);
-  }
-  const { width, height, projection, bounds } = validateProjectionOpts(opts);
-  const u = px / width + 0.5;
-  const v = 0.5 - py / height;
-  const lon = bounds.minLon + u * (bounds.maxLon - bounds.minLon);
-  let lat;
-  if (projection === 'mercator') {
-    const psiMin = mercatorPsi(bounds.minLat);
-    const psiMax = mercatorPsi(bounds.maxLat);
-    const psi = lerp(psiMin, psiMax, v);
-    lat = (2 * Math.atan(Math.exp(psi)) - Math.PI * 0.5) * RAD2DEG;
-  } else {
-    lat = bounds.minLat + v * (bounds.maxLat - bounds.minLat);
-  }
-  return {
-    lon: normZero(lon),
-    lat: normZero(lat),
-  };
 }
 
 function readLonLat(pt) {
@@ -228,25 +185,150 @@ export function greatCircleWaypoints(p0, p1, segments = 24) {
 }
 
 /**
- * Split a sequence of { lon, lat } points at antimeridian jumps (|dlon| > 180)
+ * Split an open sequence of { lon, lat } points at seam jumps (|dRelLon| > 180 around `centerLon`)
  * so strokes never wrap horizontally across the entire map viewport.
  */
-function splitAntimeridianPoints(points) {
+function splitAntimeridianPoints(points, centerLon = 0) {
   if (!Array.isArray(points) || points.length === 0) return [];
+  const toRel = (lon) => (centerLon === 0 ? lon : wrapLonDeg(lon - centerLon));
+  const lonPos = centerLon === 0 ? 180 : centerLon + 180 - 1e-6;
+  const lonNeg = centerLon === 0 ? -180 : centerLon - 180 + 1e-6;
+
   const subpaths = [];
   let current = [points[0]];
   for (let i = 1; i < points.length; i++) {
     const prev = points[i - 1];
     const curr = points[i];
-    if (Math.abs(curr.lon - prev.lon) > 180) {
-      if (current.length > 0) subpaths.push(current);
-      current = [curr];
+    const prevRel = toRel(prev.lon);
+    const currRel = toRel(curr.lon);
+    const dRel = currRel - prevRel;
+    if (Math.abs(dRel) > 180) {
+      if (dRel < -180) {
+        // Crossing eastward across +180 -> -180 in relative longitude
+        const d1 = 180 - prevRel;
+        const d2 = currRel + 180;
+        const t = (d1 + d2) > 1e-12 ? clamp(d1 / (d1 + d2), 0, 1) : 0.5;
+        const latCross = lerp(prev.lat, curr.lat, t);
+        current.push({ lon: lonPos, lat: latCross });
+        if (current.length > 0) subpaths.push(current);
+        current = [{ lon: lonNeg, lat: latCross }, curr];
+      } else {
+        // Crossing westward across -180 -> +180 in relative longitude
+        const d1 = prevRel + 180;
+        const d2 = 180 - currRel;
+        const t = (d1 + d2) > 1e-12 ? clamp(d1 / (d1 + d2), 0, 1) : 0.5;
+        const latCross = lerp(prev.lat, curr.lat, t);
+        current.push({ lon: lonNeg, lat: latCross });
+        if (current.length > 0) subpaths.push(current);
+        current = [{ lon: lonPos, lat: latCross }, curr];
+      }
     } else {
       current.push(curr);
     }
   }
   if (current.length > 0) subpaths.push(current);
   return subpaths;
+}
+
+/**
+ * Split a closed polygon ring at seam crossings (|dRelLon| > 180 around `centerLon`, including exact ±180° polar edges)
+ * by interpolating the crossing latitude at `centerLon ± 180°`, producing closed sub-rings with zero cross-viewport chords.
+ */
+function splitAntimeridianRing(ring, centerLon = 0) {
+  if (!Array.isArray(ring) || ring.length < 3) return [];
+  const toRel = (lon) => (centerLon === 0 ? lon : wrapLonDeg(lon - centerLon));
+  const lonPos = centerLon === 0 ? 180 : centerLon + 180 - 1e-6;
+  const lonNeg = centerLon === 0 ? -180 : centerLon - 180 + 1e-6;
+
+  const isSeamCrossing = (a, b) => {
+    const aRel = toRel(a.lon);
+    const bRel = toRel(b.lon);
+    const dRel = bRel - aRel;
+    if (Math.abs(dRel) > 180) return dRel;
+    if (centerLon !== 0 && Math.abs(dRel) >= 180 - 1e-9) {
+      const geoDLon = b.lon - a.lon;
+      if (geoDLon * dRel < -1e-9) return dRel;
+    }
+    return 0;
+  };
+
+  // Fast path: zero seam jumps (true for pre-split Natural Earth TopoJSON when centerLon === 0!)
+  let hasJump = false;
+  for (let i = 1; i < ring.length; i++) {
+    if (isSeamCrossing(ring[i - 1], ring[i]) !== 0) {
+      hasJump = true;
+      break;
+    }
+  }
+  if (!hasJump && isSeamCrossing(ring[ring.length - 1], ring[0]) !== 0) {
+    hasJump = true;
+  }
+  if (!hasJump) return [ring];
+
+  // Normalize closing vertex
+  const pts = ring.slice();
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  if (Math.abs(first.lon - last.lon) > 1e-9 || Math.abs(first.lat - last.lat) > 1e-9) {
+    pts.push(first);
+  }
+
+  const chains = [];
+  let current = [pts[0]];
+
+  const flushChain = () => {
+    if (current.length >= 2) {
+      chains.push(current);
+    }
+    current = [];
+  };
+
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    const dRel = isSeamCrossing(a, b);
+    if (dRel !== 0) {
+      const aRel = toRel(a.lon);
+      const bRel = toRel(b.lon);
+      if (dRel < 0) {
+        // Eastward crossing: +180 -> -180 in relative longitude
+        const d1 = 180 - aRel;
+        const d2 = bRel + 180;
+        const t = (d1 + d2) > 1e-12 ? clamp(d1 / (d1 + d2), 0, 1) : 0.5;
+        const latCross = lerp(a.lat, b.lat, t);
+        current.push({ lon: lonPos, lat: latCross });
+        flushChain();
+        current = [{ lon: lonNeg, lat: latCross }, b];
+      } else {
+        // Westward crossing: -180 -> +180 in relative longitude
+        const d1 = aRel + 180;
+        const d2 = 180 - bRel;
+        const t = (d1 + d2) > 1e-12 ? clamp(d1 / (d1 + d2), 0, 1) : 0.5;
+        const latCross = lerp(a.lat, b.lat, t);
+        current.push({ lon: lonNeg, lat: latCross });
+        flushChain();
+        current = [{ lon: lonPos, lat: latCross }, b];
+      }
+    } else {
+      current.push(b);
+    }
+  }
+  flushChain();
+
+  // Merge wrapped first and last chains at pts[0] so every resulting chain closes on the same seam edge
+  if (chains.length >= 2) {
+    const head = chains[0];
+    const tail = chains[chains.length - 1];
+    const hs = head[0];
+    const te = tail[tail.length - 1];
+    if (Math.abs(toRel(hs.lon) - toRel(te.lon)) < 1e-5 && Math.abs(hs.lat - te.lat) < 1e-6) {
+      const merged = tail.slice(0, -1).concat(head);
+      chains.splice(0, 1, merged);
+      chains.pop();
+    }
+  }
+
+  return chains.filter((c) => c.length >= 3);
 }
 
 /**
@@ -284,6 +366,295 @@ function lineSeg(a, b) {
     { x: lerp(a.x, b.x, 1 / 3), y: lerp(a.y, b.y, 1 / 3) },
     { x: lerp(a.x, b.x, 2 / 3), y: lerp(a.y, b.y, 2 / 3) },
     { x: b.x, y: b.y },
+  ];
+}
+
+/**
+ * Compute shoelace signed area of a 2D ring `Array<{x, y}>`.
+ */
+function ringSignedArea(ring) {
+  if (!Array.isArray(ring) || ring.length < 3) return 0;
+  let area = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    area += (ring[j].x + ring[i].x) * (ring[j].y - ring[i].y);
+  }
+  return area * 0.5;
+}
+
+function pointToSegDistSq(px, py, ax, ay, bx, by) {
+  let x = ax;
+  let y = ay;
+  let dx = bx - x;
+  let dy = by - y;
+  if (dx !== 0 || dy !== 0) {
+    const t = ((px - x) * dx + (py - y) * dy) / (dx * dx + dy * dy);
+    if (t > 1) {
+      x = bx;
+      y = by;
+    } else if (t > 0) {
+      x += dx * t;
+      y += dy * t;
+    }
+  }
+  dx = px - x;
+  dy = py - y;
+  return dx * dx + dy * dy;
+}
+
+/**
+ * Signed Euclidean distance from `(px, py)` to polygon `rings` (`rings[0]` outer, `rings[1..]` holes).
+ * Positive if strictly inside (`evenodd`), negative if outside or inside a hole.
+ */
+function pointToPolygonSignedDist(px, py, rings) {
+  let inside = false;
+  let minDistSq = Infinity;
+  for (let r = 0; r < rings.length; r++) {
+    const ring = rings[r];
+    if (!Array.isArray(ring) || ring.length < 3) continue;
+    for (let i = 0, len = ring.length, j = len - 1; i < len; j = i++) {
+      const a = ring[i];
+      const b = ring[j];
+      if ((a.y > py) !== (b.y > py) && (px < ((b.x - a.x) * (py - a.y)) / (b.y - a.y) + a.x)) {
+        inside = !inside;
+      }
+      const dSq = pointToSegDistSq(px, py, a.x, a.y, b.x, b.y);
+      if (dSq < minDistSq) minDistSq = dSq;
+    }
+  }
+  const d = minDistSq === Infinity ? 0 : Math.sqrt(minDistSq);
+  return inside ? d : -d;
+}
+
+/**
+ * Deterministic Pole-of-Inaccessibility (quadtree interior visual centroid) for a 2D polygon
+ * (`rings = [outerRing, ...holeRings]`). Guarantees the returned `{ x, y, distance }` lies
+ * strictly inside C-shaped, S-shaped, or holed polygons (never in water/enclaves).
+ */
+export function computePolygonVisualCentroid(rings, precision = 1.0) {
+  if (!Array.isArray(rings) || rings.length === 0 || !Array.isArray(rings[0]) || rings[0].length < 3) {
+    return null;
+  }
+  const outer = rings[0];
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < outer.length; i++) {
+    const p = outer[i];
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+
+  const width = maxX - minX;
+  const height = maxY - minY;
+  const cellSize = Math.min(width, height);
+  if (!Number.isFinite(cellSize) || cellSize <= 1e-9) {
+    return {
+      x: normZero(Number.isFinite(minX) ? minX : 0),
+      y: normZero(Number.isFinite(minY) ? minY : 0),
+      distance: 0,
+    };
+  }
+
+  const makeCell = (x, y, h) => {
+    const d = pointToPolygonSignedDist(x, y, rings);
+    return { x, y, h, d, max: d + h * Math.SQRT2 };
+  };
+
+  // Centroid of outer ring as initial candidate
+  let area2 = 0;
+  let cx = 0;
+  let cy = 0;
+  for (let i = 0, len = outer.length, j = len - 1; i < len; j = i++) {
+    const a = outer[i];
+    const b = outer[j];
+    const f = a.x * b.y - b.x * a.y;
+    cx += (a.x + b.x) * f;
+    cy += (a.y + b.y) * f;
+    area2 += f * 3;
+  }
+  let bestCell = Math.abs(area2) > 1e-9
+    ? makeCell(cx / area2, cy / area2, 0)
+    : makeCell(minX + width * 0.5, minY + height * 0.5, 0);
+
+  const bboxCell = makeCell(minX + width * 0.5, minY + height * 0.5, 0);
+  if (bboxCell.d > bestCell.d) bestCell = bboxCell;
+
+  // Deterministic max-heap keyed by cell.max (tie-broken by y, x)
+  const heap = [];
+  const higher = (a, b) => (a.max !== b.max ? a.max > b.max : (a.y !== b.y ? a.y < b.y : a.x < b.x));
+  const heapPush = (item) => {
+    heap.push(item);
+    let idx = heap.length - 1;
+    while (idx > 0) {
+      const parent = (idx - 1) >> 1;
+      if (!higher(heap[idx], heap[parent])) break;
+      const tmp = heap[idx];
+      heap[idx] = heap[parent];
+      heap[parent] = tmp;
+      idx = parent;
+    }
+  };
+  const heapPop = () => {
+    if (heap.length === 0) return null;
+    const top = heap[0];
+    const end = heap.pop();
+    if (heap.length > 0) {
+      heap[0] = end;
+      let idx = 0;
+      const len = heap.length;
+      while (true) {
+        const l = (idx << 1) + 1;
+        const r = l + 1;
+        let largest = idx;
+        if (l < len && higher(heap[l], heap[largest])) largest = l;
+        if (r < len && higher(heap[r], heap[largest])) largest = r;
+        if (largest === idx) break;
+        const tmp = heap[idx];
+        heap[idx] = heap[largest];
+        heap[largest] = tmp;
+        idx = largest;
+      }
+    }
+    return top;
+  };
+
+  const maxCols = 16;
+  const stepX = Math.max(cellSize, width / maxCols);
+  const stepY = Math.max(cellSize, height / maxCols);
+  const initStep = Math.max(stepX, stepY);
+  if (!Number.isFinite(initStep) || initStep <= 1e-9) {
+    return {
+      x: normZero(bestCell.x),
+      y: normZero(bestCell.y),
+      distance: normZero(bestCell.d),
+    };
+  }
+  const h = initStep * 0.5;
+
+  for (let x = minX; x < maxX; x += initStep) {
+    for (let y = minY; y < maxY; y += initStep) {
+      heapPush(makeCell(x + h, y + h, h));
+    }
+  }
+
+  const tol = Math.max(1e-4, Number.isFinite(precision) ? precision : 1.0);
+  let iter = 0;
+  const maxIter = 128;
+
+  while (heap.length > 0 && iter < maxIter) {
+    iter++;
+    const cell = heapPop();
+    if (cell.d > bestCell.d) bestCell = cell;
+    if (cell.max - bestCell.d <= tol) continue;
+
+    const nh = cell.h * 0.5;
+    if (nh <= 1e-6) continue;
+    heapPush(makeCell(cell.x - nh, cell.y - nh, nh));
+    heapPush(makeCell(cell.x + nh, cell.y - nh, nh));
+    heapPush(makeCell(cell.x - nh, cell.y + nh, nh));
+    heapPush(makeCell(cell.x + nh, cell.y + nh, nh));
+  }
+
+  return {
+    x: normZero(bestCell.x),
+    y: normZero(bestCell.y),
+    distance: normZero(bestCell.d),
+  };
+}
+
+/**
+ * Create ready-to-use editorial Obsidian zoomed inset specs for Vietnam's
+ * Quần đảo Hoàng Sa and Quần đảo Trường Sa archipelagos.
+ */
+export function createVietnamSovereigntyInsets(opts = {}) {
+  const cfg = opts && typeof opts === 'object' ? opts : {};
+  const sharedW = Math.max(120, finiteOr(cfg.width, 236));
+  const hsWidth = Math.max(120, finiteOr(cfg.hoangSaWidth, sharedW));
+  const hsHeight = Math.max(100, finiteOr(cfg.hoangSaHeight, finiteOr(cfg.height, 184)));
+  const tsWidth = Math.max(120, finiteOr(cfg.truongSaWidth, sharedW));
+  const tsHeight = Math.max(110, finiteOr(cfg.truongSaHeight, finiteOr(cfg.height, 216)));
+
+  const margin = Math.max(4, finiteOr(cfg.margin, 16));
+  const connector = cfg.connector !== undefined ? cfg.connector : true;
+  const showIslandLabels = cfg.showIslandLabels !== false;
+  const graticule = cfg.graticule !== false;
+  const borderColor = cfg.borderColor ?? null;
+  const bgColor = cfg.bgColor ?? '#0A0B0F';
+  const highlightStroke = cfg.highlightStroke ?? null;
+  const archipelagoStroke = cfg.archipelagoStroke ?? null;
+
+  return [
+    {
+      id: 'inset_hoang_sa',
+      archipelago: 'hoang_sa',
+      title: 'Quần đảo Hoàng Sa'.normalize('NFC'),
+      badge: "16°30'N · 112°E",
+      bounds: { minLon: 110.9, maxLon: 113.1, minLat: 15.55, maxLat: 17.35 },
+      projection: 'mercator',
+      position: cfg.hoangSaPosition ?? 'top-right',
+      width: hsWidth,
+      height: hsHeight,
+      margin,
+      layers: ['archipelago', 'island'],
+      showArchipelagoBounds: false,
+      showArchipelagoLabels: false,
+      showIslandLabels,
+      maxIslandLabels: cfg.maxIslandLabels ?? 6,
+      islandLabelIds: [
+        'vn_hs_phu_lam',
+        'vn_hs_hoang_sa',
+        'vn_hs_tri_ton',
+        'vn_hs_linh_con',
+        'vn_hs_quang_hoa',
+        'vn_hs_bach_quy',
+        'vn_hs_da_bac',
+        'vn_hs_dao_cay',
+      ],
+      graticule,
+      graticuleStep: 0.5,
+      connector,
+      borderColor,
+      bgColor,
+      highlightStroke,
+      archipelagoStroke,
+    },
+    {
+      id: 'inset_truong_sa',
+      archipelago: 'truong_sa',
+      title: 'Quần đảo Trường Sa'.normalize('NFC'),
+      badge: "9°30'N · 113°30'E",
+      bounds: { minLon: 111.1, maxLon: 115.4, minLat: 7.45, maxLat: 11.95 },
+      projection: 'mercator',
+      position: cfg.truongSaPosition ?? 'bottom-right',
+      width: tsWidth,
+      height: tsHeight,
+      margin,
+      layers: ['archipelago', 'island'],
+      showArchipelagoBounds: false,
+      showArchipelagoLabels: false,
+      showIslandLabels,
+      maxIslandLabels: cfg.maxIslandLabels ?? 7,
+      islandLabelIds: [
+        'vn_ts_truong_sa_lon',
+        'vn_ts_song_tu_tay',
+        'vn_ts_nam_yet',
+        'vn_ts_sinh_ton',
+        'vn_ts_an_bang',
+        'vn_ts_son_ca',
+        'vn_ts_phan_vinh',
+        'vn_ts_tien_nu',
+      ],
+      graticule,
+      graticuleStep: 1,
+      connector,
+      borderColor,
+      bgColor,
+      highlightStroke,
+      archipelagoStroke,
+    },
   ];
 }
 
@@ -557,7 +928,7 @@ function parseMapDataObject(data, topoObject = null) {
     return parseMapDataObject(fc);
   }
 
-  // Simplified SVG path collection: { svgPaths: [ 'M ...' | { id?, name?, d, viewBox? } ] }
+  // Simplified SVG path collection
   if (Array.isArray(data.svgPaths)) {
     const vb = data.viewBox ?? { x: 0, y: 0, width: 1000, height: 500 };
     const features = [];
@@ -588,7 +959,7 @@ function parseMapDataObject(data, topoObject = null) {
     return features;
   }
 
-  // Simplified regional JSON: { regions: [{ id?, name?, code?, points | ring | rings | polygons }] }
+  // Simplified regional JSON
   if (Array.isArray(data.regions)) {
     const features = [];
     for (let i = 0; i < data.regions.length; i++) {
@@ -752,6 +1123,319 @@ function normalizeBrowserMapUrl(src) {
   return src;
 }
 
+/**
+ * Create a fast precomputed projection closure for bulk vertex loops inside a single viewport.
+ */
+function createFastProjector(projOpts) {
+  const { width, height, projection, bounds, centerLon, centerLat, roll, globeScale } = projOpts;
+  if (projection === 'equirectangular') {
+    const lonSpan = bounds.maxLon - bounds.minLon;
+    const latSpan = bounds.maxLat - bounds.minLat;
+    const invLon = 1 / lonSpan;
+    const invLat = 1 / latSpan;
+    return (lon, lat) => ({
+      x: normZero(((lon - bounds.minLon) * invLon - 0.5) * width),
+      y: normZero((0.5 - (lat - bounds.minLat) * invLat) * height),
+    });
+  }
+  if (projection === 'mercator') {
+    const invLon = 1 / (bounds.maxLon - bounds.minLon);
+    const psiMin = mercatorPsi(bounds.minLat);
+    const psiMax = mercatorPsi(bounds.maxLat);
+    const denom = psiMax - psiMin;
+    const invDenom = Math.abs(denom) > 1e-12 ? 1 / denom : 0;
+    return (lon, lat) => {
+      const u = (lon - bounds.minLon) * invLon;
+      const v = invDenom !== 0 ? (mercatorPsi(lat) - psiMin) * invDenom : 0.5;
+      return {
+        x: normZero((u - 0.5) * width),
+        y: normZero((0.5 - v) * height),
+      };
+    };
+  }
+  if (projection === 'naturalEarth' || projection === 'equalEarth') {
+    const fwd = projection === 'equalEarth' ? equalEarthForwardRaw : naturalEarthForwardRaw;
+    const tf = computePseudoCylTransform(projection, bounds, width, height, centerLon);
+    return (lon, lat) => {
+      const raw = fwd(lon, lat, centerLon);
+      return {
+        x: normZero((raw.x - tf.midX) * tf.scale),
+        y: normZero(-(raw.y - tf.midY) * tf.scale),
+      };
+    };
+  }
+  // Orthographic
+  const radius = getOrthographicRadius({ width, height, globeScale });
+  const oParams = { centerLon, centerLat, roll };
+  return (lon, lat) => {
+    const v = orthographicUnitVec(lon, lat, oParams);
+    return {
+      x: normZero(v.x * radius),
+      y: normZero(-v.y * radius),
+      visible: v.z >= -1e-9,
+      cosC: normZero(v.z),
+    };
+  };
+}
+
+function isRealCanvas2DCtx(ctx) {
+  return (
+    typeof globalThis.Path2D === 'function'
+    && typeof globalThis.CanvasRenderingContext2D === 'function'
+    && ctx instanceof globalThis.CanvasRenderingContext2D
+  );
+}
+
+function buildPath2DFromPolylines(polylines, close) {
+  if (typeof globalThis.Path2D !== 'function') return null;
+  const p2d = new globalThis.Path2D();
+  for (let i = 0; i < polylines.length; i++) {
+    const pts = polylines[i];
+    if (!pts || pts.length < (close ? 3 : 2)) continue;
+    p2d.moveTo(pts[0].x, pts[0].y);
+    for (let j = 1; j < pts.length; j++) {
+      p2d.lineTo(pts[j].x, pts[j].y);
+    }
+    if (close) p2d.closePath();
+  }
+  return p2d;
+}
+
+function tracePolylinesOnCtx(ctx, polylines, close) {
+  ctx.beginPath();
+  for (let i = 0; i < polylines.length; i++) {
+    const pts = polylines[i];
+    if (!pts || pts.length < (close ? 3 : 2)) continue;
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let j = 1; j < pts.length; j++) {
+      ctx.lineTo(pts[j].x, pts[j].y);
+    }
+    if (close) ctx.closePath();
+  }
+}
+
+/**
+ * Greedy deterministic AABB label collision avoidance manager.
+ */
+function createLabelPlacer(minX, minY, maxX, maxY, pad = 3) {
+  const boxes = [];
+  const overlaps = (a, b) => !(a.x1 <= b.x0 || a.x0 >= b.x1 || a.y1 <= b.y0 || a.y0 >= b.y1);
+
+  return {
+    boxes,
+    reserve(x0, y0, x1, y1, extraPad = pad) {
+      if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) return;
+      boxes.push({
+        x0: Math.min(x0, x1) - extraPad,
+        y0: Math.min(y0, y1) - extraPad,
+        x1: Math.max(x0, x1) + extraPad,
+        y1: Math.max(y0, y1) + extraPad,
+      });
+    },
+    tryPlace(candidates) {
+      for (let i = 0; i < candidates.length; i++) {
+        const c = candidates[i];
+        let x0;
+        let x1;
+        if (c.align === 'center') {
+          x0 = c.x - c.w * 0.5;
+          x1 = c.x + c.w * 0.5;
+        } else if (c.align === 'right') {
+          x0 = c.x - c.w;
+          x1 = c.x;
+        } else {
+          x0 = c.x;
+          x1 = c.x + c.w;
+        }
+        let y0;
+        let y1;
+        if (c.baseline === 'top') {
+          y0 = c.y;
+          y1 = c.y + c.h;
+        } else if (c.baseline === 'bottom') {
+          y0 = c.y - c.h;
+          y1 = c.y;
+        } else {
+          y0 = c.y - c.h * 0.5;
+          y1 = c.y + c.h * 0.5;
+        }
+
+        if (x0 < minX || x1 > maxX || y0 < minY || y1 > maxY) continue;
+        const candBox = { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad };
+        let hit = false;
+        for (let b = 0; b < boxes.length; b++) {
+          if (overlaps(candBox, boxes[b])) {
+            hit = true;
+            break;
+          }
+        }
+        if (!hit) {
+          boxes.push(candBox);
+          return c;
+        }
+      }
+      return null;
+    },
+  };
+}
+
+function measureLabelWidth(ctx, text, fontSize) {
+  if (typeof ctx.measureText === 'function') {
+    const w = Number(ctx.measureText(text)?.width);
+    if (Number.isFinite(w) && w > 0) return w;
+  }
+  return text.length * fontSize * 0.58;
+}
+
+function formatLonTick(lon) {
+  const r = Math.round(lon * 10) / 10;
+  if (Math.abs(r) < 1e-6) return '0°';
+  if (Math.abs(Math.abs(r) - 180) < 1e-6) return '180°';
+  return `${Math.abs(r)}°${r > 0 ? 'E' : 'W'}`;
+}
+
+function formatLatTick(lat) {
+  const r = Math.round(lat * 10) / 10;
+  if (Math.abs(r) < 1e-6) return '0°';
+  return `${Math.abs(r)}°${r > 0 ? 'N' : 'S'}`;
+}
+
+function fitBoundsAspect(rawBounds, width, height, projection = 'mercator', padRatio = 0.06) {
+  let { minLon, maxLon, minLat, maxLat } = validateGeoBounds(rawBounds);
+  const lonPad = (maxLon - minLon) * padRatio;
+  const latPad = (maxLat - minLat) * padRatio;
+  minLon -= lonPad;
+  maxLon += lonPad;
+  minLat -= latPad;
+  maxLat += latPad;
+
+  const targetAspect = width / Math.max(1, height);
+  if (projection === 'mercator') {
+    minLat = clamp(minLat, -MERC_MAX_LAT, MERC_MAX_LAT);
+    maxLat = clamp(maxLat, -MERC_MAX_LAT, MERC_MAX_LAT);
+    let psiMin = mercatorPsi(minLat);
+    let psiMax = mercatorPsi(maxLat);
+    const psiSpan = Math.max(1e-9, psiMax - psiMin);
+    const lonSpan = Math.max(1e-9, maxLon - minLon);
+    const curAspect = (lonSpan * DEG2RAD) / psiSpan;
+    if (curAspect < targetAspect) {
+      const newLonSpan = (psiSpan * targetAspect) / DEG2RAD;
+      const midLon = (minLon + maxLon) * 0.5;
+      minLon = midLon - newLonSpan * 0.5;
+      maxLon = midLon + newLonSpan * 0.5;
+    } else if (curAspect > targetAspect) {
+      const newPsiSpan = (lonSpan * DEG2RAD) / targetAspect;
+      const midPsi = (psiMin + psiMax) * 0.5;
+      psiMin = midPsi - newPsiSpan * 0.5;
+      psiMax = midPsi + newPsiSpan * 0.5;
+      minLat = clamp((2 * Math.atan(Math.exp(psiMin)) - Math.PI * 0.5) * RAD2DEG, -MERC_MAX_LAT, MERC_MAX_LAT);
+      maxLat = clamp((2 * Math.atan(Math.exp(psiMax)) - Math.PI * 0.5) * RAD2DEG, -MERC_MAX_LAT, MERC_MAX_LAT);
+    }
+  } else {
+    const lonSpan = Math.max(1e-9, maxLon - minLon);
+    const latSpan = Math.max(1e-9, maxLat - minLat);
+    const curAspect = lonSpan / latSpan;
+    if (curAspect < targetAspect) {
+      const newLonSpan = latSpan * targetAspect;
+      const midLon = (minLon + maxLon) * 0.5;
+      minLon = midLon - newLonSpan * 0.5;
+      maxLon = midLon + newLonSpan * 0.5;
+    } else if (curAspect > targetAspect) {
+      const newLatSpan = lonSpan / targetAspect;
+      const midLat = (minLat + maxLat) * 0.5;
+      minLat = midLat - newLatSpan * 0.5;
+      maxLat = midLat + newLatSpan * 0.5;
+    }
+  }
+  return { minLon: normZero(minLon), maxLon: normZero(maxLon), minLat: normZero(minLat), maxLat: normZero(maxLat) };
+}
+
+function normalizeInsetSpec(raw, idx = 0) {
+  if (!raw || typeof raw !== 'object') {
+    throw new TypeError(`GeoMap2D inset[${idx}] must be an object`);
+  }
+  const id = normalizeNfc(String(raw.id ?? `inset_${idx}`));
+  const bounds = validateGeoBounds(raw.bounds);
+  const projection = raw.projection !== undefined && raw.projection !== null ? raw.projection : 'mercator';
+  if (typeof projection !== 'string' || !INSET_PROJECTIONS.includes(projection)) {
+    throw new RangeError(
+      `GeoMap2D inset "${id}" unsupported projection "${String(projection)}"; expected one of ${INSET_PROJECTIONS.join(', ')}`,
+    );
+  }
+  validateProjectionOpts({ width: 100, height: 100, projection, bounds });
+
+  const position = raw.position !== undefined && raw.position !== null ? raw.position : 'top-right';
+  if (typeof position !== 'string' || !VALID_INSET_POSITIONS.includes(position)) {
+    throw new RangeError(
+      `GeoMap2D inset "${id}" invalid position "${String(position)}"; expected one of ${VALID_INSET_POSITIONS.join(', ')}`,
+    );
+  }
+
+  let connector = raw.connector !== undefined ? raw.connector : true;
+  if (connector && typeof connector === 'object') {
+    if (connector.sourceBounds !== undefined && connector.sourceBounds !== null) {
+      validateGeoBounds(connector.sourceBounds);
+    }
+    connector = {
+      ...connector,
+      ...(connector.sourceBounds ? { sourceBounds: validateGeoBounds(connector.sourceBounds) } : {}),
+    };
+  }
+
+  const title = raw.title != null ? normalizeNfc(String(raw.title)) : '';
+  const badge = raw.badge != null ? normalizeNfc(String(raw.badge)) : '';
+  const rect = raw.rect && typeof raw.rect === 'object'
+    ? {
+        x: Number(raw.rect.x),
+        y: Number(raw.rect.y),
+        width: Number(raw.rect.width),
+        height: Number(raw.rect.height),
+      }
+    : null;
+  if (rect && (!Number.isFinite(rect.x) || !Number.isFinite(rect.y) || !Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width <= 0 || rect.height <= 0)) {
+    throw new RangeError(`GeoMap2D inset "${id}" has invalid rect`);
+  }
+
+  const graticuleStepRaw = finiteOr(raw.graticuleStep, 1);
+
+  return {
+    id,
+    archipelago: raw.archipelago ? normalizeNfc(String(raw.archipelago)).toLowerCase() : null,
+    title,
+    badge,
+    bounds,
+    projection,
+    rect,
+    position,
+    width: Math.max(60, finiteOr(raw.width, 220)),
+    height: Math.max(60, finiteOr(raw.height, 170)),
+    margin: Math.max(0, finiteOr(raw.margin, 14)),
+    offsetX: finiteOr(raw.offsetX, 0),
+    offsetY: finiteOr(raw.offsetY, 0),
+    layers: Array.isArray(raw.layers) ? raw.layers.map((l) => normalizeNfc(String(l)).toLowerCase()) : null,
+    highlightRegions: Array.isArray(raw.highlightRegions)
+      ? raw.highlightRegions.map((r) => normalizeNfc(String(r)))
+      : null,
+    highlightStroke: raw.highlightStroke ?? null,
+    archipelagoStroke: raw.archipelagoStroke ?? null,
+    showArchipelagoBounds: Boolean(raw.showArchipelagoBounds ?? false),
+    showArchipelagoLabels: Boolean(raw.showArchipelagoLabels ?? false),
+    showIslandLabels: raw.showIslandLabels !== false,
+    islandLabelIds: Array.isArray(raw.islandLabelIds)
+      ? raw.islandLabelIds.map((k) => normalizeNfc(String(k)).toLowerCase())
+      : null,
+    maxIslandLabels: Math.max(0, Math.floor(finiteOr(raw.maxIslandLabels, 8))),
+    graticule: raw.graticule !== false,
+    graticuleStep: graticuleStepRaw > 0 ? graticuleStepRaw : 1,
+    connector,
+    borderColor: raw.borderColor ?? null,
+    borderWidth: Math.max(0, finiteOr(raw.borderWidth, 1.2)),
+    bgColor: raw.bgColor !== undefined ? raw.bgColor : '#0A0B0F',
+    titleColor: raw.titleColor ?? null,
+    visible: raw.visible !== false,
+  };
+}
+
 export class GeoMap2D extends Node {
   constructor(opts = {}) {
     super({ idPrefix: 'geomap', ...opts });
@@ -761,6 +1445,10 @@ export class GeoMap2D extends Node {
     this.height = validated.height;
     this.projection = validated.projection;
     this.bounds = validated.bounds;
+    this.centerLon = validated.centerLon;
+    this.centerLat = validated.centerLat;
+    this.roll = validated.roll;
+    this.globeScale = validated.globeScale;
 
     const graticuleStep = opts.graticuleStep ?? 30;
     if (!Number.isFinite(graticuleStep) || graticuleStep <= 0) {
@@ -771,6 +1459,14 @@ export class GeoMap2D extends Node {
     this.graticuleColor = opts.graticuleColor ?? PALETTE.inkFaint;
 
     this.bgColor = opts.bgColor !== undefined ? opts.bgColor : PALETTE.bgElevated;
+    this.oceanFill = opts.oceanFill !== undefined
+      ? opts.oceanFill
+      : (this.projection === 'orthographic' || this.projection === 'naturalEarth' || this.projection === 'equalEarth'
+          ? '#0B0D12'
+          : null);
+    this.rimColor = opts.rimColor ?? null;
+    this.rimWidth = Number.isFinite(Number(opts.rimWidth)) ? Math.max(0, Number(opts.rimWidth)) : 1.25;
+
     this.landFill = opts.landFill ?? PALETTE.bgSubtle;
     this.landStroke = opts.landStroke ?? PALETTE.inkDim;
     this.strokeWidth = Number.isFinite(Number(opts.strokeWidth)) ? Math.max(0, Number(opts.strokeWidth)) : 1.2;
@@ -780,6 +1476,25 @@ export class GeoMap2D extends Node {
       : [];
     this.highlightFill = opts.highlightFill ?? 'rgba(234, 179, 8, 0.16)';
     this.highlightStroke = opts.highlightStroke ?? PALETTE.accentAmber;
+
+    // Choropleth per-feature style map: { [idOrCode]: { fill?, stroke?, strokeWidth?, opacity?, label? } }
+    this.featureStyles = opts.featureStyles && typeof opts.featureStyles === 'object' && !Array.isArray(opts.featureStyles)
+      ? { ...opts.featureStyles }
+      : {};
+
+    // Zoomed editorial inset panels (e.g., Hoàng Sa & Trường Sa)
+    if (opts.insets !== undefined && opts.insets !== null && !Array.isArray(opts.insets)) {
+      throw new TypeError('GeoMap2D opts.insets must be an array of inset specifications');
+    }
+    this.insets = Array.isArray(opts.insets)
+      ? opts.insets.map((ins, idx) => normalizeInsetSpec(ins, idx))
+      : [];
+
+    // Cartographic chrome (opt-in)
+    this.showScaleBar = opts.showScaleBar ?? false;
+    this.showCompassRose = opts.showCompassRose ?? false;
+    this.showGraticuleLabels = opts.showGraticuleLabels ?? false;
+    this.enableLabelCollisionAvoidance = opts.enableLabelCollisionAvoidance !== false;
 
     this.routeColor = opts.routeColor ?? PALETTE.accentAmber;
     this.secondaryRouteColor = opts.secondaryRouteColor ?? PALETTE.accentSlate;
@@ -839,8 +1554,12 @@ export class GeoMap2D extends Node {
     this._baseUrl = opts.baseUrl ?? null;
     this._syncLoad = opts.syncLoad !== false;
     this._features = [];
-    this._featurePathsCache = new Map();
-    this._routeCache = new Map();
+    this._maxViewportCacheEntries = Math.max(
+      1,
+      Math.min(16, Math.floor(Number(opts.maxViewportCacheEntries ?? DEFAULT_MAX_VIEWPORT_CACHE) || DEFAULT_MAX_VIEWPORT_CACHE)),
+    );
+    this._viewportCache = new Map();
+    this._legacyRouteVps = [];
     this._ready = false;
     this._loadError = null;
     this._readyPromise = Promise.resolve(this);
@@ -879,6 +1598,84 @@ export class GeoMap2D extends Node {
     }
   }
 
+  _getProjectionOpts() {
+    return {
+      width: this.width,
+      height: this.height,
+      projection: this.projection,
+      bounds: this.bounds,
+      centerLon: this.centerLon,
+      centerLat: this.centerLat,
+      roll: this.roll,
+      globeScale: this.globeScale,
+    };
+  }
+
+  _getViewportCacheKey() {
+    const b = this.bounds;
+    return [
+      this.projection,
+      `${this.width}x${this.height}`,
+      `${Number(b.minLon).toFixed(6)},${Number(b.maxLon).toFixed(6)},${Number(b.minLat).toFixed(6)},${Number(b.maxLat).toFixed(6)}`,
+      `${Number(this.centerLon).toFixed(4)},${Number(this.centerLat).toFixed(4)},${Number(this.roll).toFixed(4)},${Number(this.globeScale).toFixed(4)}`,
+    ].join('|');
+  }
+
+  _getViewportCache() {
+    const key = this._getViewportCacheKey();
+    const existing = this._viewportCache.get(key);
+    if (existing) {
+      // Refresh LRU recency
+      this._viewportCache.delete(key);
+      this._viewportCache.set(key, existing);
+      return existing;
+    }
+    const projOpts = this._getProjectionOpts();
+    const entry = {
+      key,
+      projOpts,
+      fastProject: createFastProjector(projOpts),
+      boundary: buildProjectionBoundary(projOpts),
+      fastGeoms: new Map(),
+      vectorPaths: new Map(),
+      routes: new Map(),
+      centroids: new Map(),
+    };
+    this._viewportCache.set(key, entry);
+    while (this._viewportCache.size > this._maxViewportCacheEntries) {
+      const oldestKey = this._viewportCache.keys().next().value;
+      this._viewportCache.delete(oldestKey);
+    }
+    return entry;
+  }
+
+  clearCaches() {
+    this._viewportCache.clear();
+    return this;
+  }
+
+  getCacheStats() {
+    let fastGeoms = 0;
+    let vectorPaths = 0;
+    let routes = 0;
+    for (const entry of this._viewportCache.values()) {
+      for (const bucket of entry.fastGeoms.values()) {
+        fastGeoms += Object.keys(bucket).length;
+      }
+      for (const bucket of entry.vectorPaths.values()) {
+        vectorPaths += Object.keys(bucket).length;
+      }
+      routes += entry.routes.size;
+    }
+    return {
+      viewportCount: this._viewportCache.size,
+      maxViewports: this._maxViewportCacheEntries,
+      fastGeoms,
+      vectorPaths,
+      routes,
+    };
+  }
+
   _initSourceLoad() {
     if (!this.src) {
       this._ready = true;
@@ -889,7 +1686,7 @@ export class GeoMap2D extends Node {
       try {
         const raw = decodeDataUrlText(this.src);
         this._features = parseRawMapText(raw, 'data:', this.topoObject);
-        this._featurePathsCache.clear();
+        this._viewportCache.clear();
         this._ready = true;
         this._readyPromise = Promise.resolve(this);
       } catch (err) {
@@ -921,7 +1718,7 @@ export class GeoMap2D extends Node {
         if (loadedText !== null) {
           try {
             this._features = parseRawMapText(loadedText, this.src, this.topoObject);
-            this._featurePathsCache.clear();
+            this._viewportCache.clear();
             this._ready = true;
             this._readyPromise = Promise.resolve(this);
           } catch (parseErr) {
@@ -963,10 +1760,13 @@ export class GeoMap2D extends Node {
           }
           try {
             this._features = parseRawMapText(loadedText, this.src, this.topoObject);
-            this._featurePathsCache.clear();
+            this._viewportCache.clear();
             this._ready = true;
             if (this.autoFitBounds) {
               this.fitBounds(this.fitTarget, this.fitOptions);
+              if (this._initialState) {
+                this._initialState.bounds = { ...this.bounds };
+              }
             }
             return this;
           } catch (parseErr) {
@@ -988,10 +1788,13 @@ export class GeoMap2D extends Node {
           }
           const raw = await res.text();
           this._features = parseRawMapText(raw, resolvedUrl, this.topoObject);
-          this._featurePathsCache.clear();
+          this._viewportCache.clear();
           this._ready = true;
           if (this.autoFitBounds) {
             this.fitBounds(this.fitTarget, this.fitOptions);
+            if (this._initialState) {
+              this._initialState.bounds = { ...this.bounds };
+            }
           }
           return this;
         })
@@ -1031,24 +1834,17 @@ export class GeoMap2D extends Node {
   }
 
   project(lon, lat) {
-    return projectGeoCoord(lon, lat, {
-      width: this.width,
-      height: this.height,
-      projection: this.projection,
-      bounds: this.bounds,
-    });
+    return projectGeoCoord(lon, lat, this._getProjectionOpts());
   }
 
   unproject(px, py) {
-    return unprojectGeoCoord(px, py, {
-      width: this.width,
-      height: this.height,
-      projection: this.projection,
-      bounds: this.bounds,
-    });
+    return unprojectGeoCoord(px, py, this._getProjectionOpts());
   }
 
-  fitBounds(boundsOrFeatures = null, opts = {}) {
+  /**
+   * Pure non-mutating bounds computation for `fitBounds()` and `flyTo()`.
+   */
+  _computeFittedBounds(boundsOrFeatures = null, opts = {}) {
     const cfg = opts && typeof opts === 'object' ? opts : {};
     const minSpanDeg = cfg.minSpanDeg ?? this.fitBoundsMinSpanDeg;
     if (typeof minSpanDeg !== 'number' || !Number.isFinite(minSpanDeg) || minSpanDeg <= 0) {
@@ -1215,13 +2011,7 @@ export class GeoMap2D extends Node {
 
     if (coords.length === 0) {
       if (cfg.fallbackToDefault === true) {
-        this.bounds = { ...DEFAULT_GEO_BOUNDS };
-        this._featurePathsCache.clear();
-        this._routeCache.clear();
-        for (let i = 0; i < this.routes.length; i++) {
-          this._compileRoutePath(this.routes[i], i);
-        }
-        return this;
+        return { ...DEFAULT_GEO_BOUNDS };
       }
       throw new RangeError('GeoMap2D.fitBounds requires at least one valid geographic coordinate');
     }
@@ -1352,18 +2142,393 @@ export class GeoMap2D extends Node {
       }
     }
 
-    this.bounds = {
+    return {
       minLon: normZero(minLon),
       maxLon: normZero(maxLon),
       minLat: normZero(minLat),
       maxLat: normZero(maxLat),
     };
-    this._featurePathsCache.clear();
-    this._routeCache.clear();
+  }
+
+  fitBounds(boundsOrFeatures = null, opts = {}) {
+    this.bounds = this._computeFittedBounds(boundsOrFeatures, opts);
+    this._viewportCache.clear();
     for (let i = 0; i < this.routes.length; i++) {
       this._compileRoutePath(this.routes[i], i);
     }
     return this;
+  }
+
+  /**
+   * Deterministic, seek-invariant animated camera flight between geographic bounds
+   * (or orthographic globe orientation when `projection === 'orthographic'`).
+   * Works seamlessly with `Timeline.bake()` / `captureInitialState()` / `resetToInitialState()`.
+   */
+  flyTo(timeline, target, opts = {}) {
+    if (!timeline || typeof timeline.action !== 'function') {
+      throw new TypeError('GeoMap2D.flyTo requires a valid Timeline instance');
+    }
+    const cfg = opts && typeof opts === 'object' ? opts : {};
+    const easeName = cfg.ease ?? 'power3.inOut';
+    resolveEasing(easeName);
+
+    const rawDuration = cfg.duration !== undefined ? Number(cfg.duration) : 1.5;
+    if (!Number.isFinite(rawDuration) || rawDuration <= 0) {
+      throw new RangeError(`GeoMap2D.flyTo duration must be a finite number > 0, got ${cfg.duration}`);
+    }
+    const duration = rawDuration;
+
+    const sfxOpt = cfg.sfx !== undefined ? cfg.sfx : 'whoosh';
+    if (typeof sfxOpt === 'string' && !resolveFoleyPreset(sfxOpt)) {
+      throw new RangeError(`GeoMap2D.flyTo unknown sfx preset "${sfxOpt}"`);
+    }
+    const endSfxRaw = cfg.endSfx === true ? 'tick' : cfg.endSfx;
+    if (typeof endSfxRaw === 'string' && !resolveFoleyPreset(endSfxRaw)) {
+      throw new RangeError(`GeoMap2D.flyTo unknown endSfx preset "${endSfxRaw}"`);
+    }
+
+    // On orthographic globe, flyTo smoothly rotates the globe to the target coordinates/region
+    if (this.projection === 'orthographic') {
+      if (cfg.roll !== undefined && !Number.isFinite(Number(cfg.roll))) {
+        throw new RangeError(`GeoMap2D.flyTo roll must be finite, got ${cfg.roll}`);
+      }
+      const orthoCfg = {
+        ...cfg,
+        duration,
+        shortestPath: cfg.shortestPath ?? true,
+      };
+      if (
+        target && typeof target === 'object' && !Array.isArray(target)
+        && ('centerLon' in target || 'centerLat' in target || 'roll' in target || 'deltaLon' in target || 'lon' in target)
+      ) {
+        return this.rotateGlobe(timeline, target, orthoCfg);
+      }
+      if (isFeatureKeyTarget(target) || target === null || target === undefined) {
+        return this.rotateGlobe(timeline, target, orthoCfg);
+      }
+      const targetBounds = this._computeFittedBounds(target, { ...cfg, preserveAspect: false });
+      return this.rotateGlobe(
+        timeline,
+        {
+          centerLon: (targetBounds.minLon + targetBounds.maxLon) * 0.5,
+          centerLat: (targetBounds.minLat + targetBounds.maxLat) * 0.5,
+          ...(cfg.roll !== undefined ? { roll: Number(cfg.roll) } : {}),
+        },
+        orthoCfg,
+      );
+    }
+
+    const explicitFrom = cfg.from !== undefined && cfg.from !== null ? validateGeoBounds(cfg.from) : null;
+    let resolvedTargetBounds = null;
+    let deferredResolveErr = null;
+    let isDeferred = false;
+
+    if (
+      target && typeof target === 'object' && !Array.isArray(target)
+      && 'minLon' in target && 'maxLon' in target && 'minLat' in target && 'maxLat' in target
+      && cfg.fit !== true
+    ) {
+      resolvedTargetBounds = validateGeoBounds(target);
+    } else if (!this._ready && (isFeatureKeyTarget(target) || target === null || target === undefined)) {
+      isDeferred = true;
+      const resolveNow = () => {
+        if (resolvedTargetBounds) return resolvedTargetBounds;
+        if (deferredResolveErr) throw deferredResolveErr;
+        if (!this._ready) {
+          if (this._loadError) throw this._loadError;
+          return null;
+        }
+        try {
+          resolvedTargetBounds = this._computeFittedBounds(target, cfg);
+          return resolvedTargetBounds;
+        } catch (err) {
+          deferredResolveErr = err;
+          throw err;
+        }
+      };
+      this._readyPromise.then(
+        () => {
+          try {
+            resolveNow();
+          } catch {
+            // Cached on deferredResolveErr; thrown loudly on evaluation
+          }
+        },
+        () => {},
+      );
+    } else {
+      resolvedTargetBounds = this._computeFittedBounds(target, cfg);
+    }
+
+    const getTargetBounds = () => {
+      if (resolvedTargetBounds) return resolvedTargetBounds;
+      if (deferredResolveErr) throw deferredResolveErr;
+      if (!this._ready) {
+        if (this._loadError) throw this._loadError;
+        return null;
+      }
+      try {
+        resolvedTargetBounds = this._computeFittedBounds(target, cfg);
+        return resolvedTargetBounds;
+      } catch (err) {
+        deferredResolveErr = err;
+        throw err;
+      }
+    };
+    void isDeferred;
+
+    const at = cfg.at !== undefined ? cfg.at : timeline.cursor;
+    const linearBounds = Boolean(cfg.linearBounds ?? false);
+
+    timeline.registerTarget(this);
+
+    timeline.action(
+      at,
+      duration,
+      (p) => {
+        const targetBounds = getTargetBounds();
+        if (!targetBounds) return;
+        const start = explicitFrom ?? this.bounds;
+        if (p <= 0) {
+          this.bounds = {
+            minLon: normZero(start.minLon),
+            maxLon: normZero(start.maxLon),
+            minLat: normZero(start.minLat),
+            maxLat: normZero(start.maxLat),
+          };
+          return;
+        }
+        if (p >= 1) {
+          this.bounds = {
+            minLon: normZero(targetBounds.minLon),
+            maxLon: normZero(targetBounds.maxLon),
+            minLat: normZero(targetBounds.minLat),
+            maxLat: normZero(targetBounds.maxLat),
+          };
+          return;
+        }
+        if (linearBounds) {
+          this.bounds = {
+            minLon: normZero(lerp(start.minLon, targetBounds.minLon, p)),
+            maxLon: normZero(lerp(start.maxLon, targetBounds.maxLon, p)),
+            minLat: normZero(lerp(start.minLat, targetBounds.minLat, p)),
+            maxLat: normZero(lerp(start.maxLat, targetBounds.maxLat, p)),
+          };
+          return;
+        }
+        const sSpanLon = Math.max(1e-6, start.maxLon - start.minLon);
+        const sSpanLat = Math.max(1e-6, start.maxLat - start.minLat);
+        const tSpanLon = Math.max(1e-6, targetBounds.maxLon - targetBounds.minLon);
+        const tSpanLat = Math.max(1e-6, targetBounds.maxLat - targetBounds.minLat);
+        const sMidLon = (start.minLon + start.maxLon) * 0.5;
+        const sMidLat = (start.minLat + start.maxLat) * 0.5;
+        const tMidLon = (targetBounds.minLon + targetBounds.maxLon) * 0.5;
+        const tMidLat = (targetBounds.minLat + targetBounds.maxLat) * 0.5;
+
+        const cLon = lerp(sMidLon, tMidLon, p);
+        const cLat = lerp(sMidLat, tMidLat, p);
+        const curSpanLon = sSpanLon * Math.pow(tSpanLon / sSpanLon, p);
+        const curSpanLat = sSpanLat * Math.pow(tSpanLat / sSpanLat, p);
+        this.bounds = {
+          minLon: normZero(cLon - curSpanLon * 0.5),
+          maxLon: normZero(cLon + curSpanLon * 0.5),
+          minLat: normZero(cLat - curSpanLat * 0.5),
+          maxLat: normZero(cLat + curSpanLat * 0.5),
+        };
+      },
+      {
+        target: this,
+        at,
+        duration,
+        ease: easeName,
+        persist: cfg.persist ?? true,
+        sfx: sfxOpt || undefined,
+        advance: cfg.advance !== undefined ? cfg.advance : (cfg.at === undefined),
+        label: cfg.label ?? `geomap_flyto_${this.id}`,
+      },
+    );
+
+    if (endSfxRaw) {
+      timeline.sfx(endSfxRaw, at + duration);
+    }
+    return timeline;
+  }
+
+  /**
+   * Deterministic, seek-invariant 3D globe rotation (`centerLon`, `centerLat`, `roll`) bound to Timeline.
+   */
+  rotateGlobe(timeline, target = {}, opts = {}) {
+    if (!timeline || typeof timeline.action !== 'function') {
+      throw new TypeError('GeoMap2D.rotateGlobe requires a valid Timeline instance');
+    }
+    const cfg = opts && typeof opts === 'object' ? opts : {};
+    const easeName = cfg.ease ?? 'power3.inOut';
+    resolveEasing(easeName);
+
+    const rawDuration = cfg.duration !== undefined ? Number(cfg.duration) : 2.0;
+    if (!Number.isFinite(rawDuration) || rawDuration <= 0) {
+      throw new RangeError(`GeoMap2D.rotateGlobe duration must be a finite number > 0, got ${cfg.duration}`);
+    }
+    const duration = rawDuration;
+
+    const sfxOpt = cfg.sfx !== undefined ? cfg.sfx : 'whoosh';
+    if (typeof sfxOpt === 'string' && !resolveFoleyPreset(sfxOpt)) {
+      throw new RangeError(`GeoMap2D.rotateGlobe unknown sfx preset "${sfxOpt}"`);
+    }
+    const endSfxRaw = cfg.endSfx === true ? 'tick' : cfg.endSfx;
+    if (typeof endSfxRaw === 'string' && !resolveFoleyPreset(endSfxRaw)) {
+      throw new RangeError(`GeoMap2D.rotateGlobe unknown endSfx preset "${endSfxRaw}"`);
+    }
+
+    if (cfg.roll !== undefined && !Number.isFinite(Number(cfg.roll))) {
+      throw new RangeError(`GeoMap2D.rotateGlobe roll must be finite, got ${cfg.roll}`);
+    }
+
+    let explicitFrom = null;
+    if (cfg.from !== undefined && cfg.from !== null) {
+      if (typeof cfg.from !== 'object' || Array.isArray(cfg.from)) {
+        throw new TypeError('GeoMap2D.rotateGlobe opts.from must be an object');
+      }
+      explicitFrom = { ...cfg.from };
+      if (explicitFrom.centerLon === undefined && explicitFrom.lon !== undefined) {
+        explicitFrom.centerLon = explicitFrom.lon;
+      }
+      if (explicitFrom.centerLat === undefined && explicitFrom.lat !== undefined) {
+        explicitFrom.centerLat = explicitFrom.lat;
+      }
+      for (const k of ['centerLon', 'centerLat', 'roll']) {
+        if (explicitFrom[k] !== undefined && !Number.isFinite(Number(explicitFrom[k]))) {
+          throw new RangeError(`GeoMap2D.rotateGlobe from.${k} must be finite, got ${explicitFrom[k]}`);
+        }
+      }
+      if (explicitFrom.centerLat !== undefined) {
+        const latVal = Number(explicitFrom.centerLat);
+        if (latVal < -90 || latVal > 90) {
+          throw new RangeError(`GeoMap2D.rotateGlobe from.centerLat must be in [-90, 90], got ${explicitFrom.centerLat}`);
+        }
+      }
+    }
+
+    let resolvedSpec = null;
+    let deferredResolveErr = null;
+
+    const buildFeatureSpec = () => {
+      const b = this._computeFittedBounds(target, { ...cfg, preserveAspect: false });
+      return {
+        centerLon: (b.minLon + b.maxLon) * 0.5,
+        centerLat: (b.minLat + b.maxLat) * 0.5,
+        ...(cfg.roll !== undefined ? { roll: Number(cfg.roll) } : {}),
+      };
+    };
+
+    if (isFeatureKeyTarget(target) || target === null || target === undefined) {
+      if (this._ready) {
+        resolvedSpec = buildFeatureSpec();
+      } else {
+        this._readyPromise.then(
+          () => {
+            if (resolvedSpec || deferredResolveErr || !this._ready) return;
+            try {
+              resolvedSpec = buildFeatureSpec();
+            } catch (err) {
+              deferredResolveErr = err;
+            }
+          },
+          () => {},
+        );
+      }
+    } else if (Array.isArray(target) && target.length >= 2) {
+      const pt = readLonLat(target);
+      resolvedSpec = {
+        centerLon: pt.lon,
+        centerLat: pt.lat,
+        ...(cfg.roll !== undefined ? { roll: Number(cfg.roll) } : {}),
+      };
+    } else if (target && typeof target === 'object') {
+      const spec = { ...target };
+      if (spec.centerLon === undefined && spec.lon !== undefined) spec.centerLon = Number(spec.lon);
+      if (spec.centerLat === undefined && spec.lat !== undefined) spec.centerLat = Number(spec.lat);
+      for (const k of ['centerLon', 'centerLat', 'roll', 'deltaLon', 'deltaLat', 'deltaRoll']) {
+        if (spec[k] !== undefined && !Number.isFinite(Number(spec[k]))) {
+          throw new RangeError(`GeoMap2D.rotateGlobe ${k} must be finite, got ${spec[k]}`);
+        }
+      }
+      resolvedSpec = spec;
+    } else {
+      throw new TypeError('GeoMap2D.rotateGlobe requires a target object, [lon, lat], or feature key');
+    }
+
+    const getSpec = () => {
+      if (resolvedSpec) return resolvedSpec;
+      if (deferredResolveErr) throw deferredResolveErr;
+      if (!this._ready) {
+        if (this._loadError) throw this._loadError;
+        return null;
+      }
+      try {
+        resolvedSpec = buildFeatureSpec();
+        return resolvedSpec;
+      } catch (err) {
+        deferredResolveErr = err;
+        throw err;
+      }
+    };
+
+    const shortestPath = Boolean(cfg.shortestPath ?? false);
+    const at = cfg.at !== undefined ? cfg.at : timeline.cursor;
+
+    timeline.registerTarget(this);
+
+    timeline.action(
+      at,
+      duration,
+      (p) => {
+        const spec = getSpec();
+        if (!spec) return;
+        const sLon = explicitFrom?.centerLon !== undefined ? Number(explicitFrom.centerLon) : this.centerLon;
+        const sLat = explicitFrom?.centerLat !== undefined ? Number(explicitFrom.centerLat) : this.centerLat;
+        const sRoll = explicitFrom?.roll !== undefined ? Number(explicitFrom.roll) : this.roll;
+
+        let tLon = sLon;
+        if (spec.deltaLon !== undefined) {
+          tLon = sLon + Number(spec.deltaLon);
+        } else if (spec.centerLon !== undefined) {
+          tLon = Number(spec.centerLon);
+          if (shortestPath) {
+            let diff = ((tLon - sLon + 180) % 360 + 360) % 360 - 180;
+            tLon = sLon + diff;
+          }
+        }
+        const tLat = spec.deltaLat !== undefined
+          ? clamp(sLat + Number(spec.deltaLat), -90, 90)
+          : (spec.centerLat !== undefined ? clamp(Number(spec.centerLat), -90, 90) : sLat);
+        const tRoll = spec.deltaRoll !== undefined
+          ? sRoll + Number(spec.deltaRoll)
+          : (spec.roll !== undefined ? Number(spec.roll) : sRoll);
+
+        const nextLon = (p >= 1 && spec.deltaLon === undefined && spec.centerLon !== undefined)
+          ? wrapLonDeg(tLon)
+          : lerp(sLon, tLon, p);
+        this.centerLon = normZero(nextLon);
+        this.centerLat = normZero(clamp(lerp(sLat, tLat, p), -90, 90));
+        this.roll = normZero(lerp(sRoll, tRoll, p));
+      },
+      {
+        target: this,
+        at,
+        duration,
+        ease: easeName,
+        persist: cfg.persist ?? true,
+        sfx: sfxOpt || undefined,
+        advance: cfg.advance !== undefined ? cfg.advance : (cfg.at === undefined),
+        label: cfg.label ?? `geomap_globe_${this.id}`,
+      },
+    );
+
+    if (endSfxRaw) {
+      timeline.sfx(endSfxRaw, at + duration);
+    }
+    return timeline;
   }
 
   addRoute(routeOpts = {}) {
@@ -1393,7 +2558,15 @@ export class GeoMap2D extends Node {
     };
     const idx = this.routes.length;
     this.routes.push(spec);
-    return this._compileRoutePath(spec, idx);
+    const routeVp = this._compileRoutePath(spec, idx);
+    this._legacyRouteVps[idx] = routeVp;
+    Object.defineProperty(spec, '_legacyVp', {
+      value: routeVp,
+      writable: true,
+      configurable: true,
+      enumerable: false,
+    });
+    return routeVp;
   }
 
   addMarker(markerOpts = {}) {
@@ -1417,15 +2590,12 @@ export class GeoMap2D extends Node {
     return this;
   }
 
-  /**
-   * Snapshot-safe route drawing animation bound to Timeline + SFX cues.
-   */
   animateRoute(timeline, routeIdOrIndex = 'all', opts = {}) {
     if (!timeline || typeof timeline.to !== 'function' || typeof timeline.action !== 'function') {
       throw new TypeError('GeoMap2D.animateRoute requires a valid Timeline instance');
     }
     const easeName = opts.ease ?? 'power3.inOut';
-    resolveEasing(easeName); // validates easing loudly per Law 2
+    resolveEasing(easeName);
 
     const sfxOpt = opts.sfx !== undefined ? opts.sfx : 'whoosh';
     if (typeof sfxOpt === 'string' && !resolveFoleyPreset(sfxOpt)) {
@@ -1453,7 +2623,7 @@ export class GeoMap2D extends Node {
           duration,
           ease: easeName,
           sfx: sfxOpt || undefined,
-          advance: opts.advance,
+          advance: opts.advance !== undefined ? opts.advance : (opts.at === undefined),
           label: opts.label ?? `geomap_routes_${this.id}`,
         },
       );
@@ -1486,7 +2656,7 @@ export class GeoMap2D extends Node {
           ease: easeName,
           persist: opts.persist ?? true,
           sfx: sfxOpt || undefined,
-          advance: opts.advance,
+          advance: opts.advance !== undefined ? opts.advance : (opts.at === undefined),
           label: opts.label ?? `geomap_route_${this.routes[idx].id}`,
         },
       );
@@ -1498,9 +2668,6 @@ export class GeoMap2D extends Node {
     return timeline;
   }
 
-  /**
-   * Attach deterministic motion-coupled SFX cues onto Timeline / AudioEventGraph.
-   */
   attachSfxCues(timeline, cuesOrOpts = {}) {
     if (!timeline || typeof timeline.sfx !== 'function' || typeof timeline.toAudioEventGraph !== 'function') {
       throw new TypeError('GeoMap2D.attachSfxCues requires a valid Timeline instance');
@@ -1576,9 +2743,6 @@ export class GeoMap2D extends Node {
     return timeline.toAudioEventGraph();
   }
 
-  /**
-   * Pair historical eras with a TimelineRuler (NFC uppercase chapters) and optional Timeline sync.
-   */
   pairWithTimelineRuler(timelineRuler, eras = [], opts = {}) {
     if (!timelineRuler || typeof timelineRuler !== 'object') {
       throw new TypeError('GeoMap2D.pairWithTimelineRuler requires a TimelineRuler instance');
@@ -1633,9 +2797,6 @@ export class GeoMap2D extends Node {
     return { timelineRuler, eras: normalizedEras };
   }
 
-  /**
-   * Pair an ArchivalMedia documentary plate cleanly beside this GeoMap2D without overlap.
-   */
   pairWithArchivalPlate(archivalMedia, opts = {}) {
     if (!archivalMedia || typeof archivalMedia !== 'object' || typeof archivalMedia.getLocalBounds !== 'function') {
       throw new TypeError('GeoMap2D.pairWithArchivalPlate requires an ArchivalMedia instance');
@@ -1663,7 +2824,6 @@ export class GeoMap2D extends Node {
       targetY = this.y + mapHalfH + gap + plateHalfH;
     }
 
-    // Clamp inside safe editorial canvas area if requested (default true)
     if (opts.clampToSafe !== false) {
       const maxX = LAYOUT.width * 0.5 - LAYOUT.safeX - plateHalfW;
       const minX = -LAYOUT.width * 0.5 + LAYOUT.safeX + plateHalfW;
@@ -1685,16 +2845,121 @@ export class GeoMap2D extends Node {
     };
   }
 
-  _compileFeaturePath(feat, mode = null) {
+  /**
+   * Compile a geo feature into fast projected polylines + native Path2D (for drawProgress >= 1).
+   * Stored inside the bounded LRU viewport cache.
+   */
+  _compileFastGeoFeature(feat, mode, vpCache) {
+    let featBucket = vpCache.fastGeoms.get(feat);
+    if (featBucket && featBucket[mode]) return featBucket[mode];
+    if (!featBucket) {
+      featBucket = {};
+      vpCache.fastGeoms.set(feat, featBucket);
+    }
+
+    const { projOpts, fastProject } = vpCache;
+    const isOrtho = projOpts.projection === 'orthographic';
+    const seamCenterLon = (projOpts.projection === 'naturalEarth' || projOpts.projection === 'equalEarth')
+      ? projOpts.centerLon
+      : 0;
+    const polylines = [];
+    const polygonGroups = [];
+
+    if (mode === 'polygon' && feat.polygons) {
+      for (let p = 0; p < feat.polygons.length; p++) {
+        const polygon = feat.polygons[p];
+        const projectedRings = [];
+        for (let r = 0; r < polygon.length; r++) {
+          const ring = polygon[r];
+          if (isOrtho) {
+            const clipped = clipOrthographicRing(ring, projOpts);
+            for (let c = 0; c < clipped.length; c++) {
+              if (clipped[c].length >= 3) {
+                polylines.push(clipped[c]);
+                projectedRings.push(clipped[c]);
+              }
+            }
+          } else {
+            const subRings = splitAntimeridianRing(ring, seamCenterLon);
+            for (let s = 0; s < subRings.length; s++) {
+              const sub = subRings[s];
+              if (sub.length < 3) continue;
+              const projected = new Array(sub.length);
+              for (let k = 0; k < sub.length; k++) {
+                projected[k] = fastProject(sub[k].lon, sub[k].lat);
+              }
+              polylines.push(projected);
+              projectedRings.push(projected);
+            }
+          }
+        }
+        if (projectedRings.length > 0) {
+          polygonGroups.push(projectedRings);
+        }
+      }
+      const geom = {
+        mode: 'polygon',
+        polylines,
+        polygonGroups,
+        path2d: polylines.length > 0 ? buildPath2DFromPolylines(polylines, true) : null,
+      };
+      featBucket[mode] = geom;
+      return geom;
+    }
+
+    if (mode === 'line' && feat.lines) {
+      for (let l = 0; l < feat.lines.length; l++) {
+        const line = feat.lines[l];
+        if (isOrtho) {
+          const clipped = clipOrthographicPolyline(line, projOpts);
+          for (let c = 0; c < clipped.length; c++) {
+            if (clipped[c].length >= 2) polylines.push(clipped[c]);
+          }
+        } else {
+          const splitSubpaths = splitAntimeridianPoints(line, seamCenterLon);
+          for (let s = 0; s < splitSubpaths.length; s++) {
+            const sub = splitSubpaths[s];
+            if (sub.length < 2) continue;
+            const projected = new Array(sub.length);
+            for (let k = 0; k < sub.length; k++) {
+              projected[k] = fastProject(sub[k].lon, sub[k].lat);
+            }
+            polylines.push(projected);
+          }
+        }
+      }
+      const geom = {
+        mode: 'line',
+        polylines,
+        polygonGroups: [],
+        path2d: polylines.length > 0 ? buildPath2DFromPolylines(polylines, false) : null,
+      };
+      featBucket[mode] = geom;
+      return geom;
+    }
+
+    const empty = { mode, polylines: [], polygonGroups: [], path2d: null };
+    featBucket[mode] = empty;
+    return empty;
+  }
+
+  /**
+   * Compile a feature into a VectorPath (used for SVG features and animated drawProgress < 1).
+   */
+  _compileFeaturePath(feat, mode = null, vpCache = null) {
+    const cache = vpCache ?? this._getViewportCache();
     const resolvedMode = mode
       ?? (feat.kind === 'svg' ? 'svg'
         : feat.polygons ? 'polygon'
           : feat.lines ? 'line'
             : feat.points ? 'point'
               : 'polygon');
-    const key = `${feat.id}|${resolvedMode}|${this.projection}|${this.width}x${this.height}|${this.bounds.minLon},${this.bounds.maxLon},${this.bounds.minLat},${this.bounds.maxLat}`;
-    const cached = this._featurePathsCache.get(key);
-    if (cached) return cached;
+    let featBucket = cache.vectorPaths.get(feat);
+    if (featBucket && featBucket[resolvedMode]) return featBucket[resolvedMode];
+    if (!featBucket) {
+      featBucket = {};
+      cache.vectorPaths.set(feat, featBucket);
+    }
 
     const segments = [];
     const subpathBreaks = [];
@@ -1715,17 +2980,14 @@ export class GeoMap2D extends Node {
       subpathBreaks.push(...feat.subpathBreaks);
       closedSubpaths.push(...feat.closedSubpaths);
     } else if (resolvedMode === 'line' && feat.lines) {
-      for (const line of feat.lines) {
-        const splitSubpaths = splitAntimeridianPoints(line);
-        for (const sub of splitSubpaths) {
-          if (sub.length < 2) continue;
-          const projected = sub.map((pt) => this.project(pt.lon, pt.lat));
-          subpathBreaks.push(segments.length);
-          for (let i = 0; i < projected.length - 1; i++) {
-            segments.push(lineSeg(projected[i], projected[i + 1]));
-          }
-          closedSubpaths.push(false);
+      const fast = this._compileFastGeoFeature(feat, 'line', cache);
+      for (const sub of fast.polylines) {
+        if (sub.length < 2) continue;
+        subpathBreaks.push(segments.length);
+        for (let i = 0; i < sub.length - 1; i++) {
+          segments.push(lineSeg(sub[i], sub[i + 1]));
         }
+        closedSubpaths.push(false);
       }
       const vp = new VectorPath({
         segments,
@@ -1737,31 +2999,22 @@ export class GeoMap2D extends Node {
         lineCap: 'round',
         lineJoin: 'round',
       });
-      this._featurePathsCache.set(key, vp);
+      featBucket[resolvedMode] = vp;
       return vp;
     } else if (resolvedMode === 'polygon' && feat.polygons) {
-      for (const polygon of feat.polygons) {
-        for (const ring of polygon) {
-          const splitSubpaths = splitAntimeridianPoints(ring);
-          const isSingleRing = splitSubpaths.length === 1;
-          for (const sub of splitSubpaths) {
-            if (sub.length < 2) continue;
-            const projected = sub.map((pt) => this.project(pt.lon, pt.lat));
-            subpathBreaks.push(segments.length);
-            for (let i = 0; i < projected.length - 1; i++) {
-              segments.push(lineSeg(projected[i], projected[i + 1]));
-            }
-            const first = projected[0];
-            const last = projected[projected.length - 1];
-            const closed = isSingleRing && Math.hypot(last.x - first.x, last.y - first.y) <= 1e-4;
-            if (isSingleRing && !closed && projected.length >= 3) {
-              segments.push(lineSeg(last, first));
-              closedSubpaths.push(true);
-            } else {
-              closedSubpaths.push(closed);
-            }
-          }
+      const fast = this._compileFastGeoFeature(feat, 'polygon', cache);
+      for (const ring of fast.polylines) {
+        if (ring.length < 3) continue;
+        subpathBreaks.push(segments.length);
+        for (let i = 0; i < ring.length - 1; i++) {
+          segments.push(lineSeg(ring[i], ring[i + 1]));
         }
+        const first = ring[0];
+        const last = ring[ring.length - 1];
+        if (Math.hypot(last.x - first.x, last.y - first.y) > 1e-4) {
+          segments.push(lineSeg(last, first));
+        }
+        closedSubpaths.push(true);
       }
     } else {
       const vp = new VectorPath({
@@ -1772,7 +3025,7 @@ export class GeoMap2D extends Node {
         fill: this.cityColor,
         strokeWidth: 0,
       });
-      this._featurePathsCache.set(key, vp);
+      featBucket[resolvedMode] = vp;
       return vp;
     }
 
@@ -1782,18 +3035,20 @@ export class GeoMap2D extends Node {
       closedSubpaths,
       stroke: this.landStroke,
       fill: this.landFill,
+      fillRule: 'evenodd',
       strokeWidth: this.strokeWidth,
       lineCap: 'round',
       lineJoin: 'round',
     });
-    this._featurePathsCache.set(key, vp);
+    featBucket[resolvedMode] = vp;
     return vp;
   }
 
-  _compileRoutePath(routeSpec, idx) {
+  _compileRoutePath(routeSpec, idx, vpCache = null) {
+    const cache = vpCache ?? this._getViewportCache();
     const ptsKey = routeSpec.points.map((p) => `${p.lon},${p.lat}`).join(';');
-    const key = `${idx}|${this.projection}|${this.width}x${this.height}|${this.bounds.minLon},${this.bounds.maxLon},${this.bounds.minLat},${this.bounds.maxLat}|${routeSpec.geodesic}|${routeSpec.segments}|${ptsKey}`;
-    const cached = this._routeCache.get(key);
+    const key = `${idx}|${routeSpec.geodesic}|${routeSpec.segments}|${ptsKey}`;
+    const cached = cache.routes.get(key);
     if (cached) {
       cached.stroke = routeSpec.color;
       cached.strokeWidth = routeSpec.strokeWidth;
@@ -1813,19 +3068,34 @@ export class GeoMap2D extends Node {
       waypoints = routeSpec.points.slice();
     }
 
-    const subpaths = splitAntimeridianPoints(waypoints);
     const segments = [];
     const subpathBreaks = [];
     const closedSubpaths = [];
 
-    for (const sub of subpaths) {
-      if (sub.length < 2) continue;
-      const projected = sub.map((pt) => this.project(pt.lon, pt.lat));
-      const cubics = catmullRomToCubicSegments(projected);
-      if (cubics.length > 0) {
-        subpathBreaks.push(segments.length);
-        closedSubpaths.push(false);
-        segments.push(...cubics);
+    if (cache.projOpts.projection === 'orthographic') {
+      const clipped = clipOrthographicPolyline(waypoints, cache.projOpts);
+      for (const projected of clipped) {
+        const cubics = catmullRomToCubicSegments(projected);
+        if (cubics.length > 0) {
+          subpathBreaks.push(segments.length);
+          closedSubpaths.push(false);
+          segments.push(...cubics);
+        }
+      }
+    } else {
+      const seamCenterLon = (cache.projOpts.projection === 'naturalEarth' || cache.projOpts.projection === 'equalEarth')
+        ? cache.projOpts.centerLon
+        : 0;
+      const subpaths = splitAntimeridianPoints(waypoints, seamCenterLon);
+      for (const sub of subpaths) {
+        if (sub.length < 2) continue;
+        const projected = sub.map((pt) => cache.fastProject(pt.lon, pt.lat));
+        const cubics = catmullRomToCubicSegments(projected);
+        if (cubics.length > 0) {
+          subpathBreaks.push(segments.length);
+          closedSubpaths.push(false);
+          segments.push(...cubics);
+        }
       }
     }
 
@@ -1841,13 +3111,39 @@ export class GeoMap2D extends Node {
       lineDash: routeSpec.lineDash,
       byArcLength: routeSpec.byArcLength,
     });
-    this._routeCache.set(key, vp);
+    cache.routes.set(key, vp);
     return vp;
   }
 
-  _isHighlightedFeature(feat) {
-    if (!Array.isArray(this.highlightRegions) || this.highlightRegions.length === 0) return false;
-    const set = new Set(this.highlightRegions.map((s) => normalizeNfc(String(s)).toLowerCase()));
+  _buildFeatureStyleLookup() {
+    if (!this.featureStyles || typeof this.featureStyles !== 'object') return null;
+    const entries = Object.entries(this.featureStyles);
+    if (entries.length === 0) return null;
+    const map = new Map();
+    for (const [k, v] of entries) {
+      if (v && typeof v === 'object') {
+        map.set(normalizeNfc(String(k)).toLowerCase(), v);
+      }
+    }
+    return map.size > 0 ? map : null;
+  }
+
+  _resolveFeatureStyle(feat, styleLookup) {
+    if (!styleLookup || !feat) return null;
+    const keys = [feat.id, feat.code, feat.name, feat.nameVi, feat.archipelago];
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (!k) continue;
+      const found = styleLookup.get(normalizeNfc(String(k)).toLowerCase());
+      if (found) return found;
+    }
+    return null;
+  }
+
+  _isHighlightedFeature(feat, highlightList = null) {
+    const list = highlightList ?? this.highlightRegions;
+    if (!Array.isArray(list) || list.length === 0) return false;
+    const set = new Set(list.map((s) => normalizeNfc(String(s)).toLowerCase()));
     const layer = (feat.layer || '').toLowerCase();
     const isSovereigntyChild = layer === 'island' || layer === 'archipelago';
     return Boolean(
@@ -1860,6 +3156,32 @@ export class GeoMap2D extends Node {
     );
   }
 
+  /**
+   * Compute cached interior visual centroid (Pole of Inaccessibility) of a polygon feature's largest ring.
+   */
+  _getFeatureVisualCentroid(feat, fastGeom, vpCache) {
+    const cached = vpCache.centroids.get(feat);
+    if (cached !== undefined) return cached;
+    if (!fastGeom || !Array.isArray(fastGeom.polygonGroups) || fastGeom.polygonGroups.length === 0) {
+      vpCache.centroids.set(feat, null);
+      return null;
+    }
+    let bestRings = null;
+    let bestArea = -1;
+    for (let i = 0; i < fastGeom.polygonGroups.length; i++) {
+      const rings = fastGeom.polygonGroups[i];
+      if (!rings || rings.length === 0) continue;
+      const area = Math.abs(ringSignedArea(rings[0]));
+      if (area > bestArea) {
+        bestArea = area;
+        bestRings = rings;
+      }
+    }
+    const centroid = bestRings ? computePolygonVisualCentroid(bestRings, 1.5) : null;
+    vpCache.centroids.set(feat, centroid);
+    return centroid;
+  }
+
   getLocalBounds() {
     return {
       x: normZero(-this.width * 0.5),
@@ -1869,30 +3191,1061 @@ export class GeoMap2D extends Node {
     };
   }
 
-  _drawGraticule(ctx) {
+  /**
+   * Return world-space AABBs for visible inset map panels so VisualAuditor's
+   * `auditCompoundSubBounds()` accurately verifies clipping, safe-margin, and zero inset overlap
+   * even on off-origin, scaled, or rotated GeoMap2D nodes.
+   */
+  getAuditSubBounds(_frame = 0) {
+    if (!this.visible || this.opacity <= 0.001) return [];
+    const resolved = this._resolveInsetRects();
+    if (resolved.length === 0) return [];
+    const m = this.getWorldMatrix();
+    const tp = (x, y) => ({
+      x: m[0] * x + m[2] * y + m[4],
+      y: m[1] * x + m[3] * y + m[5],
+    });
+    const out = [];
+    for (let i = 0; i < resolved.length; i++) {
+      const { spec, rx, ry, rw, rh } = resolved[i];
+      const p1 = tp(rx, ry);
+      const p2 = tp(rx + rw, ry);
+      const p3 = tp(rx + rw, ry + rh);
+      const p4 = tp(rx, ry + rh);
+      const minX = Math.min(p1.x, p2.x, p3.x, p4.x);
+      const minY = Math.min(p1.y, p2.y, p3.y, p4.y);
+      const maxX = Math.max(p1.x, p2.x, p3.x, p4.x);
+      const maxY = Math.max(p1.y, p2.y, p3.y, p4.y);
+      out.push({
+        id: `${this.id}_${spec.id}`,
+        kind: 'panel',
+        ...(spec.title ? { label: spec.title } : {}),
+        x: normZero(minX),
+        y: normZero(minY),
+        width: normZero(maxX - minX),
+        height: normZero(maxY - minY),
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Draw curved graticule meridians and parallels sampled along 3°–5° arc steps.
+   */
+  _drawGraticule(ctx, vpCache, baseAlpha) {
     const step = this.graticuleStep;
-    const { minLon, maxLon, minLat, maxLat } = this.bounds;
+    const { projOpts, fastProject } = vpCache;
+    const isOrtho = projOpts.projection === 'orthographic';
+    const isPseudoCyl = projOpts.projection === 'naturalEarth' || projOpts.projection === 'equalEarth';
+    const isGlobalLon = !isOrtho && (this.bounds.maxLon - this.bounds.minLon) >= 360 - 1e-6;
+    const minLon = isOrtho ? -180 : this.bounds.minLon;
+    const maxLon = isOrtho ? 180 : this.bounds.maxLon;
+    const minLat = isOrtho ? -90 : this.bounds.minLat;
+    const maxLat = isOrtho ? 90 : this.bounds.maxLat;
+    const arcStepDeg = isOrtho ? 3 : Math.min(4, Math.max(1, step * 0.25));
+
     ctx.save();
     ctx.strokeStyle = this.graticuleColor;
     ctx.lineWidth = 0.75;
+    ctx.globalAlpha = baseAlpha * (isOrtho ? 0.42 : 0.65);
     ctx.beginPath();
 
+    // Meridians (sampled along latitude)
     const startLon = Math.ceil(minLon / step) * step;
+    const latRange = Math.max(1e-6, maxLat - minLat);
+    const latSamples = Math.max(2, Math.ceil(latRange / arcStepDeg));
     for (let lon = startLon; lon <= maxLon + 1e-9; lon += step) {
-      const p0 = this.project(lon, minLat);
-      const p1 = this.project(lon, maxLat);
-      ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
+      if (isOrtho && lon >= 180 - 1e-9) continue; // avoid duplicating -180/+180 seam on globe
+      if (isPseudoCyl && isGlobalLon) {
+        if (lon >= 180 - 1e-9 && this.centerLon !== 0) continue;
+        // Skip meridian lying right on the centerLon ± 180° seam (already drawn by boundary rim)
+        if (Math.abs(Math.abs(wrapLonDeg(lon - projOpts.centerLon)) - 180) < 1e-4) continue;
+      }
+      const geoLine = new Array(latSamples + 1);
+      for (let i = 0; i <= latSamples; i++) {
+        geoLine[i] = { lon, lat: lerp(minLat, maxLat, i / latSamples) };
+      }
+      if (isOrtho) {
+        const clipped = clipOrthographicPolyline(geoLine, projOpts);
+        for (const poly of clipped) {
+          ctx.moveTo(poly[0].x, poly[0].y);
+          for (let k = 1; k < poly.length; k++) ctx.lineTo(poly[k].x, poly[k].y);
+        }
+      } else {
+        const p0 = fastProject(geoLine[0].lon, geoLine[0].lat);
+        ctx.moveTo(p0.x, p0.y);
+        for (let i = 1; i < geoLine.length; i++) {
+          const p = fastProject(geoLine[i].lon, geoLine[i].lat);
+          ctx.lineTo(p.x, p.y);
+        }
+      }
     }
 
+    // Parallels (sampled along longitude)
+    const startLat = Math.ceil(minLat / step) * step;
+    const lonRange = Math.max(1e-6, maxLon - minLon);
+    const lonSamples = Math.max(2, Math.ceil(lonRange / arcStepDeg));
+    for (let lat = startLat; lat <= maxLat + 1e-9; lat += step) {
+      if (isOrtho && Math.abs(lat) >= 89.99) continue;
+      if (isOrtho) {
+        const geoLine = new Array(lonSamples + 1);
+        for (let i = 0; i <= lonSamples; i++) {
+          geoLine[i] = { lon: lerp(minLon, maxLon, i / lonSamples), lat };
+        }
+        const clipped = clipOrthographicPolyline(geoLine, projOpts);
+        for (const poly of clipped) {
+          ctx.moveTo(poly[0].x, poly[0].y);
+          for (let k = 1; k < poly.length; k++) ctx.lineTo(poly[k].x, poly[k].y);
+        }
+      } else if (isPseudoCyl && isGlobalLon) {
+        // Trace smoothly in canonical dLon ∈ [-180, +180] around centerLon (zero horizontal chord!)
+        const leftLon = projOpts.centerLon - 180 + 1e-5;
+        const rightLon = projOpts.centerLon + 180 - 1e-5;
+        const p0 = fastProject(leftLon, lat);
+        ctx.moveTo(p0.x, p0.y);
+        for (let i = 1; i <= lonSamples; i++) {
+          const p = fastProject(lerp(leftLon, rightLon, i / lonSamples), lat);
+          ctx.lineTo(p.x, p.y);
+        }
+      } else if (isPseudoCyl && projOpts.centerLon !== 0) {
+        const geoLine = new Array(lonSamples + 1);
+        for (let i = 0; i <= lonSamples; i++) {
+          geoLine[i] = { lon: lerp(minLon, maxLon, i / lonSamples), lat };
+        }
+        const subpaths = splitAntimeridianPoints(geoLine, projOpts.centerLon);
+        for (const sub of subpaths) {
+          if (sub.length < 2) continue;
+          const p0 = fastProject(sub[0].lon, sub[0].lat);
+          ctx.moveTo(p0.x, p0.y);
+          for (let k = 1; k < sub.length; k++) {
+            const p = fastProject(sub[k].lon, sub[k].lat);
+            ctx.lineTo(p.x, p.y);
+          }
+        }
+      } else {
+        const p0 = fastProject(minLon, lat);
+        ctx.moveTo(p0.x, p0.y);
+        for (let i = 1; i <= lonSamples; i++) {
+          const p = fastProject(lerp(minLon, maxLon, i / lonSamples), lat);
+          ctx.lineTo(p.x, p.y);
+        }
+      }
+    }
+
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _traceBoundaryClip(ctx, boundary) {
+    if (boundary.kind === 'circle') {
+      ctx.beginPath();
+      ctx.arc(boundary.cx, boundary.cy, boundary.radius, 0, Math.PI * 2);
+      return true;
+    }
+    if (boundary.kind === 'polygon' && boundary.points.length >= 3) {
+      ctx.beginPath();
+      ctx.moveTo(boundary.points[0].x, boundary.points[0].y);
+      for (let i = 1; i < boundary.points.length; i++) {
+        ctx.lineTo(boundary.points[i].x, boundary.points[i].y);
+      }
+      ctx.closePath();
+      return true;
+    }
+    return false;
+  }
+
+  _drawOceanDiscAndRim(ctx, boundary, baseAlpha, phase) {
+    if (boundary.kind !== 'circle' && boundary.kind !== 'polygon') return;
+    if (phase === 'fill') {
+      if (!this.oceanFill) return;
+      ctx.save();
+      this._traceBoundaryClip(ctx, boundary);
+      if (boundary.kind === 'circle' && typeof ctx.createRadialGradient === 'function') {
+        const r = boundary.radius;
+        const grad = ctx.createRadialGradient(-r * 0.25, -r * 0.25, r * 0.08, 0, 0, r);
+        grad.addColorStop(0, '#141720');
+        grad.addColorStop(0.75, this.oceanFill);
+        grad.addColorStop(1, '#050608');
+        ctx.fillStyle = grad;
+      } else {
+        ctx.fillStyle = this.oceanFill;
+      }
+      ctx.globalAlpha = baseAlpha;
+      ctx.fill();
+      ctx.restore();
+    } else if (phase === 'rim') {
+      if (this.rimWidth <= 0) return;
+      const stroke = this.rimColor ?? (this.borderColor || PALETTE.inkDim);
+      if (!stroke) return;
+      ctx.save();
+      this._traceBoundaryClip(ctx, boundary);
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = this.rimWidth;
+      ctx.globalAlpha = baseAlpha * 0.85;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  _resolveInsetRects() {
+    const hw = this.width * 0.5;
+    const hh = this.height * 0.5;
+    const gap = 12;
+    const entries = [];
+
+    for (let i = 0; i < this.insets.length; i++) {
+      const ins = this.insets[i];
+      if (!ins || ins.visible === false) continue;
+      if (ins.rect) {
+        entries.push({
+          spec: ins,
+          isManual: true,
+          rx: ins.rect.x,
+          ry: ins.rect.y,
+          rw: ins.rect.width,
+          rh: ins.rect.height,
+        });
+      } else {
+        const maxW = Math.max(20, this.width - ins.margin * 2);
+        const maxH = Math.max(20, this.height - ins.margin * 2);
+        entries.push({
+          spec: ins,
+          isManual: false,
+          pos: ins.position || 'top-right',
+          margin: ins.margin,
+          rx: 0,
+          ry: 0,
+          rw: Math.min(ins.width, maxW),
+          rh: Math.min(ins.height, maxH),
+        });
+      }
+    }
+
+    const autoEntries = entries.filter((e) => !e.isManual);
+    if (autoEntries.length > 0) {
+      // 1. Prevent vertical overlap between opposing corners on the same side (top+bottom)
+      const scaleVerticalSide = (sideCorners) => {
+        const sideItems = autoEntries.filter((e) => sideCorners.includes(e.pos));
+        if (sideItems.length <= 1) return;
+        const topItems = sideItems.filter((e) => e.pos.startsWith('top-'));
+        const botItems = sideItems.filter((e) => e.pos.startsWith('bottom-'));
+        const topMargin = topItems.length > 0
+          ? Math.max(...topItems.map((e) => e.margin))
+          : Math.max(...botItems.map((e) => e.margin));
+        const botMargin = botItems.length > 0
+          ? Math.max(...botItems.map((e) => e.margin))
+          : Math.max(...topItems.map((e) => e.margin));
+        const availH = Math.max(10, this.height - topMargin - botMargin - (sideItems.length - 1) * gap);
+        const sumH = sideItems.reduce((acc, e) => acc + e.rh, 0);
+        if (sumH > availH) {
+          const sy = availH / sumH;
+          for (const e of sideItems) {
+            e.rh = e.rh * sy;
+          }
+        }
+      };
+      scaleVerticalSide(['top-left', 'bottom-left']);
+      scaleVerticalSide(['top-right', 'bottom-right']);
+
+      // 2. Prevent horizontal overlap between opposing sides (left vs right)
+      const leftItems = autoEntries.filter((e) => e.pos.endsWith('-left'));
+      const rightItems = autoEntries.filter((e) => e.pos.endsWith('-right'));
+      if (leftItems.length > 0 && rightItems.length > 0) {
+        const maxLeftW = Math.max(...leftItems.map((e) => e.rw));
+        const maxRightW = Math.max(...rightItems.map((e) => e.rw));
+        const leftMargin = Math.max(...leftItems.map((e) => e.margin));
+        const rightMargin = Math.max(...rightItems.map((e) => e.margin));
+        const availW = Math.max(10, this.width - leftMargin - rightMargin - gap);
+        if (maxLeftW + maxRightW > availW) {
+          const sx = availW / (maxLeftW + maxRightW);
+          for (const e of leftItems) e.rw = e.rw * sx;
+          for (const e of rightItems) e.rw = e.rw * sx;
+        }
+      }
+
+      // 3. Assign final coordinates per corner with gap stacking
+      const cornerStackY = {
+        'top-right': 0,
+        'bottom-right': 0,
+        'top-left': 0,
+        'bottom-left': 0,
+      };
+      for (const e of autoEntries) {
+        const ins = e.spec;
+        const pos = e.pos;
+        const stackOff = cornerStackY[pos] ?? 0;
+        if (pos === 'top-left') {
+          e.rx = -hw + ins.margin + ins.offsetX;
+          e.ry = -hh + ins.margin + stackOff + ins.offsetY;
+        } else if (pos === 'bottom-left') {
+          e.rx = -hw + ins.margin + ins.offsetX;
+          e.ry = hh - ins.margin - e.rh - stackOff + ins.offsetY;
+        } else if (pos === 'bottom-right') {
+          e.rx = hw - ins.margin - e.rw + ins.offsetX;
+          e.ry = hh - ins.margin - e.rh - stackOff + ins.offsetY;
+        } else {
+          e.rx = hw - ins.margin - e.rw + ins.offsetX;
+          e.ry = -hh + ins.margin + stackOff + ins.offsetY;
+        }
+        if (pos in cornerStackY) {
+          cornerStackY[pos] += e.rh + gap;
+        }
+      }
+    }
+
+    return entries.map(({ spec, rx, ry, rw, rh }) => ({
+      spec,
+      rx: normZero(rx),
+      ry: normZero(ry),
+      rw: normZero(rw),
+      rh: normZero(rh),
+    }));
+  }
+
+  _drawInsets(ctx, resolvedInsets, activeFeatures, baseAlpha, labelFontFamily, styleLookup = null) {
+    if (!resolvedInsets || resolvedInsets.length === 0) return;
+    const hw = this.width * 0.5;
+    const hh = this.height * 0.5;
+    const useNativePath2D = isRealCanvas2DCtx(ctx);
+
+    for (let idx = 0; idx < resolvedInsets.length; idx++) {
+      const { spec, rx, ry, rw, rh } = resolvedInsets[idx];
+
+      // 1. Optional subtle dashed connector line from main map archipelago box to inset panel
+      if (spec.connector) {
+        const connCfg = typeof spec.connector === 'object' ? spec.connector : {};
+        const srcBounds = connCfg.sourceBounds ?? spec.bounds;
+        const intersectsMainBounds = this.projection === 'orthographic'
+          || !(
+            srcBounds.maxLon < this.bounds.minLon
+            || srcBounds.minLon > this.bounds.maxLon
+            || srcBounds.maxLat < this.bounds.minLat
+            || srcBounds.minLat > this.bounds.maxLat
+          );
+        if (intersectsMainBounds) {
+          const tl = this.project(srcBounds.minLon, srcBounds.maxLat);
+          const br = this.project(srcBounds.maxLon, srcBounds.minLat);
+          const isVis = (tl.visible !== false) && (br.visible !== false);
+          if (isVis) {
+            const rawX0 = Math.min(tl.x, br.x);
+            const rawX1 = Math.max(tl.x, br.x);
+            const rawY0 = Math.min(tl.y, br.y);
+            const rawY1 = Math.max(tl.y, br.y);
+            const inViewport = !(rawX1 < -hw || rawX0 > hw || rawY1 < -hh || rawY0 > hh);
+            if (inViewport) {
+              const sx0 = clamp(rawX0, -hw + 4, hw - 4);
+              const sy0 = clamp(rawY0, -hh + 4, hh - 4);
+              const sx1 = clamp(rawX1, -hw + 4, hw - 4);
+              const sy1 = clamp(rawY1, -hh + 4, hh - 4);
+              const sCx = (sx0 + sx1) * 0.5;
+              const sCy = (sy0 + sy1) * 0.5;
+              const iCx = rx + rw * 0.5;
+              const iCy = ry + rh * 0.5;
+
+              const startX = iCx >= sCx ? sx1 : sx0;
+              const startY = clamp(iCy, sy0, sy1);
+              const endX = iCx >= sCx ? rx : rx + rw;
+              const endY = clamp(sCy, ry + Math.min(18, rh * 0.25), ry + rh - Math.min(18, rh * 0.25));
+
+              if (Math.hypot(endX - startX, endY - startY) > 6) {
+                const connOpacity = clamp(finiteOr(connCfg.opacity, 0.48), 0, 1);
+                ctx.save();
+                ctx.strokeStyle = connCfg.color ?? spec.borderColor ?? spec.highlightStroke ?? this.highlightStroke ?? PALETTE.inkDim;
+                ctx.lineWidth = Math.max(0.2, finiteOr(connCfg.lineWidth, 1.0));
+                ctx.globalAlpha = baseAlpha * connOpacity;
+                ctx.setLineDash(Array.isArray(connCfg.lineDash) ? connCfg.lineDash : [3, 3]);
+                ctx.beginPath();
+                ctx.moveTo(startX, startY);
+                ctx.lineTo(endX, endY);
+                ctx.stroke();
+                ctx.setLineDash([]);
+                ctx.restore();
+              }
+            }
+          }
+        }
+      }
+
+      // 2. Inset panel container & clipped zoomed map rendering
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(rx, ry, rw, rh);
+      ctx.clip();
+
+      // Backdrop
+      if (spec.bgColor) {
+        ctx.fillStyle = spec.bgColor;
+        ctx.globalAlpha = baseAlpha * 0.94;
+        ctx.fillRect(rx, ry, rw, rh);
+      }
+
+      const titleFontSize = Math.max(11, Math.round(this.fontSize * 0.8));
+      const headerH = spec.title ? Math.max(24, Math.round(titleFontSize * 2.0)) : 0;
+      const mapX = rx;
+      const mapY = ry + headerH;
+      const mapW = rw;
+      const mapH = Math.max(20, rh - headerH);
+
+      const insetBounds = fitBoundsAspect(spec.bounds, mapW, mapH, spec.projection, 0.08);
+      const insetProjOpts = {
+        width: mapW,
+        height: mapH,
+        projection: spec.projection,
+        bounds: insetBounds,
+        centerLon: 0,
+        centerLat: 0,
+        roll: 0,
+        globeScale: 0.94,
+      };
+      const insetProject = createFastProjector(insetProjOpts);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(mapX, mapY, mapW, mapH);
+      ctx.clip();
+      ctx.translate(mapX + mapW * 0.5, mapY + mapH * 0.5);
+
+      const ihw = mapW * 0.5;
+      const ihh = mapH * 0.5;
+
+      // 2a. Fine inset graticule
+      if (spec.graticule) {
+        const gStep = spec.graticuleStep;
+        ctx.save();
+        ctx.strokeStyle = this.graticuleColor;
+        ctx.lineWidth = 0.6;
+        ctx.globalAlpha = baseAlpha * 0.34;
+        ctx.beginPath();
+        const sLon = Math.ceil(insetBounds.minLon / gStep) * gStep;
+        for (let lon = sLon; lon <= insetBounds.maxLon + 1e-9; lon += gStep) {
+          const p0 = insetProject(lon, insetBounds.minLat);
+          const p1 = insetProject(lon, insetBounds.maxLat);
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+        }
+        const sLat = Math.ceil(insetBounds.minLat / gStep) * gStep;
+        for (let lat = sLat; lat <= insetBounds.maxLat + 1e-9; lat += gStep) {
+          const p0 = insetProject(insetBounds.minLon, lat);
+          const p1 = insetProject(insetBounds.maxLon, lat);
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Filter features for inset
+      const insetLayerSet = Array.isArray(spec.layers) && spec.layers.length > 0 ? new Set(spec.layers) : null;
+      const insetHl = spec.highlightRegions ?? this.highlightRegions;
+      const insetHlStroke = spec.highlightStroke ?? this.highlightStroke;
+      const insetArchStroke = spec.archipelagoStroke ?? this.archipelagoStroke ?? this.landStroke;
+      const sourceList = insetLayerSet
+        ? this._features.filter((f) => insetLayerSet.has((f.layer || '').toLowerCase()))
+        : activeFeatures;
+
+      const ringOverlapsInset = (ring) => {
+        let rMinLon = Infinity;
+        let rMaxLon = -Infinity;
+        let rMinLat = Infinity;
+        let rMaxLat = -Infinity;
+        for (let i = 0; i < ring.length; i++) {
+          const pt = ring[i];
+          if (pt.lon < rMinLon) rMinLon = pt.lon;
+          if (pt.lon > rMaxLon) rMaxLon = pt.lon;
+          if (pt.lat < rMinLat) rMinLat = pt.lat;
+          if (pt.lat > rMaxLat) rMaxLat = pt.lat;
+        }
+        return (
+          rMaxLon >= insetBounds.minLon - 0.5
+          && rMinLon <= insetBounds.maxLon + 0.5
+          && rMaxLat >= insetBounds.minLat - 0.5
+          && rMinLat <= insetBounds.maxLat + 0.5
+        );
+      };
+
+      // 2b. Polygons inside inset
+      for (const feat of sourceList) {
+        if (!feat.polygons) continue;
+        const layer = (feat.layer || '').toLowerCase();
+        if (layer === 'archipelago') continue;
+        const style = this._resolveFeatureStyle(feat, styleLookup);
+        const styleOpacity = style?.opacity !== undefined && Number.isFinite(Number(style.opacity))
+          ? clamp(Number(style.opacity), 0, 1)
+          : 1;
+        if (styleOpacity <= 0.001) continue;
+        const rings2d = [];
+        for (const poly of feat.polygons) {
+          for (const ring of poly) {
+            if (!ringOverlapsInset(ring)) continue;
+            const subRings = splitAntimeridianRing(ring, 0);
+            for (const sub of subRings) {
+              if (sub.length >= 3) {
+                rings2d.push(sub.map((pt) => insetProject(pt.lon, pt.lat)));
+              }
+            }
+          }
+        }
+        if (rings2d.length === 0) continue;
+        const hl = this._isHighlightedFeature(feat, insetHl);
+        const targetFill = style?.fill !== undefined ? style.fill : (hl ? this.highlightFill : this.landFill);
+        const targetStroke = style?.stroke !== undefined ? style.stroke : (hl ? insetHlStroke : this.landStroke);
+        const targetStrokeWidth = style?.strokeWidth !== undefined && Number.isFinite(Number(style.strokeWidth))
+          ? Math.max(0, Number(style.strokeWidth))
+          : Math.max(0.8, this.strokeWidth * 0.85);
+        ctx.save();
+        ctx.globalAlpha = baseAlpha * styleOpacity;
+        if (useNativePath2D) {
+          const p2d = buildPath2DFromPolylines(rings2d, true);
+          if (p2d) {
+            if (targetFill) {
+              ctx.fillStyle = targetFill;
+              ctx.fill(p2d, 'evenodd');
+            }
+            if (targetStroke && targetStrokeWidth > 0) {
+              ctx.strokeStyle = targetStroke;
+              ctx.lineWidth = targetStrokeWidth;
+              ctx.stroke(p2d);
+            }
+          }
+        } else {
+          tracePolylinesOnCtx(ctx, rings2d, true);
+          if (targetFill) {
+            ctx.fillStyle = targetFill;
+            ctx.fill('evenodd');
+          }
+          if (targetStroke && targetStrokeWidth > 0) {
+            ctx.strokeStyle = targetStroke;
+            ctx.lineWidth = targetStrokeWidth;
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+
+      // 2c. Collect island / archipelago points inside inset
+      const islandItems = [];
+      const priorityIndex = new Map();
+      if (Array.isArray(spec.islandLabelIds)) {
+        spec.islandLabelIds.forEach((k, i) => priorityIndex.set(k, i));
+      }
+
+      for (let fIdx = 0; fIdx < sourceList.length; fIdx++) {
+        const feat = sourceList[fIdx];
+        const layer = (feat.layer || '').toLowerCase();
+        if (layer !== 'archipelago' && layer !== 'island') continue;
+        if (spec.archipelago && feat.archipelago && feat.archipelago.toLowerCase() !== spec.archipelago) continue;
+        const hl = this._isHighlightedFeature(feat, insetHl);
+        const featStyle = this._resolveFeatureStyle(feat, styleLookup);
+        const featStyleOpacity = featStyle?.opacity !== undefined && Number.isFinite(Number(featStyle.opacity))
+          ? clamp(Number(featStyle.opacity), 0, 1)
+          : 1;
+        if (featStyleOpacity <= 0.001) continue;
+        const dotColor = featStyle?.fill !== undefined
+          ? featStyle.fill
+          : (featStyle?.stroke !== undefined ? featStyle.stroke : (hl ? insetHlStroke : insetArchStroke));
+        if (!dotColor) continue;
+        const idLow = (feat.id || '').toLowerCase();
+        const nameLow = (feat.name || '').toLowerCase();
+        const prio = priorityIndex.has(idLow)
+          ? priorityIndex.get(idLow)
+          : (priorityIndex.has(nameLow) ? priorityIndex.get(nameLow) : 1000 + fIdx);
+
+        const pushPointItem = (lon, lat, labelName) => {
+          if (lon < insetBounds.minLon || lon > insetBounds.maxLon || lat < insetBounds.minLat || lat > insetBounds.maxLat) return;
+          const pt = insetProject(lon, lat);
+          islandItems.push({
+            pt,
+            name: normalizeNfc(labelName || ''),
+            dotColor,
+            highlighted: hl,
+            isPriority: prio < 1000,
+            prio,
+          });
+        };
+
+        if (Array.isArray(feat.points)) {
+          for (const gPt of feat.points) {
+            pushPointItem(gPt.lon, gPt.lat, feat.points.length === 1 ? (feat.nameVi || feat.name) : '');
+          }
+        } else if (Array.isArray(feat.polygons)) {
+          const outer = feat.polygons[0]?.[0];
+          if (outer && outer.length > 0) {
+            let sLon = 0;
+            let sLat = 0;
+            for (const p of outer) { sLon += p.lon; sLat += p.lat; }
+            pushPointItem(sLon / outer.length, sLat / outer.length, feat.nameVi || feat.name);
+          }
+        }
+      }
+
+      // Draw island dots (outer ring on priority islands)
+      for (const item of islandItems) {
+        const r = item.isPriority ? 2.8 : 2.0;
+        ctx.save();
+        if (item.isPriority) {
+          ctx.strokeStyle = item.dotColor;
+          ctx.lineWidth = 1.0;
+          ctx.globalAlpha = baseAlpha * 0.5;
+          ctx.beginPath();
+          ctx.arc(item.pt.x, item.pt.y, r + 2.6, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.fillStyle = item.dotColor;
+        ctx.globalAlpha = baseAlpha * (item.isPriority ? 1.0 : 0.82);
+        ctx.beginPath();
+        ctx.arc(item.pt.x, item.pt.y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 2d. Collision-free island labels inside inset
+      if (spec.showIslandLabels && spec.maxIslandLabels > 0 && typeof ctx.fillText === 'function') {
+        const lblFontSize = Math.max(10, Math.round(this.fontSize * 0.72));
+        const sorted = islandItems
+          .filter((it) => it.name && it.name.length > 0)
+          .sort((a, b) => a.prio - b.prio);
+
+        const insetPlacer = createLabelPlacer(-ihw + 4, -ihh + 3, ihw - 4, ihh - 3, 1.5);
+        // Reserve exact dot footprints (extraPad = 0) so labels avoid covering dots without self-colliding
+        for (const it of sorted) {
+          if (it.isPriority) {
+            insetPlacer.reserve(it.pt.x - 2.5, it.pt.y - 2.5, it.pt.x + 2.5, it.pt.y + 2.5, 0);
+          }
+        }
+
+        ctx.save();
+        ctx.font = `500 ${lblFontSize}px ${labelFontFamily}`;
+        let placedCount = 0;
+        for (const it of sorted) {
+          if (placedCount >= spec.maxIslandLabels) break;
+          const w = measureLabelWidth(ctx, it.name, lblFontSize);
+          const h = lblFontSize * 1.15;
+          const dx = 7;
+          const dy = 7;
+          const cands = [
+            { x: it.pt.x + dx, y: it.pt.y, w, h, align: 'left', baseline: 'middle' },
+            { x: it.pt.x - dx, y: it.pt.y, w, h, align: 'right', baseline: 'middle' },
+            { x: it.pt.x, y: it.pt.y - dy, w, h, align: 'center', baseline: 'bottom' },
+            { x: it.pt.x, y: it.pt.y + dy, w, h, align: 'center', baseline: 'top' },
+            { x: it.pt.x + dx, y: it.pt.y - dy, w, h, align: 'left', baseline: 'bottom' },
+            { x: it.pt.x - dx, y: it.pt.y + dy, w, h, align: 'right', baseline: 'top' },
+          ];
+          const chosen = insetPlacer.tryPlace(cands);
+          if (!chosen) continue;
+          placedCount++;
+          ctx.textAlign = chosen.align;
+          ctx.textBaseline = chosen.baseline;
+          if (spec.bgColor && typeof ctx.strokeText === 'function') {
+            ctx.strokeStyle = spec.bgColor;
+            ctx.lineWidth = 2.6;
+            ctx.lineJoin = 'round';
+            ctx.globalAlpha = baseAlpha * 0.85;
+            ctx.strokeText(it.name, chosen.x, chosen.y);
+          }
+          ctx.fillStyle = it.isPriority ? PALETTE.inkPure : this.labelColor;
+          ctx.globalAlpha = baseAlpha * (it.isPriority ? 0.95 : 0.82);
+          ctx.fillText(it.name, chosen.x, chosen.y);
+        }
+        ctx.restore();
+      }
+
+      ctx.restore(); // end map sub-area
+
+      // 2e. Crisp Obsidian header bar + NFC title
+      if (headerH > 0) {
+        ctx.save();
+        ctx.fillStyle = '#11131A';
+        ctx.globalAlpha = baseAlpha * 0.96;
+        ctx.fillRect(rx, ry, rw, headerH);
+
+        ctx.strokeStyle = spec.borderColor ?? this.borderColor ?? PALETTE.inkFaint;
+        ctx.lineWidth = 0.75;
+        ctx.globalAlpha = baseAlpha * 0.6;
+        ctx.beginPath();
+        ctx.moveTo(rx, ry + headerH);
+        ctx.lineTo(rx + rw, ry + headerH);
+        ctx.stroke();
+
+        if (typeof ctx.fillText === 'function') {
+          ctx.font = `600 ${titleFontSize}px ${labelFontFamily}`;
+          const titleW = measureLabelWidth(ctx, spec.title, titleFontSize);
+          ctx.fillStyle = spec.titleColor ?? PALETTE.inkPure;
+          ctx.globalAlpha = baseAlpha * 0.96;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(spec.title, rx + 8, ry + headerH * 0.5);
+
+          if (spec.badge) {
+            const badgeFontSize = Math.max(9, titleFontSize - 2);
+            ctx.font = `400 ${badgeFontSize}px ${resolveFontFamily('mono')}`;
+            ctx.fillStyle = PALETTE.inkMuted;
+            ctx.globalAlpha = baseAlpha * 0.82;
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'middle';
+            const badgeW = measureLabelWidth(ctx, spec.badge, badgeFontSize);
+            if (titleW + badgeW + 22 <= rw) {
+              ctx.fillText(spec.badge, rx + rw - 8, ry + headerH * 0.5);
+            }
+          }
+        }
+        ctx.restore();
+      }
+
+      // 2f. Inset outer frame border
+      if (spec.borderWidth > 0) {
+        ctx.save();
+        ctx.strokeStyle = spec.borderColor ?? spec.highlightStroke ?? this.borderColor ?? PALETTE.inkDim;
+        ctx.lineWidth = spec.borderWidth;
+        ctx.globalAlpha = baseAlpha * 0.88;
+        ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(0, rw - 1), Math.max(0, rh - 1));
+        ctx.restore();
+      }
+
+      ctx.restore(); // end panel clip
+    }
+  }
+
+  /**
+   * Deterministic Haversine km scale bar auto-snapped to nice 1-2-5 km steps at map center.
+   */
+  _drawScaleBar(ctx, baseAlpha, labelPlacer, labelFontFamily) {
+    if (!this.showScaleBar) return;
+    const cfg = typeof this.showScaleBar === 'object' ? this.showScaleBar : {};
+    const maxWidthPx = Math.max(48, finiteOr(cfg.maxWidthPx, 136));
+
+    let halfPx = Math.min(50, this.width * 0.12);
+    let pL = this.unproject(-halfPx, 0);
+    let pR = this.unproject(halfPx, 0);
+    if (!pL || !pR) {
+      halfPx = 10;
+      pL = this.unproject(-halfPx, 0);
+      pR = this.unproject(halfPx, 0);
+    }
+    if (!pL || !pR) return;
+    const spanPx = halfPx * 2;
+    const sampleDistKm = haversineDistanceKm(pL, pR);
+    if (!Number.isFinite(sampleDistKm) || sampleDistKm <= 1e-6 || spanPx <= 0) return;
+
+    const kmPerPx = sampleDistKm / spanPx;
+    let chosenKm = null;
+    for (let i = 0; i < SCALE_BAR_NICE_KM.length; i++) {
+      const km = SCALE_BAR_NICE_KM[i];
+      if (km / kmPerPx <= maxWidthPx) {
+        chosenKm = km;
+      } else {
+        break;
+      }
+    }
+    if (chosenKm === null) return;
+    const barPx = chosenKm / kmPerPx;
+    if (!Number.isFinite(barPx) || barPx < 24 || barPx > maxWidthPx + 1e-6) return;
+    const hw = this.width * 0.5;
+    const hh = this.height * 0.5;
+    const margin = finiteOr(cfg.margin, 16);
+    const pos = cfg.position ?? 'bottom-left';
+    const boxW = barPx + 24;
+    const boxH = 30;
+
+    let bx;
+    let by;
+    if (pos === 'bottom-right') {
+      bx = hw - margin - boxW;
+      by = hh - margin - boxH;
+    } else if (pos === 'top-left') {
+      bx = -hw + margin;
+      by = -hh + margin;
+    } else if (pos === 'top-right') {
+      bx = hw - margin - boxW;
+      by = -hh + margin;
+    } else {
+      bx = -hw + margin;
+      by = hh - margin - boxH;
+    }
+
+    labelPlacer.reserve(bx, by, bx + boxW, by + boxH);
+
+    const barX = bx + 10;
+    const barY = by + 18;
+    const barH = 4;
+    const fg = cfg.color ?? PALETTE.ink;
+
+    ctx.save();
+    if (cfg.bgColor !== null) {
+      ctx.fillStyle = cfg.bgColor ?? 'rgba(10, 11, 15, 0.78)';
+      ctx.globalAlpha = baseAlpha * 0.9;
+      ctx.fillRect(bx, by, boxW, boxH);
+    }
+
+    // Two-segment monochrome scale bar
+    ctx.strokeStyle = fg;
+    ctx.fillStyle = fg;
+    ctx.lineWidth = 1;
+    ctx.globalAlpha = baseAlpha * 0.9;
+    ctx.fillRect(barX, barY, barPx * 0.5, barH);
+    ctx.strokeRect(barX, barY, barPx, barH);
+
+    // End ticks
+    ctx.beginPath();
+    ctx.moveTo(barX, barY - 3);
+    ctx.lineTo(barX, barY + barH);
+    ctx.moveTo(barX + barPx * 0.5, barY - 2);
+    ctx.lineTo(barX + barPx * 0.5, barY + barH);
+    ctx.moveTo(barX + barPx, barY - 3);
+    ctx.lineTo(barX + barPx, barY + barH);
+    ctx.stroke();
+
+    if (typeof ctx.fillText === 'function') {
+      const lblSize = Math.max(10, Math.round(this.fontSize * 0.68));
+      const formattedKm = chosenKm >= 1000
+        ? `${chosenKm.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.')} km`
+        : `${chosenKm} km`;
+      ctx.font = `500 ${lblSize}px ${resolveFontFamily('mono')}`;
+      ctx.fillStyle = fg;
+      ctx.globalAlpha = baseAlpha * 0.92;
+      ctx.textBaseline = 'bottom';
+      ctx.textAlign = 'left';
+      ctx.fillText('0', barX, barY - 4);
+      ctx.textAlign = 'right';
+      ctx.fillText(formattedKm, barX + barPx, barY - 4);
+    }
+    ctx.restore();
+    void labelFontFamily;
+  }
+
+  /**
+   * Minimalist Obsidian editorial compass rose (`N` arrow rotated by `-roll` on orthographic).
+   */
+  _drawCompassRose(ctx, baseAlpha, labelPlacer, labelFontFamily) {
+    if (!this.showCompassRose) return;
+    const cfg = typeof this.showCompassRose === 'object' ? this.showCompassRose : {};
+    const r = Number.isFinite(Number(cfg.size)) ? Math.max(12, Number(cfg.size)) : 18;
+    const margin = Number.isFinite(Number(cfg.margin)) ? Number(cfg.margin) : 18;
+    const pos = cfg.position ?? 'top-left';
+    const hw = this.width * 0.5;
+    const hh = this.height * 0.5;
+
+    let cx;
+    let cy;
+    if (pos === 'top-right') {
+      cx = hw - margin - r - 6;
+      cy = -hh + margin + r + 10;
+    } else if (pos === 'bottom-left') {
+      cx = -hw + margin + r + 6;
+      cy = hh - margin - r - 6;
+    } else if (pos === 'bottom-right') {
+      cx = hw - margin - r - 6;
+      cy = hh - margin - r - 6;
+    } else {
+      cx = -hw + margin + r + 6;
+      cy = -hh + margin + r + 10;
+    }
+
+    labelPlacer.reserve(cx - r - 6, cy - r - 14, cx + r + 6, cy + r + 6);
+
+    const color = cfg.color ?? PALETTE.ink;
+    const rollRad = this.projection === 'orthographic' ? -this.roll * DEG2RAD : 0;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rollRad);
+
+    // Subtle outer ring
+    ctx.strokeStyle = PALETTE.inkDim;
+    ctx.lineWidth = 0.9;
+    ctx.globalAlpha = baseAlpha * 0.55;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Subtle crosshair ticks
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.65, 0);
+    ctx.lineTo(r * 0.65, 0);
+    ctx.moveTo(0, r * 0.15);
+    ctx.lineTo(0, r * 0.72);
+    ctx.stroke();
+
+    // Crisp North needle
+    ctx.fillStyle = color;
+    ctx.globalAlpha = baseAlpha * 0.92;
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 0.85);
+    ctx.lineTo(r * 0.28, r * 0.08);
+    ctx.lineTo(0, -r * 0.12);
+    ctx.lineTo(-r * 0.28, r * 0.08);
+    ctx.closePath();
+    ctx.fill();
+
+    if (typeof ctx.fillText === 'function') {
+      const fSize = Math.max(10, Math.round(r * 0.62));
+      ctx.font = `700 ${fSize}px ${labelFontFamily}`;
+      ctx.fillStyle = color;
+      ctx.globalAlpha = baseAlpha * 0.95;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText('N', 0, -r - 2);
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Coordinate graticule labels (`105°E`, `15°N`, etc.) along the frame edges / outer globe horizon rim.
+   */
+  _drawGraticuleLabels(ctx, vpCache, baseAlpha, labelPlacer) {
+    if (!this.showGraticuleLabels || typeof ctx.fillText !== 'function') return;
+    const cfg = typeof this.showGraticuleLabels === 'object' ? this.showGraticuleLabels : {};
+    const step = this.graticuleStep;
+    const fontSize = Math.max(9, finiteOr(cfg.fontSize, Math.max(10, Math.round(this.fontSize * 0.68))));
+    const color = cfg.color ?? PALETTE.inkMuted;
+    const monoFont = resolveFontFamily('mono');
+    const hw = this.width * 0.5;
+    const hh = this.height * 0.5;
+    const isOrtho = this.projection === 'orthographic';
+    const isPseudoCyl = this.projection === 'naturalEarth' || this.projection === 'equalEarth';
+
+    ctx.save();
+    ctx.font = `400 ${fontSize}px ${monoFont}`;
+    ctx.fillStyle = color;
+    ctx.globalAlpha = baseAlpha * 0.72;
+
+    if (isOrtho) {
+      const r = vpCache.boundary.radius;
+      const rimDist = r + 8;
+      const projOpts = vpCache.projOpts;
+      const phi0 = this.centerLat * DEG2RAD;
+      const sinPhi0 = Math.sin(phi0);
+      const cosPhi0 = Math.cos(phi0);
+
+      // Outer-rim placer shares all existing reservations from labelPlacer while permitting placement up to frame edges
+      const rimPlacer = createLabelPlacer(-hw + 2, -hh + 2, hw - 2, hh - 2, 2);
+      for (let b = 0; b < labelPlacer.boxes.length; b++) {
+        rimPlacer.boxes.push(labelPlacer.boxes[b]);
+      }
+
+      const boxOutsideDisc = (c) => {
+        const x0 = c.align === 'center' ? c.x - c.w * 0.5 : (c.align === 'right' ? c.x - c.w : c.x);
+        const x1 = c.align === 'center' ? c.x + c.w * 0.5 : (c.align === 'right' ? c.x : c.x + c.w);
+        const y0 = c.baseline === 'top' ? c.y : (c.baseline === 'bottom' ? c.y - c.h : c.y - c.h * 0.5);
+        const y1 = c.baseline === 'top' ? c.y + c.h : (c.baseline === 'bottom' ? c.y : c.y + c.h * 0.5);
+        const nearX = clamp(0, x0, x1);
+        const nearY = clamp(0, y0, y1);
+        return Math.hypot(nearX, nearY) >= r + 2;
+      };
+
+      const placeRimLabel = (ux, uy, txt) => {
+        const len = Math.hypot(ux, uy);
+        if (len < 1e-6) return false;
+        const sx = ux / len;
+        const sy = -uy / len;
+        const lx = sx * rimDist;
+        const ly = sy * rimDist;
+        const w = measureLabelWidth(ctx, txt, fontSize);
+        const h = fontSize * 1.1;
+        const align = sx > 0.15 ? 'left' : (sx < -0.15 ? 'right' : 'center');
+        const baseline = sy > 0.15 ? 'top' : (sy < -0.15 ? 'bottom' : 'middle');
+        const cand = { x: lx, y: ly, w, h, align, baseline };
+        if (!boxOutsideDisc(cand)) return false;
+        const placed = rimPlacer.tryPlace([cand]);
+        if (!placed) return false;
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 0.8;
+        ctx.globalAlpha = baseAlpha * 0.45;
+        ctx.beginPath();
+        ctx.moveTo(sx * r, sy * r);
+        ctx.lineTo(sx * (r + 4), sy * (r + 4));
+        ctx.stroke();
+        ctx.restore();
+        ctx.textAlign = placed.align;
+        ctx.textBaseline = placed.baseline;
+        ctx.fillText(txt, placed.x, placed.y);
+        return true;
+      };
+
+      // 1. Parallels at their exact horizon-rim intersection angle (prefer west rim, fallback to east rim)
+      if (cosPhi0 > 1e-6) {
+        for (let lat = -90 + step; lat <= 90 - step; lat += step) {
+          const phi = lat * DEG2RAD;
+          const cosPhi = Math.cos(phi);
+          if (cosPhi < 1e-6) continue;
+          const cosDLam = -(sinPhi0 * Math.sin(phi)) / (cosPhi0 * cosPhi);
+          if (Math.abs(cosDLam) > 1 - 1e-7) continue;
+          const dLamDeg = Math.acos(clamp(cosDLam, -1, 1)) * RAD2DEG;
+          const txt = formatLatTick(lat);
+          const vW = orthographicUnitVec(this.centerLon - dLamDeg, lat, projOpts);
+          if (!placeRimLabel(vW.x, vW.y, txt)) {
+            const vE = orthographicUnitVec(this.centerLon + dLamDeg, lat, projOpts);
+            placeRimLabel(vE.x, vE.y, txt);
+          }
+        }
+      }
+
+      // 2. Meridians at their exact horizon-rim intersection angle (works cleanly at ALL latitudes incl. ±90° polar!)
+      for (let lon = -180; lon < 180; lon += step) {
+        const dLam = (lon - this.centerLon) * DEG2RAD;
+        const a = sinPhi0;
+        const b = cosPhi0 * Math.cos(dLam);
+        if (Math.hypot(a, b) < 1e-7) continue;
+        let phiH;
+        if (Math.abs(a) < 1e-7) {
+          // Equatorial view: meridians meet at the poles; label central visible meridian cleanly at bottom pole
+          if (b <= 0) continue;
+          phiH = -Math.PI * 0.5;
+        } else {
+          phiH = a > 0 ? Math.atan2(-b, a) : Math.atan2(b, -a);
+        }
+        const v = orthographicUnitVec(lon, phiH * RAD2DEG, projOpts);
+        placeRimLabel(v.x, v.y, formatLonTick(lon));
+      }
+
+      ctx.restore();
+      return;
+    }
+
+    const { minLon, maxLon, minLat, maxLat } = this.bounds;
+    const isGlobalLon = (maxLon - minLon) >= 360 - 1e-6;
+    const startLon = Math.ceil(minLon / step) * step;
+    for (let lon = startLon; lon <= maxLon + 1e-9; lon += step) {
+      if (isPseudoCyl && isGlobalLon) {
+        if (lon >= 180 - 1e-9 && this.centerLon !== 0) continue;
+        if (Math.abs(Math.abs(wrapLonDeg(lon - this.centerLon)) - 180) < 1e-4) continue;
+      }
+      const pt = vpCache.fastProject(lon, minLat);
+      const txt = formatLonTick(lon);
+      const w = measureLabelWidth(ctx, txt, fontSize);
+      const yPos = Math.min(hh - 10, pt.y - 6);
+      const placed = labelPlacer.tryPlace([
+        { x: clamp(pt.x, -hw + w * 0.5 + 10, hw - w * 0.5 - 10), y: yPos, w, h: fontSize * 1.1, align: 'center', baseline: 'bottom' },
+      ]);
+      if (placed) {
+        ctx.textAlign = placed.align;
+        ctx.textBaseline = placed.baseline;
+        ctx.fillText(txt, placed.x, placed.y);
+      }
+    }
+
+    const leftRimLon = (isPseudoCyl && isGlobalLon) ? (this.centerLon - 180 + 1e-4) : minLon;
     const startLat = Math.ceil(minLat / step) * step;
     for (let lat = startLat; lat <= maxLat + 1e-9; lat += step) {
-      const p0 = this.project(minLon, lat);
-      const p1 = this.project(maxLon, lat);
-      ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
+      if (isPseudoCyl && Math.abs(lat) >= 89.99) continue;
+      const pt = vpCache.fastProject(leftRimLon, lat);
+      const txt = formatLatTick(lat);
+      const w = measureLabelWidth(ctx, txt, fontSize);
+      const yPos = clamp(pt.y, -hh + fontSize + 10, hh - fontSize - 10);
+      const cands = [];
+      if (isPseudoCyl && pt.x - 6 - w >= -hw + 8) {
+        cands.push({ x: pt.x - 6, y: yPos, w, h: fontSize * 1.1, align: 'right', baseline: 'middle' });
+      }
+      cands.push({ x: Math.max(-hw + 10, pt.x + 8), y: yPos, w, h: fontSize * 1.1, align: 'left', baseline: 'middle' });
+      const placed = labelPlacer.tryPlace(cands);
+      if (placed) {
+        ctx.textAlign = placed.align;
+        ctx.textBaseline = placed.baseline;
+        ctx.fillText(txt, placed.x, placed.y);
+      }
     }
-    ctx.stroke();
+
     ctx.restore();
   }
 
@@ -1902,8 +4255,16 @@ export class GeoMap2D extends Node {
     const hw = this.width * 0.5;
     const hh = this.height * 0.5;
     const drawProg = clamp(Number.isFinite(Number(this.drawProgress)) ? Number(this.drawProgress) : 1, 0, 1);
+    const vpCache = this._getViewportCache();
+    const { boundary, fastProject } = vpCache;
+    const isOrtho = this.projection === 'orthographic';
+    const isCurvedBoundary = boundary.kind === 'circle' || boundary.kind === 'polygon';
+    const useNativePath2D = isRealCanvas2DCtx(ctx);
+    const styleLookup = this._buildFeatureStyleLookup();
+    const labelFontFamily = resolveFontFamily(this.fontFamily);
 
     ctx.save();
+    const baseAlpha = ctx.globalAlpha;
     ctx.beginPath();
     ctx.rect(-hw, -hh, this.width, this.height);
     ctx.clip();
@@ -1914,47 +4275,151 @@ export class GeoMap2D extends Node {
       ctx.fillRect(-hw, -hh, this.width, this.height);
     }
 
-    // 2. Optional graticule grid
-    if (this.graticule) {
-      this._drawGraticule(ctx);
+    // Resolve inset panels early so we can reserve their space in the label placer
+    const resolvedInsets = this._resolveInsetRects();
+    const labelPlacer = createLabelPlacer(-hw + 8, -hh + 8, hw - 8, hh - 8, 3);
+    for (let i = 0; i < resolvedInsets.length; i++) {
+      const { rx, ry, rw, rh } = resolvedInsets[i];
+      labelPlacer.reserve(rx, ry, rx + rw, ry + rh);
     }
 
+    // Pre-reserve visible marker dots & labels so city/polygon/graticule labels never collide with them
+    for (let i = 0; i < this.markers.length; i++) {
+      const marker = this.markers[i];
+      const pt = fastProject(marker.lon, marker.lat);
+      if (isOrtho && !pt.visible) continue;
+      const mr = marker.highlight ? marker.radius + 4 : marker.radius;
+      labelPlacer.reserve(pt.x - mr, pt.y - mr, pt.x + mr, pt.y + mr, 2);
+      if (marker.label) {
+        const mLabel = normalizeNfc(marker.label);
+        ctx.save();
+        ctx.font = `500 ${this.fontSize}px ${labelFontFamily}`;
+        const mw = measureLabelWidth(ctx, mLabel, this.fontSize);
+        ctx.restore();
+        const mx = pt.x + marker.labelOffsetX;
+        const my = pt.y + marker.labelOffsetY;
+        const mh = this.fontSize * 1.15;
+        labelPlacer.reserve(mx, my - mh * 0.5, mx + mw, my + mh * 0.5, 2);
+      }
+    }
+
+    // 1b. Curved globe/map ocean fill & inner clip (orthographic / naturalEarth / equalEarth)
+    ctx.save();
+    if (isCurvedBoundary) {
+      this._drawOceanDiscAndRim(ctx, boundary, baseAlpha, 'fill');
+      this._traceBoundaryClip(ctx, boundary);
+      ctx.clip();
+    }
+
+    // 2. Optional curved graticule grid
+    if (this.graticule) {
+      this._drawGraticule(ctx, vpCache, baseAlpha);
+    }
+
+    const layerSet = Array.isArray(this.layers) && this.layers.length > 0 ? new Set(this.layers) : null;
+    const activeFeatures = layerSet
+      ? this._features.filter((f) => layerSet.has((f.layer || '').toLowerCase()))
+      : this._features;
+
+    const pendingPolygonLabels = [];
+
     // 3. Landmass, river/line, and city/point features
-    if (drawProg > 0.001 && this._features.length > 0) {
-      const layerSet = Array.isArray(this.layers) && this.layers.length > 0 ? new Set(this.layers) : null;
-      const activeFeatures = layerSet
-        ? this._features.filter((f) => layerSet.has((f.layer || '').toLowerCase()))
-        : this._features;
-
-      // 3a. Polygon & SVG landmass features (excluding coastal islands & archipelagos drawn above)
+    if (drawProg > 0.001 && activeFeatures.length > 0) {
       const drawPolygonFeature = (feat, minDotRadius = 0) => {
-        const vp = this._compileFeaturePath(feat, feat.kind === 'svg' ? 'svg' : 'polygon');
-        if (vp.segments.length === 0) return;
         const highlighted = this._isHighlightedFeature(feat);
-        const targetFill = highlighted ? this.highlightFill : this.landFill;
-        const targetStroke = highlighted ? this.highlightStroke : this.landStroke;
+        const style = this._resolveFeatureStyle(feat, styleLookup);
+        const targetFill = style?.fill !== undefined ? style.fill : (highlighted ? this.highlightFill : this.landFill);
+        const targetStroke = style?.stroke !== undefined ? style.stroke : (highlighted ? this.highlightStroke : this.landStroke);
+        const targetStrokeWidth = style?.strokeWidth !== undefined && Number.isFinite(Number(style.strokeWidth))
+          ? Math.max(0, Number(style.strokeWidth))
+          : this.strokeWidth;
+        const styleOpacity = style?.opacity !== undefined && Number.isFinite(Number(style.opacity))
+          ? clamp(Number(style.opacity), 0, 1)
+          : 1;
 
-        if (drawProg >= 0.9999) {
-          vp.fill = targetFill;
-          vp.fillOpacity = 1;
-          vp.stroke = targetStroke;
-          vp.strokeWidth = this.strokeWidth;
-          vp.drawProgress = 1;
-          vp.draw(ctx);
+        if (feat.kind === 'geo' && drawProg >= 0.9999) {
+          // Fast Polyline / native Path2D path with true 'evenodd' polygon holes
+          const fast = this._compileFastGeoFeature(feat, 'polygon', vpCache);
+          if (fast.polylines.length === 0) return;
+
+          ctx.save();
+          ctx.globalAlpha = baseAlpha * styleOpacity;
+          if (useNativePath2D && fast.path2d) {
+            if (targetFill) {
+              ctx.fillStyle = targetFill;
+              ctx.fill(fast.path2d, 'evenodd');
+            }
+            if (targetStroke && targetStrokeWidth > 0) {
+              ctx.strokeStyle = targetStroke;
+              ctx.lineWidth = targetStrokeWidth;
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
+              ctx.stroke(fast.path2d);
+            }
+          } else {
+            tracePolylinesOnCtx(ctx, fast.polylines, true);
+            if (targetFill) {
+              ctx.fillStyle = targetFill;
+              ctx.fill('evenodd');
+            }
+            if (targetStroke && targetStrokeWidth > 0) {
+              ctx.strokeStyle = targetStroke;
+              ctx.lineWidth = targetStrokeWidth;
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
+              ctx.stroke();
+            }
+          }
+          ctx.restore();
+
+          if (styleOpacity > 0.01 && (this.showFeatureLabels || (style && style.label)) && minDotRadius === 0) {
+            const labelText = normalizeNfc(String(style?.label ?? (feat.nameVi || feat.name || '')));
+            if (labelText) {
+              const centroid = this._getFeatureVisualCentroid(feat, fast, vpCache);
+              if (centroid) {
+                pendingPolygonLabels.push({
+                  feat,
+                  labelText,
+                  centroid,
+                  highlighted,
+                  styleOpacity,
+                  priority: highlighted ? 0 : 1,
+                });
+              }
+            }
+          }
         } else {
-          const sub = vp.subcurve(0, drawProg);
-          sub.stroke = targetStroke;
-          sub.strokeWidth = this.strokeWidth;
-          sub.fill = null;
-          sub.draw(ctx);
-          const fillAlpha = clamp((drawProg - 0.5) * 2, 0, 1);
-          if (fillAlpha > 0.01 && targetFill) {
+          // SVG or animated drawProgress < 1 via VectorPath.subcurve
+          const vp = this._compileFeaturePath(feat, feat.kind === 'svg' ? 'svg' : 'polygon', vpCache);
+          if (vp.segments.length === 0) return;
+
+          ctx.save();
+          ctx.globalAlpha = baseAlpha * styleOpacity;
+          if (drawProg >= 0.9999) {
             vp.fill = targetFill;
-            vp.fillOpacity = fillAlpha;
-            vp.stroke = null;
+            vp.fillRule = 'evenodd';
+            vp.fillOpacity = 1;
+            vp.stroke = targetStroke;
+            vp.strokeWidth = targetStrokeWidth;
             vp.drawProgress = 1;
             vp.draw(ctx);
+          } else {
+            const sub = vp.subcurve(0, drawProg);
+            sub.stroke = targetStroke;
+            sub.strokeWidth = targetStrokeWidth;
+            sub.fill = null;
+            sub.draw(ctx);
+            const fillAlpha = clamp((drawProg - 0.5) * 2, 0, 1);
+            if (fillAlpha > 0.01 && targetFill) {
+              vp.fill = targetFill;
+              vp.fillRule = 'evenodd';
+              vp.fillOpacity = fillAlpha;
+              vp.stroke = null;
+              vp.drawProgress = 1;
+              vp.draw(ctx);
+            }
           }
+          ctx.restore();
         }
 
         // Minimum-visibility dot at macro scale for small coastal islands
@@ -1968,8 +4433,11 @@ export class GeoMap2D extends Node {
             let maxY = -Infinity;
             let sumX = 0;
             let sumY = 0;
+            let visPts = 0;
             for (const gPt of outer) {
-              const p = this.project(gPt.lon, gPt.lat);
+              const p = fastProject(gPt.lon, gPt.lat);
+              if (isOrtho && !p.visible) continue;
+              visPts++;
               if (p.x < minX) minX = p.x;
               if (p.x > maxX) maxX = p.x;
               if (p.y < minY) minY = p.y;
@@ -1977,10 +4445,11 @@ export class GeoMap2D extends Node {
               sumX += p.x;
               sumY += p.y;
             }
-            if (Math.max(maxX - minX, maxY - minY) < minDotRadius * 1.8) {
-              const cx = sumX / outer.length;
-              const cy = sumY / outer.length;
+            if (visPts > 0 && Math.max(maxX - minX, maxY - minY) < minDotRadius * 1.8 && targetStroke && styleOpacity > 0.001) {
+              const cx = sumX / visPts;
+              const cy = sumY / visPts;
               ctx.save();
+              ctx.globalAlpha = baseAlpha * styleOpacity;
               ctx.fillStyle = targetStroke;
               ctx.beginPath();
               ctx.arc(cx, cy, minDotRadius, 0, Math.PI * 2);
@@ -1999,7 +4468,7 @@ export class GeoMap2D extends Node {
         drawPolygonFeature(feat, 0);
       }
 
-      // 3b. Coastal islands (layer: "island") — real polygon + macro-scale visibility guard
+      // 3b. Coastal islands (layer: "island")
       for (const feat of activeFeatures) {
         if (!isIslandLayer(feat)) continue;
         const highlighted = this._isHighlightedFeature(feat);
@@ -2007,31 +4476,41 @@ export class GeoMap2D extends Node {
           drawPolygonFeature(feat, highlighted ? 2.3 : 1.8);
         }
         if (feat.points) {
-          const r = highlighted ? 2.4 : 1.9;
-          ctx.save();
-          ctx.fillStyle = highlighted ? this.highlightStroke : this.landStroke;
-          for (const geoPt of feat.points) {
-            const pt = this.project(geoPt.lon, geoPt.lat);
-            ctx.beginPath();
-            ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
-            ctx.fill();
+          const style = this._resolveFeatureStyle(feat, styleLookup);
+          const styleOpacity = style?.opacity !== undefined && Number.isFinite(Number(style.opacity))
+            ? clamp(Number(style.opacity), 0, 1)
+            : 1;
+          const dotColor = style?.fill !== undefined
+            ? style.fill
+            : (style?.stroke !== undefined ? style.stroke : (highlighted ? this.highlightStroke : this.landStroke));
+          if (styleOpacity > 0.001 && dotColor) {
+            const r = highlighted ? 2.4 : 1.9;
+            ctx.save();
+            ctx.globalAlpha = baseAlpha * styleOpacity;
+            ctx.fillStyle = dotColor;
+            for (const geoPt of feat.points) {
+              const pt = fastProject(geoPt.lon, geoPt.lat);
+              if (isOrtho && !pt.visible) continue;
+              ctx.beginPath();
+              ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+              ctx.fill();
+            }
+            ctx.restore();
           }
-          ctx.restore();
         }
       }
 
       // 3c. Archipelagos (layer: "archipelago" + embedded VNM archipelagos)
-      //     Renders real island cluster dots + subtle dashed sovereignty frame (NEVER solid fill!)
       const drawnArchipelagoFrames = new Set();
-      const labelFontFamily = resolveFontFamily(this.fontFamily);
       const drawSovereigntyFrame = (archKey, bounds, highlighted, labelText) => {
         if ((!this.showArchipelagoBounds && !this.showArchipelagoLabels) || !bounds) return;
         const frameKey = archKey || `${bounds.minLon},${bounds.minLat},${bounds.maxLon},${bounds.maxLat}`;
         if (drawnArchipelagoFrames.has(frameKey)) return;
         drawnArchipelagoFrames.add(frameKey);
 
-        const tl = this.project(bounds.minLon, bounds.maxLat);
-        const br = this.project(bounds.maxLon, bounds.minLat);
+        const tl = fastProject(bounds.minLon, bounds.maxLat);
+        const br = fastProject(bounds.maxLon, bounds.minLat);
+        if (isOrtho && (!tl.visible || !br.visible)) return;
         const rx = Math.min(tl.x, br.x);
         const ry = Math.min(tl.y, br.y);
         const rw = Math.abs(br.x - tl.x);
@@ -2039,7 +4518,6 @@ export class GeoMap2D extends Node {
         if (rw < 2 && rh < 2) return;
 
         ctx.save();
-        const baseAlpha = ctx.globalAlpha;
         const clampedRx = Math.max(-hw + 4, rx);
         const clampedRy = Math.max(-hh + 4, ry);
         const clampedRight = Math.min(hw - 4, rx + rw);
@@ -2053,6 +4531,7 @@ export class GeoMap2D extends Node {
           ctx.setLineDash([4, 4]);
           ctx.strokeRect(clampedRx, clampedRy, drawRw, drawRh);
           ctx.setLineDash([]);
+          labelPlacer.reserve(clampedRx, clampedRy, clampedRight, clampedBottom, 2);
         }
         if (this.showArchipelagoLabels && labelText && typeof ctx.fillText === 'function' && drawRw >= 16 && drawRh >= 2) {
           const labelSize = Math.max(11, Math.round(this.fontSize * 0.8));
@@ -2066,12 +4545,7 @@ export class GeoMap2D extends Node {
           const labelY = placeAbove
             ? Math.max(-hh + labelSize + 6, clampedRy - labelGap)
             : clampedBottom + labelGap;
-          const measuredW = typeof ctx.measureText === 'function'
-            ? Number(ctx.measureText(normalizedLabel)?.width)
-            : NaN;
-          const estWidth = Number.isFinite(measuredW) && measuredW > 0
-            ? measuredW
-            : normalizedLabel.length * labelSize * 0.56;
+          const estWidth = measureLabelWidth(ctx, normalizedLabel, labelSize);
           const margin = Math.min(6, hw * 0.1);
           const halfLabelW = Math.max(0, Math.min(hw - margin, estWidth * 0.5 + margin));
           const minLabelX = -hw + halfLabelW;
@@ -2081,6 +4555,12 @@ export class GeoMap2D extends Node {
             : 0;
           ctx.textBaseline = placeAbove ? 'bottom' : 'top';
           ctx.fillText(normalizedLabel, labelX, labelY);
+          labelPlacer.reserve(
+            labelX - estWidth * 0.5,
+            placeAbove ? labelY - labelSize : labelY,
+            labelX + estWidth * 0.5,
+            placeAbove ? labelY : labelY + labelSize,
+          );
         }
         ctx.restore();
       };
@@ -2093,10 +4573,12 @@ export class GeoMap2D extends Node {
         ctx.save();
         ctx.fillStyle = dotColor;
         for (const geoPt of geoPts) {
-          const pt = this.project(geoPt.lon, geoPt.lat);
+          const pt = fastProject(geoPt.lon, geoPt.lat);
+          if (isOrtho && !pt.visible) continue;
           ctx.beginPath();
           ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
           ctx.fill();
+          labelPlacer.reserve(pt.x - r, pt.y - r, pt.x + r, pt.y + r, 1);
         }
         ctx.restore();
       };
@@ -2127,7 +4609,7 @@ export class GeoMap2D extends Node {
         }
       }
 
-      // Render embedded archipelagos (e.g. legacy 10-feature eurasia-silk-road.geojson) when not filtered out
+      // Embedded archipelagos (e.g. eurasia-silk-road.geojson)
       if (!layerSet || layerSet.has('archipelago')) {
         for (const feat of activeFeatures) {
           if (!Array.isArray(feat.archipelagos)) continue;
@@ -2151,56 +4633,168 @@ export class GeoMap2D extends Node {
       // 3d. Open LineString / MultiLineString layers (rivers, borders)
       for (const feat of activeFeatures) {
         if (!feat.lines || isArchipelagoLayer(feat) || isIslandLayer(feat)) continue;
-        const vp = this._compileFeaturePath(feat, 'line');
-        if (vp.segments.length === 0) continue;
         const highlighted = this._isHighlightedFeature(feat);
-        const targetStroke = highlighted ? this.highlightStroke : this.riverStroke;
+        const style = this._resolveFeatureStyle(feat, styleLookup);
+        const styleOpacity = style?.opacity !== undefined && Number.isFinite(Number(style.opacity))
+          ? clamp(Number(style.opacity), 0, 1)
+          : 1;
+        const targetStroke = style?.stroke !== undefined ? style.stroke : (highlighted ? this.highlightStroke : this.riverStroke);
+        const targetWidth = style?.strokeWidth !== undefined && Number.isFinite(Number(style.strokeWidth))
+          ? Math.max(0, Number(style.strokeWidth))
+          : this.riverWidth;
+        if (!targetStroke || targetWidth <= 0 || styleOpacity <= 0.001) continue;
 
         if (drawProg >= 0.9999) {
-          vp.fill = null;
-          vp.stroke = targetStroke;
-          vp.strokeWidth = this.riverWidth;
-          vp.drawProgress = 1;
-          vp.draw(ctx);
+          const fast = this._compileFastGeoFeature(feat, 'line', vpCache);
+          if (fast.polylines.length === 0) continue;
+          ctx.save();
+          ctx.globalAlpha = baseAlpha * styleOpacity;
+          ctx.strokeStyle = targetStroke;
+          ctx.lineWidth = targetWidth;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          if (useNativePath2D && fast.path2d) {
+            ctx.stroke(fast.path2d);
+          } else {
+            tracePolylinesOnCtx(ctx, fast.polylines, false);
+            ctx.stroke();
+          }
+          ctx.restore();
         } else {
+          const vp = this._compileFeaturePath(feat, 'line', vpCache);
+          if (vp.segments.length === 0) continue;
+          ctx.save();
+          ctx.globalAlpha = baseAlpha * styleOpacity;
           const sub = vp.subcurve(0, drawProg);
           sub.stroke = targetStroke;
-          sub.strokeWidth = this.riverWidth;
+          sub.strokeWidth = targetWidth;
           sub.fill = null;
           sub.draw(ctx);
+          ctx.restore();
         }
       }
 
       // 3e. Point / MultiPoint layers (cities, landmarks)
+      const pendingCityLabels = [];
       for (const feat of activeFeatures) {
         if (!feat.points || isArchipelagoLayer(feat) || isIslandLayer(feat)) continue;
         const highlighted = this._isHighlightedFeature(feat);
-        const dotColor = highlighted ? this.highlightStroke : this.cityColor;
+        const style = this._resolveFeatureStyle(feat, styleLookup);
+        const styleOpacity = style?.opacity !== undefined && Number.isFinite(Number(style.opacity))
+          ? clamp(Number(style.opacity), 0, 1)
+          : 1;
+        if (styleOpacity <= 0.001) continue;
+        const dotColor = style?.fill !== undefined
+          ? style.fill
+          : (style?.stroke !== undefined ? style.stroke : (highlighted ? this.highlightStroke : this.cityColor));
+        const ringStroke = style?.stroke !== undefined ? style.stroke : this.highlightStroke;
         for (const geoPt of feat.points) {
-          const pt = this.project(geoPt.lon, geoPt.lat);
-          if (highlighted) {
+          const pt = fastProject(geoPt.lon, geoPt.lat);
+          if (isOrtho && !pt.visible) continue;
+          if (highlighted && ringStroke) {
             ctx.save();
-            ctx.strokeStyle = this.highlightStroke;
+            ctx.globalAlpha = baseAlpha * styleOpacity;
+            ctx.strokeStyle = ringStroke;
             ctx.lineWidth = 1.5;
             ctx.beginPath();
             ctx.arc(pt.x, pt.y, this.cityRadius + 3.5, 0, Math.PI * 2);
             ctx.stroke();
             ctx.restore();
           }
-          ctx.fillStyle = dotColor;
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, this.cityRadius, 0, Math.PI * 2);
-          ctx.fill();
-
-          if (this.showFeatureLabels && feat.name && typeof ctx.fillText === 'function') {
+          if (dotColor) {
             ctx.save();
-            ctx.font = `500 ${this.fontSize}px ${labelFontFamily}`;
-            ctx.fillStyle = this.labelColor;
-            ctx.textAlign = 'left';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(normalizeNfc(feat.name), pt.x + 8, pt.y - 8);
+            ctx.globalAlpha = baseAlpha * styleOpacity;
+            ctx.fillStyle = dotColor;
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, this.cityRadius, 0, Math.PI * 2);
+            ctx.fill();
             ctx.restore();
           }
+          const dotReserveR = this.cityRadius;
+          labelPlacer.reserve(pt.x - dotReserveR, pt.y - dotReserveR, pt.x + dotReserveR, pt.y + dotReserveR, 0);
+
+          if (styleOpacity > 0.01 && (this.showFeatureLabels || (style && style.label))) {
+            const labelName = normalizeNfc(String(style?.label ?? (feat.name || '')));
+            if (labelName) {
+              pendingCityLabels.push({ pt, name: labelName, highlighted, styleOpacity });
+            }
+          }
+        }
+      }
+
+      // 3f. Collision-free city & visual-centroid polygon labels
+      if (typeof ctx.fillText === 'function' && (pendingCityLabels.length > 0 || pendingPolygonLabels.length > 0)) {
+        // City labels first (crisp editorial anchor, highlighted cities prioritized)
+        if (pendingCityLabels.length > 0) {
+          pendingCityLabels.sort((a, b) => (b.highlighted ? 1 : 0) - (a.highlighted ? 1 : 0));
+          const cityFontSize = Math.max(11, Math.round(this.fontSize * 0.85));
+          const cityOff = Math.max(8, this.cityRadius + 4.5);
+          ctx.save();
+          ctx.font = `500 ${cityFontSize}px ${labelFontFamily}`;
+          for (const item of pendingCityLabels) {
+            const w = measureLabelWidth(ctx, item.name, cityFontSize);
+            const h = cityFontSize * 1.15;
+            const cands = [
+              { x: item.pt.x + cityOff, y: item.pt.y - 4, w, h, align: 'left', baseline: 'middle' },
+              { x: item.pt.x - cityOff, y: item.pt.y - 4, w, h, align: 'right', baseline: 'middle' },
+              { x: item.pt.x, y: item.pt.y - cityOff, w, h, align: 'center', baseline: 'bottom' },
+              { x: item.pt.x, y: item.pt.y + cityOff, w, h, align: 'center', baseline: 'top' },
+              { x: item.pt.x + cityOff, y: item.pt.y - cityOff, w, h, align: 'left', baseline: 'bottom' },
+              { x: item.pt.x - cityOff, y: item.pt.y + cityOff, w, h, align: 'right', baseline: 'top' },
+            ];
+            const chosen = this.enableLabelCollisionAvoidance ? labelPlacer.tryPlace(cands) : cands[0];
+            if (!chosen) continue;
+            ctx.textAlign = chosen.align;
+            ctx.textBaseline = chosen.baseline;
+            const itemAlpha = item.styleOpacity ?? 1;
+            if (this.bgColor && typeof ctx.strokeText === 'function') {
+              ctx.strokeStyle = this.bgColor;
+              ctx.lineWidth = 3;
+              ctx.lineJoin = 'round';
+              ctx.globalAlpha = baseAlpha * 0.85 * itemAlpha;
+              ctx.strokeText(item.name, chosen.x, chosen.y);
+            }
+            ctx.fillStyle = item.highlighted ? this.highlightStroke : PALETTE.inkPure;
+            ctx.globalAlpha = baseAlpha * 0.95 * itemAlpha;
+            ctx.fillText(item.name, chosen.x, chosen.y);
+          }
+          ctx.restore();
+        }
+
+        // Polygon visual-centroid labels (sorted by priority then interior clearance distance)
+        if (pendingPolygonLabels.length > 0) {
+          pendingPolygonLabels.sort((a, b) => (a.priority - b.priority) || (b.centroid.distance - a.centroid.distance));
+          const polyFontSize = Math.max(11, Math.round(this.fontSize * 0.8));
+          ctx.save();
+          ctx.font = `500 ${polyFontSize}px ${labelFontFamily}`;
+          for (const item of pendingPolygonLabels) {
+            if (item.centroid.distance < 3 && !item.highlighted) continue;
+            const w = measureLabelWidth(ctx, item.labelText, polyFontSize);
+            const h = polyFontSize * 1.15;
+            const cx = item.centroid.x;
+            const cy = item.centroid.y;
+            const cands = [
+              { x: cx, y: cy, w, h, align: 'center', baseline: 'middle' },
+              { x: cx, y: cy - h * 0.7, w, h, align: 'center', baseline: 'middle' },
+              { x: cx, y: cy + h * 0.7, w, h, align: 'center', baseline: 'middle' },
+            ];
+            const chosen = this.enableLabelCollisionAvoidance ? labelPlacer.tryPlace(cands) : cands[0];
+            if (!chosen) continue;
+            ctx.textAlign = chosen.align;
+            ctx.textBaseline = chosen.baseline;
+            const itemAlpha = item.styleOpacity ?? 1;
+            if (this.bgColor && typeof ctx.strokeText === 'function') {
+              ctx.strokeStyle = this.bgColor;
+              ctx.lineWidth = 2.8;
+              ctx.lineJoin = 'round';
+              ctx.globalAlpha = baseAlpha * 0.8 * itemAlpha;
+              ctx.strokeText(item.labelText, chosen.x, chosen.y);
+            }
+            ctx.fillStyle = item.highlighted ? this.highlightStroke : this.labelColor;
+            ctx.globalAlpha = baseAlpha * (item.highlighted ? 0.95 : 0.82) * itemAlpha;
+            ctx.fillText(item.labelText, chosen.x, chosen.y);
+          }
+          ctx.restore();
         }
       }
     }
@@ -2208,12 +4802,13 @@ export class GeoMap2D extends Node {
     // 4. Routes via VectorPath.subcurve(0, p) + glowing head dot
     for (let i = 0; i < this.routes.length; i++) {
       const route = this.routes[i];
-      const compiled = this._compileRoutePath(route, i);
+      const compiled = this._compileRoutePath(route, i, vpCache);
       if (compiled.segments.length === 0) continue;
 
+      const legacyVp = route._legacyVp ?? this._legacyRouteVps[i];
       const rawProg = route.drawProgress !== null && route.drawProgress !== undefined
         ? route.drawProgress
-        : (compiled._initialState ? compiled.drawProgress : this.routeProgress);
+        : (legacyVp?._initialState ? legacyVp.drawProgress : (compiled._initialState ? compiled.drawProgress : this.routeProgress));
       const p = clamp(Number.isFinite(Number(rawProg)) ? Number(rawProg) : 1, 0, 1);
       if (p <= 0.001) continue;
 
@@ -2240,9 +4835,9 @@ export class GeoMap2D extends Node {
     }
 
     // 5. City / landmark markers + NFC labels
-    const markerFontFamily = resolveFontFamily(this.fontFamily);
     for (const marker of this.markers) {
-      const pt = this.project(marker.lon, marker.lat);
+      const pt = fastProject(marker.lon, marker.lat);
+      if (isOrtho && !pt.visible) continue;
       if (marker.highlight) {
         ctx.save();
         ctx.strokeStyle = marker.ringColor ?? PALETTE.accentAmber;
@@ -2260,7 +4855,7 @@ export class GeoMap2D extends Node {
       if (marker.label && typeof ctx.fillText === 'function') {
         const label = normalizeNfc(marker.label);
         ctx.save();
-        ctx.font = `500 ${this.fontSize}px ${markerFontFamily}`;
+        ctx.font = `500 ${this.fontSize}px ${labelFontFamily}`;
         ctx.fillStyle = this.labelColor;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
@@ -2268,6 +4863,21 @@ export class GeoMap2D extends Node {
         ctx.restore();
       }
     }
+
+    ctx.restore(); // end curved boundary inner clip
+
+    // 5b. Crisp curved boundary rim (orthographic horizon / naturalEarth / equalEarth)
+    if (isCurvedBoundary) {
+      this._drawOceanDiscAndRim(ctx, boundary, baseAlpha, 'rim');
+    }
+
+    // 5c. Opt-in cartographic chrome (scale bar, compass rose, graticule ticks)
+    this._drawScaleBar(ctx, baseAlpha, labelPlacer, labelFontFamily);
+    this._drawCompassRose(ctx, baseAlpha, labelPlacer, labelFontFamily);
+    this._drawGraticuleLabels(ctx, vpCache, baseAlpha, labelPlacer);
+
+    // 5d. Zoomed editorial inset panels (e.g. Hoàng Sa & Trường Sa)
+    this._drawInsets(ctx, resolvedInsets, activeFeatures, baseAlpha, labelFontFamily, styleLookup);
 
     // 6. Outer viewport border
     if (this.borderWidth > 0 && this.borderColor) {

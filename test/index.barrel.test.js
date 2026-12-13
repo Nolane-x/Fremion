@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 67 M2-M5 + Wave 2-7 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 68 M2-M5 + Wave 2-7 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,7 +53,7 @@ test('src/index.js re-exports every public named symbol from all 67 M2-M5 + Wave
     }
   }
 
-  assert.equal(moduleCount, 67, `Expected 67 modules across M2-M5 and Wave 2-7, found ${moduleCount}`);
+  assert.equal(moduleCount, 68, `Expected 68 modules across M2-M5 and Wave 2-7, found ${moduleCount}`);
   assert.ok(expectedExports.size >= 200, `Expected >= 200 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
@@ -72,7 +72,7 @@ test('src/index.js re-exports every public named symbol from all 67 M2-M5 + Wave
     'SmearWedge', 'SwingSmear', 'FeatheredHalo',
     'Iso3D', 'Table', 'TimelineRuler', 'ArchivalMedia', 'MultiPlaneMedia', 'Particles',
     'Molecule2D', 'VectorField2D', 'computeLinearEigenmodes', 'WaveOptics',
-    'DataSeries', 'isTopoJson', 'decodeTopoJson', 'GeoMap2D', 'SystemArchitecture',
+    'DataSeries', 'isTopoJson', 'decodeTopoJson', 'MAP_PROJECTIONS', 'projectGeoCoord', 'unprojectGeoCoord', 'haversineDistanceKm', 'clipOrthographicRing', 'clipOrthographicPolyline', 'GeoMap2D', 'createVietnamSovereigntyInsets', 'computePolygonVisualCentroid', 'SystemArchitecture',
     'StickCharacterRig', 'STICK_POSE_BONE_KEYS', 'STICK_BONE_GROUPS', 'STICK_PROP_SOCKETS',
     'normalizeBoneMask', 'normalizePartialPoseInput',
     'VALID_CHARACTER_FPS', 'CHARACTER_EXPRESSIONS', 'validateCharacterFps', 'validateCharacterExpression',
@@ -167,7 +167,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 68, `Expected >= 68 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 69, `Expected >= 69 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {

@@ -618,6 +618,27 @@ function collectNodeChromaticColors(node) {
     add(node.landStroke);
     add(node.borderColor);
     add(node.labelColor);
+    const isCurvedProj = (
+      node.projection === 'orthographic'
+      || node.projection === 'naturalEarth'
+      || node.projection === 'equalEarth'
+    );
+    if (isCurvedProj) {
+      add(node.oceanFill);
+      if ((node.rimWidth ?? 1.25) > 0) {
+        add(node.rimColor);
+      }
+    }
+    if (node.showScaleBar && typeof node.showScaleBar === 'object') {
+      add(node.showScaleBar.color);
+      add(node.showScaleBar.bgColor);
+    }
+    if (node.showCompassRose && typeof node.showCompassRose === 'object') {
+      add(node.showCompassRose.color);
+    }
+    if (node.showGraticuleLabels && typeof node.showGraticuleLabels === 'object') {
+      add(node.showGraticuleLabels.color);
+    }
     const layerSet = Array.isArray(node.layers) && node.layers.length > 0
       ? new Set(node.layers.map((l) => String(l ?? '').normalize('NFC').toLowerCase()))
       : null;
@@ -673,6 +694,7 @@ function collectNodeChromaticColors(node) {
     }
     if (hlSet && (rawFeatures.length === 0 || activeFeatures.some((f) => isHighlightedFeat(f)) || hasHighlightedArchipelago)) {
       add(node.highlightStroke);
+      add(node.highlightFill);
     }
     if (hasUnhighlightedArchipelago) {
       add(node.archipelagoStroke ?? node.landStroke);
@@ -690,7 +712,81 @@ function collectNodeChromaticColors(node) {
     }
     if (Array.isArray(node.markers)) {
       for (const m of node.markers) {
-        if (m) add(m.color);
+        if (!m) continue;
+        add(m.color);
+        if (m.highlight === true) {
+          add(m.ringColor ?? PALETTE.accentAmber);
+        }
+      }
+    }
+    if (node.featureStyles && typeof node.featureStyles === 'object' && !Array.isArray(node.featureStyles)) {
+      const featureKeySet = new Set();
+      for (const f of activeFeatures) {
+        if (f.id) featureKeySet.add(String(f.id).normalize('NFC').toLowerCase());
+        if (f.code) featureKeySet.add(String(f.code).normalize('NFC').toLowerCase());
+        if (f.name) featureKeySet.add(String(f.name).normalize('NFC').toLowerCase());
+        if (f.nameVi) featureKeySet.add(String(f.nameVi).normalize('NFC').toLowerCase());
+        if (f.archipelago) featureKeySet.add(String(f.archipelago).normalize('NFC').toLowerCase());
+      }
+      for (const [key, style] of Object.entries(node.featureStyles)) {
+        if (!style || typeof style !== 'object') continue;
+        if (style.opacity !== undefined && Number(style.opacity) <= 0.05) continue;
+        const normKey = String(key).normalize('NFC').toLowerCase();
+        if (rawFeatures.length === 0 || featureKeySet.has(normKey)) {
+          add(style.fill);
+          if (style.strokeWidth === undefined || Number(style.strokeWidth) !== 0) {
+            add(style.stroke);
+          }
+        }
+      }
+    }
+    if (Array.isArray(node.insets)) {
+      for (const inset of node.insets) {
+        if (!inset || typeof inset !== 'object' || inset.visible === false) continue;
+        if ((inset.borderWidth ?? 1.2) > 0) {
+          add(inset.borderColor);
+        }
+        if (inset.title) {
+          add(inset.titleColor);
+        }
+        add(inset.bgColor);
+        add(inset.archipelagoStroke);
+        if (inset.connector && typeof inset.connector === 'object') {
+          add(inset.connector.color);
+        }
+        if (inset.highlightStroke) {
+          const insetHlList = Array.isArray(inset.highlightRegions) ? inset.highlightRegions : node.highlightRegions;
+          const insetHlSet = Array.isArray(insetHlList) && insetHlList.length > 0
+            ? new Set(insetHlList.map((s) => String(s ?? '').normalize('NFC').toLowerCase()))
+            : null;
+          const insetLayerSet = Array.isArray(inset.layers) && inset.layers.length > 0
+            ? new Set(inset.layers.map((l) => String(l ?? '').normalize('NFC').toLowerCase()))
+            : null;
+          const insetSource = insetLayerSet
+            ? rawFeatures.filter((f) => f && insetLayerSet.has(featLayer(f)))
+            : activeFeatures;
+          const hasInsetHighlight = Boolean(insetHlSet) && (
+            rawFeatures.length === 0
+            || insetSource.some((f) => {
+              const l = featLayer(f);
+              const isChild = l === 'island' || l === 'archipelago';
+              return Boolean(
+                (f.id && insetHlSet.has(String(f.id).normalize('NFC').toLowerCase()))
+                || (f.code && insetHlSet.has(String(f.code).normalize('NFC').toLowerCase()))
+                || (f.name && insetHlSet.has(String(f.name).normalize('NFC').toLowerCase()))
+                || (f.nameVi && insetHlSet.has(String(f.nameVi).normalize('NFC').toLowerCase()))
+                || (isChild && f.parentCode && insetHlSet.has(String(f.parentCode).normalize('NFC').toLowerCase()))
+                || (f.archipelago && insetHlSet.has(String(f.archipelago).normalize('NFC').toLowerCase()))
+              );
+            })
+          );
+          const usedAsBorderFallback = !inset.borderColor && (inset.borderWidth ?? 1.2) > 0;
+          const usedAsConnFallback = Boolean(inset.connector) && !inset.borderColor
+            && !(typeof inset.connector === 'object' && inset.connector.color);
+          if (hasInsetHighlight || usedAsBorderFallback || usedAsConnFallback) {
+            add(inset.highlightStroke);
+          }
+        }
       }
     }
   } else if (type === 'SystemArchitecture') {
@@ -4234,6 +4330,7 @@ import * as LiveHistogramMod from '/src/primitives/live-histogram.js';
 import * as EditorialKitMod from '/src/primitives/editorial-kit.js';
 import * as SubtitleTrackMod from '/src/primitives/subtitle-track.js';
 import * as GeoTopoMod from '/src/primitives/geo-topo.js';
+import * as GeoProjectionsMod from '/src/primitives/geo-projections.js';
 import * as GeoMap2DMod from '/src/primitives/geo-map-2d.js';
 import * as AssetRegistryMod from '/src/core/asset-registry.js';
 import * as AmbientScoreMod from '/src/audio/ambient-score.js';
@@ -4284,7 +4381,8 @@ const { computeHistogramBins, computeSilvermanBandwidth, evaluateKde, LiveHistog
 const { parseSvgIcon, loadSvgIcon, SvgIcon, EditorialCallout, LowerThird, CitationBadge, SourceWatermark, EditorialKit } = EditorialKitMod;
 const { parseSrt, formatSrt, parseVtt, formatVtt, SubtitleTrack } = SubtitleTrackMod;
 const { isTopoJson, decodeTopoJson } = GeoTopoMod;
-const { GeoMap2D } = GeoMap2DMod;
+const { MAP_PROJECTIONS, projectGeoCoord, unprojectGeoCoord, haversineDistanceKm, clipOrthographicPolyline, clipOrthographicRing, getOrthographicRadius, buildProjectionBoundary } = GeoProjectionsMod;
+const { GeoMap2D, createVietnamSovereigntyInsets, computePolygonVisualCentroid, greatCircleWaypoints } = GeoMap2DMod;
 const { ASSET_CATEGORIES, validateAssetManifest, AssetRegistry, loadAssetManifest, createDefaultAssetRegistry } = AssetRegistryMod;
 const { AMBIENT_SCORE_PRESETS, AMBIENT_SCORE_SCALES, AmbientScore, validateAmbientScoreRecipe, generateAmbientScoreSamples } = AmbientScoreMod;
 const { VoiceoverAdapter, MockSilentVoiceAdapter, FileAudioVoiceAdapter, HttpTtsAdapter, loadLocalVoiceoverAdapter, estimateVoiceoverDuration, computeVoiceoverWordCues, autoSlackVoiceoverSchedule, alignBeatDurations } = VoiceoverAdapterMod;

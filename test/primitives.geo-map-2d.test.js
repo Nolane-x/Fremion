@@ -63,7 +63,7 @@ test('GeoMap2D passes static R5 browser-safety, determinism, and zero-Georgia ch
   assert.equal(/src\/(?:render|studio)\//.test(srcCode), false, 'Must not import node-only render/studio');
   assert.equal(/Georgia/i.test(srcCode), false, 'Must never reference Georgia font');
   assert.equal(/\b_nextId\b/.test(srcCode), false, 'Must not use module-global _nextId counter');
-  assert.deepEqual(MAP_PROJECTIONS, ['equirectangular', 'mercator']);
+  assert.deepEqual(MAP_PROJECTIONS, ['equirectangular', 'mercator', 'naturalEarth', 'equalEarth', 'orthographic']);
 });
 
 test('projectGeoCoord / unprojectGeoCoord Equirectangular & Mercator roundtrip + loud RangeError validation', () => {
