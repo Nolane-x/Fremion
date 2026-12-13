@@ -8,6 +8,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { validateAssetManifest } from '../core/asset-registry.js';
+import { isTopoJson, decodeTopoJson } from '../primitives/geo-topo.js';
 
 const DEFAULT_REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 
@@ -22,6 +23,7 @@ const MIME_MAP = Object.freeze({
   '.js': 'application/javascript',
   '.mjs': 'application/javascript',
   '.geojson': 'application/geo+json',
+  '.topojson': 'application/topo+json',
   '.json': 'application/json',
   '.wav': 'audio/wav',
   '.mp3': 'audio/mpeg',
@@ -315,10 +317,19 @@ export async function generateAssetManifest(repoRoot = DEFAULT_REPO_ROOT, opts =
       entry.license = 'OFL-1.1';
     } else if (category === 'map') {
       entry.license = 'MIT';
-      if (ext === '.geojson' || ext === '.json') {
+      if (ext === '.topojson' || ext === '.geojson' || ext === '.json') {
         try {
           const parsed = JSON.parse(buffer.toString('utf8'));
-          if (Array.isArray(parsed?.features)) {
+          if (typeof parsed?.license === 'string' && parsed.license.trim()) {
+            entry.license = parsed.license.trim().normalize('NFC');
+          }
+          if (typeof parsed?.source === 'string' && parsed.source.trim()) {
+            entry.source = parsed.source.trim().normalize('NFC');
+          }
+          if (isTopoJson(parsed)) {
+            const decoded = decodeTopoJson(parsed);
+            entry.featureCount = decoded.features.length;
+          } else if (Array.isArray(parsed?.features)) {
             entry.featureCount = parsed.features.length;
           }
         } catch {

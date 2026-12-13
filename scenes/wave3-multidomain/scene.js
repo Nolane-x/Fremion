@@ -167,13 +167,14 @@ export async function setup({ stage, timeline, audio, renderGate }) {
   });
   const geoMap = new GeoMap2D({
     id: 'w3_hist_map',
-    src: '/assets/maps/eurasia-silk-road.geojson',
+    src: '/assets/maps/world-countries-50m.topojson',
     projection: 'equirectangular',
+    bounds: { minLon: -12, maxLon: 145, minLat: 0, maxLat: 62 },
     x: -210,
     y: 15,
     width: 640,
     height: 360,
-    highlightRegions: ['europe', 'arabia'],
+    highlightRegions: ['ITA', 'SAU', 'IRN', 'CHN'],
     highlightStroke: PALETTE.accentAmber,
     landStroke: PALETTE.inkMuted,
     borderColor: PALETTE.inkMuted,

@@ -15,6 +15,7 @@ import { clamp, lerp, resolveEasing } from '../core/easing.js';
 import { VectorPath, parseSvgPath, cubicPointAt } from './vector-path.js';
 import { normalizeNfc, resolveFontFamily } from './text-node.js';
 import { parseSvgDimensions } from './archival-media.js';
+import { isTopoJson, decodeTopoJson } from './geo-topo.js';
 import { resolveFoleyPreset } from '../audio/foley.js';
 
 export const MAP_PROJECTIONS = Object.freeze(['equirectangular', 'mercator']);
@@ -403,6 +404,41 @@ function normalizeLineCoords(line) {
   return line.map(readLonLat);
 }
 
+function normalizeSovereigntyBounds(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const minLon = Number(raw.minLon);
+  const maxLon = Number(raw.maxLon);
+  const minLat = Number(raw.minLat);
+  const maxLat = Number(raw.maxLat);
+  if (
+    !Number.isFinite(minLon) || !Number.isFinite(maxLon)
+    || !Number.isFinite(minLat) || !Number.isFinite(maxLat)
+    || maxLon <= minLon || maxLat <= minLat
+  ) {
+    return null;
+  }
+  return { minLon, maxLon, minLat, maxLat };
+}
+
+function normalizeEmbeddedArchipelagos(rawList) {
+  if (!Array.isArray(rawList) || rawList.length === 0) return null;
+  const out = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const archipelago = normalizeNfc(String(item.archipelago ?? item.id ?? '')).toLowerCase();
+    const name = normalizeNfc(String(item.name ?? ''));
+    const nameVi = normalizeNfc(String(item.nameVi ?? name));
+    const parentCode = normalizeNfc(String(item.parentCode ?? ''));
+    const sovereigntyBounds = normalizeSovereigntyBounds(item.sovereigntyBounds);
+    const islands = Array.isArray(item.islands)
+      ? item.islands.map((pt) => readLonLat(pt))
+      : [];
+    if (islands.length === 0) continue;
+    out.push({ archipelago, name, nameVi, parentCode, sovereigntyBounds, islands });
+  }
+  return out.length > 0 ? out : null;
+}
+
 function normalizeGeoFeature(feat, fallbackIdx = 0) {
   if (!feat || typeof feat !== 'object') {
     throw new Error('GeoMap2D invalid GeoJSON feature');
@@ -411,10 +447,34 @@ function normalizeGeoFeature(feat, fallbackIdx = 0) {
   const rawId = feat.id ?? props.id ?? props.code ?? props.name ?? `region_${fallbackIdx}`;
   const id = normalizeNfc(String(rawId));
   const name = normalizeNfc(String(props.name ?? id));
+  const nameVi = normalizeNfc(String(props.nameVi ?? ''));
   const code = normalizeNfc(String(props.code ?? ''));
+  const parentCode = normalizeNfc(String(props.parentCode ?? ''));
   const region = normalizeNfc(String(props.region ?? ''));
   const layer = normalizeNfc(String(props.layer ?? ''));
+  const archipelago = normalizeNfc(String(props.archipelago ?? ''));
+  const archipelagoLabel = normalizeNfc(String(props.archipelagoLabel ?? ''));
+  const sovereigntyBounds = normalizeSovereigntyBounds(props.sovereigntyBounds);
+  const archipelagos = normalizeEmbeddedArchipelagos(props.archipelagos);
 
+  const baseMeta = {
+    kind: 'geo',
+    id,
+    code,
+    parentCode,
+    name,
+    nameVi,
+    region,
+    layer,
+    archipelago,
+    archipelagoLabel,
+    sovereigntyBounds,
+    archipelagos,
+  };
+
+  if (feat.type === 'Feature' && feat.geometry === null) {
+    return null;
+  }
   const geom = feat.type === 'Feature' ? feat.geometry : feat;
   if (!geom || typeof geom !== 'object' || !geom.type) {
     throw new Error(`GeoMap2D feature "${id}" missing geometry`);
@@ -425,7 +485,7 @@ function normalizeGeoFeature(feat, fallbackIdx = 0) {
       throw new Error(`GeoMap2D Polygon "${id}" has empty coordinates`);
     }
     const polygons = [geom.coordinates.map(normalizeRingCoords)];
-    return { kind: 'geo', geometryType: 'Polygon', id, code, name, region, layer, polygons };
+    return { ...baseMeta, geometryType: 'Polygon', polygons };
   }
   if (geom.type === 'MultiPolygon') {
     if (!Array.isArray(geom.coordinates) || geom.coordinates.length === 0) {
@@ -437,37 +497,64 @@ function normalizeGeoFeature(feat, fallbackIdx = 0) {
       }
       return poly.map(normalizeRingCoords);
     });
-    return { kind: 'geo', geometryType: 'MultiPolygon', id, code, name, region, layer, polygons };
+    return { ...baseMeta, geometryType: 'MultiPolygon', polygons };
   }
   if (geom.type === 'LineString') {
     const lines = [normalizeLineCoords(geom.coordinates)];
-    return { kind: 'geo', geometryType: 'LineString', id, code, name, region, layer, lines };
+    return { ...baseMeta, geometryType: 'LineString', lines };
   }
   if (geom.type === 'MultiLineString') {
     if (!Array.isArray(geom.coordinates) || geom.coordinates.length === 0) {
       throw new Error(`GeoMap2D MultiLineString "${id}" has empty coordinates`);
     }
     const lines = geom.coordinates.map(normalizeLineCoords);
-    return { kind: 'geo', geometryType: 'MultiLineString', id, code, name, region, layer, lines };
+    return { ...baseMeta, geometryType: 'MultiLineString', lines };
   }
   if (geom.type === 'Point') {
     const points = [readLonLat(geom.coordinates)];
-    return { kind: 'geo', geometryType: 'Point', id, code, name, region, layer, points };
+    return { ...baseMeta, geometryType: 'Point', points };
   }
   if (geom.type === 'MultiPoint') {
     if (!Array.isArray(geom.coordinates) || geom.coordinates.length === 0) {
       throw new Error(`GeoMap2D MultiPoint "${id}" has empty coordinates`);
     }
     const points = geom.coordinates.map(readLonLat);
-    return { kind: 'geo', geometryType: 'MultiPoint', id, code, name, region, layer, points };
+    return { ...baseMeta, geometryType: 'MultiPoint', points };
+  }
+  if (geom.type === 'GeometryCollection') {
+    if (!Array.isArray(geom.geometries) || geom.geometries.length === 0) {
+      throw new Error(`GeoMap2D GeometryCollection "${id}" has empty geometries`);
+    }
+    const polygons = [];
+    const lines = [];
+    const points = [];
+    for (const sub of geom.geometries) {
+      if (!sub || typeof sub !== 'object') continue;
+      const normSub = normalizeGeoFeature({ type: 'Feature', id, properties: props, geometry: sub }, fallbackIdx);
+      if (!normSub) continue;
+      if (normSub.polygons) polygons.push(...normSub.polygons);
+      if (normSub.lines) lines.push(...normSub.lines);
+      if (normSub.points) points.push(...normSub.points);
+    }
+    const out = { ...baseMeta, geometryType: 'GeometryCollection' };
+    if (polygons.length > 0) out.polygons = polygons;
+    if (lines.length > 0) out.lines = lines;
+    if (points.length > 0) out.points = points;
+    return out;
   }
 
   throw new Error(`GeoMap2D unsupported GeoJSON geometry type "${geom.type}"`);
 }
 
-function parseMapDataObject(data) {
+function parseMapDataObject(data, topoObject = null) {
   if (!data || typeof data !== 'object') {
     throw new Error('GeoMap2D map data must be a non-null object');
+  }
+
+  // TopoJSON v1 Topology
+  if (isTopoJson(data)) {
+    const fc = decodeTopoJson(data, topoObject);
+    return parseMapDataObject(fc);
   }
 
   // Simplified SVG path collection: { svgPaths: [ 'M ...' | { id?, name?, d, viewBox? } ] }
@@ -545,7 +632,7 @@ function parseMapDataObject(data) {
     if (!Array.isArray(data.features)) {
       throw new Error('GeoMap2D FeatureCollection requires a features array');
     }
-    return data.features.map((f, idx) => normalizeGeoFeature(f, idx));
+    return data.features.map((f, idx) => normalizeGeoFeature(f, idx)).filter(Boolean);
   }
   if (
     data.type === 'Feature'
@@ -555,14 +642,16 @@ function parseMapDataObject(data) {
     || data.type === 'MultiLineString'
     || data.type === 'Point'
     || data.type === 'MultiPoint'
+    || data.type === 'GeometryCollection'
   ) {
-    return [normalizeGeoFeature(data, 0)];
+    const norm = normalizeGeoFeature(data, 0);
+    return norm ? [norm] : [];
   }
 
   throw new Error(`GeoMap2D unrecognized map data format (type="${String(data.type)}")`);
 }
 
-function parseRawMapText(rawText, srcHint = '') {
+function parseRawMapText(rawText, srcHint = '', topoObject = null) {
   const trimmed = String(rawText ?? '').trim();
   if (!trimmed) {
     throw new Error(`GeoMap2D map asset is empty${srcHint ? ` (${srcHint})` : ''}`);
@@ -576,7 +665,7 @@ function parseRawMapText(rawText, srcHint = '') {
   } catch (err) {
     throw new Error(`GeoMap2D failed to parse JSON map${srcHint ? ` (${srcHint})` : ''}: ${err.message}`);
   }
-  return parseMapDataObject(parsed);
+  return parseMapDataObject(parsed, topoObject);
 }
 
 function resolveNodeMapPaths(src, baseUrl = null) {
@@ -629,6 +718,17 @@ function resolveNodeMapPaths(src, baseUrl = null) {
     }
     if (urlMod?.fileURLToPath) {
       candidates.push(urlMod.fileURLToPath(new URL(src, import.meta.url)));
+    }
+    if (/^(?:\.\.\/)+assets\//.test(src)) {
+      const stripped = src.replace(/^(?:\.\.\/)+/, '');
+      if (!/\.\.(?:[\\/]|$)/.test(stripped)) {
+        if (urlMod?.fileURLToPath) {
+          candidates.push(urlMod.fileURLToPath(new URL(`../../${stripped}`, import.meta.url)));
+        }
+        if (pathMod?.resolve) {
+          candidates.push(pathMod.resolve(process.cwd(), stripped));
+        }
+      }
     }
   }
 
@@ -687,7 +787,14 @@ export class GeoMap2D extends Node {
     this.riverWidth = Number.isFinite(Number(opts.riverWidth)) ? Math.max(0.2, Number(opts.riverWidth)) : 1.6;
     this.cityRadius = Number.isFinite(Number(opts.cityRadius)) ? Math.max(0.5, Number(opts.cityRadius)) : 3.5;
     this.cityColor = opts.cityColor ?? PALETTE.inkPure;
+    this.archipelagoDotRadius = Number.isFinite(Number(opts.archipelagoDotRadius))
+      ? Math.max(0.8, Number(opts.archipelagoDotRadius))
+      : 2.1;
+    this.archipelagoStroke = opts.archipelagoStroke ?? null;
+    this.showArchipelagoBounds = opts.showArchipelagoBounds !== false;
     this.showFeatureLabels = Boolean(opts.showFeatureLabels ?? false);
+    this.showArchipelagoLabels = Boolean(opts.showArchipelagoLabels ?? opts.showFeatureLabels ?? false);
+    this.topoObject = opts.topoObject ?? null;
     this.layers = Array.isArray(opts.layers)
       ? opts.layers.map((l) => normalizeNfc(String(l)).toLowerCase())
       : null;
@@ -743,7 +850,7 @@ export class GeoMap2D extends Node {
     this._pairedMedia = null;
 
     if (opts.data != null) {
-      this._features = parseMapDataObject(opts.data);
+      this._features = parseMapDataObject(opts.data, this.topoObject);
       this._ready = true;
     } else if (this.src) {
       this._initSourceLoad();
@@ -781,7 +888,7 @@ export class GeoMap2D extends Node {
     if (this.src.startsWith('data:')) {
       try {
         const raw = decodeDataUrlText(this.src);
-        this._features = parseRawMapText(raw, 'data:');
+        this._features = parseRawMapText(raw, 'data:', this.topoObject);
         this._featurePathsCache.clear();
         this._ready = true;
         this._readyPromise = Promise.resolve(this);
@@ -813,7 +920,7 @@ export class GeoMap2D extends Node {
         }
         if (loadedText !== null) {
           try {
-            this._features = parseRawMapText(loadedText, this.src);
+            this._features = parseRawMapText(loadedText, this.src, this.topoObject);
             this._featurePathsCache.clear();
             this._ready = true;
             this._readyPromise = Promise.resolve(this);
@@ -855,7 +962,7 @@ export class GeoMap2D extends Node {
             throw err;
           }
           try {
-            this._features = parseRawMapText(loadedText, this.src);
+            this._features = parseRawMapText(loadedText, this.src, this.topoObject);
             this._featurePathsCache.clear();
             this._ready = true;
             if (this.autoFitBounds) {
@@ -880,7 +987,7 @@ export class GeoMap2D extends Node {
             throw new Error(`GeoMap2D failed to load local asset "${resolvedUrl}" (HTTP ${res.status})`);
           }
           const raw = await res.text();
-          this._features = parseRawMapText(raw, resolvedUrl);
+          this._features = parseRawMapText(raw, resolvedUrl, this.topoObject);
           this._featurePathsCache.clear();
           this._ready = true;
           if (this.autoFitBounds) {
@@ -949,9 +1056,19 @@ export class GeoMap2D extends Node {
     }
 
     const coords = [];
+    const sovereigntyBoxCoords = [];
     const pushCoord = (lon, lat) => {
       if (Number.isFinite(lon) && Number.isFinite(lat)) {
         coords.push({ lon, lat });
+      }
+    };
+    const pushSovereigntyBounds = (sb) => {
+      if (!this.showArchipelagoBounds || !sb || typeof sb !== 'object') return;
+      if (Number.isFinite(sb.minLon) && Number.isFinite(sb.minLat)) {
+        sovereigntyBoxCoords.push({ lon: sb.minLon, lat: sb.minLat });
+      }
+      if (Number.isFinite(sb.maxLon) && Number.isFinite(sb.maxLat)) {
+        sovereigntyBoxCoords.push({ lon: sb.maxLon, lat: sb.maxLat });
       }
     };
 
@@ -971,6 +1088,17 @@ export class GeoMap2D extends Node {
       }
       if (Array.isArray(feat.points)) {
         for (const pt of feat.points) pushCoord(pt.lon, pt.lat);
+      }
+      if (feat.sovereigntyBounds) {
+        pushSovereigntyBounds(feat.sovereigntyBounds);
+      }
+      if (Array.isArray(feat.archipelagos)) {
+        for (const arch of feat.archipelagos) {
+          for (const pt of arch.islands) pushCoord(pt.lon, pt.lat);
+          if (arch.sovereigntyBounds) {
+            pushSovereigntyBounds(arch.sovereigntyBounds);
+          }
+        }
       }
     };
 
@@ -1005,6 +1133,10 @@ export class GeoMap2D extends Node {
         extractFromNormalizedFeature(item);
         return;
       }
+      if (isTopoJson(item)) {
+        extractFromItem(decodeTopoJson(item, this.topoObject));
+        return;
+      }
       if (item.type === 'FeatureCollection' && Array.isArray(item.features)) {
         for (const f of item.features) extractFromItem(f);
         return;
@@ -1017,6 +1149,7 @@ export class GeoMap2D extends Node {
         || item.type === 'MultiLineString'
         || item.type === 'Point'
         || item.type === 'MultiPoint'
+        || item.type === 'GeometryCollection'
       ) {
         extractFromNormalizedFeature(normalizeGeoFeature(item));
         return;
@@ -1032,10 +1165,15 @@ export class GeoMap2D extends Node {
     const matchFeatureKeys = (keys) => {
       const keySet = new Set(keys.map((k) => normalizeNfc(String(k)).toLowerCase()));
       for (const feat of this._features) {
+        const layer = (feat.layer || '').toLowerCase();
+        const isSovereigntyChild = layer === 'island' || layer === 'archipelago';
         if (
           (feat.id && keySet.has(feat.id.toLowerCase()))
           || (feat.code && keySet.has(feat.code.toLowerCase()))
           || (feat.name && keySet.has(feat.name.toLowerCase()))
+          || (feat.nameVi && keySet.has(feat.nameVi.toLowerCase()))
+          || (feat.archipelago && keySet.has(feat.archipelago.toLowerCase()))
+          || (isSovereigntyChild && feat.parentCode && keySet.has(feat.parentCode.toLowerCase()))
         ) {
           extractFromNormalizedFeature(feat);
         }
@@ -1069,6 +1207,10 @@ export class GeoMap2D extends Node {
       }
     } else {
       extractFromItem(boundsOrFeatures);
+    }
+
+    if (coords.length === 0 && sovereigntyBoxCoords.length > 0) {
+      coords.push(...sovereigntyBoxCoords);
     }
 
     if (coords.length === 0) {
@@ -1119,6 +1261,13 @@ export class GeoMap2D extends Node {
     maxLon += lonPad;
     minLat -= latPad;
     maxLat += latPad;
+
+    for (const c of sovereigntyBoxCoords) {
+      if (c.lon < minLon) minLon = c.lon;
+      if (c.lon > maxLon) maxLon = c.lon;
+      if (c.lat < minLat) minLat = c.lat;
+      if (c.lat > maxLat) maxLat = c.lat;
+    }
 
     if (cfg.preserveAspect !== false) {
       const targetAspect = this.width / this.height;
@@ -1536,8 +1685,14 @@ export class GeoMap2D extends Node {
     };
   }
 
-  _compileFeaturePath(feat) {
-    const key = `${feat.id}|${this.projection}|${this.width}x${this.height}|${this.bounds.minLon},${this.bounds.maxLon},${this.bounds.minLat},${this.bounds.maxLat}`;
+  _compileFeaturePath(feat, mode = null) {
+    const resolvedMode = mode
+      ?? (feat.kind === 'svg' ? 'svg'
+        : feat.polygons ? 'polygon'
+          : feat.lines ? 'line'
+            : feat.points ? 'point'
+              : 'polygon');
+    const key = `${feat.id}|${resolvedMode}|${this.projection}|${this.width}x${this.height}|${this.bounds.minLon},${this.bounds.maxLon},${this.bounds.minLat},${this.bounds.maxLat}`;
     const cached = this._featurePathsCache.get(key);
     if (cached) return cached;
 
@@ -1559,7 +1714,7 @@ export class GeoMap2D extends Node {
       }
       subpathBreaks.push(...feat.subpathBreaks);
       closedSubpaths.push(...feat.closedSubpaths);
-    } else if (feat.lines) {
+    } else if (resolvedMode === 'line' && feat.lines) {
       for (const line of feat.lines) {
         const splitSubpaths = splitAntimeridianPoints(line);
         for (const sub of splitSubpaths) {
@@ -1584,18 +1739,7 @@ export class GeoMap2D extends Node {
       });
       this._featurePathsCache.set(key, vp);
       return vp;
-    } else if (feat.points) {
-      const vp = new VectorPath({
-        segments: [],
-        subpathBreaks: [],
-        closedSubpaths: [],
-        stroke: this.cityColor,
-        fill: this.cityColor,
-        strokeWidth: 0,
-      });
-      this._featurePathsCache.set(key, vp);
-      return vp;
-    } else {
+    } else if (resolvedMode === 'polygon' && feat.polygons) {
       for (const polygon of feat.polygons) {
         for (const ring of polygon) {
           const splitSubpaths = splitAntimeridianPoints(ring);
@@ -1619,6 +1763,17 @@ export class GeoMap2D extends Node {
           }
         }
       }
+    } else {
+      const vp = new VectorPath({
+        segments: [],
+        subpathBreaks: [],
+        closedSubpaths: [],
+        stroke: this.cityColor,
+        fill: this.cityColor,
+        strokeWidth: 0,
+      });
+      this._featurePathsCache.set(key, vp);
+      return vp;
     }
 
     const vp = new VectorPath({
@@ -1693,10 +1848,15 @@ export class GeoMap2D extends Node {
   _isHighlightedFeature(feat) {
     if (!Array.isArray(this.highlightRegions) || this.highlightRegions.length === 0) return false;
     const set = new Set(this.highlightRegions.map((s) => normalizeNfc(String(s)).toLowerCase()));
-    return (
+    const layer = (feat.layer || '').toLowerCase();
+    const isSovereigntyChild = layer === 'island' || layer === 'archipelago';
+    return Boolean(
       (feat.id && set.has(feat.id.toLowerCase()))
       || (feat.code && set.has(feat.code.toLowerCase()))
       || (feat.name && set.has(feat.name.toLowerCase()))
+      || (feat.nameVi && set.has(feat.nameVi.toLowerCase()))
+      || (isSovereigntyChild && feat.parentCode && set.has(feat.parentCode.toLowerCase()))
+      || (feat.archipelago && set.has(feat.archipelago.toLowerCase()))
     );
   }
 
@@ -1766,11 +1926,10 @@ export class GeoMap2D extends Node {
         ? this._features.filter((f) => layerSet.has((f.layer || '').toLowerCase()))
         : this._features;
 
-      // 3a. Polygon & SVG landmass features
-      for (const feat of activeFeatures) {
-        if (feat.lines || feat.points) continue;
-        const vp = this._compileFeaturePath(feat);
-        if (vp.segments.length === 0) continue;
+      // 3a. Polygon & SVG landmass features (excluding coastal islands & archipelagos drawn above)
+      const drawPolygonFeature = (feat, minDotRadius = 0) => {
+        const vp = this._compileFeaturePath(feat, feat.kind === 'svg' ? 'svg' : 'polygon');
+        if (vp.segments.length === 0) return;
         const highlighted = this._isHighlightedFeature(feat);
         const targetFill = highlighted ? this.highlightFill : this.landFill;
         const targetStroke = highlighted ? this.highlightStroke : this.landStroke;
@@ -1797,12 +1956,202 @@ export class GeoMap2D extends Node {
             vp.draw(ctx);
           }
         }
+
+        // Minimum-visibility dot at macro scale for small coastal islands
+        if (minDotRadius > 0 && Array.isArray(feat.polygons)) {
+          for (const poly of feat.polygons) {
+            const outer = poly[0];
+            if (!Array.isArray(outer) || outer.length === 0) continue;
+            let minX = Infinity;
+            let maxX = -Infinity;
+            let minY = Infinity;
+            let maxY = -Infinity;
+            let sumX = 0;
+            let sumY = 0;
+            for (const gPt of outer) {
+              const p = this.project(gPt.lon, gPt.lat);
+              if (p.x < minX) minX = p.x;
+              if (p.x > maxX) maxX = p.x;
+              if (p.y < minY) minY = p.y;
+              if (p.y > maxY) maxY = p.y;
+              sumX += p.x;
+              sumY += p.y;
+            }
+            if (Math.max(maxX - minX, maxY - minY) < minDotRadius * 1.8) {
+              const cx = sumX / outer.length;
+              const cy = sumY / outer.length;
+              ctx.save();
+              ctx.fillStyle = targetStroke;
+              ctx.beginPath();
+              ctx.arc(cx, cy, minDotRadius, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.restore();
+            }
+          }
+        }
+      };
+
+      const isArchipelagoLayer = (f) => (f.layer || '').toLowerCase() === 'archipelago';
+      const isIslandLayer = (f) => (f.layer || '').toLowerCase() === 'island';
+
+      for (const feat of activeFeatures) {
+        if ((!feat.polygons && feat.kind !== 'svg') || isArchipelagoLayer(feat) || isIslandLayer(feat)) continue;
+        drawPolygonFeature(feat, 0);
       }
 
-      // 3b. Open LineString / MultiLineString layers (rivers, borders)
+      // 3b. Coastal islands (layer: "island") — real polygon + macro-scale visibility guard
       for (const feat of activeFeatures) {
-        if (!feat.lines) continue;
-        const vp = this._compileFeaturePath(feat);
+        if (!isIslandLayer(feat)) continue;
+        const highlighted = this._isHighlightedFeature(feat);
+        if (feat.polygons) {
+          drawPolygonFeature(feat, highlighted ? 2.3 : 1.8);
+        }
+        if (feat.points) {
+          const r = highlighted ? 2.4 : 1.9;
+          ctx.save();
+          ctx.fillStyle = highlighted ? this.highlightStroke : this.landStroke;
+          for (const geoPt of feat.points) {
+            const pt = this.project(geoPt.lon, geoPt.lat);
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+      }
+
+      // 3c. Archipelagos (layer: "archipelago" + embedded VNM archipelagos)
+      //     Renders real island cluster dots + subtle dashed sovereignty frame (NEVER solid fill!)
+      const drawnArchipelagoFrames = new Set();
+      const labelFontFamily = resolveFontFamily(this.fontFamily);
+      const drawSovereigntyFrame = (archKey, bounds, highlighted, labelText) => {
+        if ((!this.showArchipelagoBounds && !this.showArchipelagoLabels) || !bounds) return;
+        const frameKey = archKey || `${bounds.minLon},${bounds.minLat},${bounds.maxLon},${bounds.maxLat}`;
+        if (drawnArchipelagoFrames.has(frameKey)) return;
+        drawnArchipelagoFrames.add(frameKey);
+
+        const tl = this.project(bounds.minLon, bounds.maxLat);
+        const br = this.project(bounds.maxLon, bounds.minLat);
+        const rx = Math.min(tl.x, br.x);
+        const ry = Math.min(tl.y, br.y);
+        const rw = Math.abs(br.x - tl.x);
+        const rh = Math.abs(br.y - tl.y);
+        if (rw < 2 && rh < 2) return;
+
+        ctx.save();
+        const baseAlpha = ctx.globalAlpha;
+        const clampedRx = Math.max(-hw + 4, rx);
+        const clampedRy = Math.max(-hh + 4, ry);
+        const clampedRight = Math.min(hw - 4, rx + rw);
+        const clampedBottom = Math.min(hh - 4, ry + rh);
+        const drawRw = Math.max(0, clampedRight - clampedRx);
+        const drawRh = Math.max(0, clampedBottom - clampedRy);
+        if (this.showArchipelagoBounds && drawRw >= 2 && drawRh >= 2) {
+          ctx.strokeStyle = highlighted ? this.highlightStroke : (this.archipelagoStroke ?? this.landStroke);
+          ctx.lineWidth = highlighted ? 1.2 : 0.9;
+          ctx.globalAlpha = baseAlpha * (highlighted ? 0.72 : 0.45);
+          ctx.setLineDash([4, 4]);
+          ctx.strokeRect(clampedRx, clampedRy, drawRw, drawRh);
+          ctx.setLineDash([]);
+        }
+        if (this.showArchipelagoLabels && labelText && typeof ctx.fillText === 'function' && drawRw >= 16 && drawRh >= 2) {
+          const labelSize = Math.max(11, Math.round(this.fontSize * 0.8));
+          const normalizedLabel = normalizeNfc(labelText);
+          ctx.globalAlpha = baseAlpha * (highlighted ? 0.95 : 0.78);
+          ctx.font = `500 ${labelSize}px ${labelFontFamily}`;
+          ctx.fillStyle = highlighted ? this.highlightStroke : this.labelColor;
+          ctx.textAlign = 'center';
+          const labelGap = Math.max(8, Math.round(labelSize * 0.7));
+          const placeAbove = clampedBottom + labelGap + labelSize + 4 > hh;
+          const labelY = placeAbove
+            ? Math.max(-hh + labelSize + 6, clampedRy - labelGap)
+            : clampedBottom + labelGap;
+          const measuredW = typeof ctx.measureText === 'function'
+            ? Number(ctx.measureText(normalizedLabel)?.width)
+            : NaN;
+          const estWidth = Number.isFinite(measuredW) && measuredW > 0
+            ? measuredW
+            : normalizedLabel.length * labelSize * 0.56;
+          const margin = Math.min(6, hw * 0.1);
+          const halfLabelW = Math.max(0, Math.min(hw - margin, estWidth * 0.5 + margin));
+          const minLabelX = -hw + halfLabelW;
+          const maxLabelX = hw - halfLabelW;
+          const labelX = minLabelX <= maxLabelX
+            ? clamp(clampedRx + drawRw * 0.5, minLabelX, maxLabelX)
+            : 0;
+          ctx.textBaseline = placeAbove ? 'bottom' : 'top';
+          ctx.fillText(normalizedLabel, labelX, labelY);
+        }
+        ctx.restore();
+      };
+
+      const drawArchipelagoClusterDots = (geoPts, highlighted) => {
+        const dotColor = highlighted ? this.highlightStroke : (this.archipelagoStroke ?? this.landStroke);
+        const r = highlighted
+          ? Math.max(2.4, this.archipelagoDotRadius + 0.4)
+          : this.archipelagoDotRadius;
+        ctx.save();
+        ctx.fillStyle = dotColor;
+        for (const geoPt of geoPts) {
+          const pt = this.project(geoPt.lon, geoPt.lat);
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      };
+
+      for (const feat of activeFeatures) {
+        if (!isArchipelagoLayer(feat)) continue;
+        const highlighted = this._isHighlightedFeature(feat);
+        const frameLabel = feat.archipelagoLabel
+          || (feat.archipelago === 'hoang_sa' ? 'Quần đảo Hoàng Sa'
+            : feat.archipelago === 'truong_sa' ? 'Quần đảo Trường Sa'
+              : feat.nameVi || feat.name);
+        drawSovereigntyFrame(feat.archipelago || feat.id, feat.sovereigntyBounds, highlighted, frameLabel);
+
+        if (feat.points) {
+          drawArchipelagoClusterDots(feat.points, highlighted);
+        }
+        if (feat.polygons) {
+          const centroids = [];
+          for (const poly of feat.polygons) {
+            const outer = poly[0];
+            if (!Array.isArray(outer) || outer.length === 0) continue;
+            let sLon = 0;
+            let sLat = 0;
+            for (const p of outer) { sLon += p.lon; sLat += p.lat; }
+            centroids.push({ lon: sLon / outer.length, lat: sLat / outer.length });
+          }
+          drawArchipelagoClusterDots(centroids, highlighted);
+        }
+      }
+
+      // Render embedded archipelagos (e.g. legacy 10-feature eurasia-silk-road.geojson) when not filtered out
+      if (!layerSet || layerSet.has('archipelago')) {
+        for (const feat of activeFeatures) {
+          if (!Array.isArray(feat.archipelagos)) continue;
+          const parentHighlighted = this._isHighlightedFeature(feat);
+          for (const arch of feat.archipelagos) {
+            const archHighlighted = parentHighlighted || this._isHighlightedFeature({
+              id: arch.archipelago,
+              code: arch.parentCode,
+              parentCode: arch.parentCode,
+              name: arch.name,
+              nameVi: arch.nameVi,
+              archipelago: arch.archipelago,
+              layer: 'archipelago',
+            });
+            drawSovereigntyFrame(arch.archipelago, arch.sovereigntyBounds, archHighlighted, arch.nameVi || arch.name);
+            drawArchipelagoClusterDots(arch.islands, archHighlighted);
+          }
+        }
+      }
+
+      // 3d. Open LineString / MultiLineString layers (rivers, borders)
+      for (const feat of activeFeatures) {
+        if (!feat.lines || isArchipelagoLayer(feat) || isIslandLayer(feat)) continue;
+        const vp = this._compileFeaturePath(feat, 'line');
         if (vp.segments.length === 0) continue;
         const highlighted = this._isHighlightedFeature(feat);
         const targetStroke = highlighted ? this.highlightStroke : this.riverStroke;
@@ -1822,10 +2171,9 @@ export class GeoMap2D extends Node {
         }
       }
 
-      // 3c. Point / MultiPoint layers (cities, landmarks)
-      const labelFontFamily = resolveFontFamily(this.fontFamily);
+      // 3e. Point / MultiPoint layers (cities, landmarks)
       for (const feat of activeFeatures) {
-        if (!feat.points) continue;
+        if (!feat.points || isArchipelagoLayer(feat) || isIslandLayer(feat)) continue;
         const highlighted = this._isHighlightedFeature(feat);
         const dotColor = highlighted ? this.highlightStroke : this.cityColor;
         for (const geoPt of feat.points) {

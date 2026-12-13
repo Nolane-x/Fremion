@@ -224,6 +224,7 @@ function normalizeAssetPathCandidate(rawRef) {
 function collectStageAssetRefs(stage, timeline = null) {
   const assetRefs = [];
   const fontRefs = [];
+  const geoMapNodes = [];
   const visited = new WeakSet();
 
   const pushRef = (nodeId, nodeType, prop, rawVal) => {
@@ -239,6 +240,10 @@ function collectStageAssetRefs(stage, timeline = null) {
 
     const nodeId = nfc(node.id ?? 'unnamed_node');
     const nodeType = node.type || node.constructor?.name || 'Node';
+
+    if (nodeType === 'GeoMap2D') {
+      geoMapNodes.push({ nodeId, node });
+    }
 
     for (const prop of ASSET_REF_PROPS) {
       if (typeof node[prop] === 'string' && node[prop].trim()) {
@@ -359,7 +364,169 @@ function collectStageAssetRefs(stage, timeline = null) {
     }
   }
 
-  return { assetRefs, fontRefs };
+  return { assetRefs, fontRefs, geoMapNodes };
+}
+
+const VIETNAM_SRC_RE = /(?:^|[\\/])vietnam[^\\/]*\.(?:topojson|geojson|json)(?:[?#].*)?$|(?:^|\/)map\/vietnam/i;
+const VIETNAM_NAME_RE = /^(?:việt\s*nam|viet\s*nam|đại\s*việt)$/i;
+const HOANG_SA_RE = /hoàng\s*sa|hoang_sa|hoang\s*sa|paracel/i;
+const TRUONG_SA_RE = /trường\s*sa|truong_sa|truong\s*sa|spratly/i;
+const VIETNAM_EAST_SEA_BOUNDS = Object.freeze({
+  minLon: 102,
+  maxLon: 118,
+  minLat: 6,
+  maxLat: 24,
+});
+
+function boundsOverlapVietnam(bounds) {
+  if (!bounds || typeof bounds !== 'object') return true;
+  const minLon = Number(bounds.minLon);
+  const maxLon = Number(bounds.maxLon);
+  const minLat = Number(bounds.minLat);
+  const maxLat = Number(bounds.maxLat);
+  if (!Number.isFinite(minLon) || !Number.isFinite(maxLon) || !Number.isFinite(minLat) || !Number.isFinite(maxLat)) {
+    return true;
+  }
+  return !(
+    maxLon < VIETNAM_EAST_SEA_BOUNDS.minLon
+    || minLon > VIETNAM_EAST_SEA_BOUNDS.maxLon
+    || maxLat < VIETNAM_EAST_SEA_BOUNDS.minLat
+    || minLat > VIETNAM_EAST_SEA_BOUNDS.maxLat
+  );
+}
+
+function isVietnamGeoFeature(feat) {
+  if (!feat || typeof feat !== 'object') return false;
+  const code = nfc(feat.code ?? '').trim().toUpperCase();
+  const id = nfc(feat.id ?? '').trim();
+  const parentCode = nfc(feat.parentCode ?? '').trim().toUpperCase();
+  const name = nfc(feat.name ?? '').trim();
+  const nameVi = nfc(feat.nameVi ?? '').trim();
+  return (
+    code === 'VNM'
+    || code === 'VN'
+    || id.toUpperCase() === 'VNM'
+    || id.toUpperCase() === 'VN'
+    || parentCode === 'VNM'
+    || /^vn_/i.test(id)
+    || VIETNAM_NAME_RE.test(name)
+    || VIETNAM_NAME_RE.test(nameVi)
+  );
+}
+
+function classifyArchipelagoTag(feat) {
+  if (!feat || typeof feat !== 'object') return null;
+  const tag = nfc(feat.archipelago ?? '').trim().toLowerCase();
+  if (tag === 'hoang_sa' || tag === 'truong_sa') return tag;
+  const combined = nfc(`${feat.id ?? ''} ${feat.name ?? ''} ${feat.nameVi ?? ''}`);
+  if (HOANG_SA_RE.test(combined)) return 'hoang_sa';
+  if (TRUONG_SA_RE.test(combined)) return 'truong_sa';
+  return null;
+}
+
+async function auditVietnamSovereigntyOnGeoMaps(geoMapNodes, violations) {
+  let vietnamMapsAudited = 0;
+
+  for (const { nodeId, node } of geoMapNodes) {
+    if (!node || typeof node !== 'object') continue;
+    if (typeof node.whenReady === 'function') {
+      try {
+        await node.whenReady();
+      } catch {
+        // Load failures are reported separately by disk/manifest checks
+      }
+    }
+    const src = typeof node.src === 'string' ? nfc(node.src.trim()) : '';
+    const isVietnamSrc = Boolean(src && VIETNAM_SRC_RE.test(src));
+
+    const checkLayersExcludesArchipelago = () => {
+      if (Array.isArray(node.layers) && node.layers.length > 0) {
+        const normalizedLayers = new Set(node.layers.map((l) => nfc(String(l)).trim().toLowerCase()));
+        if (!normalizedLayers.has('archipelago')) {
+          violations.push({
+            rule: 'asset-vietnam-sovereignty-incomplete',
+            severity: 'error',
+            nodeId,
+            message: nfc(
+              `GeoMap2D "${nodeId}" renders Vietnam but node.layers [${[...normalizedLayers].join(', ')}] excludes "archipelago" (hiding Quần đảo Hoàng Sa and Quần đảo Trường Sa)`,
+            ),
+            details: {
+              nodeId,
+              src: src || null,
+              excludedLayer: 'archipelago',
+              layers: [...normalizedLayers],
+            },
+          });
+        }
+      }
+    };
+
+    if (node._loadError) {
+      if (isVietnamSrc) {
+        vietnamMapsAudited += 1;
+        checkLayersExcludesArchipelago();
+      }
+      continue;
+    }
+
+    const features = Array.isArray(node._features) ? node._features : [];
+    const rendersVietnam = (
+      isVietnamSrc
+      || (features.some(isVietnamGeoFeature) && boundsOverlapVietnam(node.bounds))
+    );
+    if (!rendersVietnam) continue;
+
+    vietnamMapsAudited += 1;
+
+    let hasHoangSa = false;
+    let hasTruongSa = false;
+
+    for (const feat of features) {
+      if (!feat || typeof feat !== 'object') continue;
+      const layer = nfc(feat.layer ?? '').trim().toLowerCase();
+      if (layer === 'archipelago') {
+        const kind = classifyArchipelagoTag(feat);
+        if (kind === 'hoang_sa') hasHoangSa = true;
+        else if (kind === 'truong_sa') hasTruongSa = true;
+      }
+      if (Array.isArray(feat.archipelagos)) {
+        for (const arch of feat.archipelagos) {
+          if (!arch || typeof arch !== 'object') continue;
+          const kind = classifyArchipelagoTag(arch);
+          const hasIslands = Array.isArray(arch.islands) && arch.islands.length > 0;
+          if (!hasIslands) continue;
+          if (kind === 'hoang_sa') hasHoangSa = true;
+          else if (kind === 'truong_sa') hasTruongSa = true;
+        }
+      }
+    }
+
+    const missing = [];
+    if (!hasHoangSa) missing.push('Quần đảo Hoàng Sa');
+    if (!hasTruongSa) missing.push('Quần đảo Trường Sa');
+
+    if (missing.length > 0) {
+      violations.push({
+        rule: 'asset-vietnam-sovereignty-incomplete',
+        severity: 'error',
+        nodeId,
+        message: nfc(
+          `GeoMap2D "${nodeId}" renders Vietnam but dataset is missing required archipelago feature(s): ${missing.join(', ')}`,
+        ),
+        details: {
+          nodeId,
+          src: src || null,
+          missingArchipelagos: missing,
+          layers: Array.isArray(node.layers) ? [...node.layers] : null,
+        },
+      });
+      continue;
+    }
+
+    checkLayersExcludesArchipelago();
+  }
+
+  return vietnamMapsAudited;
 }
 
 function resolveRefInRegistry(registry, ref) {
@@ -449,7 +616,7 @@ function resolveRefInRegistry(registry, ref) {
     || raw.startsWith('./')
     || raw.startsWith('../')
     || ASSET_CATEGORY_PREFIX_RE.test(raw)
-    || /\.(?:png|jpe?g|webp|svg|woff2?|css|geojson|json|wav|mp3|ogg)$/i.test(raw)
+    || /\.(?:png|jpe?g|webp|svg|woff2?|css|geojson|topojson|json|wav|mp3|ogg)$/i.test(raw)
   );
   if (!isAssetLike) {
     return { checked: false, found: true, entry: null };
@@ -549,7 +716,7 @@ export async function auditAssets(opts = {}) {
   }
 
   // 2. Collect Stage + Timeline asset & font references
-  const { assetRefs, fontRefs } = collectStageAssetRefs(o.stage, o.timeline);
+  const { assetRefs, fontRefs, geoMapNodes } = collectStageAssetRefs(o.stage, o.timeline);
 
   for (const fr of fontRefs) {
     if (BANNED_SERIF_RE.test(fr.value)) {
@@ -818,7 +985,7 @@ export async function auditAssets(opts = {}) {
           || ar.value.startsWith('./')
           || ar.value.startsWith('../')
           || FILE_URL_RE.test(ar.value)
-          || /\.(?:png|jpe?g|webp|svg|woff2?|css|geojson|json|wav|mp3|ogg)$/i.test(ar.value)
+          || /\.(?:png|jpe?g|webp|svg|woff2?|css|geojson|topojson|json|wav|mp3|ogg)$/i.test(ar.value)
         );
         if (!looksLikeFilePath) continue;
 
@@ -1001,6 +1168,9 @@ export async function auditAssets(opts = {}) {
     }
   }
 
+  // 5. Vietnam Sovereignty Cartography QA Rule (ADR-027 / W7-M2)
+  const vietnamMapsAudited = await auditVietnamSovereigntyOnGeoMaps(geoMapNodes, violations);
+
   const errors = violations.filter((v) => v.severity === 'error');
   const warnings = violations.filter((v) => v.severity === 'warning');
 
@@ -1012,6 +1182,7 @@ export async function auditAssets(opts = {}) {
     metrics: {
       assetRefsChecked: assetRefs.length,
       fontRefsChecked: fontRefs.length,
+      vietnamMapsAudited,
       manifestAssetCount: registry?.manifest?.assets?.length ?? 0,
       referencedManifestAssets: referencedIds.size,
       diskManifestChecked,

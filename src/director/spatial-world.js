@@ -2295,15 +2295,17 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
         }
         emitExitTween(focalVar, isZoneLast ? 0.12 : 0);
       } else if (enableDomainSynthesis && zIdx === 0 && isZoneFirst && domainPreset?.includeGeoMap) {
-        const mapSrc = safeOpts.geoMapDataset ?? domainPreset.defaultGeoMapDataset ?? 'assets/maps/vietnam-regions-provinces.geojson';
+        const mapSrc = safeOpts.geoMapDataset ?? domainPreset.defaultGeoMapDataset ?? 'assets/maps/vietnam-sovereignty-hd.topojson';
         const geoId = `${beat.id}_geomap`;
         const geoVar = `${prefix}_geomap`;
         const geoOv = getOv(geoId);
         const geoInitOp = geoOv?.initialOpacity !== undefined ? geoOv.initialOpacity : initialOp;
         const resolvedRiver = resolveGeoRiverStroke({ brief, zones, zone, domainPreset });
+        const isVietnamMap = /(?:^|[\\/])vietnam[^\\/]*\.(?:topojson|geojson|json)(?:[?#].*)?$|(?:^|\/)map\/vietnam/i.test(String(mapSrc));
         const geoOpts = applyOvOpts(geoId, {
           id: geoId,
           src: mapSrc,
+          ...(isVietnamMap ? { layers: ['region', 'island', 'archipelago', 'river', 'city'] } : {}),
           x: -250,
           y: -25,
           width: 520,

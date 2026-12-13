@@ -105,6 +105,7 @@ const STATIC_MIME_TYPES = {
   '.ttf': 'font/ttf',
   '.json': 'application/json; charset=utf-8',
   '.geojson': 'application/geo+json; charset=utf-8',
+  '.topojson': 'application/topo+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
 };

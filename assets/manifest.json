@@ -2539,9 +2539,10 @@
       "path": "assets/maps/eurasia-silk-road.geojson",
       "category": "map",
       "mimeType": "application/geo+json",
-      "sha256": "d5f1024d527bb01e1b02a8f7db771ee8b3763884af5576cbb185210bf0d15a02",
-      "bytes": 5336,
-      "license": "MIT",
+      "sha256": "966a3e44f6cd1984119292f80e13fdfcb64447a76159da807ec3a75d47082987",
+      "bytes": 16147,
+      "license": "CC0-1.0",
+      "source": "Natural Earth 1:110m (Public Domain) + WGS-84 Vietnam Archipelagos",
       "featureCount": 10
     },
     {
@@ -2549,29 +2550,65 @@
       "path": "assets/maps/vietnam-regions-provinces.geojson",
       "category": "map",
       "mimeType": "application/geo+json",
-      "sha256": "d58aa0b49bf2e2ac1998e5652cedc2f7eb1aaea1514c386e2bdaa7a20072be2d",
-      "bytes": 17624,
-      "license": "MIT",
-      "featureCount": 28
+      "sha256": "f22183dc435afb4418a61d6a2e06a4a8cd88369e7a54f79bf6e1e0c6ddc255d2",
+      "bytes": 26219,
+      "license": "CC0-1.0",
+      "source": "Natural Earth 1:10m (Public Domain) + WGS-84 Vietnam Sovereignty Islands",
+      "featureCount": 40
+    },
+    {
+      "id": "map/vietnam-sovereignty-hd",
+      "path": "assets/maps/vietnam-sovereignty-hd.topojson",
+      "category": "map",
+      "mimeType": "application/topo+json",
+      "sha256": "952b3618ee82b9720fc767c997465fb905de875c91e81a5efd5c40e4cb3df469",
+      "bytes": 74895,
+      "license": "CC0-1.0",
+      "source": "Natural Earth 1:10m Admin-0/Admin-1 (Public Domain) + WGS-84 Vietnam Archipelagos",
+      "featureCount": 141
+    },
+    {
+      "id": "map/world-countries-110m",
+      "path": "assets/maps/world-countries-110m.topojson",
+      "category": "map",
+      "mimeType": "application/topo+json",
+      "sha256": "da2411c16e3da1c35d12e258171084ce81984f4be5ccb266ae5c1a2144a0a2c0",
+      "bytes": 111293,
+      "license": "CC0-1.0",
+      "source": "Natural Earth 1:110m Admin-0 Countries (Public Domain)",
+      "featureCount": 179
+    },
+    {
+      "id": "map/world-countries-50m",
+      "path": "assets/maps/world-countries-50m.topojson",
+      "category": "map",
+      "mimeType": "application/topo+json",
+      "sha256": "423a6ee7c8a78c6e8cc2399cdd2270b64a42c617a7fd53f2080d45547bb4cd9e",
+      "bytes": 303233,
+      "license": "CC0-1.0",
+      "source": "Natural Earth 1:50m Admin-0 Countries (Public Domain)",
+      "featureCount": 244
     },
     {
       "id": "map/world-countries-tier1",
       "path": "assets/maps/world-countries-tier1.geojson",
       "category": "map",
       "mimeType": "application/geo+json",
-      "sha256": "a719562153ec797ae869f8ca2089dc5b5733530f2af7c1dba6ef5750f7937ab8",
-      "bytes": 33151,
-      "license": "MIT",
-      "featureCount": 32
+      "sha256": "16fa3b14ef6044c3fe57fa719ae8c02d02c426c203faad1e7d23d5c275cdd1f3",
+      "bytes": 45771,
+      "license": "CC0-1.0",
+      "source": "Natural Earth 1:110m (Public Domain) + WGS-84 Vietnam Archipelagos",
+      "featureCount": 34
     },
     {
       "id": "map/world-rivers-cities",
       "path": "assets/maps/world-rivers-cities.geojson",
       "category": "map",
       "mimeType": "application/geo+json",
-      "sha256": "05b2c45f2906a9598f1d82f3909451627df5dfcd7913db2e62a169000d28c246",
-      "bytes": 13685,
-      "license": "MIT",
+      "sha256": "2727a1e619d69e2af331c643cf4d1b56d660243a611e1bb82e1b9045dcaf3dc0",
+      "bytes": 7925,
+      "license": "CC0-1.0",
+      "source": "Natural Earth 1:50m Rivers (Public Domain)",
       "featureCount": 30
     },
     {
@@ -2579,9 +2616,10 @@
       "path": "assets/maps/world-simplified.geojson",
       "category": "map",
       "mimeType": "application/geo+json",
-      "sha256": "57b9a1c077f8a3ee53cbea50b9fcf9a0d039845964c8df947ea48c5ecc056863",
-      "bytes": 6624,
-      "license": "MIT",
+      "sha256": "2c704de5df26cedc81f3943bfffe11e6c72c86fbf16b287028a9df824770032e",
+      "bytes": 25105,
+      "license": "CC0-1.0",
+      "source": "Natural Earth 1:110m (Public Domain)",
       "featureCount": 6
     },
     {

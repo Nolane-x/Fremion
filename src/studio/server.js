@@ -34,7 +34,7 @@ const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
 const SIDECAR_DEBOUNCE_MS = 80;
 const AUDIO_EXTS = new Set(['.wav', '.mp3', '.ogg', '.m4a', '.aac', '.flac']);
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif']);
-const DATA_EXTS = new Set(['.json', '.geojson', '.srt', '.vtt']);
+const DATA_EXTS = new Set(['.json', '.geojson', '.topojson', '.srt', '.vtt']);
 const JS_EXTS = new Set(['.js', '.mjs']);
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -56,6 +56,7 @@ const MIME_TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.geojson': 'application/geo+json; charset=utf-8',
+  '.topojson': 'application/topo+json; charset=utf-8',
   '.srt': 'text/plain; charset=utf-8',
   '.vtt': 'text/vtt; charset=utf-8',
   '.woff2': 'font/woff2',

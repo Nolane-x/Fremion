@@ -46,6 +46,7 @@ export * from './primitives/molecule-2d.js';
 export * from './primitives/vector-field-2d.js';
 export * from './primitives/wave-optics.js';
 export * from './primitives/data-series.js';
+export * from './primitives/geo-topo.js';
 export * from './primitives/geo-map-2d.js';
 export * from './primitives/system-architecture.js';
 export * from './primitives/stick-character-rig.js';

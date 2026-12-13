@@ -918,7 +918,7 @@ export async function setup(ctx) {
     width: 580,
     height: 490,
     src: '../../assets/maps/vietnam-regions-provinces.geojson',
-    layers: ['region', 'river', 'city'],
+    layers: ['region', 'island', 'archipelago', 'river', 'city'],
     autoFitBounds: true,
     highlightRegions: ['vn_dbsh', 'vn_dong_nam_bo', 'vn_dbscl'],
     highlightStroke: '#60A5FA',

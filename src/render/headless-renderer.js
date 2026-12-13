@@ -48,7 +48,7 @@ const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(MODULE_DIR, '..', '..');
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif']);
-const DATA_EXTS = new Set(['.json', '.geojson', '.srt', '.vtt']);
+const DATA_EXTS = new Set(['.json', '.geojson', '.topojson', '.srt', '.vtt']);
 
 const MIME_TYPES = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -69,6 +69,7 @@ const MIME_TYPES = Object.freeze({
   '.gif': 'image/gif',
   '.json': 'application/json; charset=utf-8',
   '.geojson': 'application/geo+json; charset=utf-8',
+  '.topojson': 'application/topo+json; charset=utf-8',
   '.srt': 'text/plain; charset=utf-8',
   '.vtt': 'text/vtt; charset=utf-8',
 });
@@ -1829,7 +1830,7 @@ function parseRenderRange(rawRange, totalSceneFrames) {
 const CACHE_ASSET_EXTS = new Set([
   '.woff2', '.woff', '.ttf', '.otf', '.css',
   '.svg', '.png', '.jpg', '.jpeg', '.webp', '.gif',
-  '.geojson', '.json', '.srt', '.vtt', '.wav', '.mp3', '.ogg', '.m4a', '.aac', '.flac',
+  '.geojson', '.topojson', '.json', '.srt', '.vtt', '.wav', '.mp3', '.ogg', '.m4a', '.aac', '.flac',
 ]);
 
 function parseJsTemplateToken(source, startIdx) {

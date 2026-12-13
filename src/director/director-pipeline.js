@@ -61,8 +61,8 @@ export const DOMAIN_PRESETS = Object.freeze({
     titleFontFamily: 'editorialSerif',
     accentColor: PALETTE.accentAmber,
     secondaryAccent: PALETTE.accentSlate,
-    defaultGeoMapDataset: 'assets/maps/vietnam-regions-provinces.geojson',
-    fallbackGeoMapDataset: 'assets/maps/world-countries-tier1.geojson',
+    defaultGeoMapDataset: 'assets/maps/vietnam-sovereignty-hd.topojson',
+    fallbackGeoMapDataset: 'assets/maps/world-countries-50m.topojson',
     includeSubtitles: true,
     includeLowerThird: true,
     includeWatermark: true,
@@ -1149,6 +1149,7 @@ function setNodeColorMonochrome(node, allowedSet = null) {
   } else if (node.nodeType === 'GeoMap2D') {
     if (shouldStrip(node.props.riverStroke)) node.props.riverStroke = PALETTE.inkMuted;
     if (shouldStrip(node.props.highlightStroke)) node.props.highlightStroke = PALETTE.inkPure;
+    if (shouldStrip(node.props.archipelagoStroke)) node.props.archipelagoStroke = PALETTE.inkDim;
     if (shouldStrip(node.props.cityColor)) node.props.cityColor = PALETTE.inkPure;
     if (shouldStrip(node.props.routeColor)) node.props.routeColor = PALETTE.ink;
     if (shouldStrip(node.props.secondaryRouteColor)) node.props.secondaryRouteColor = PALETTE.inkMuted;
@@ -1325,6 +1326,7 @@ function _repairSceneBlueprintWithTrace(blueprint, auditReport, opts = {}) {
         node.props?.accentColor,
         node.props?.riverStroke,
         node.props?.highlightStroke,
+        node.props?.archipelagoStroke,
         node.props?.cityColor,
         node.props?.routeColor,
         node.props?.secondaryRouteColor,
@@ -1344,6 +1346,11 @@ function _repairSceneBlueprintWithTrace(blueprint, auditReport, opts = {}) {
           if (!node || node.nodeType === 'Group') continue;
           if (node.nodeType === 'GeoMap2D' && isChromaticHex(node.props?.riverStroke)) {
             node.props.riverStroke = PALETTE.inkMuted;
+            strippedCount += 1;
+            continue;
+          }
+          if (node.nodeType === 'GeoMap2D' && isChromaticHex(node.props?.archipelagoStroke)) {
+            node.props.archipelagoStroke = PALETTE.inkDim;
             strippedCount += 1;
             continue;
           }

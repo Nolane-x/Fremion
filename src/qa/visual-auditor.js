@@ -628,20 +628,59 @@ function collectNodeChromaticColors(node) {
     const hlSet = Array.isArray(node.highlightRegions) && node.highlightRegions.length > 0
       ? new Set(node.highlightRegions.map((s) => String(s ?? '').normalize('NFC').toLowerCase()))
       : null;
-    const isHighlightedFeat = (f) => Boolean(
-      hlSet && (
+    const featLayer = (f) => String(f?.layer ?? '').normalize('NFC').toLowerCase();
+    const isArchipelagoOrIsland = (f) => {
+      const l = featLayer(f);
+      return l === 'archipelago' || l === 'island';
+    };
+    const isHighlightedFeat = (f) => {
+      if (!hlSet || !f) return false;
+      const l = featLayer(f);
+      const isSovereigntyChild = l === 'island' || l === 'archipelago';
+      return Boolean(
         (f.id && hlSet.has(String(f.id).normalize('NFC').toLowerCase()))
         || (f.code && hlSet.has(String(f.code).normalize('NFC').toLowerCase()))
         || (f.name && hlSet.has(String(f.name).normalize('NFC').toLowerCase()))
-      )
-    );
-    if (hlSet && (rawFeatures.length === 0 || activeFeatures.some((f) => isHighlightedFeat(f)))) {
+        || (f.nameVi && hlSet.has(String(f.nameVi).normalize('NFC').toLowerCase()))
+        || (isSovereigntyChild && f.parentCode && hlSet.has(String(f.parentCode).normalize('NFC').toLowerCase()))
+        || (f.archipelago && hlSet.has(String(f.archipelago).normalize('NFC').toLowerCase()))
+      );
+    };
+    let hasHighlightedArchipelago = false;
+    let hasUnhighlightedArchipelago = false;
+    for (const f of activeFeatures) {
+      if (featLayer(f) === 'archipelago') {
+        if (isHighlightedFeat(f)) hasHighlightedArchipelago = true;
+        else hasUnhighlightedArchipelago = true;
+      }
+      if ((!layerSet || layerSet.has('archipelago')) && Array.isArray(f.archipelagos)) {
+        const parentHl = isHighlightedFeat(f);
+        for (const arch of f.archipelagos) {
+          if (!arch) continue;
+          const archHl = parentHl || isHighlightedFeat({
+            id: arch.archipelago,
+            code: arch.parentCode,
+            parentCode: arch.parentCode,
+            name: arch.name,
+            nameVi: arch.nameVi,
+            archipelago: arch.archipelago,
+            layer: 'archipelago',
+          });
+          if (archHl) hasHighlightedArchipelago = true;
+          else hasUnhighlightedArchipelago = true;
+        }
+      }
+    }
+    if (hlSet && (rawFeatures.length === 0 || activeFeatures.some((f) => isHighlightedFeat(f)) || hasHighlightedArchipelago)) {
       add(node.highlightStroke);
     }
-    if (activeFeatures.some((f) => (f.lines || f.geometryType === 'LineString' || f.geometryType === 'MultiLineString') && !isHighlightedFeat(f))) {
+    if (hasUnhighlightedArchipelago) {
+      add(node.archipelagoStroke ?? node.landStroke);
+    }
+    if (activeFeatures.some((f) => !isArchipelagoOrIsland(f) && (f.lines || f.geometryType === 'LineString' || f.geometryType === 'MultiLineString') && !isHighlightedFeat(f))) {
       add(node.riverStroke);
     }
-    if (activeFeatures.some((f) => (f.points || f.geometryType === 'Point' || f.geometryType === 'MultiPoint') && !isHighlightedFeat(f))) {
+    if (activeFeatures.some((f) => !isArchipelagoOrIsland(f) && (f.points || f.geometryType === 'Point' || f.geometryType === 'MultiPoint') && !isHighlightedFeat(f))) {
       add(node.cityColor);
     }
     if (Array.isArray(node.routes)) {
@@ -3895,7 +3934,7 @@ function getRepoRootSync(pathMod, urlMod) {
   return pathMod.resolve(here, '..', '..');
 }
 
-const AUDIT_REWRITE_DATA_EXTS = new Set(['.json', '.geojson', '.srt', '.vtt']);
+const AUDIT_REWRITE_DATA_EXTS = new Set(['.json', '.geojson', '.topojson', '.srt', '.vtt']);
 const AUDIT_REWRITE_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif']);
 
 function splitAuditUrlSuffix(spec) {
@@ -4194,6 +4233,7 @@ import * as SpaceWarpMod from '/src/primitives/space-warp.js';
 import * as LiveHistogramMod from '/src/primitives/live-histogram.js';
 import * as EditorialKitMod from '/src/primitives/editorial-kit.js';
 import * as SubtitleTrackMod from '/src/primitives/subtitle-track.js';
+import * as GeoTopoMod from '/src/primitives/geo-topo.js';
 import * as GeoMap2DMod from '/src/primitives/geo-map-2d.js';
 import * as AssetRegistryMod from '/src/core/asset-registry.js';
 import * as AmbientScoreMod from '/src/audio/ambient-score.js';
@@ -4243,6 +4283,7 @@ const { applyPointwiseFunction, TracedPath, GridWarp } = SpaceWarpMod;
 const { computeHistogramBins, computeSilvermanBandwidth, evaluateKde, LiveHistogram, KdePlot, StackedAreaSeries } = LiveHistogramMod;
 const { parseSvgIcon, loadSvgIcon, SvgIcon, EditorialCallout, LowerThird, CitationBadge, SourceWatermark, EditorialKit } = EditorialKitMod;
 const { parseSrt, formatSrt, parseVtt, formatVtt, SubtitleTrack } = SubtitleTrackMod;
+const { isTopoJson, decodeTopoJson } = GeoTopoMod;
 const { GeoMap2D } = GeoMap2DMod;
 const { ASSET_CATEGORIES, validateAssetManifest, AssetRegistry, loadAssetManifest, createDefaultAssetRegistry } = AssetRegistryMod;
 const { AMBIENT_SCORE_PRESETS, AMBIENT_SCORE_SCALES, AmbientScore, validateAmbientScoreRecipe, generateAmbientScoreSamples } = AmbientScoreMod;
@@ -5011,6 +5052,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
     '.svg': 'image/svg+xml',
     '.json': 'application/json; charset=utf-8',
     '.geojson': 'application/geo+json; charset=utf-8',
+    '.topojson': 'application/topo+json; charset=utf-8',
     '.srt': 'text/plain; charset=utf-8',
     '.vtt': 'text/vtt; charset=utf-8',
   };
