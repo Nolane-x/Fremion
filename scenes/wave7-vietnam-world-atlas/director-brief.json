@@ -1,0 +1,205 @@
+{
+  "id": "wave7-vietnam-world-atlas",
+  "title": "Bản Đồ Thế Giới & Chủ Quyền Việt Nam",
+  "language": "vi",
+  "domain": "history",
+  "fps": 60,
+  "width": 1920,
+  "height": 1080,
+  "durationSec": 45,
+  "totalDurationSec": 45,
+  "hookParadox": "Làm thế nào một quả địa cầu ba chiều, hành lang hàng hải Biển Đông và toàn vẹn chủ quyền 63 tỉnh thành cùng Hoàng Sa, Trường Sa hội tụ hoàn toàn ngoại tuyến ở 1080p60?",
+  "accentBudget": [
+    "#EAB308",
+    "#60A5FA"
+  ],
+  "chapters": [
+    {
+      "id": "ch_01",
+      "title": "I. Địa Cầu Trực Giao",
+      "startSec": 0
+    },
+    {
+      "id": "ch_02",
+      "title": "II. Hành Lang Biển Đông",
+      "startSec": 11
+    },
+    {
+      "id": "ch_03",
+      "title": "III. Chủ Quyền Việt Nam",
+      "startSec": 23
+    },
+    {
+      "id": "ch_04",
+      "title": "IV. Chuẩn Bản Đồ Số",
+      "startSec": 36
+    }
+  ],
+  "beats": [
+    {
+      "id": "beat_01",
+      "chapter": "ch_01",
+      "start": 0.0,
+      "end": 2.6,
+      "narration": "Từ quỹ đạo không gian, phép chiếu trực giao ba chiều mở ra đường chân trời Trái Đất.",
+      "visualIntent": "Act 1 circular clipShape aperture reveal of 3D orthographic globe (world-countries-50m.topojson)",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "push",
+      "sfx": ["whoosh"]
+    },
+    {
+      "id": "beat_02",
+      "chapter": "ch_01",
+      "start": 2.6,
+      "end": 5.8,
+      "narration": "Địa cầu xoay mượt về tọa độ 108 độ Đông, 16 độ Bắc hướng thẳng về Biển Đông Việt Nam.",
+      "visualIntent": "rotateGlobe smoothly turning toward Vietnam & East Sea (108E, 16N) with curved graticules",
+      "camera": { "x": 0, "y": 0, "zoom": 1.01 },
+      "cameraMotion": "push",
+      "sfx": ["tick"]
+    },
+    {
+      "id": "beat_03",
+      "chapter": "ch_01",
+      "start": 5.8,
+      "end": 8.2,
+      "narration": "Khoảng cách trắc địa trên mặt cầu được tính chính xác bằng công thức cung tròn lớn.",
+      "visualIntent": "KaTeX great-circle spherical distance formula in #fm-math-layer with circular clipShape",
+      "camera": { "x": 0, "y": 0, "zoom": 1.02 },
+      "cameraMotion": "push",
+      "sfx": ["chime"]
+    },
+    {
+      "id": "beat_04",
+      "chapter": "ch_01",
+      "start": 8.2,
+      "end": 11.0,
+      "narration": "Mọi đường kinh vĩ tuyến cong đều dựng hoàn toàn ngoại tuyến từ dữ liệu Natural Earth.",
+      "visualIntent": "Globe arrives on East Sea with outer-rim graticule ticks and rich-text editorial callout",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "pan",
+      "sfx": ["tick"]
+    },
+    {
+      "id": "beat_05",
+      "chapter": "ch_02",
+      "start": 11.0,
+      "end": 13.7,
+      "narration": "Chuyển sang phép chiếu Natural Earth lấy tâm châu Á – Thái Bình Dương tại 108 độ Đông.",
+      "visualIntent": "Act 2 naturalEarth Asia-Pacific world map centered at 108E with scale bar and compass rose",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "pan",
+      "sfx": ["whoosh"]
+    },
+    {
+      "id": "beat_06",
+      "chapter": "ch_02",
+      "start": 13.7,
+      "end": 17.3,
+      "narration": "Các tuyến hàng hải trắc địa SLERP nối liền Singapore, Biển Đông, Đà Nẵng và Tokyo.",
+      "visualIntent": "Animated SLERP maritime trade routes via animateRoute across East Sea corridors",
+      "camera": { "x": 0, "y": 0, "zoom": 1.01 },
+      "cameraMotion": "push",
+      "sfx": ["whoosh", "chime"]
+    },
+    {
+      "id": "beat_07",
+      "chapter": "ch_02",
+      "start": 17.3,
+      "end": 19.9,
+      "narration": "Việt Nam cùng hai quần đảo Hoàng Sa và Trường Sa nổi bật tại trung tâm tuyến biển.",
+      "visualIntent": "Linked VNM + Hoang Sa + Truong Sa sovereignty highlighting on world-countries-50m",
+      "camera": { "x": 0, "y": 0, "zoom": 1.02 },
+      "cameraMotion": "push",
+      "sfx": ["tick"]
+    },
+    {
+      "id": "beat_08",
+      "chapter": "ch_02",
+      "start": 19.9,
+      "end": 23.0,
+      "narration": "Người dẫn chuyện sáu mươi khung hình với khóa gót chân chỉ rõ mạng lưới giao thương.",
+      "visualIntent": "60fps Alan Becker stick narrator with footLock gesturing cleanly toward East Sea routes",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "pan",
+      "sfx": ["chime"]
+    },
+    {
+      "id": "beat_09",
+      "chapter": "ch_03",
+      "start": 23.0,
+      "end": 26.8,
+      "narration": "Phóng cận cảnh bản đồ Việt Nam tỉ lệ một phần mười triệu với đầy đủ tám vùng địa lý.",
+      "visualIntent": "Act 3 high-detail vietnam-sovereignty-hd.topojson regional choropleth with Pole-of-Inaccessibility labels",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "push",
+      "sfx": ["whoosh"]
+    },
+    {
+      "id": "beat_10",
+      "chapter": "ch_03",
+      "start": 26.8,
+      "end": 29.5,
+      "narration": "Hệ thống sông lớn, đô thị trọng điểm cùng đảo Phú Quốc và Côn Đảo hiện lên sắc nét.",
+      "visualIntent": "Deterministic flyTo glide highlighting major rivers, cities, Phu Quoc & Con Dao coastal islands",
+      "camera": { "x": 0, "y": 0, "zoom": 1.01 },
+      "cameraMotion": "push",
+      "sfx": ["tick"]
+    },
+    {
+      "id": "beat_11",
+      "chapter": "ch_03",
+      "start": 29.5,
+      "end": 33.1,
+      "narration": "Hai khung phóng đại chuyên biệt hiển thị 15 đảo Hoàng Sa và 21 đảo Trường Sa định danh.",
+      "visualIntent": "Dedicated zoomed createVietnamSovereigntyInsets panels with dashed connectors and named islands",
+      "camera": { "x": 0, "y": 0, "zoom": 1.02 },
+      "cameraMotion": "push",
+      "sfx": ["chime"]
+    },
+    {
+      "id": "beat_12",
+      "chapter": "ch_03",
+      "start": 33.1,
+      "end": 36.0,
+      "narration": "Nhãn vùng địa lý tự động tránh va chạm và camera lướt mượt dọc theo dải đất chữ S.",
+      "visualIntent": "flyTo settle with scale bar, compass rose, and graticule ticks on Vietnam HD atlas",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "pan",
+      "sfx": ["tick"]
+    },
+    {
+      "id": "beat_13",
+      "chapter": "ch_04",
+      "start": 36.0,
+      "end": 39.2,
+      "narration": "Sáu mươi ba tỉnh thành, Hoàng Sa và Trường Sa được xác thực hoàn toàn ngoại tuyến bằng SHA-256.",
+      "visualIntent": "Act 4 editorial conclusion with circular clipShape globe accent and rich-text Vietnamese summary",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "push",
+      "sfx": ["whoosh"]
+    },
+    {
+      "id": "beat_14",
+      "chapter": "ch_04",
+      "start": 39.2,
+      "end": 42.1,
+      "narration": "Toàn bộ khung hình tất định, chữ đa định dạng, mặt nạ cắt tròn và kiểm thử bốn tầng.",
+      "visualIntent": "CitationBadge Natural Earth Public Domain WGS-84 and 60fps narrator closing gesture",
+      "camera": { "x": 0, "y": 0, "zoom": 1.01 },
+      "cameraMotion": "pan",
+      "sfx": ["chime"]
+    },
+    {
+      "id": "beat_15",
+      "chapter": "ch_04",
+      "start": 42.1,
+      "end": 45.0,
+      "narration": "Fremion Wave 7 — chuẩn bản đồ giáo dục số với âm thanh phát sóng âm mười bốn LUFS.",
+      "visualIntent": "Proud salute hold at 43s followed by smooth broadcast fade-out",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "hold",
+      "sfx": ["chime"]
+    }
+  ]
+}

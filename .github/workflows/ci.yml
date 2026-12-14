@@ -612,6 +612,7 @@ jobs:
             test/w7m2.cartography-atlas.test.js \
             test/w7m3.geomap-v2.test.js \
             test/w7m4.editorial-studio-director.test.js \
+            test/w7m5.flagship-atlas.test.js \
             test/studio.v3.test.js
 
   windows-desktop:
