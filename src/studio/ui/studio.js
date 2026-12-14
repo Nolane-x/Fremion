@@ -24,6 +24,7 @@ import {
   runLiveQaAudit,
   drawVisualAuditOverlay,
   renderQaSummary,
+  renderFullAuditReport,
 } from '/qa-overlay.js';
 import { StageGizmoController } from '/stage-gizmo.js';
 import { DopeSheetController } from '/dope-sheet.js';
@@ -51,8 +52,11 @@ function clampInt(val, min, max) {
 
 const dom = {
   sceneTitle: document.getElementById('scene-title'),
+  sceneSwitcher: document.getElementById('scene-switcher'),
   sceneMeta: document.getElementById('scene-meta'),
   openSceneBtn: document.getElementById('open-scene-btn'),
+  undoBtn: document.getElementById('undo-btn'),
+  redoBtn: document.getElementById('redo-btn'),
   playBtn: document.getElementById('play-btn'),
   audioBtn: document.getElementById('audio-btn'),
   safeGridBtn: document.getElementById('safe-grid-btn'),
@@ -61,6 +65,9 @@ const dom = {
   qaOverlayBtn: document.getElementById('qa-overlay-btn'),
   proxyScaleSelect: document.getElementById('proxy-scale-select'),
   dopeSheetToggleBtn: document.getElementById('dope-sheet-toggle-btn'),
+  renderThumbBtn: document.getElementById('render-thumb-btn'),
+  renderMp4Btn: document.getElementById('render-mp4-btn'),
+  renderCancelBtn: document.getElementById('render-cancel-btn'),
   exportTimingsBtn: document.getElementById('export-timings-btn'),
   exportBtn: document.getElementById('export-excalidraw-btn'),
   importBtn: document.getElementById('import-excalidraw-btn'),
@@ -80,6 +87,8 @@ const dom = {
   dopeSheetPanel: document.getElementById('dope-sheet-panel'),
   dopeSheetTracks: document.getElementById('dope-sheet-tracks'),
   qaSummary: document.getElementById('qa-summary'),
+  runFullAuditBtn: document.getElementById('run-full-audit-btn'),
+  qaFullReport: document.getElementById('qa-full-report'),
   waveformCanvas: document.getElementById('waveform-canvas'),
   waveformMarkerTrack: document.getElementById('waveform-marker-track'),
   curvePopover: document.getElementById('curve-editor-popover'),
@@ -104,6 +113,19 @@ function getCsrfToken() {
 function getDesktopToken() {
   const metaEl = document.querySelector('meta[name="fremion-desktop-token"]');
   return metaEl?.getAttribute('content') || '';
+}
+
+function buildCreatorHeaders(extra = {}) {
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Fremion-Token': getCsrfToken(),
+    ...extra,
+  };
+  const desktopToken = getDesktopToken();
+  if (desktopToken) {
+    headers['X-Fremion-Desktop-Token'] = desktopToken;
+  }
+  return headers;
 }
 
 function updateDesktopControlsUi() {
@@ -151,9 +173,370 @@ const state = {
   sceneVersion: 0,
   lastOpenedSceneVersion: null,
   pendingLocalOpen: false,
+  pendingSceneSwitch: false,
+  renderBusy: false,
+  activeRenderJobId: null,
+  finishedRenderJobIds: new Set(),
+  auditBusy: false,
   loadSeq: 0,
   eventSource: null,
+  history: {
+    undoStack: [],
+    redoStack: [],
+    maxHistory: 50,
+    isApplying: false,
+  },
+  gizmoIkPreDragSnap: null,
+  markerDragEditBefore: null,
+  curvePrePreviewSnapshot: null,
 };
+
+function clonePlainJson(val) {
+  if (val === undefined || val === null) return val;
+  return JSON.parse(JSON.stringify(val));
+}
+
+function captureCharacterOverridesSnapshot() {
+  const out = [];
+  for (const [rigId, ov] of state.characterOverrides.entries()) {
+    if (!ov || typeof ov !== 'object') continue;
+    const clean = {};
+    if (ov.characterFps != null) clean.characterFps = ov.characterFps;
+    if (ov.pose != null) clean.pose = ov.pose;
+    if (ov.expression != null) clean.expression = ov.expression;
+    if (ov.ikTargets && typeof ov.ikTargets === 'object') {
+      clean.ikTargets = clonePlainJson(ov.ikTargets);
+    }
+    if (Object.hasOwn(ov, 'headLookAt')) {
+      clean.headLookAt = ov.headLookAt ? clonePlainJson(ov.headLookAt) : ov.headLookAt;
+    }
+    out.push([rigId, clean]);
+  }
+  return out;
+}
+
+function captureCharacterActionsSnapshot(tl) {
+  if (!tl || !Array.isArray(tl.actions)) return [];
+  return tl.actions.map((act, idx) => ({
+    index: idx,
+    order: Number.isInteger(act?._order) ? act._order : null,
+    start: Number.isFinite(act?.start) ? act.start : 0,
+    end: Number.isFinite(act?.end) ? act.end : 0,
+    duration: Number.isFinite(act?.duration) ? act.duration : 0.05,
+  }));
+}
+
+function captureEditSnapshot() {
+  const tl = state.compCtx?.timeline ?? null;
+  return {
+    layoutSidecar: clonePlainJson(state.layoutSidecar ?? { version: 1, nodes: {}, waypoints: {} }),
+    timings: tl && typeof tl.exportTimings === 'function' ? clonePlainJson(tl.exportTimings()) : null,
+    characterActions: captureCharacterActionsSnapshot(tl),
+    characterOverrides: captureCharacterOverridesSnapshot(),
+  };
+}
+
+function updateUndoRedoUi() {
+  const undoLen = state.history.undoStack.length;
+  const redoLen = state.history.redoStack.length;
+  if (dom.undoBtn) {
+    dom.undoBtn.disabled = undoLen === 0 || state.history.isApplying;
+    dom.undoBtn.dataset.undoCount = String(undoLen);
+  }
+  if (dom.redoBtn) {
+    dom.redoBtn.disabled = redoLen === 0 || state.history.isApplying;
+    dom.redoBtn.dataset.redoCount = String(redoLen);
+  }
+}
+
+function clearUndoHistory() {
+  state.history.undoStack.length = 0;
+  state.history.redoStack.length = 0;
+  state.gizmoIkPreDragSnap = null;
+  state.markerDragEditBefore = null;
+  state.curvePrePreviewSnapshot = null;
+  updateUndoRedoUi();
+}
+
+function captureRawScheduleState(tl, rig) {
+  if (!tl) return null;
+  const cloneFootLock = (fl) => (fl
+    ? {
+        left: Array.isArray(fl.left) ? fl.left.map((w) => (Array.isArray(w) ? [...w] : { ...w })) : [],
+        right: Array.isArray(fl.right) ? fl.right.map((w) => (Array.isArray(w) ? [...w] : { ...w })) : [],
+        ...(typeof fl.sampleAt === 'function' ? { sampleAt: fl.sampleAt } : {}),
+      }
+    : null);
+  return {
+    actions: Array.isArray(tl.actions) ? tl.actions.slice() : [],
+    sfxEvents: Array.isArray(tl.sfxEvents) ? tl.sfxEvents.slice() : [],
+    cursor: tl.cursor,
+    rig: rig ?? null,
+    footLock: rig ? cloneFootLock(rig.footLock) : null,
+    characterFps: rig?.characterFps,
+    fpsStep: rig?.fpsStep,
+    initialFootLock: rig?._initialState ? cloneFootLock(rig._initialState.footLock) : null,
+    initialCharFps: rig?._initialState?.characterFps,
+    initialFpsStep: rig?._initialState?.fpsStep,
+    appliedIds: rig?._appliedAssetIds instanceof Set ? Array.from(rig._appliedAssetIds) : null,
+  };
+}
+
+function attachRawScheduleState(snapshot, rawSchedule) {
+  if (snapshot && rawSchedule) {
+    Object.defineProperty(snapshot, '_rawSchedule', {
+      value: rawSchedule,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  return snapshot;
+}
+
+function recordFinishedRenderJob(jobId) {
+  if (!jobId) return;
+  state.finishedRenderJobIds.add(jobId);
+  while (state.finishedRenderJobIds.size > 32) {
+    const first = state.finishedRenderJobIds.values().next().value;
+    state.finishedRenderJobIds.delete(first);
+  }
+}
+
+function pushUndoEntry(label, before, after, kind = 'edit') {
+  if (state.history.isApplying || !before || !after) return;
+  if (JSON.stringify(before) === JSON.stringify(after)) return;
+  state.history.undoStack.push({
+    label: nfc(label || kind),
+    kind,
+    before,
+    after,
+  });
+  while (state.history.undoStack.length > state.history.maxHistory) {
+    state.history.undoStack.shift();
+  }
+  state.history.redoStack.length = 0;
+  updateUndoRedoUi();
+}
+
+async function applyEditSnapshot(snapshot, kind = 'edit') {
+  if (!snapshot || !state.compCtx) return;
+  const tl = state.compCtx.timeline;
+  const stage = state.compCtx.stage;
+
+  // 1. Persist layout sidecar FIRST when kind === 'layout' so server failure aborts cleanly without desyncing UI
+  if (snapshot.layoutSidecar) {
+    let nextLayout = clonePlainJson(snapshot.layoutSidecar);
+    let nextSpatialWorld = null;
+    if (kind === 'layout') {
+      const res = await fetch('/api/layout', {
+        method: 'POST',
+        headers: buildCreatorHeaders(),
+        body: JSON.stringify(nextLayout),
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.error || `Layout sync failed (HTTP ${res.status})`);
+      }
+      const data = await res.json();
+      state.lastLocalCommitVersion = data.version;
+      state.sceneVersion = data.version;
+      if (data.layout) nextLayout = data.layout;
+      if (data.spatialWorld) nextSpatialWorld = data.spatialWorld;
+    }
+    state.layoutSidecar = nextLayout;
+    if (nextSpatialWorld) {
+      state.spatialWorld = extractClientSpatialWorld(stage, tl, nextSpatialWorld);
+    }
+    if (state.baseLayoutDefaults) {
+      applyLayoutToStage(stage, tl, state.baseLayoutDefaults);
+    }
+    applyLayoutToStage(stage, tl, state.layoutSidecar);
+  }
+
+  // 2. Persist timings sidecar FIRST when kind === 'timings' | 'easing' | 'marker' so server failure aborts cleanly
+  if (tl && snapshot.timings && (kind === 'timings' || kind === 'easing' || kind === 'marker')) {
+    const res = await fetch('/api/timings', {
+      method: 'POST',
+      headers: buildCreatorHeaders(),
+      body: JSON.stringify(snapshot.timings),
+    });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson.error || `Timings sync failed (HTTP ${res.status})`);
+    }
+    const data = await res.json();
+    state.lastLocalCommitVersion = data.version;
+    state.sceneVersion = data.version;
+    tl.loadTimings(clonePlainJson(snapshot.timings));
+    tl.bake();
+  }
+
+  // 2b. Restore scheduled character actions (add/remove) when kind === 'scheduleAction'
+  if (tl && kind === 'scheduleAction' && snapshot._rawSchedule) {
+    const raw = snapshot._rawSchedule;
+    if (Array.isArray(tl.actions) && Array.isArray(raw.actions)) {
+      tl.actions.splice(0, tl.actions.length, ...raw.actions);
+    }
+    if (Array.isArray(tl.sfxEvents) && Array.isArray(raw.sfxEvents)) {
+      tl.sfxEvents.splice(0, tl.sfxEvents.length, ...raw.sfxEvents);
+    }
+    if (Number.isFinite(raw.cursor)) {
+      tl.cursor = raw.cursor;
+    }
+    if (raw.rig) {
+      raw.rig.footLock = raw.footLock;
+      if (raw.characterFps !== undefined) raw.rig.characterFps = raw.characterFps;
+      if (raw.fpsStep !== undefined) raw.rig.fpsStep = raw.fpsStep;
+      raw.rig._footLockPinCache?.clear?.();
+      if (raw.rig._initialState) {
+        raw.rig._initialState.footLock = raw.initialFootLock;
+        if (raw.initialCharFps !== undefined) raw.rig._initialState.characterFps = raw.initialCharFps;
+        if (raw.initialFpsStep !== undefined) raw.rig._initialState.fpsStep = raw.initialFpsStep;
+      }
+      if (Array.isArray(raw.appliedIds)) {
+        raw.rig._appliedAssetIds = new Set(raw.appliedIds);
+      }
+    }
+    tl.bake();
+  } else if (tl && Array.isArray(snapshot.characterActions) && Array.isArray(tl.actions)) {
+    for (const saved of snapshot.characterActions) {
+      const act = (Number.isInteger(saved.order)
+        ? tl.actions.find((a) => a?._order === saved.order)
+        : null) ?? tl.actions[saved.index];
+      if (!act) continue;
+      const prevStart = Number.isFinite(act.start) ? act.start : 0;
+      const stepDelta = saved.start - prevStart;
+      act.start = saved.start;
+      act.end = saved.end;
+      act.duration = Math.max(0.05, saved.duration);
+      if (Math.abs(stepDelta) > 1e-9 && typeof act._shiftCharacterWindow === 'function') {
+        act._shiftCharacterWindow(stepDelta);
+      }
+    }
+    tl.bake();
+  }
+
+  // 3. Restore character overrides
+  state.characterOverrides.clear();
+  if (Array.isArray(snapshot.characterOverrides)) {
+    for (const [rigId, ov] of snapshot.characterOverrides) {
+      state.characterOverrides.set(nfc(rigId), clonePlainJson(ov));
+    }
+  }
+  const rigs = detectStickCharacterRigs(stage);
+  for (const rig of rigs) {
+    if (rig?._initialState && typeof rig.resetToInitialState === 'function') {
+      rig.resetToInitialState();
+    }
+    if (typeof rig.clearIkTargets === 'function') {
+      rig.clearIkTargets();
+    } else {
+      rig.ikTargets = { handL: null, handR: null, footL: null, footR: null };
+      if (typeof rig.headLookAt === 'function') {
+        rig.headLookAt(null);
+      } else {
+        rig.headLookConfig = null;
+        rig._headLookNode = null;
+      }
+    }
+  }
+  applyCharacterOverrides();
+
+  syncSceneDurationFromTimeline();
+  renderMarkers();
+  state.curveEditor?.refreshTweens();
+  renderCurrentFrame();
+  state.characterPanel?.refresh({ stage, timeline: tl });
+}
+
+async function performUndo() {
+  if (state.history.isApplying || state.history.undoStack.length === 0) return;
+  const entry = state.history.undoStack[state.history.undoStack.length - 1];
+  state.history.isApplying = true;
+  updateUndoRedoUi();
+  try {
+    await applyEditSnapshot(entry.before, entry.kind);
+    state.history.undoStack.pop();
+    state.history.redoStack.push(entry);
+    setStatus(`Undo: ${entry.label}`);
+  } catch (err) {
+    setStatus(`Undo failed: ${err?.message || 'error'}`, true);
+    throw err;
+  } finally {
+    state.history.isApplying = false;
+    updateUndoRedoUi();
+  }
+}
+
+async function performRedo() {
+  if (state.history.isApplying || state.history.redoStack.length === 0) return;
+  const entry = state.history.redoStack[state.history.redoStack.length - 1];
+  state.history.isApplying = true;
+  updateUndoRedoUi();
+  try {
+    await applyEditSnapshot(entry.after, entry.kind);
+    state.history.redoStack.pop();
+    state.history.undoStack.push(entry);
+    setStatus(`Redo: ${entry.label}`);
+  } catch (err) {
+    setStatus(`Redo failed: ${err?.message || 'error'}`, true);
+    throw err;
+  } finally {
+    state.history.isApplying = false;
+    updateUndoRedoUi();
+  }
+}
+
+async function hydrateRenderStatus() {
+  try {
+    const res = await fetch('/api/render/status', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    state.renderBusy = Boolean(data?.busy);
+    state.activeRenderJobId = state.renderBusy ? (data?.job?.id ?? null) : null;
+    updateRenderControlsUi();
+  } catch {
+    // ignore transient startup status check errors
+  }
+}
+
+function updateRenderControlsUi() {
+  if (dom.renderThumbBtn) dom.renderThumbBtn.disabled = state.renderBusy;
+  if (dom.renderMp4Btn) dom.renderMp4Btn.disabled = state.renderBusy;
+  if (dom.renderCancelBtn) dom.renderCancelBtn.hidden = !state.renderBusy;
+}
+
+async function refreshSceneList() {
+  if (!dom.sceneSwitcher) return;
+  try {
+    const res = await fetch('/api/scenes', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    const scenes = Array.isArray(data.scenes) ? data.scenes : [];
+    const activeRel = nfc(data.activeSceneRelPath || state.sceneMeta?.relPath || '');
+    dom.sceneSwitcher.textContent = '';
+    let hasActiveOption = false;
+    for (const sc of scenes) {
+      const opt = document.createElement('option');
+      opt.value = nfc(sc.relPath);
+      opt.textContent = nfc(sc.name || sc.relPath);
+      if (sc.active || sc.relPath === activeRel) {
+        opt.selected = true;
+        hasActiveOption = true;
+      }
+      dom.sceneSwitcher.appendChild(opt);
+    }
+    if (!hasActiveOption && activeRel) {
+      const opt = document.createElement('option');
+      opt.value = activeRel;
+      opt.textContent = nfc(state.sceneMeta?.id || activeRel);
+      opt.selected = true;
+      dom.sceneSwitcher.insertBefore(opt, dom.sceneSwitcher.firstChild);
+    }
+  } catch {
+    // ignore scene list fetch errors
+  }
+}
 
 function setStatus(message, isError = false) {
   if (!dom.statusBanner) return;
@@ -1225,6 +1608,41 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
   state.characterOverrides.clear();
   state.previewCharacterSlot = null;
   state.spatialWorld = extractClientSpatialWorld(compCtx.stage, timeline, meta.spatialWorld);
+  // Capture pristine pre-sidecar transforms so Undo back to empty sidecar restores exact initial coordinates
+  const baseNodes = {};
+  const walkBase = (n, seen = new WeakSet()) => {
+    if (!n || seen.has(n)) return;
+    seen.add(n);
+    if (n.id && n.id !== 'stage_root' && n.id !== 'stage_hud') {
+      baseNodes[nfc(n.id)] = {
+        x: Number.isFinite(n.x) ? n.x : 0,
+        y: Number.isFinite(n.y) ? n.y : 0,
+        scaleX: Number.isFinite(n.scaleX) ? n.scaleX : 1,
+        scaleY: Number.isFinite(n.scaleY) ? n.scaleY : 1,
+        rotation: Number.isFinite(n.rotation) ? n.rotation : 0,
+      };
+    }
+    if (n._planeNodes instanceof Map) {
+      for (const pn of n._planeNodes.values()) walkBase(pn, seen);
+    }
+    if (Array.isArray(n.children)) {
+      for (const ch of n.children) walkBase(ch, seen);
+    }
+  };
+  walkBase(compCtx.stage.root);
+  walkBase(compCtx.stage.hud);
+  const baseWaypoints = {};
+  for (const wp of state.spatialWorld?.waypoints || []) {
+    if (wp?.id) {
+      baseWaypoints[nfc(wp.id)] = {
+        x: wp.x,
+        y: wp.y,
+        zoom: wp.zoom,
+        rotation: wp.rotation,
+      };
+    }
+  }
+  state.baseLayoutDefaults = { version: 1, nodes: baseNodes, waypoints: baseWaypoints };
   applyLayoutToStage(compCtx.stage, timeline, state.layoutSidecar);
 
   const maxFrame = Math.max(0, durationInFrames - 1);
@@ -1322,6 +1740,7 @@ function initStudioControllers() {
       },
       onMarkerStart: () => {
         const tl = state.compCtx?.timeline;
+        state.markerDragEditBefore = captureEditSnapshot();
         state.markerDragSnapshot = tl ? tl.captureTimingSnapshot() : null;
       },
       onMarkerDrag: (name, snappedTime, effectiveRipple) => {
@@ -1352,7 +1771,9 @@ function initStudioControllers() {
         const tl = state.compCtx?.timeline;
         if (!tl) return;
         const preDrag = state.markerDragSnapshot;
+        const beforeSnap = state.markerDragEditBefore ?? captureEditSnapshot();
         state.markerDragSnapshot = null;
+        state.markerDragEditBefore = null;
         try {
           if (preDrag) {
             tl.restoreTimingSnapshot(preDrag);
@@ -1368,10 +1789,7 @@ function initStudioControllers() {
 
           const res = await fetch('/api/timeline/markers', {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Fremion-Token': getCsrfToken(),
-            },
+            headers: buildCreatorHeaders(),
             body: JSON.stringify({ markerName: name, time: snappedTime, ripple: effectiveRipple }),
           });
           if (!res.ok) {
@@ -1399,6 +1817,7 @@ function initStudioControllers() {
             chapters: data.chapters,
             tweens: data.tweens,
           };
+          pushUndoEntry(`Marker ${name}`, beforeSnap, captureEditSnapshot(), 'marker');
           if (effectiveRipple) {
             state.audioPreparedVersion = null;
           }
@@ -1436,6 +1855,9 @@ function initStudioControllers() {
         const tl = state.compCtx?.timeline;
         if (!tl) return;
         try {
+          if (!state.curvePrePreviewSnapshot) {
+            state.curvePrePreviewSnapshot = captureEditSnapshot();
+          }
           tl.setTweenEasing(targetKey, ease);
           tl.bake();
           renderCurrentFrame();
@@ -1446,6 +1868,8 @@ function initStudioControllers() {
       onCommitEasing: async ({ order, choreoKey, targetKey, ease }) => {
         const tl = state.compCtx?.timeline;
         if (!tl) return;
+        const beforeSnap = state.curvePrePreviewSnapshot ?? captureEditSnapshot();
+        state.curvePrePreviewSnapshot = null;
         try {
           tl.setTweenEasing(targetKey, ease);
           tl.bake();
@@ -1453,14 +1877,16 @@ function initStudioControllers() {
 
           const res = await fetch('/api/timeline/easing', {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Fremion-Token': getCsrfToken(),
-            },
+            headers: buildCreatorHeaders(),
             body: JSON.stringify({ order, choreoKey, ease }),
           });
           if (!res.ok) {
             const errJson = await res.json().catch(() => ({}));
+            if (beforeSnap?.timings) {
+              tl.loadTimings(clonePlainJson(beforeSnap.timings));
+              tl.bake();
+              renderCurrentFrame();
+            }
             setStatus(`Easing save failed: ${errJson.error || res.status}`, true);
             return;
           }
@@ -1471,9 +1897,15 @@ function initStudioControllers() {
             version: data.version,
             tweens: data.tweens,
           };
+          pushUndoEntry(`Easing ${data.tween?.easeName || 'custom'}`, beforeSnap, captureEditSnapshot(), 'easing');
           state.curveEditor?.refreshTweens();
           setStatus(`Updated easing -> ${data.tween?.easeName || 'custom'}`);
         } catch (err) {
+          if (beforeSnap?.timings) {
+            tl.loadTimings(clonePlainJson(beforeSnap.timings));
+            tl.bake();
+            renderCurrentFrame();
+          }
           setStatus(`Easing update failed: ${err?.message || 'error'}`, true);
         }
       },
@@ -1504,9 +1936,13 @@ function initStudioControllers() {
       },
       onPreviewCharacterIk: ({ id, limb, localPt, worldPt, ikTargets, headLookAt, cancelled }) => {
         if (!id) return;
+        if (!cancelled && !state.gizmoIkPreDragSnap) {
+          state.gizmoIkPreDragSnap = captureEditSnapshot();
+        }
         const ov = getOrCreateCharacterOverride(id);
         const UNSET = Symbol.for('fremion.unsetHeadLook');
         if (cancelled) {
+          state.gizmoIkPreDragSnap = null;
           if (limb === 'headLookAt') {
             const hadPrev = Object.hasOwn(ov, '_preDragHeadLook');
             const prev = ov._preDragHeadLook;
@@ -1559,6 +1995,8 @@ function initStudioControllers() {
       },
       onCommitCharacterIk: ({ id, limb, localPt, worldPt }) => {
         if (!id || !limb) return;
+        const beforeSnap = state.gizmoIkPreDragSnap ?? captureEditSnapshot();
+        state.gizmoIkPreDragSnap = null;
         const ov = getOrCreateCharacterOverride(id);
         if (limb === 'headLookAt') {
           delete ov._preDragHeadLook;
@@ -1569,6 +2007,7 @@ function initStudioControllers() {
           ov.ikTargets[limb] = localPt ? { ...localPt } : null;
           setStatus(`IK ${id}.${limb} -> (${safeNum(localPt?.x, 1)}, ${safeNum(localPt?.y, 1)})`);
         }
+        pushUndoEntry(`IK ${id}.${limb}`, beforeSnap, captureEditSnapshot(), 'character');
         renderCurrentFrame();
       },
       onPreviewTransform: ({ kind, id, patch }) => {
@@ -1583,6 +2022,7 @@ function initStudioControllers() {
       },
       onCommitTransform: async ({ kind, id, patch }) => {
         if (!patch) return;
+        const beforeSnap = captureEditSnapshot();
         const nextLayout = {
           version: 1,
           nodes: { ...(state.layoutSidecar?.nodes || {}) },
@@ -1602,10 +2042,7 @@ function initStudioControllers() {
         try {
           const res = await fetch('/api/layout', {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Fremion-Token': getCsrfToken(),
-            },
+            headers: buildCreatorHeaders(),
             body: JSON.stringify(nextLayout),
           });
           if (!res.ok) {
@@ -1625,6 +2062,7 @@ function initStudioControllers() {
               data.spatialWorld,
             );
           }
+          pushUndoEntry(`Move ${kind}:${id}`, beforeSnap, captureEditSnapshot(), 'layout');
           renderMarkers();
           renderCurrentFrame();
           setStatus(`Saved layout (${kind}:${id})`);
@@ -1656,6 +2094,7 @@ function initStudioControllers() {
       },
       onNudgeStart: () => {
         const tl = state.compCtx?.timeline;
+        state.dopeDragEditBefore = captureEditSnapshot();
         state.dopeDragSnapshot = tl ? tl.captureTimingSnapshot() : null;
         if (state.dopeDragSnapshot && Array.isArray(tl?.actions)) {
           state.dopeDragSnapshot._actions = tl.actions.map((a) => ({
@@ -1699,7 +2138,9 @@ function initStudioControllers() {
         const tl = state.compCtx?.timeline;
         if (!tl || !nudge) return;
         const preDrag = state.dopeDragSnapshot;
+        const beforeSnap = state.dopeDragEditBefore ?? captureEditSnapshot();
         state.dopeDragSnapshot = null;
+        state.dopeDragEditBefore = null;
         if (nudge.kind === 'characterAction') {
           const act = (Number.isInteger(nudge.actionOrder)
             ? tl.actions?.find((a) => a?._order === nudge.actionOrder)
@@ -1715,6 +2156,7 @@ function initStudioControllers() {
             }
           }
           tl.bake();
+          pushUndoEntry(`Nudge ${nfc(nudge.rigId || 'rig')} action`, beforeSnap, captureEditSnapshot(), 'characterAction');
           syncSceneDurationFromTimeline();
           renderMarkers();
           renderCurrentFrame();
@@ -1736,10 +2178,7 @@ function initStudioControllers() {
         try {
           const res = await fetch('/api/timings', {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Fremion-Token': getCsrfToken(),
-            },
+            headers: buildCreatorHeaders(),
             body: JSON.stringify(timingsPayload),
           });
           if (!res.ok) {
@@ -1757,6 +2196,7 @@ function initStudioControllers() {
           const data = await res.json();
           state.lastLocalCommitVersion = data.version;
           state.sceneVersion = data.version;
+          pushUndoEntry(`Nudge ${nudge.kind}:${nudge.id}`, beforeSnap, captureEditSnapshot(), 'timings');
           syncSceneDurationFromTimeline();
           renderMarkers();
           state.curveEditor?.refreshTweens();
@@ -1820,20 +2260,26 @@ function initStudioControllers() {
       },
       onChangeFps: (rig, fpsVal) => {
         if (!rig?.id) return;
+        const beforeSnap = captureEditSnapshot();
         const ov = getOrCreateCharacterOverride(rig.id);
         ov.characterFps = fpsVal;
+        pushUndoEntry(`Character FPS ${rig.id} -> ${fpsVal}fps`, beforeSnap, captureEditSnapshot(), 'character');
       },
       onChangeExpression: (rig, expr) => {
         if (!rig?.id) return;
+        const beforeSnap = captureEditSnapshot();
         const ov = getOrCreateCharacterOverride(rig.id);
         ov.expression = expr;
+        pushUndoEntry(`Expression ${rig.id} -> ${expr}`, beforeSnap, captureEditSnapshot(), 'character');
       },
       onApplyPose: (rig, pose) => {
         if (!rig?.id) return;
+        const beforeSnap = captureEditSnapshot();
         const ov = getOrCreateCharacterOverride(rig.id);
         ov.pose = pose.id;
         delete ov.ikTargets;
         if (pose.expression) ov.expression = pose.expression;
+        pushUndoEntry(`Pose ${rig.id} -> ${pose.id}`, beforeSnap, captureEditSnapshot(), 'character');
         renderMarkers();
       },
       onClearPreview: () => {
@@ -1891,7 +2337,12 @@ function initStudioControllers() {
         state.currentFrame = clampInt(Math.round(previewSec * fps), 0, Math.max(0, state.durationInFrames - 1));
         renderCurrentFrame();
       },
-      onScheduleAction: (rig) => {
+      onBeforeScheduleAction: (rig) => {
+        const tl = state.compCtx?.timeline;
+        const snap = captureEditSnapshot();
+        return attachRawScheduleState(snap, captureRawScheduleState(tl, rig));
+      },
+      onScheduleAction: (rig, action, _res, beforeSnap) => {
         const tl = state.compCtx?.timeline;
         if (rig?.id) {
           const ov = state.characterOverrides.get(nfc(rig.id));
@@ -1902,16 +2353,22 @@ function initStudioControllers() {
           }
         }
         tl?.bake?.();
+        if (beforeSnap) {
+          const afterSnap = attachRawScheduleState(captureEditSnapshot(), captureRawScheduleState(tl, rig));
+          pushUndoEntry(`Schedule ${nfc(action?.id || 'action')}`, beforeSnap, afterSnap, 'scheduleAction');
+        }
         syncSceneDurationFromTimeline();
         renderMarkers();
       },
       onClearIk: (rig) => {
         if (!rig?.id) return;
+        const beforeSnap = captureEditSnapshot();
         const ov = state.characterOverrides.get(nfc(rig.id));
         if (ov) {
           delete ov.ikTargets;
           delete ov.headLookAt;
         }
+        pushUndoEntry(`Clear IK ${rig.id}`, beforeSnap, captureEditSnapshot(), 'character');
       },
       onRender: () => {
         renderCurrentFrame();
@@ -2008,6 +2465,159 @@ function bindEvents() {
     renderCurrentFrame();
   });
 
+  dom.undoBtn?.addEventListener('click', () => {
+    performUndo().catch((err) => setStatus(`Undo failed: ${err?.message || 'error'}`, true));
+  });
+
+  dom.redoBtn?.addEventListener('click', () => {
+    performRedo().catch((err) => setStatus(`Redo failed: ${err?.message || 'error'}`, true));
+  });
+
+  window.addEventListener('keydown', (ev) => {
+    const target = ev.target;
+    const tag = (target?.tagName || '').toLowerCase();
+    const inputType = tag === 'input' ? String(target?.type || 'text').toLowerCase() : '';
+    const isTextInput = tag === 'textarea'
+      || Boolean(target?.isContentEditable)
+      || (tag === 'input' && /^(text|search|url|tel|email|password|number)$/.test(inputType));
+    if (isTextInput) {
+      return;
+    }
+    const mod = ev.ctrlKey || ev.metaKey;
+    if (!mod || ev.altKey) return;
+    const key = String(ev.key || '').toLowerCase();
+    if (key === 'z' && !ev.shiftKey) {
+      ev.preventDefault();
+      performUndo().catch((err) => setStatus(`Undo failed: ${err?.message || 'error'}`, true));
+    } else if (key === 'y' || (key === 'z' && ev.shiftKey)) {
+      ev.preventDefault();
+      performRedo().catch((err) => setStatus(`Redo failed: ${err?.message || 'error'}`, true));
+    }
+  });
+
+  dom.sceneSwitcher?.addEventListener('change', async () => {
+    const selected = dom.sceneSwitcher.value;
+    if (!selected || state.pendingSceneSwitch) return;
+    state.pendingSceneSwitch = true;
+    dom.sceneSwitcher.disabled = true;
+    try {
+      const res = await fetch('/api/scene/select', {
+        method: 'POST',
+        headers: buildCreatorHeaders(),
+        body: JSON.stringify({ scenePath: selected }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setStatus(`Scene switch failed: ${data.error || res.status}`, true);
+        await refreshSceneList();
+        return;
+      }
+      clearUndoHistory();
+      renderFullAuditReport(dom.qaFullReport, null);
+      if (data.version == null || state.lastOpenedSceneVersion !== data.version) {
+        state.lastOpenedSceneVersion = data.version ?? state.lastOpenedSceneVersion;
+        await loadActiveScene({ preserveFrame: false });
+      }
+      await refreshSceneList();
+      setStatus(`Switched to ${nfc(data.id || selected)}`);
+    } catch (err) {
+      setStatus(`Scene switch error: ${err?.message || 'error'}`, true);
+    } finally {
+      state.pendingSceneSwitch = false;
+      if (dom.sceneSwitcher) dom.sceneSwitcher.disabled = false;
+    }
+  });
+
+  const triggerInAppRender = async (mode) => {
+    if (state.renderBusy) return;
+    state.renderBusy = true;
+    updateRenderControlsUi();
+    setStatus(mode === 'thumbnail' ? `Rendering PNG frame ${state.currentFrame}…` : 'Exporting MP4…');
+    try {
+      const payload = mode === 'thumbnail'
+        ? { mode: 'thumbnail', frame: state.currentFrame }
+        : { mode: 'mp4', proxy: state.proxyScale };
+      const res = await fetch('/api/render', {
+        method: 'POST',
+        headers: buildCreatorHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        state.renderBusy = false;
+        state.activeRenderJobId = null;
+        updateRenderControlsUi();
+        setStatus(`Render rejected: ${data.error || res.status}`, true);
+        return;
+      }
+      state.activeRenderJobId = data.job?.id ?? state.activeRenderJobId;
+      setStatus(`Render started -> ${nfc(data.job?.outPath || mode)}`);
+    } catch (err) {
+      state.renderBusy = false;
+      updateRenderControlsUi();
+      setStatus(`Render failed: ${err?.message || 'error'}`, true);
+    }
+  };
+
+  dom.renderThumbBtn?.addEventListener('click', () => {
+    triggerInAppRender('thumbnail');
+  });
+
+  dom.renderMp4Btn?.addEventListener('click', () => {
+    triggerInAppRender('mp4');
+  });
+
+  dom.renderCancelBtn?.addEventListener('click', async () => {
+    try {
+      const res = await fetch('/api/render/cancel', {
+        method: 'POST',
+        headers: buildCreatorHeaders(),
+        body: '{}',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setStatus(`Cancel failed: ${data.error || res.status}`, true);
+        return;
+      }
+      if (data.job?.id) recordFinishedRenderJob(data.job.id);
+      state.activeRenderJobId = null;
+      state.renderBusy = false;
+      updateRenderControlsUi();
+      setStatus(data.cancelled ? 'Render cancelled' : 'No active render');
+    } catch (err) {
+      setStatus(`Cancel error: ${err?.message || 'error'}`, true);
+    }
+  });
+
+  dom.runFullAuditBtn?.addEventListener('click', async () => {
+    if (state.auditBusy) return;
+    state.auditBusy = true;
+    dom.runFullAuditBtn.disabled = true;
+    renderFullAuditReport(dom.qaFullReport, { loading: true });
+    setStatus('Running 4-Auditor QA…');
+    try {
+      const res = await fetch('/api/audit', {
+        method: 'POST',
+        headers: buildCreatorHeaders(),
+        body: JSON.stringify({ mode: 'full' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        renderFullAuditReport(dom.qaFullReport, { error: data.error || `HTTP ${res.status}` });
+        setStatus(`4-Auditor QA failed: ${data.error || res.status}`, true);
+        return;
+      }
+      renderFullAuditReport(dom.qaFullReport, data);
+      setStatus(data.passed ? '4-Auditor QA PASSED' : `4-Auditor QA FAILED (${data.summary?.totalErrors ?? 0} errors)`, !data.passed);
+    } catch (err) {
+      renderFullAuditReport(dom.qaFullReport, { error: err?.message || 'Audit error' });
+      setStatus(`4-Auditor QA error: ${err?.message || 'error'}`, true);
+    } finally {
+      state.auditBusy = false;
+      if (dom.runFullAuditBtn) dom.runFullAuditBtn.disabled = false;
+    }
+  });
+
   dom.proxyScaleSelect?.addEventListener('change', () => {
     const raw = Number(dom.proxyScaleSelect.value);
     const allowed = raw === 0.25 || raw === 0.5 || raw === 1 ? raw : 1;
@@ -2096,7 +2706,10 @@ function bindEvents() {
       }
       if (data.version == null || state.lastOpenedSceneVersion !== data.version) {
         state.lastOpenedSceneVersion = data.version ?? state.lastOpenedSceneVersion;
+        clearUndoHistory();
+        renderFullAuditReport(dom.qaFullReport, null);
         await loadActiveScene({ preserveFrame: false });
+        await refreshSceneList();
       }
       setStatus(`Opened ${nfc(data.id || 'scene')}`);
     } catch (err) {
@@ -2222,6 +2835,66 @@ function bindEvents() {
       setStatus('Applied timings sidecar');
     }
   });
+  es.addEventListener('scene-switched', (ev) => {
+    let info = null;
+    try {
+      info = JSON.parse(ev.data || '{}');
+    } catch {
+      info = null;
+    }
+    if (info?.version != null && info.version === state.lastOpenedSceneVersion) {
+      refreshSceneList().catch(() => {});
+      return;
+    }
+    if (info?.version != null) {
+      state.lastOpenedSceneVersion = info.version;
+    }
+    clearUndoHistory();
+    renderFullAuditReport(dom.qaFullReport, null);
+    loadActiveScene({ preserveFrame: false })
+      .then(() => refreshSceneList())
+      .then(() => setStatus(`Switched to ${nfc(info?.id || info?.relPath || 'scene')}`))
+      .catch((err) => setStatus(`Scene switch reload failed: ${err?.message || 'error'}`, true));
+  });
+  es.addEventListener('render-progress', (ev) => {
+    let info = null;
+    try { info = JSON.parse(ev.data || '{}'); } catch { info = null; }
+    if (info?.jobId && state.finishedRenderJobIds.has(info.jobId)) {
+      return;
+    }
+    if (info?.jobId) state.activeRenderJobId = info.jobId;
+    state.renderBusy = true;
+    updateRenderControlsUi();
+    const pct = Number.isFinite(info?.progress) ? Math.round(info.progress * 100) : 0;
+    setStatus(`Rendering ${info?.mode || 'output'} (${pct}%) -> ${nfc(info?.outPath || '')}`);
+  });
+  es.addEventListener('render-complete', (ev) => {
+    let info = null;
+    try { info = JSON.parse(ev.data || '{}'); } catch { info = null; }
+    if (info?.jobId) recordFinishedRenderJob(info.jobId);
+    state.activeRenderJobId = null;
+    state.renderBusy = false;
+    updateRenderControlsUi();
+    setStatus(`Render complete -> ${nfc(info?.outPath || '')}`);
+  });
+  es.addEventListener('render-cancelled', (ev) => {
+    let info = null;
+    try { info = JSON.parse(ev.data || '{}'); } catch { info = null; }
+    if (info?.jobId) recordFinishedRenderJob(info.jobId);
+    state.activeRenderJobId = null;
+    state.renderBusy = false;
+    updateRenderControlsUi();
+    setStatus(`Render cancelled (${nfc(info?.outPath || '')})`);
+  });
+  es.addEventListener('render-error', (ev) => {
+    let info = null;
+    try { info = JSON.parse(ev.data || '{}'); } catch { info = null; }
+    if (info?.jobId) recordFinishedRenderJob(info.jobId);
+    state.activeRenderJobId = null;
+    state.renderBusy = false;
+    updateRenderControlsUi();
+    setStatus(`Render error: ${nfc(info?.error || 'failed')}`, true);
+  });
   es.addEventListener('timeline-updated', async () => {
     try {
       const res = await fetch('/api/scene', { cache: 'no-store' });
@@ -2284,9 +2957,13 @@ initStudioControllers();
 updatePlayButtonUi();
 updateAudioButtonUi();
 updateDesktopControlsUi();
+updateUndoRedoUi();
+updateRenderControlsUi();
 updateStageScale();
 try {
   await loadActiveScene({ preserveFrame: false });
+  await refreshSceneList();
+  await hydrateRenderStatus();
 } catch (err) {
   setStatus(`Studio init error: ${err?.message || 'unknown'}`, true);
 }

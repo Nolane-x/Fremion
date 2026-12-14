@@ -14,11 +14,14 @@
       <div class="fm-brand">
         <span class="fm-brand-mark">FM</span>
         <span id="scene-title" class="fm-scene-title">Fremion Studio</span>
+        <select id="scene-switcher" class="fm-select fm-scene-switcher" aria-label="Switch Scene" title="Switch Workspace Scene"></select>
         <span id="scene-meta" class="fm-scene-meta">1920×1080 · 60fps</span>
       </div>
 
       <div class="fm-controls">
         <button id="open-scene-btn" data-action="open-scene" type="button" class="fm-btn" aria-label="Open Scene" hidden>Open Scene…</button>
+        <button id="undo-btn" data-action="undo" type="button" class="fm-btn" aria-label="Undo (Ctrl+Z)" title="Undo (Ctrl+Z)" disabled>Undo</button>
+        <button id="redo-btn" data-action="redo" type="button" class="fm-btn" aria-label="Redo (Ctrl+Y)" title="Redo (Ctrl+Y)" disabled>Redo</button>
         <button id="play-btn" data-action="toggle-play" type="button" class="fm-btn fm-btn-primary" aria-label="Play / Pause">Play</button>
         <button id="audio-btn" data-action="toggle-audio" type="button" class="fm-btn" aria-label="Audio / Mute" aria-pressed="false">Audio: On</button>
         <button id="safe-grid-btn" data-action="safe-grid" type="button" class="fm-btn" aria-label="Toggle Safe Grid" aria-pressed="false">Safe Grid</button>
@@ -34,6 +37,9 @@
           </select>
         </label>
         <button id="dope-sheet-toggle-btn" data-action="toggle-dope-sheet" type="button" class="fm-btn" aria-label="Toggle DopeSheet" aria-expanded="true">DopeSheet −</button>
+        <button id="render-thumb-btn" data-action="render-thumbnail" type="button" class="fm-btn" aria-label="Render PNG Thumbnail">Render PNG</button>
+        <button id="render-mp4-btn" data-action="render-mp4" type="button" class="fm-btn fm-btn-primary" aria-label="Export MP4">Export MP4</button>
+        <button id="render-cancel-btn" data-action="cancel-render" type="button" class="fm-btn" aria-label="Cancel Render" hidden>Cancel</button>
         <button id="export-timings-btn" data-action="export-timings" type="button" class="fm-btn" aria-label="Export Timings">Export Timings</button>
         <button id="export-excalidraw-btn" data-action="export-excalidraw" type="button" class="fm-btn" aria-label="Export Excalidraw">Export Excalidraw</button>
         <button id="import-excalidraw-btn" data-action="import-excalidraw" type="button" class="fm-btn" aria-label="Import Excalidraw">Import Excalidraw</button>
@@ -86,8 +92,12 @@
         </div>
 
         <div class="fm-panel-section">
-          <div class="fm-panel-heading">Visual QA</div>
+          <div class="fm-panel-heading-row">
+            <span class="fm-panel-heading">Visual QA</span>
+            <button id="run-full-audit-btn" data-action="run-full-audit" type="button" class="fm-btn fm-btn-xs" aria-label="Run Full 4-Auditor QA">4-Auditor QA</button>
+          </div>
           <div id="qa-summary" class="fm-qa-summary">QA Audit off</div>
+          <div id="qa-full-report" class="fm-qa-full-report" aria-live="polite"></div>
         </div>
 
         <div class="fm-panel-section fm-inspector-nodes">

@@ -831,6 +831,19 @@ async function cmdRender(args) {
     };
   }
 
+  const emitProgressLines = process.env.FREMION_PROGRESS_LINES === '1';
+  let lastProgressPct = -1;
+  const onProgress = emitProgressLines
+    ? ({ progress }) => {
+        if (typeof progress !== 'number' || !Number.isFinite(progress)) return;
+        const pct = Math.max(0, Math.min(99, Math.floor(progress * 100)));
+        if (pct > lastProgressPct) {
+          lastProgressPct = pct;
+          process.stdout.write(`FREMION_PROGRESS ${pct}%\n`);
+        }
+      }
+    : undefined;
+
   const res = await renderSceneToMp4(parsed.positionals.scenePath, {
     outPath: parsed.options.out,
     width,
@@ -853,6 +866,7 @@ async function cmdRender(args) {
     reverb,
     timingsPath: parsed.options.timings,
     layoutPath: parsed.options.layout,
+    onProgress,
   });
 
   const proxyTag = res.proxy && res.proxy !== 1 ? `, proxy=${res.proxy}` : '';

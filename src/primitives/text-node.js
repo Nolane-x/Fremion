@@ -42,6 +42,190 @@ export function segmentGraphemes(str) {
   return Array.from(GRAPHEME_SEGMENTER.segment(nfc), (s) => s.segment);
 }
 
+/**
+ * Parse lightweight inline rich-text markup into normalized spans:
+ *   - `**bold**`   -> `{ weight: 700 }`
+ *   - `*italic*`   -> `{ italic: true }`
+ *   - `==amber==`  -> `{ color: PALETTE.accentAmber }`
+ *   - `~slate~`    -> `{ color: PALETTE.accentSlate }`
+ *   - `` `mono` `` -> `{ fontFamily: 'mono', bg: 'rgba(255, 255, 255, 0.08)' }`
+ * Supports backslash escapes (`\*`, `\=`, `\~`, `` \` ``, `\\`) and preserves NFC Vietnamese.
+ */
+export function parseRichTextSpans(text, opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const input = normalizeNfc(text ?? '');
+  if (!input) return [];
+
+  const boldWeight = safeOpts.boldWeight ?? 700;
+  const amberColor = safeOpts.amberColor ?? PALETTE.accentAmber;
+  const slateColor = safeOpts.slateColor ?? PALETTE.accentSlate;
+  const monoFontFamily = safeOpts.monoFontFamily ?? 'mono';
+  const monoBg = safeOpts.monoBg !== undefined ? safeOpts.monoBg : 'rgba(255, 255, 255, 0.08)';
+
+  const spans = [];
+  let plainBuf = '';
+
+  const flushPlain = () => {
+    if (plainBuf.length > 0) {
+      const normalized = normalizeNfc(plainBuf);
+      if (spans.length > 0 && Object.keys(spans[spans.length - 1]).length === 1) {
+        spans[spans.length - 1].text += normalized;
+      } else {
+        spans.push({ text: normalized });
+      }
+      plainBuf = '';
+    }
+  };
+
+  const findClosing = (str, startIdx, delim) => {
+    let j = startIdx;
+    while (j < str.length) {
+      if (str[j] === '\\' && j + 1 < str.length) {
+        j += 2;
+        continue;
+      }
+      if (str.startsWith(delim, j)) {
+        // For single '*', avoid matching '**' if possible unless adjacent to content
+        if (delim === '*' && str[j + 1] === '*') {
+          j += 2;
+          continue;
+        }
+        return j;
+      }
+      j += 1;
+    }
+    return -1;
+  };
+
+  const unescapeInner = (raw) => normalizeNfc(raw.replace(/\\([*=~`\\])/g, '$1'));
+
+  let i = 0;
+  while (i < input.length) {
+    const ch = input[i];
+
+    // Escape sequence
+    if (ch === '\\' && i + 1 < input.length && '*=~`\\'.includes(input[i + 1])) {
+      plainBuf += input[i + 1];
+      i += 2;
+      continue;
+    }
+
+    // Inline monospace `mono`
+    if (ch === '`') {
+      const closeIdx = findClosing(input, i + 1, '`');
+      if (closeIdx > i + 1) {
+        flushPlain();
+        const inner = unescapeInner(input.slice(i + 1, closeIdx));
+        const span = { text: inner, fontFamily: monoFontFamily };
+        if (monoBg) span.bg = monoBg;
+        spans.push(span);
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+
+    // Bold+Italic ***bold italic***
+    if (ch === '*' && input[i + 1] === '*' && input[i + 2] === '*') {
+      const closeIdx = findClosing(input, i + 3, '***');
+      if (closeIdx > i + 3) {
+        flushPlain();
+        spans.push({
+          text: unescapeInner(input.slice(i + 3, closeIdx)),
+          weight: boldWeight,
+          italic: true,
+        });
+        i = closeIdx + 3;
+        continue;
+      }
+    }
+
+    // Bold **bold**
+    if (ch === '*' && input[i + 1] === '*') {
+      const closeIdx = findClosing(input, i + 2, '**');
+      if (closeIdx > i + 2) {
+        flushPlain();
+        spans.push({ text: unescapeInner(input.slice(i + 2, closeIdx)), weight: boldWeight });
+        i = closeIdx + 2;
+        continue;
+      }
+      // Empty `****` or unclosed `**`: treat `**` literally instead of falling through to `*italic*`
+      plainBuf += '**';
+      i += 2;
+      continue;
+    }
+
+    // Amber highlight ==amber==
+    if (ch === '=' && input[i + 1] === '=') {
+      const closeIdx = findClosing(input, i + 2, '==');
+      if (closeIdx > i + 2) {
+        flushPlain();
+        spans.push({ text: unescapeInner(input.slice(i + 2, closeIdx)), color: amberColor });
+        i = closeIdx + 2;
+        continue;
+      }
+    }
+
+    // Slate highlight ~slate~
+    if (ch === '~') {
+      const closeIdx = findClosing(input, i + 1, '~');
+      if (closeIdx > i + 1) {
+        flushPlain();
+        spans.push({ text: unescapeInner(input.slice(i + 1, closeIdx)), color: slateColor });
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+
+    // Italic *italic*
+    if (ch === '*') {
+      const closeIdx = findClosing(input, i + 1, '*');
+      if (closeIdx > i + 1) {
+        flushPlain();
+        spans.push({ text: unescapeInner(input.slice(i + 1, closeIdx)), italic: true });
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+
+    plainBuf += ch;
+    i += 1;
+  }
+
+  flushPlain();
+  return spans;
+}
+
+function normalizeSpansInput(spans) {
+  if (!Array.isArray(spans)) {
+    throw new TypeError(`TextNode "spans" must be an Array, got ${typeof spans}`);
+  }
+  return spans.map((raw, idx) => {
+    if (typeof raw === 'string') {
+      return { text: normalizeNfc(raw) };
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new TypeError(`TextNode spans[${idx}] must be a string or plain object with string "text"`);
+    }
+    const proto = Object.getPrototypeOf(raw);
+    if (proto !== Object.prototype && proto !== null) {
+      throw new TypeError(`TextNode spans[${idx}] must be a plain object with string "text"`);
+    }
+    if (typeof raw.text !== 'string') {
+      throw new TypeError(`TextNode spans[${idx}].text must be a string, got ${typeof raw.text}`);
+    }
+    const out = { text: normalizeNfc(raw.text) };
+    if (raw.color != null) out.color = String(raw.color);
+    if (raw.weight !== undefined && raw.weight !== null) out.weight = raw.weight;
+    else if (raw.fontWeight !== undefined && raw.fontWeight !== null) out.weight = raw.fontWeight;
+    if (raw.italic !== undefined) out.italic = Boolean(raw.italic);
+    else if (raw.fontStyle === 'italic' || raw.fontStyle === 'oblique') out.italic = true;
+    if (raw.underline !== undefined) out.underline = Boolean(raw.underline);
+    if (raw.bg != null) out.bg = String(raw.bg);
+    if (raw.fontFamily != null) out.fontFamily = String(raw.fontFamily);
+    return out;
+  });
+}
+
 const EXCLUDED_SERIF_FONT = String.fromCharCode(103, 101, 111, 114, 103, 105, 97);
 const EXCLUDED_SERIF_RE = new RegExp(`^['"]?${EXCLUDED_SERIF_FONT}['"]?$`, 'i');
 
@@ -145,6 +329,12 @@ export class TextNode extends Node {
     super({ idPrefix: 'text', ...safeOpts });
 
     this.text = normalizeNfc(safeOpts.text ?? '');
+    this.richText = Boolean(safeOpts.richText ?? false);
+    if (safeOpts.spans !== undefined && safeOpts.spans !== null) {
+      this.spans = normalizeSpansInput(safeOpts.spans);
+    } else {
+      this.spans = null;
+    }
     this.fontSize = safeOpts.fontSize ?? 36;
     this.fontFamily = resolveFontFamily(safeOpts.fontFamily ?? 'sans');
     this.fontWeight = safeOpts.fontWeight ?? 400;
@@ -179,14 +369,48 @@ export class TextNode extends Node {
     }
   }
 
+  getResolvedSpans() {
+    const hasExplicitSpans = Array.isArray(this.spans);
+    if (!hasExplicitSpans && !this.richText) return null;
+    const rawSpans = hasExplicitSpans
+      ? normalizeSpansInput(this.spans)
+      : parseRichTextSpans(this.text);
+    const baseItalic = this.fontStyle === 'italic' || this.fontStyle === 'oblique';
+    const baseFamily = resolveFontFamily(this.fontFamily);
+    return rawSpans.map((sp) => ({
+      text: normalizeNfc(sp.text ?? ''),
+      color: sp.color ?? this.color,
+      weight: sp.weight ?? this.fontWeight,
+      italic: sp.italic !== undefined ? Boolean(sp.italic) : baseItalic,
+      underline: Boolean(sp.underline ?? false),
+      bg: sp.bg ?? null,
+      fontFamily: sp.fontFamily ? resolveFontFamily(sp.fontFamily, baseFamily) : baseFamily,
+    }));
+  }
+
+  _getSpanFontString(style) {
+    const fontStyle = style.italic ? 'italic' : 'normal';
+    const fontWeight = style.weight ?? this.fontWeight;
+    const fontFamily = resolveFontFamily(style.fontFamily ?? this.fontFamily);
+    return `${fontStyle} ${fontWeight} ${this.fontSize}px ${fontFamily}`;
+  }
+
   registerWithRenderGate(renderGate) {
     if (!renderGate || typeof renderGate.delayRender !== 'function') return this;
     this._renderGate = renderGate;
     if (typeof document !== 'undefined' && document.fonts) {
       const handle = renderGate.delayRender(`text_${this.id}`);
-      const fontSpec = this._getFontString();
+      const fontSpecs = new Set([this._getFontString()]);
+      const resolvedSpans = this.getResolvedSpans();
+      let sampleText = this.text || 'a';
+      if (resolvedSpans) {
+        sampleText = resolvedSpans.map((s) => s.text).join('') || 'a';
+        for (const sp of resolvedSpans) {
+          fontSpecs.add(this._getSpanFontString(sp));
+        }
+      }
       const loadPromise = typeof document.fonts.load === 'function'
-        ? document.fonts.load(fontSpec, this.text || 'a')
+        ? Promise.all([...fontSpecs].map((spec) => document.fonts.load(spec, sampleText)))
         : document.fonts.ready;
       Promise.resolve(loadPromise)
         .then(() => document.fonts.ready)
@@ -244,7 +468,7 @@ export class TextNode extends Node {
     return null;
   }
 
-  _measureString(str, measureCtx, trackingPx) {
+  _measureString(str, measureCtx, trackingPx, styleOverride = null) {
     const graphemes = segmentGraphemes(str);
     if (graphemes.length === 0) {
       return { width: 0, ascent: this.fontSize * 0.8, descent: this.fontSize * 0.2, graphemes };
@@ -257,8 +481,12 @@ export class TextNode extends Node {
       }
     }
 
+    const fontStr = styleOverride ? this._getSpanFontString(styleOverride) : this._getFontString();
+    const effFamily = styleOverride ? styleOverride.fontFamily : this.fontFamily;
+    const effWeight = styleOverride ? styleOverride.weight : this.fontWeight;
+
     if (measureCtx && typeof measureCtx.measureText === 'function') {
-      measureCtx.font = this._getFontString();
+      measureCtx.font = fontStr;
       if ('letterSpacing' in measureCtx) {
         measureCtx.letterSpacing = '0px';
       }
@@ -283,7 +511,7 @@ export class TextNode extends Node {
     for (let i = 0; i < graphemes.length; i++) {
       const g = graphemes[i];
       if (ZERO_WIDTH_GRAPHEME_RE.test(g)) continue;
-      width += estimateGraphemeWidth(g, this.fontSize, this.fontFamily, this.fontWeight);
+      width += estimateGraphemeWidth(g, this.fontSize, effFamily, effWeight);
       if (visibleSeen > 0) width += trackingPx;
       visibleSeen++;
     }
@@ -301,14 +529,18 @@ export class TextNode extends Node {
       this.text = normalizedText;
     }
     this.fontFamily = resolveFontFamily(this.fontFamily);
+    const spansKey = Array.isArray(this.spans) ? JSON.stringify(this.spans) : '';
     return {
       normalizedText,
       sig: [
         normalizedText,
+        this.richText ? 'rich' : 'plain',
+        spansKey,
         this.fontSize,
         this.fontFamily,
         this.fontWeight,
         this.fontStyle,
+        this.color,
         this.align,
         this.verticalAlign,
         this.lineHeight,
@@ -323,7 +555,284 @@ export class TextNode extends Node {
     };
   }
 
+  _computeRichLayout(resolvedSpans, measureCtx, hasMeasureCtx) {
+    const trackingPx = this._getTrackingPx();
+    const maxW = this.maxWidth != null && Number.isFinite(this.maxWidth) && this.maxWidth > 0
+      ? this.maxWidth
+      : null;
+
+    // Split spans into paragraphs on line breaks while preserving span styles
+    const paragraphs = [[]];
+    let hasText = false;
+    for (const sp of resolvedSpans) {
+      const rawTxt = this.uppercase
+        ? normalizeNfc(sp.text).toLocaleUpperCase('vi-VN').normalize('NFC')
+        : normalizeNfc(sp.text);
+      if (rawTxt.length > 0) hasText = true;
+      const parts = rawTxt.split(/\r\n|\r|\n/);
+      for (let p = 0; p < parts.length; p++) {
+        if (p > 0) paragraphs.push([]);
+        if (parts[p].length > 0) {
+          paragraphs[paragraphs.length - 1].push({ text: parts[p], style: sp });
+        }
+      }
+    }
+
+    if (measureCtx && typeof measureCtx.save === 'function') {
+      measureCtx.save();
+    }
+
+    const lines = [];
+    let maxAscent = this.fontSize * 0.8;
+    let maxDescent = this.fontSize * 0.2;
+
+    const finalizeRichLine = (rawPieces) => {
+      // Trim trailing whitespace across end pieces
+      const pieces = rawPieces.map((p) => ({ text: p.text, style: p.style }));
+      while (pieces.length > 0) {
+        const last = pieces[pieces.length - 1];
+        const trimmed = last.text.replace(/\s+$/, '');
+        if (trimmed.length === 0) {
+          pieces.pop();
+        } else {
+          last.text = trimmed;
+          break;
+        }
+      }
+      if (pieces.length === 0) {
+        lines.push({ text: '', width: 0, graphemes: [], wordCount: 0, runs: [] });
+        return;
+      }
+
+      // Coalesce adjacent pieces with identical style reference
+      const merged = [];
+      for (const p of pieces) {
+        const prev = merged[merged.length - 1];
+        if (prev && prev.style === p.style) {
+          prev.text += p.text;
+        } else {
+          merged.push({ text: p.text, style: p.style });
+        }
+      }
+
+      const runs = [];
+      const lineGraphemes = [];
+      let cursorX = 0;
+      let lineText = '';
+      for (let i = 0; i < merged.length; i++) {
+        const seg = merged[i];
+        const m = this._measureString(seg.text, measureCtx, trackingPx, seg.style);
+        maxAscent = Math.max(maxAscent, m.ascent);
+        maxDescent = Math.max(maxDescent, m.descent);
+        if (i > 0 && trackingPx !== 0 && m.graphemes.length > 0 && lineGraphemes.length > 0) {
+          cursorX += trackingPx;
+        }
+        runs.push({
+          text: seg.text,
+          style: seg.style,
+          offsetX: cursorX,
+          width: m.width,
+          ascent: m.ascent,
+          descent: m.descent,
+          graphemes: m.graphemes,
+        });
+        cursorX += m.width;
+        lineText += seg.text;
+        for (const g of m.graphemes) lineGraphemes.push(g);
+      }
+
+      lines.push({
+        text: lineText,
+        width: Math.max(0, cursorX),
+        graphemes: lineGraphemes,
+        wordCount: countRevealWords(lineText),
+        runs,
+      });
+    };
+
+    const measurePiecesWidth = (pieces) => {
+      // Trim trailing whitespace and coalesce adjacent same-style pieces to match finalizeRichLine
+      const copy = pieces.map((p) => ({ text: p.text, style: p.style }));
+      while (copy.length > 0) {
+        const last = copy[copy.length - 1];
+        const trimmed = last.text.replace(/\s+$/, '');
+        if (trimmed.length === 0) copy.pop();
+        else {
+          last.text = trimmed;
+          break;
+        }
+      }
+      const merged = [];
+      for (const p of copy) {
+        const prev = merged[merged.length - 1];
+        if (prev && prev.style === p.style) {
+          prev.text += p.text;
+        } else {
+          merged.push({ text: p.text, style: p.style });
+        }
+      }
+      let total = 0;
+      let prevHadGraphemes = false;
+      for (let i = 0; i < merged.length; i++) {
+        const m = this._measureString(merged[i].text, measureCtx, trackingPx, merged[i].style);
+        if (prevHadGraphemes && trackingPx !== 0 && m.graphemes.length > 0) {
+          total += trackingPx;
+        }
+        total += m.width;
+        if (m.graphemes.length > 0) prevHadGraphemes = true;
+      }
+      return Math.max(0, total);
+    };
+
+    try {
+      for (const para of paragraphs) {
+        if (para.length === 0) {
+          lines.push({ text: '', width: 0, graphemes: [], wordCount: 0, runs: [] });
+          continue;
+        }
+        if (maxW === null) {
+          finalizeRichLine(para);
+          continue;
+        }
+
+        // Group into whitespace tokens and contiguous non-whitespace word clusters
+        const units = [];
+        let curWord = null;
+        for (const chunk of para) {
+          const toks = tokenizeLineForWrap(chunk.text);
+          for (const tok of toks) {
+            const isWs = /^\s+$/.test(tok);
+            if (isWs) {
+              if (curWord) {
+                units.push({ isWs: false, pieces: curWord });
+                curWord = null;
+              }
+              units.push({ isWs: true, pieces: [{ text: tok, style: chunk.style }] });
+            } else {
+              if (!curWord) curWord = [];
+              curWord.push({ text: tok, style: chunk.style });
+            }
+          }
+        }
+        if (curWord) {
+          units.push({ isWs: false, pieces: curWord });
+        }
+
+        let currentPieces = [];
+        for (const unit of units) {
+          if (currentPieces.length === 0 && unit.isWs) continue;
+          const candidate = [...currentPieces, ...unit.pieces];
+          if (measurePiecesWidth(candidate) <= maxW + 1e-6) {
+            currentPieces = candidate;
+            continue;
+          }
+
+          if (currentPieces.length > 0) {
+            finalizeRichLine(currentPieces);
+            currentPieces = [];
+            if (unit.isWs) continue;
+          }
+
+          // Check if unit fits on its own fresh line
+          if (measurePiecesWidth(unit.pieces) <= maxW + 1e-6) {
+            currentPieces = [...unit.pieces];
+          } else {
+            // Break oversized word cluster at grapheme boundaries preserving styles
+            let chunkPieces = [];
+            for (const p of unit.pieces) {
+              const gs = segmentGraphemes(p.text);
+              for (const g of gs) {
+                const nextChunk = [...chunkPieces, { text: g, style: p.style }];
+                if (chunkPieces.length > 0 && measurePiecesWidth(nextChunk) > maxW + 1e-6) {
+                  finalizeRichLine(chunkPieces);
+                  chunkPieces = [{ text: g, style: p.style }];
+                } else {
+                  chunkPieces = nextChunk;
+                }
+              }
+            }
+            currentPieces = chunkPieces;
+          }
+        }
+
+        if (currentPieces.length > 0) {
+          finalizeRichLine(currentPieces);
+        }
+      }
+    } finally {
+      if (measureCtx && typeof measureCtx.restore === 'function') {
+        measureCtx.restore();
+      }
+    }
+
+    const lineHeightPx = this.lineHeight > 4 ? this.lineHeight : this.fontSize * this.lineHeight;
+    const contentWidth = lines.reduce((acc, l) => Math.max(acc, l.width), 0);
+    const contentHeight = hasText ? lines.length * lineHeightPx : 0;
+
+    const pad = Math.max(0, Number(this.padding) || 0);
+    const totalW = contentWidth + pad * 2;
+    const totalH = contentHeight + pad * 2;
+
+    const boxX = this.align === 'left'
+      ? -pad
+      : this.align === 'right'
+        ? -(totalW - pad)
+        : -totalW * 0.5;
+    const boxY = this.verticalAlign === 'top'
+      ? -pad
+      : this.verticalAlign === 'bottom'
+        ? -(totalH - pad)
+        : -totalH * 0.5;
+
+    const contentLeft = boxX + pad;
+    const contentTop = boxY + pad;
+
+    let totalGraphemes = 0;
+    let totalWords = 0;
+    const positionedLines = lines.map((line, idx) => {
+      const leftX = this.align === 'left'
+        ? contentLeft
+        : this.align === 'right'
+          ? contentLeft + (contentWidth - line.width)
+          : contentLeft + (contentWidth - line.width) * 0.5;
+      const baselineY = contentTop + idx * lineHeightPx + (lineHeightPx - (maxAscent + maxDescent)) * 0.5 + maxAscent;
+      const graphemeStart = totalGraphemes;
+      const wordStart = totalWords;
+      totalGraphemes += line.graphemes.length;
+      totalWords += line.wordCount;
+      return {
+        ...line,
+        leftX,
+        baselineY,
+        graphemeStart,
+        wordStart,
+      };
+    });
+
+    return {
+      isRich: true,
+      usedMeasureText: hasMeasureCtx,
+      trackingPx,
+      lineHeightPx,
+      maxAscent,
+      maxDescent,
+      lines: positionedLines,
+      totalGraphemes,
+      totalWords,
+      bounds: {
+        x: normZero(boxX),
+        y: normZero(boxY),
+        width: normZero(totalW),
+        height: normZero(totalH),
+      },
+    };
+  }
+
   _computeLayout(normalizedText, measureCtx, hasMeasureCtx) {
+    const resolvedSpans = this.getResolvedSpans();
+    if (resolvedSpans) {
+      return this._computeRichLayout(resolvedSpans, measureCtx, hasMeasureCtx);
+    }
 
     const displayRaw = this.uppercase
       ? normalizedText.toLocaleUpperCase('vi-VN').normalize('NFC')
@@ -471,6 +980,7 @@ export class TextNode extends Node {
     });
 
     return {
+      isRich: false,
       usedMeasureText: hasMeasureCtx,
       trackingPx,
       lineHeightPx,
@@ -555,6 +1065,7 @@ export class TextNode extends Node {
     if (!useWordReveal && !useCharReveal && !useWipeReveal && progress < 1) {
       ctx.globalAlpha *= progress;
     }
+    const baseAlpha = Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
 
     if (useWipeReveal && progress < 1) {
       const b = layout.bounds;
@@ -563,7 +1074,6 @@ export class TextNode extends Node {
       ctx.clip();
     }
 
-    ctx.font = this._getFontString();
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
 
@@ -573,8 +1083,121 @@ export class TextNode extends Node {
       ctx.letterSpacing = `${trackingPx}px`;
     }
 
+    if (layout.isRich) {
+      const drawRunTextAt = (str, x, y, style) => {
+        if (!str) return;
+        ctx.globalAlpha = baseAlpha;
+        if (this.strokeColor && this.strokeWidth > 0 && typeof ctx.strokeText === 'function') {
+          ctx.strokeStyle = this.strokeColor;
+          ctx.lineWidth = this.strokeWidth;
+          ctx.strokeText(str, x, y);
+        }
+        if (style.color && typeof ctx.fillText === 'function') {
+          ctx.fillStyle = style.color;
+          ctx.fillText(str, x, y);
+        }
+      };
+
+      const padBgX = Math.max(3, this.fontSize * 0.12);
+      const padBgY = Math.max(1.5, this.fontSize * 0.06);
+
+      for (const line of layout.lines) {
+        if (!line.text || !Array.isArray(line.runs) || line.runs.length === 0) continue;
+
+        let visibleGraphemeLimit = line.graphemes.length;
+        if (useWordReveal) {
+          const remaining = wordBudget - line.wordStart;
+          if (remaining <= 0) continue;
+          if (remaining < line.wordCount) {
+            visibleGraphemeLimit = segmentGraphemes(sliceLineByWords(line.text, remaining)).length;
+          }
+        } else if (useCharReveal) {
+          const remaining = charBudget - line.graphemeStart;
+          if (remaining <= 0) continue;
+          if (remaining < line.graphemes.length) {
+            visibleGraphemeLimit = remaining;
+          }
+        }
+        if (visibleGraphemeLimit <= 0) continue;
+
+        let drawnGraphemes = 0;
+        for (const run of line.runs) {
+          if (drawnGraphemes >= visibleGraphemeLimit) break;
+          const runLen = run.graphemes.length;
+          if (runLen === 0) continue;
+
+          const take = Math.min(runLen, visibleGraphemeLimit - drawnGraphemes);
+          const isFullRun = take === runLen;
+          const visStr = isFullRun ? run.text : run.graphemes.slice(0, take).join('');
+          drawnGraphemes += take;
+          if (!visStr) continue;
+
+          const runX = line.leftX + run.offsetX;
+          const visWidth = isFullRun
+            ? run.width
+            : this._measureString(visStr, ctx, trackingPx, run.style).width;
+
+          if (run.style.bg && typeof ctx.fillRect === 'function') {
+            ctx.save();
+            ctx.globalAlpha = baseAlpha;
+            ctx.fillStyle = run.style.bg;
+            const rx = runX - padBgX;
+            const ry = line.baselineY - run.ascent - padBgY;
+            const rw = visWidth + padBgX * 2;
+            const rh = run.ascent + run.descent + padBgY * 2;
+            const rRad = Math.min(4, rw * 0.25, rh * 0.25);
+            if (typeof ctx.roundRect === 'function') {
+              ctx.beginPath();
+              ctx.roundRect(rx, ry, rw, rh, rRad);
+              ctx.fill();
+            } else {
+              ctx.fillRect(rx, ry, rw, rh);
+            }
+            ctx.restore();
+          }
+
+          ctx.font = this._getSpanFontString(run.style);
+          if (hasNativeLetterSpacing) {
+            ctx.letterSpacing = `${trackingPx}px`;
+          }
+
+          if (trackingPx !== 0 && !hasNativeLetterSpacing && typeof ctx.measureText === 'function') {
+            let cursorX = runX;
+            const gs = isFullRun ? run.graphemes : segmentGraphemes(visStr);
+            for (let i = 0; i < gs.length; i++) {
+              const g = gs[i];
+              if (ZERO_WIDTH_GRAPHEME_RE.test(g)) continue;
+              drawRunTextAt(g, cursorX, line.baselineY, run.style);
+              const gw = ctx.measureText(g)?.width ?? estimateGraphemeWidth(g, this.fontSize, run.style.fontFamily, run.style.weight);
+              cursorX += gw + trackingPx;
+            }
+          } else {
+            drawRunTextAt(visStr, runX, line.baselineY, run.style);
+          }
+
+          if (run.style.underline && typeof ctx.beginPath === 'function' && typeof ctx.stroke === 'function') {
+            ctx.save();
+            ctx.globalAlpha = baseAlpha;
+            ctx.strokeStyle = run.style.color || this.color;
+            ctx.lineWidth = Math.max(1.5, this.fontSize * 0.06);
+            const uy = line.baselineY + Math.max(2, this.fontSize * 0.12);
+            ctx.beginPath();
+            ctx.moveTo(runX, uy);
+            ctx.lineTo(runX + visWidth, uy);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+
+      ctx.restore();
+      return;
+    }
+
+    ctx.font = this._getFontString();
     const drawTextAt = (str, x, y) => {
       if (!str) return;
+      ctx.globalAlpha = baseAlpha;
       if (this.strokeColor && this.strokeWidth > 0 && typeof ctx.strokeText === 'function') {
         ctx.strokeStyle = this.strokeColor;
         ctx.lineWidth = this.strokeWidth;

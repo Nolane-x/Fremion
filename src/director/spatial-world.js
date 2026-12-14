@@ -1748,6 +1748,100 @@ function resolveGeoRiverStroke({ brief, zones, zone, domainPreset }) {
   return PALETTE.inkMuted;
 }
 
+const VERIFIED_V4_ACTION_IDS = new Set([
+  'anticipation_strike',
+  'backflip_settle',
+  'celebrate_jump',
+  'climb_axis_rungs',
+  'dodge_and_counter',
+  'double_take_shock',
+  'dramatic_reveal_turn',
+  'drop_in_landing',
+  'hero_leap_land',
+  'lift_and_place',
+  'pace_while_thinking',
+  'point_and_explain',
+  'push_equation',
+  'slide_stop_skid',
+  'sprint_dash_60',
+  'think_to_eureka',
+  'walk_cycle_60',
+  'wave_greeting',
+]);
+
+function isV4PhysicsBeat(beat) {
+  if (!beat) return false;
+  if (beat.kind === 'physics' || isPlainObject(beat.sim)) return true;
+  const text = `${beat.visualIntent ?? ''} ${beat.narration ?? ''}`.normalize('NFC');
+  return /\b(?:physics|pendulum|gravity|collision|newton|cradle|incline|ramp|momentum)\b|vật\s*lý|con\s*lắc|va\s*chạm|trọng\s*lực|động\s*lượng/i.test(text);
+}
+
+function isV4CharacterBeat(beat) {
+  if (!beat) return false;
+  if (beat.kind === 'character' || beat.character != null || typeof beat.action === 'string') return true;
+  const text = `${beat.visualIntent ?? ''} ${beat.narration ?? ''}`.normalize('NFC');
+  return /\b(?:character|narrator|actor|stick|wave|walk|jump|point)\b|nhân\s*vật|người\s*kể|diễn\s*viên|chỉ\s*tay|vẫy\s*tay/i.test(text);
+}
+
+function isV4VietnamTopic(brief, beat = null) {
+  const text = `${brief?.title ?? ''} ${brief?.hookParadox ?? ''} ${brief?.domain ?? ''} ${beat?.visualIntent ?? ''} ${beat?.narration ?? ''} ${JSON.stringify(brief?.geoFocus ?? '')}`.normalize('NFC');
+  return /việt\s*nam|vietnam|hoàng\s*sa|trường\s*sa|biển\s*đông|hà\s*nội|sài\s*gòn|mê\s*kông|sông\s*hồng/i.test(text);
+}
+
+function isV4GlobeTopic(brief, beat = null) {
+  if (typeof beat?.geoProjection === 'string' && beat.geoProjection.trim()) {
+    return beat.geoProjection.trim() === 'orthographic';
+  }
+  const text = `${brief?.title ?? ''} ${brief?.hookParadox ?? ''} ${beat?.visualIntent ?? ''} ${beat?.narration ?? ''}`.normalize('NFC');
+  return /\b(?:globe|orthographic|planet|earth)\b|quả\s*địa\s*cầu|trái\s*đất|hành\s*tinh/i.test(text);
+}
+
+const VALID_V4_GEO_PROJECTIONS = new Set([
+  'equirectangular',
+  'mercator',
+  'naturalEarth',
+  'equalEarth',
+  'orthographic',
+]);
+
+function resolveV4GeoProjection(brief, beat = null) {
+  const explicit = typeof beat?.geoProjection === 'string' ? beat.geoProjection.trim() : '';
+  if (explicit && VALID_V4_GEO_PROJECTIONS.has(explicit)) return explicit;
+  return isV4GlobeTopic(brief, beat) ? 'orthographic' : 'naturalEarth';
+}
+
+function isV4GeoBeat(beat, brief, domainPreset, zIdx, isZoneFirst) {
+  if (!beat) return false;
+  if (beat.kind === 'map' || typeof beat.geoProjection === 'string') return true;
+  const text = `${beat.visualIntent ?? ''} ${beat.narration ?? ''}`.normalize('NFC');
+  if (/\b(?:map|atlas|vietnam|globe|geography|archipelago|sovereignty)\b|việt\s*nam|hoàng\s*sa|trường\s*sa|bản\s*đồ|địa\s*lý|quần\s*đảo|thế\s*giới|toàn\s*cầu/i.test(text)) {
+    return true;
+  }
+  return Boolean(zIdx === 0 && isZoneFirst && domainPreset?.includeGeoMap);
+}
+
+function resolveV4ActionId(beat) {
+  const raw = nfc(beat?.action ?? beat?.character?.action ?? '').trim();
+  if (raw && VERIFIED_V4_ACTION_IDS.has(raw)) return raw;
+  const text = `${beat?.visualIntent ?? ''} ${beat?.narration ?? ''}`.normalize('NFC');
+  if (/\bwave\b|vẫy\s*tay|chào/i.test(text)) return 'wave_greeting';
+  if (/\bwalk\b|bước\s*đi/i.test(text)) return 'walk_cycle_60';
+  if (/\bthink\b|suy\s*nghĩ|eureka/i.test(text)) return 'think_to_eureka';
+  if (/\bjump\b|nhảy|ăn\s*mừng/i.test(text)) return 'celebrate_jump';
+  return 'point_and_explain';
+}
+
+function formatV4RichCopy(rawText, hasAmberAccent = true) {
+  const clean = nfc(rawText ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  if (/\*\*|==|~|`/.test(clean)) return clean;
+  const words = clean.split(' ');
+  if (words.length <= 2) return `**${clean}**`;
+  const lead = words.slice(0, 2).join(' ');
+  const tail = words.slice(2).join(' ');
+  return hasAmberAccent ? `==${lead}== ${tail}` : `**${lead}** ${tail}`;
+}
+
 /**
  * Generate a deterministic, 100% browser-safe Director v2 ESM scene module
  * featuring SpatialWorld zone Groups, CameraJourney, TimelineRuler HUD,
@@ -1783,8 +1877,9 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
   const useChoreography = safeOpts.useChoreography !== false;
   const useTransitionSeries = Boolean(safeOpts.useTransitionSeries ?? spatialOpts.useTransitionSeries);
   const synthesizeVoiceover = safeOpts.synthesizeVoiceover !== false;
+  const enableV4 = Boolean(safeOpts.v4 === true);
   const enableDomainSynthesis = Boolean(
-    safeOpts.enableDomainSynthesis || safeOpts.domainPreset || safeOpts.v3 === true || spatial.domainSynthesis?.enabled,
+    enableV4 || safeOpts.enableDomainSynthesis || safeOpts.domainPreset || safeOpts.v3 === true || spatial.domainSynthesis?.enabled,
   );
   const shouldAutoSlack = safeOpts.autoSlack !== undefined
     ? Boolean(safeOpts.autoSlack)
@@ -1802,6 +1897,47 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
       })
     : null;
   const domainPreset = domainSynthesis?.preset ?? null;
+
+  const v4BeatRoleById = new Map();
+  let v4HasPhysics = false;
+  let v4HasCharacter = false;
+  let v4HasGeo = false;
+  if (enableV4) {
+    const briefBeatMap = new Map(brief.beats.map((b) => [b.id, b]));
+    for (let zi = 0; zi < zones.length; zi++) {
+      const z = zones[zi];
+      for (let bi = 0; bi < z.beatIds.length; bi++) {
+        const b = briefBeatMap.get(z.beatIds[bi]);
+        if (!b) continue;
+        let role = 'editorial';
+        const explicitKind = typeof b.kind === 'string' ? b.kind.trim().toLowerCase() : '';
+        if (b.transformMath || b.extractedLatex) {
+          role = 'math';
+        } else if (explicitKind === 'physics' || isPlainObject(b.sim)) {
+          role = 'physics';
+          v4HasPhysics = true;
+        } else if (explicitKind === 'map' || explicitKind === 'geo' || typeof b.geoProjection === 'string') {
+          role = 'geo';
+          v4HasGeo = true;
+        } else if (explicitKind === 'character' || b.character != null || typeof b.action === 'string') {
+          role = 'character';
+          v4HasCharacter = true;
+        } else if (explicitKind === 'editorial') {
+          role = 'editorial';
+        } else if (isV4PhysicsBeat(b)) {
+          role = 'physics';
+          v4HasPhysics = true;
+        } else if (isV4GeoBeat(b, brief, domainPreset, zi, bi === 0)) {
+          role = 'geo';
+          v4HasGeo = true;
+        } else if (isV4CharacterBeat(b)) {
+          role = 'character';
+          v4HasCharacter = true;
+        }
+        v4BeatRoleById.set(b.id, role);
+      }
+    }
+  }
 
   const blueprintCamera = isPlainObject(safeOpts.camera) ? safeOpts.camera : null;
   const blueprintWaypoints = Array.isArray(safeOpts.spatialWorld?.waypoints)
@@ -1844,11 +1980,21 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
         'SvgIcon',
         'SubtitleTrack',
       );
-      if (domainPreset?.includeGeoMap) {
+      if (domainPreset?.includeGeoMap || v4HasGeo) {
         extraImports.push('GeoMap2D');
+        if (enableV4) extraImports.push('createVietnamSovereigntyInsets');
       }
     }
-    const extraStr = extraImports.length > 0 ? `, ${extraImports.join(', ')}` : '';
+    if (enableV4) {
+      extraImports.push('nextTo', 'alignTo', 'fitIntoSafeArea');
+      if (v4HasPhysics) {
+        extraImports.push('PhysicsWorld2D', 'createPendulum', 'createNewtonsCradle', 'createInclinedPlane');
+      }
+      if (v4HasCharacter) {
+        extraImports.push('StickCharacterRig', 'PoseActionLibrary', 'playCharacterAction');
+      }
+    }
+    const extraStr = extraImports.length > 0 ? `, ${[...new Set(extraImports)].join(', ')}` : '';
     lines.push(
       `import { PALETTE, LAYOUT, Group, TextNode, MathExpr, VectorPath, HighlightBox, TransformMatchingMath, TimelineRuler, ${voImports}${extraStr}, SpatialWorld, CameraJourney } from ${JSON.stringify(explicitImport)};`,
     );
@@ -1866,6 +2012,10 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
 
     lines.push(`import { PALETTE, LAYOUT } from ${JSON.stringify(paletteUrl)};`);
     lines.push(`import { Group } from ${JSON.stringify(nodeUrl)};`);
+    if (enableV4) {
+      const layoutUrl = new URL('../core/layout.js', import.meta.url).href;
+      lines.push(`import { nextTo, alignTo, fitIntoSafeArea } from ${JSON.stringify(layoutUrl)};`);
+    }
     lines.push(`import { TextNode } from ${JSON.stringify(textUrl)};`);
     lines.push(`import { MathExpr } from ${JSON.stringify(mathUrl)};`);
     lines.push(`import { VectorPath } from ${JSON.stringify(pathUrl)};`);
@@ -1887,10 +2037,20 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
       lines.push(`import { AmbientScore } from ${JSON.stringify(ambientUrl)};`);
       lines.push(`import { EditorialCallout, LowerThird, CitationBadge, SourceWatermark, SvgIcon } from ${JSON.stringify(editorialUrl)};`);
       lines.push(`import { SubtitleTrack } from ${JSON.stringify(subtitleUrl)};`);
-      if (domainPreset?.includeGeoMap) {
+      if (domainPreset?.includeGeoMap || v4HasGeo) {
         const geoUrl = new URL('../primitives/geo-map-2d.js', import.meta.url).href;
-        lines.push(`import { GeoMap2D } from ${JSON.stringify(geoUrl)};`);
+        lines.push(`import { GeoMap2D${enableV4 ? ', createVietnamSovereigntyInsets' : ''} } from ${JSON.stringify(geoUrl)};`);
       }
+    }
+    if (enableV4 && v4HasPhysics) {
+      const physUrl = new URL('../sim/physics-world-2d.js', import.meta.url).href;
+      lines.push(`import { PhysicsWorld2D, createPendulum, createNewtonsCradle, createInclinedPlane } from ${JSON.stringify(physUrl)};`);
+    }
+    if (enableV4 && v4HasCharacter) {
+      const rigUrl = new URL('../primitives/stick-character-rig.js', import.meta.url).href;
+      const actUrl = new URL('../primitives/stick-action-library.js', import.meta.url).href;
+      lines.push(`import { StickCharacterRig } from ${JSON.stringify(rigUrl)};`);
+      lines.push(`import { PoseActionLibrary, playCharacterAction } from ${JSON.stringify(actUrl)};`);
     }
     lines.push(`import { SpatialWorld, CameraJourney } from ${JSON.stringify(spatialUrl)};`);
   }
@@ -2049,6 +2209,10 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
   if (enableDomainSynthesis) {
     lines.push('  const assetRegistry = createDefaultAssetRegistry();');
     lines.push('  assetRegistry.registerWithRenderGate(renderGate);');
+    if (enableV4 && v4HasCharacter) {
+      lines.push('  const _poseActionLib = new PoseActionLibrary({ registry: assetRegistry });');
+      lines.push('  await _poseActionLib.loadAll();');
+    }
     if (shouldAutoSlack) {
       lines.push(`  const _ambientRecipe = ${JSON.stringify(domainSynthesis.ambientScoreRecipe)};`);
       lines.push('  if (_hasBeatExpansion) {');
@@ -2085,8 +2249,8 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
     lines.push(
       `  const ${grpVar} = new Group(${JSON.stringify({
         id: zone.id,
-        x: zone.x,
-        y: zone.y,
+        x: enableV4 ? 0 : zone.x,
+        y: enableV4 ? 0 : zone.y,
         opacity: 1,
         meta: { spatialZone: zone.id, label: zone.label, worldFrame: true },
       })});`,
@@ -2215,7 +2379,12 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
         }
       };
 
-      if (zone.accentColor) {
+      const v4Role = enableV4 ? (v4BeatRoleById.get(beat.id) ?? 'editorial') : null;
+      const v4ZoneAccent = zone.accentColor ?? domainPreset?.accentColor ?? PALETTE.accentAmber;
+      const v4AllowAmberMarkup = !zone.accentColor || String(zone.accentColor).toUpperCase() === PALETTE.accentAmber.toUpperCase();
+      const skipHighlightForV4 = enableV4 && (v4Role === 'physics' || v4Role === 'geo' || v4Role === 'character');
+
+      if (zone.accentColor && !skipHighlightForV4) {
         const hlVar = `${prefix}_hl`;
         const hlId = `${beat.id}_highlight`;
         const hlOv = getOv(hlId);
@@ -2294,6 +2463,316 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
           emitEnterTween(focalVar, focalTargetOp);
         }
         emitExitTween(focalVar, isZoneLast ? 0.12 : 0);
+      } else if (enableV4 && v4Role === 'physics') {
+        const beatGrpVar = `${prefix}_sim_grp`;
+        const simVar = `${prefix}_sim`;
+        const simId = `${beat.id}_sim`;
+        const capVar = `${prefix}_sim_cap`;
+        const capId = `${beat.id}_sim_caption`;
+        const simText = `${beat.visualIntent ?? ''} ${beat.narration ?? ''}`.normalize('NFC');
+        const hasCustomBodies = Array.isArray(beat.sim?.bodies) && beat.sim.bodies.length > 0;
+        const explicitPreset = nfc(beat.sim?.preset ?? '').toLowerCase();
+        const simPreset = explicitPreset
+          || (hasCustomBodies ? 'custom'
+            : (/\bcradle\b|newton/i.test(simText) ? 'cradle'
+              : (/\b(?:incline|ramp)\b|mặt\s*phẳng\s*nghiêng/i.test(simText) ? 'incline' : 'pendulum')));
+        const simSeed = deriveSeed(2029, `${brief.id}:${beat.id}:sim`) & 0x7fffffff;
+        lines.push(`  const ${beatGrpVar} = new Group(${JSON.stringify({ id: `${beat.id}_sim_group`, x: 0, y: 0, opacity: focalInitOp, meta: commonMeta })});`);
+        lines.push(`  ${grpVar}.add(${beatGrpVar});`);
+        const baseSimOpts = {
+          id: simId,
+          x: 0,
+          y: -60,
+          width: 480,
+          height: 260,
+          fps,
+          durationInFrames,
+          seed: simSeed,
+          impactColor: v4ZoneAccent,
+          showBounds: false,
+          showVelocities: false,
+          meta: commonMeta,
+        };
+        const emitSimCtor = (ctorName, optsObj) => {
+          if (shouldAutoSlack) {
+            const { frameCount: _droppedFrameCount, ...cleanOpts } = optsObj;
+            return `  const ${simVar} = ${ctorName}({ ...${JSON.stringify(cleanOpts)}, durationInFrames: _runtimeDurationFrames });`;
+          }
+          return `  const ${simVar} = ${ctorName}(${JSON.stringify(optsObj)});`;
+        };
+        const pickFiniteSimNums = (src, keys) => {
+          const out = {};
+          if (!isPlainObject(src)) return out;
+          for (const k of keys) {
+            if (typeof src[k] === 'number' && Number.isFinite(src[k])) {
+              out[k] = src[k];
+            }
+          }
+          return out;
+        };
+        if (hasCustomBodies && !explicitPreset) {
+          const customOpts = applyOvOpts(simId, { ...baseSimOpts, ...beat.sim, autoBake: true });
+          lines.push(emitSimCtor('new PhysicsWorld2D', customOpts));
+        } else if (simPreset === 'cradle') {
+          const simNumOv = pickFiniteSimNums(beat.sim, ['count', 'length', 'radius', 'anchorY', 'releaseCount', 'releaseAngle']);
+          if (simNumOv.releaseAngle === undefined && typeof beat.sim?.angle === 'number' && Number.isFinite(beat.sim.angle)) {
+            simNumOv.releaseAngle = beat.sim.angle;
+          }
+          if (simNumOv.count !== undefined) {
+            simNumOv.count = Math.max(2, Math.round(simNumOv.count));
+          }
+          const cradleOpts = applyOvOpts(simId, { ...baseSimOpts, count: 4, length: 140, radius: 16, anchorY: -90, ...simNumOv });
+          lines.push(emitSimCtor('createNewtonsCradle', cradleOpts));
+        } else if (simPreset === 'incline') {
+          const simNumOv = pickFiniteSimNums(beat.sim, ['angleDeg', 'length', 'rampY']);
+          if (simNumOv.angleDeg === undefined && typeof beat.sim?.angle === 'number' && Number.isFinite(beat.sim.angle)) {
+            simNumOv.angleDeg = beat.sim.angle;
+          }
+          const incOpts = applyOvOpts(simId, { ...baseSimOpts, angleDeg: 22, length: 340, rampY: 20, ...simNumOv });
+          lines.push(emitSimCtor('createInclinedPlane', incOpts));
+        } else if (hasCustomBodies) {
+          const customOpts = applyOvOpts(simId, { ...baseSimOpts, ...beat.sim, autoBake: true });
+          lines.push(emitSimCtor('new PhysicsWorld2D', customOpts));
+        } else {
+          const simNumOv = pickFiniteSimNums(beat.sim, ['count', 'length', 'radius', 'anchorX', 'anchorY', 'angle']);
+          if (simNumOv.angle === undefined && typeof beat.sim?.angleDeg === 'number' && Number.isFinite(beat.sim.angleDeg)) {
+            simNumOv.angle = (beat.sim.angleDeg * Math.PI) / 180;
+          }
+          if (simNumOv.count !== undefined) {
+            simNumOv.count = Math.max(1, Math.min(2, Math.round(simNumOv.count)));
+          }
+          const pendOpts = applyOvOpts(simId, { ...baseSimOpts, count: 1, length: 150, radius: 18, anchorX: 0, anchorY: -95, angle: 0.62, ...simNumOv });
+          lines.push(emitSimCtor('createPendulum', pendOpts));
+        }
+        lines.push(`  ${beatGrpVar}.add(${simVar});`);
+
+        const useRichSimCap = beat.richText !== false;
+        const rawSimCap = nfc(beat.visualIntent || beat.narration).replace(/\s+/g, ' ').trim();
+        const capRichText = useRichSimCap ? formatV4RichCopy(rawSimCap, v4AllowAmberMarkup) : rawSimCap;
+        const capOpts = applyOvOpts(capId, {
+          id: capId,
+          text: capRichText,
+          richText: useRichSimCap,
+          maxWidth: 680,
+          fontSize: 28,
+          fontFamily: 'sans',
+          color: PALETTE.inkPure,
+          align: 'center',
+          verticalAlign: 'middle',
+          meta: commonMeta,
+        });
+        lines.push(`  const ${capVar} = new TextNode({ ...${JSON.stringify(capOpts)}, renderGate });`);
+        lines.push(`  ${beatGrpVar}.add(${capVar});`);
+        lines.push(`  nextTo(${capVar}, ${simVar}, 'down', { buff: 28, align: 'center' });`);
+        lines.push(`  fitIntoSafeArea(${beatGrpVar}, { hasTimelineRuler: true, padding: 40 });`);
+        if (focalInitOp === 0) {
+          emitEnterTween(beatGrpVar, focalTargetOp);
+        }
+        emitExitTween(beatGrpVar, isZoneLast ? 0.12 : 0);
+      } else if (enableV4 && v4Role === 'geo') {
+        const beatGrpVar = `${prefix}_geo_grp`;
+        const geoVar = `${prefix}_geomap`;
+        const geoId = `${beat.id}_geomap`;
+        const capVar = `${prefix}_geo_cap`;
+        const capId = `${beat.id}_geo_caption`;
+        const hasExplicitGeoProjection = typeof beat?.geoProjection === 'string' && beat.geoProjection.trim().length > 0;
+        const hasExplicitNonVnDataset = typeof safeOpts.geoMapDataset === 'string'
+          && safeOpts.geoMapDataset.trim().length > 0
+          && !/(?:^|[\\/])vietnam[^\\/]*\.(?:topojson|geojson|json)(?:[?#].*)?$|(?:^|\/)map\/vietnam/i.test(safeOpts.geoMapDataset);
+        const isVn = !hasExplicitGeoProjection && !hasExplicitNonVnDataset && isV4VietnamTopic(brief, beat);
+        const resolvedRiver = resolveGeoRiverStroke({ brief, zones, zone, domainPreset });
+        const globalProj = !isVn ? resolveV4GeoProjection(brief, beat) : null;
+        const mapSrc = safeOpts.geoMapDataset
+          ?? (isVn ? 'assets/maps/vietnam-sovereignty-hd.topojson' : 'assets/maps/world-countries-110m.topojson');
+        lines.push(`  const ${beatGrpVar} = new Group(${JSON.stringify({ id: `${beat.id}_geo_group`, x: 0, y: 0, opacity: focalInitOp, meta: commonMeta })});`);
+        lines.push(`  ${grpVar}.add(${beatGrpVar});`);
+
+        const geoOpts = applyOvOpts(geoId, {
+          id: geoId,
+          src: mapSrc,
+          ...(isVn
+            ? {
+                layers: ['region', 'island', 'archipelago', 'river', 'city'],
+                autoFitBounds: true,
+                fitBoundsPadding: 0.08,
+                showScaleBar: true,
+                showCompassRose: true,
+              }
+            : {
+                projection: globalProj,
+                showGraticule: true,
+                showCompassRose: true,
+              }),
+          x: -240,
+          y: -10,
+          width: isVn ? 540 : 520,
+          height: isVn ? 360 : 320,
+          landStroke: PALETTE.inkDim,
+          borderColor: PALETTE.inkFaint,
+          riverStroke: resolvedRiver,
+          highlightStroke: v4ZoneAccent,
+          cityColor: PALETTE.inkPure,
+          meta: commonMeta,
+        });
+        if (isVn) {
+          const insetCfg = {
+            width: 148,
+            hoangSaHeight: 108,
+            truongSaHeight: 120,
+            margin: 8,
+            borderColor: PALETTE.inkDim,
+            bgColor: PALETTE.bgElevated,
+            highlightStroke: v4ZoneAccent,
+          };
+          lines.push(`  const ${geoVar} = new GeoMap2D({ ...${JSON.stringify(geoOpts)}, insets: createVietnamSovereigntyInsets(${JSON.stringify(insetCfg)}), registry: assetRegistry, renderGate });`);
+        } else {
+          lines.push(`  const ${geoVar} = new GeoMap2D({ ...${JSON.stringify(geoOpts)}, registry: assetRegistry, renderGate });`);
+        }
+        lines.push(`  ${beatGrpVar}.add(${geoVar});`);
+
+        const useRichGeoCap = beat.richText !== false;
+        const rawGeoCap = nfc(
+          zIdx === 0 && isZoneFirst ? `${brief.title} — ${brief.hookParadox}` : (beat.visualIntent || beat.narration),
+        ).replace(/\s+/g, ' ').trim();
+        const capRichText = useRichGeoCap ? formatV4RichCopy(rawGeoCap, v4AllowAmberMarkup) : rawGeoCap;
+        const capOpts = applyOvOpts(capId, {
+          id: capId,
+          text: capRichText,
+          richText: useRichGeoCap,
+          maxWidth: 420,
+          fontSize: 28,
+          fontFamily: 'sans',
+          color: PALETTE.inkPure,
+          align: 'left',
+          verticalAlign: 'middle',
+          meta: commonMeta,
+        });
+        lines.push(`  const ${capVar} = new TextNode({ ...${JSON.stringify(capOpts)}, renderGate });`);
+        lines.push(`  ${beatGrpVar}.add(${capVar});`);
+        lines.push(`  nextTo(${capVar}, ${geoVar}, 'right', { buff: 44, align: 'center' });`);
+        lines.push(`  alignTo(${capVar}, ${geoVar}, 'centerY');`);
+        lines.push(`  fitIntoSafeArea(${beatGrpVar}, { hasTimelineRuler: true, padding: 40 });`);
+        if (focalInitOp === 0) {
+          emitEnterTween(beatGrpVar, focalTargetOp);
+        }
+        emitExitTween(beatGrpVar, isZoneLast ? 0.12 : 0);
+      } else if (enableV4 && v4Role === 'character') {
+        const beatGrpVar = `${prefix}_char_grp`;
+        const rigVar = `${prefix}_rig`;
+        const rigId = `${beat.id}_rig`;
+        const capVar = `${prefix}_char_cap`;
+        const capId = `${beat.id}_char_caption`;
+        const actionId = resolveV4ActionId(beat);
+        const charCfg = isPlainObject(beat.character) ? beat.character : {};
+        const VALID_V4_CHAR_FPS = new Set([12, 24, 30, 45, 60]);
+        const charFps = VALID_V4_CHAR_FPS.has(Number(charCfg.characterFps)) ? Number(charCfg.characterFps) : 60;
+        const charHeight = typeof charCfg.height === 'number' && Number.isFinite(charCfg.height) && charCfg.height >= 60 && charCfg.height <= 420
+          ? charCfg.height
+          : 180;
+        const charExpr = typeof charCfg.expression === 'string' && charCfg.expression.trim()
+          ? nfc(charCfg.expression.trim())
+          : null;
+        const charPose = typeof charCfg.pose === 'string' && charCfg.pose.trim()
+          ? nfc(charCfg.pose.trim())
+          : (isPlainObject(charCfg.pose) ? charCfg.pose : null);
+        lines.push(`  const ${beatGrpVar} = new Group(${JSON.stringify({ id: `${beat.id}_char_group`, x: 0, y: 0, opacity: focalInitOp, meta: commonMeta })});`);
+        lines.push(`  ${grpVar}.add(${beatGrpVar});`);
+
+        const rigOpts = applyOvOpts(rigId, {
+          id: rigId,
+          x: -240,
+          y: 10,
+          height: charHeight,
+          characterFps: charFps,
+          ...(charExpr ? { expression: charExpr, showExpression: true } : {}),
+          ...(charPose ? { pose: charPose } : {}),
+          stroke: PALETTE.inkPure,
+          showAccentBand: true,
+          accentColor: v4ZoneAccent,
+          meta: commonMeta,
+        });
+        lines.push(`  const ${rigVar} = new StickCharacterRig(${JSON.stringify(rigOpts)});`);
+        lines.push(`  ${beatGrpVar}.add(${rigVar});`);
+        if (shouldAutoSlack) {
+          lines.push(`  playCharacterAction(${rigVar}, timeline, ${JSON.stringify(actionId)}, { at: ${prefix}_timing.beatEnter, duration: Math.max(0.8, Math.min(2.6, (_rtBeatById.get(${JSON.stringify(beat.id)})?.end ?? 2) - (${prefix}_timing.beatEnter))), characterFps: ${charFps}, library: _poseActionLib });`);
+        } else {
+          const actDur = roundNum(Math.max(0.8, Math.min(2.6, beatDur * 0.85)), 4);
+          lines.push(`  playCharacterAction(${rigVar}, timeline, ${JSON.stringify(actionId)}, { at: ${beatEnter}, duration: ${actDur}, characterFps: ${charFps}, library: _poseActionLib });`);
+        }
+
+        const useRichCharCap = beat.richText !== false;
+        const rawCharCap = nfc(beat.visualIntent || beat.narration).replace(/\s+/g, ' ').trim();
+        const capRichText = useRichCharCap ? formatV4RichCopy(rawCharCap, v4AllowAmberMarkup) : rawCharCap;
+        const capOpts = applyOvOpts(capId, {
+          id: capId,
+          text: capRichText,
+          richText: useRichCharCap,
+          maxWidth: 500,
+          fontSize: 28,
+          fontFamily: 'sans',
+          color: PALETTE.inkPure,
+          align: 'left',
+          verticalAlign: 'middle',
+          meta: commonMeta,
+        });
+        lines.push(`  const ${capVar} = new TextNode({ ...${JSON.stringify(capOpts)}, renderGate });`);
+        lines.push(`  ${beatGrpVar}.add(${capVar});`);
+        lines.push(`  nextTo(${capVar}, ${rigVar}, 'right', { buff: 64, align: 'center' });`);
+        lines.push(`  alignTo(${capVar}, ${rigVar}, 'centerY');`);
+        lines.push(`  fitIntoSafeArea(${beatGrpVar}, { hasTimelineRuler: true, padding: 40 });`);
+        if (focalInitOp === 0) {
+          emitEnterTween(beatGrpVar, focalTargetOp);
+        }
+        emitExitTween(beatGrpVar, isZoneLast ? 0.12 : 0);
+      } else if (enableV4) {
+        const beatGrpVar = `${prefix}_ed_grp`;
+        const capVar = `${prefix}_ed_cap`;
+        const capId = `${beat.id}_caption`;
+        const headlineRaw = zIdx === 0 && isZoneFirst ? brief.title : (beat.visualIntent || zone.label);
+        const bodyRaw = zIdx === 0 && isZoneFirst ? brief.hookParadox : beat.narration;
+        lines.push(`  const ${beatGrpVar} = new Group(${JSON.stringify({ id: `${beat.id}_editorial_group`, x: 0, y: 0, opacity: focalInitOp, meta: commonMeta })});`);
+        lines.push(`  ${grpVar}.add(${beatGrpVar});`);
+
+        const useRichEd = beat.richText !== false;
+        const cleanHeadline = nfc(headlineRaw ?? '').replace(/\s+/g, ' ').trim();
+        const cleanBody = nfc(bodyRaw ?? '').replace(/\s+/g, ' ').trim();
+        const tnOpts = applyOvOpts(focalId, {
+          id: focalId,
+          text: useRichEd ? formatV4RichCopy(cleanHeadline, v4AllowAmberMarkup) : cleanHeadline,
+          richText: useRichEd,
+          x: 0,
+          y: -85,
+          maxWidth: 740,
+          fontSize: 34,
+          fontFamily: 'sans',
+          color: PALETTE.inkPure,
+          align: 'center',
+          verticalAlign: 'middle',
+          meta: commonMeta,
+        });
+        lines.push(`  const ${focalVar} = new TextNode({ ...${JSON.stringify(tnOpts)}, renderGate });`);
+        lines.push(`  ${beatGrpVar}.add(${focalVar});`);
+
+        const capOpts = applyOvOpts(capId, {
+          id: capId,
+          text: useRichEd ? formatV4RichCopy(cleanBody, false) : cleanBody,
+          richText: useRichEd,
+          maxWidth: 720,
+          fontSize: 26,
+          fontFamily: 'sans',
+          color: PALETTE.ink,
+          align: 'center',
+          verticalAlign: 'middle',
+          meta: commonMeta,
+        });
+        lines.push(`  const ${capVar} = new TextNode({ ...${JSON.stringify(capOpts)}, renderGate });`);
+        lines.push(`  ${beatGrpVar}.add(${capVar});`);
+        lines.push(`  nextTo(${capVar}, ${focalVar}, 'down', { buff: 28, align: 'center' });`);
+        lines.push(`  fitIntoSafeArea(${beatGrpVar}, { hasTimelineRuler: true, padding: 40 });`);
+        if (focalInitOp === 0) {
+          emitEnterTween(beatGrpVar, focalTargetOp);
+        }
+        emitExitTween(beatGrpVar, isZoneLast ? 0.12 : 0);
       } else if (enableDomainSynthesis && zIdx === 0 && isZoneFirst && domainPreset?.includeGeoMap) {
         const mapSrc = safeOpts.geoMapDataset ?? domainPreset.defaultGeoMapDataset ?? 'assets/maps/vietnam-sovereignty-hd.topojson';
         const geoId = `${beat.id}_geomap`;
@@ -2468,6 +2947,10 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
         }
         emitExitTween(iconChipVar, isZoneLast ? 0.12 : 0);
       }
+    }
+    if (enableV4) {
+      lines.push(`  ${grpVar}.x = ${zone.x};`);
+      lines.push(`  ${grpVar}.y = ${zone.y};`);
     }
   }
 
@@ -2701,16 +3184,22 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
       meta: { allowOverlap: true },
     });
     lines.push(`  const citationBadge = new CitationBadge({ ...${JSON.stringify(citOpts)}, registry: assetRegistry, renderGate });`);
+    lines.push('  stage.addHud(citationBadge);');
     if (!citHasOvX || !citHasOvY) {
-      lines.push('  const _citBounds = citationBadge.getLocalBounds();');
+      lines.push('  const _placeCitationBadge = () => {');
+      lines.push('    const _citBounds = citationBadge.getLocalBounds();');
       if (!citHasOvX) {
-        lines.push('  citationBadge.x = -width / 2 + LAYOUT.safeX + _citBounds.width / 2;');
+        lines.push('    citationBadge.x = -width / 2 + LAYOUT.safeX + _citBounds.width / 2;');
+        lines.push('    if (citationBadge._initialState) citationBadge._initialState.x = citationBadge.x;');
       }
       if (!citHasOvY) {
-        lines.push('  citationBadge.y = -height / 2 + LAYOUT.safeY + _citBounds.height / 2 + 8;');
+        lines.push('    citationBadge.y = -height / 2 + LAYOUT.safeY + _citBounds.height / 2 + 8;');
+        lines.push('    if (citationBadge._initialState) citationBadge._initialState.y = citationBadge.y;');
       }
+      lines.push('  };');
+      lines.push('  _placeCitationBadge();');
+      lines.push('  stage.registerLayoutPass(_placeCitationBadge);');
     }
-    lines.push('  stage.addHud(citationBadge);');
     if (domainPreset?.includeLowerThird) {
       const spk = safeOpts.speaker ?? brief.speaker ?? { name: brief.title, role: nfc(domainPreset.id.toUpperCase()) };
       const ltOv = getOv('director_lower_third');
@@ -2731,9 +3220,14 @@ export function directorV2SceneModule(briefOrJson, options = {}) {
       lines.push(`  const lowerThird = new LowerThird({ ...${JSON.stringify(ltOpts)}, registry: assetRegistry, renderGate });`);
       lines.push('  stage.addHud(lowerThird);');
       if (!ltHasOvX || !ltHasOvY) {
-        lines.push('  lowerThird.placeInSafeCorner(stage);');
-        if (ltHasOvX) lines.push(`  lowerThird.x = ${roundNum(ltOv.x, 4)};`);
-        if (ltHasOvY) lines.push(`  lowerThird.y = ${roundNum(ltOv.y, 4)};`);
+        lines.push('  const _placeLowerThird = () => {');
+        lines.push('    lowerThird.placeInSafeCorner(stage);');
+        if (ltHasOvX) lines.push(`    lowerThird.x = ${roundNum(ltOv.x, 4)};`);
+        if (ltHasOvY) lines.push(`    lowerThird.y = ${roundNum(ltOv.y, 4)};`);
+        lines.push('    if (lowerThird._initialState) { lowerThird._initialState.x = lowerThird.x; lowerThird._initialState.y = lowerThird.y; }');
+        lines.push('  };');
+        lines.push('  _placeLowerThird();');
+        lines.push('  stage.registerLayoutPass(_placeLowerThird);');
       }
       if (shouldAutoSlack) {
         lines.push('  const _ltOutAt = Math.round(Math.min(Math.max(1.2, (brief.beats[0]?.end ?? 2.5) - 0.35), _runtimeDurationSec - 0.35) * 10000) / 10000;');
@@ -3372,4 +3866,35 @@ export async function runDirectorV2Pipeline(briefOrJson, options = {}) {
       recommendedActions: buildV2RecommendedActions(remainingViolations),
     },
   };
+}
+
+/**
+ * Director v4 scene module generator (W7-M4 / ADR-029):
+ * Emits declarative `core/layout.js` combinators (`nextTo`, `alignTo`, `fitIntoSafeArea`),
+ * Wave 5 `PhysicsWorld2D` / factory simulations, Wave 6 `StickCharacterRig` (`characterFps: 60`)
+ * + `PoseActionLibrary` / `playCharacterAction`, Wave 7 `GeoMap2D` v2 (`vietnam-sovereignty-hd.topojson`
+ * + `createVietnamSovereigntyInsets()` for Vietnam topics, `naturalEarth`/`orthographic` for global
+ * topics), and Wave 7 `TextNode({ richText: true })`.
+ */
+export function directorV4SceneModule(briefOrJson, options = {}) {
+  const safeOpts = isPlainObject(options) ? options : {};
+  return directorV2SceneModule(briefOrJson, {
+    ...safeOpts,
+    v4: true,
+    enableDomainSynthesis: true,
+    autoSlack: safeOpts.autoSlack !== undefined ? Boolean(safeOpts.autoSlack) : true,
+  });
+}
+
+/**
+ * Run Director v4 SpatialWorld + multi-wave synthesis + self-repair pipeline (W7-M4 / ADR-029).
+ */
+export async function runDirectorV4Pipeline(briefOrJson, options = {}) {
+  const safeOpts = isPlainObject(options) ? options : {};
+  return runDirectorV2Pipeline(briefOrJson, {
+    ...safeOpts,
+    v4: true,
+    enableDomainSynthesis: true,
+    autoSlack: safeOpts.autoSlack !== undefined ? Boolean(safeOpts.autoSlack) : true,
+  });
 }

@@ -91,6 +91,9 @@ function normalizeFremionMeta(rawCw) {
   if (rawCw.allowStaticHold !== undefined) out.allowStaticHold = Boolean(rawCw.allowStaticHold);
   if (rawCw.isBackdrop !== undefined) out.isBackdrop = Boolean(rawCw.isBackdrop);
   if (rawCw.isHud !== undefined) out.isHud = Boolean(rawCw.isHud);
+  if (rawCw.simWorld && typeof rawCw.simWorld === 'object' && !Array.isArray(rawCw.simWorld)) {
+    out.simWorld = deepNormalizeStrings(rawCw.simWorld);
+  }
   if (rawCw.props && typeof rawCw.props === 'object' && !Array.isArray(rawCw.props)) {
     out.props = deepNormalizeStrings(rawCw.props);
   }
@@ -531,6 +534,8 @@ const ATOMIC_COMPOSITE_TYPES = new Set([
   'SourceWatermark',
   'SubtitleTrack',
   'SvgIcon',
+  'PhysicsWorld2D',
+  'SimWorld',
 ]);
 
 const WAVE2_WAVE3_ATOMIC_TYPES = new Set([
@@ -555,6 +560,8 @@ const WAVE2_WAVE3_ATOMIC_TYPES = new Set([
   'SourceWatermark',
   'SubtitleTrack',
   'SvgIcon',
+  'PhysicsWorld2D',
+  'SimWorld',
 ]);
 
 const INTRINSIC_SIZED_ATOMIC_TYPES = new Set([
@@ -689,35 +696,54 @@ export function excalidrawToSceneSpec(excalidrawJson, options = {}) {
 
     if (el.type === 'rectangle' || el.type === 'ellipse' || el.type === 'diamond') {
       if (WAVE2_WAVE3_ATOMIC_TYPES.has(cw.nodeType) || cw.nodeType === 'InkStroke') {
+        const resolvedNodeType = cw.nodeType === 'SimWorld' ? 'PhysicsWorld2D' : cw.nodeType;
         const atomicProps = {
+          ...(cw.simWorld && typeof cw.simWorld === 'object' ? deepNormalizeStrings(cw.simWorld) : {}),
           ...(cw.props && typeof cw.props === 'object' ? deepNormalizeStrings(cw.props) : {}),
         };
-        if (!INTRINSIC_SIZED_ATOMIC_TYPES.has(cw.nodeType)) {
+        if (resolvedNodeType === 'PhysicsWorld2D') {
+          const lbc = cw.simWorld?.localBoundsCenter;
+          if (lbc && Number.isFinite(Number(lbc.x)) && Number.isFinite(Number(lbc.y))) {
+            const lx = Number(lbc.x);
+            const ly = Number(lbc.y);
+            const cosR = rotation !== 0 ? Math.cos(rotation) : 1;
+            const sinR = rotation !== 0 ? Math.sin(rotation) : 0;
+            cx = roundPx(cx - (lx * cosR - ly * sinR));
+            cy = roundPx(cy - (lx * sinR + ly * cosR));
+          }
+          delete atomicProps.kind;
+          delete atomicProps.localBoundsCenter;
+          delete atomicProps.hasBounds;
+          const explicitlyUnbounded = cw.simWorld?.hasBounds === false || atomicProps.bounds === null;
+          if (!explicitlyUnbounded && !atomicProps.bounds && atomicProps.width === undefined && w > 0) atomicProps.width = w;
+          if (!explicitlyUnbounded && !atomicProps.bounds && atomicProps.height === undefined && h > 0) atomicProps.height = h;
+          if (atomicProps.bounds === null) delete atomicProps.bounds;
+        } else if (!INTRINSIC_SIZED_ATOMIC_TYPES.has(resolvedNodeType)) {
           if (atomicProps.width === undefined && w > 0) atomicProps.width = w;
-          if (cw.nodeType !== 'EditorialCallout' && atomicProps.height === undefined && h > 0) {
+          if (resolvedNodeType !== 'EditorialCallout' && atomicProps.height === undefined && h > 0) {
             atomicProps.height = h;
           }
         }
-        if (cw.nodeType === 'SvgIcon' && atomicProps.size === undefined && w > 0) {
+        if (resolvedNodeType === 'SvgIcon' && atomicProps.size === undefined && w > 0) {
           const sw = num(atomicProps.strokeWidth, 2);
           atomicProps.size = Math.max(1, roundPx(Math.min(w, h > 0 ? h : w) - sw));
         }
-        const defaultW = cw.nodeType === 'SubtitleTrack' ? 0 : 400;
-        const defaultH = cw.nodeType === 'SubtitleTrack' ? 0 : 260;
+        const defaultW = resolvedNodeType === 'SubtitleTrack' ? 0 : 400;
+        const defaultH = resolvedNodeType === 'SubtitleTrack' ? 0 : 260;
         nodes.push({
           id: nodeId,
           nodeId,
           excalidrawId: el.id,
-          nodeType: cw.nodeType,
+          nodeType: resolvedNodeType,
           x: cx,
           y: cy,
-          width: cw.nodeType === 'SubtitleTrack' ? w : (w || num(atomicProps.size, num(atomicProps.width, defaultW))),
-          height: cw.nodeType === 'SubtitleTrack' ? h : (h || num(atomicProps.size, num(atomicProps.height, defaultH))),
+          width: resolvedNodeType === 'SubtitleTrack' ? w : (w || num(atomicProps.size, num(atomicProps.width, defaultW))),
+          height: resolvedNodeType === 'SubtitleTrack' ? h : (h || num(atomicProps.size, num(atomicProps.height, defaultH))),
           rotation,
           opacity,
           frameId: el.frameId ?? null,
           props: atomicProps,
-          fremion: { ...cw, nodeType: cw.nodeType, nodeId, props: atomicProps },
+          fremion: { ...cw, nodeType: resolvedNodeType, nodeId, props: atomicProps },
           excalidraw: exBox,
         });
         continue;
@@ -1595,7 +1621,12 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
       cwOut.latex = latex;
       cwOut.props = { displayMode, ...(cwOut.props ?? {}) };
     } else if (className === 'TextNode') {
-      const text = nfc(node.text ?? '');
+      const rawText = nfc(node.text ?? '');
+      const text = rawText.length > 0
+        ? rawText
+        : (Array.isArray(node.spans)
+          ? nfc(node.spans.map((s) => (typeof s === 'string' ? s : (s?.text ?? ''))).join(''))
+          : '');
       builtEl = {
         ...baseEl,
         type: 'text',
@@ -1609,6 +1640,13 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
         verticalAlign: nfc(node.verticalAlign ?? 'middle'),
         containerId: exMeta?.containerId ?? null,
       };
+      if (node.richText || Array.isArray(node.spans)) {
+        cwOut.props = {
+          ...(cwOut.props ?? {}),
+          ...(node.richText ? { richText: true } : {}),
+          ...(Array.isArray(node.spans) ? { spans: deepNormalizeStrings(node.spans) } : {}),
+        };
+      }
     } else if (className === 'HighlightBox') {
       builtEl = {
         ...baseEl,
@@ -2340,6 +2378,127 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
           ...(node.fill ? { fill: nfc(node.fill) } : {}),
           ...(node.label ? { label: nfc(node.label) } : {}),
         };
+      } else if (className === 'PhysicsWorld2D') {
+        const rawBodies = Array.isArray(node._bodies) ? node._bodies : (Array.isArray(node.bodies) ? node.bodies : []);
+        const serializedBodies = rawBodies.map((b) => {
+          const isStatic = Boolean(b.isStatic);
+          return {
+            id: nfc(b.id ?? 'body'),
+            shape: nfc(b.shape ?? 'circle'),
+            x: roundPx(num(b.x, 0), 4),
+            y: roundPx(num(b.y, 0), 4),
+            vx: roundPx(num(b.vx, 0), 4),
+            vy: roundPx(num(b.vy, 0), 4),
+            angle: roundPx(num(b.angle, 0), 6),
+            omega: roundPx(num(b.omega, 0), 6),
+            ...(isStatic ? { isStatic: true } : { mass: roundPx(num(b.mass, 1), 6) }),
+            ...(b.shape === 'circle'
+              ? { radius: roundPx(num(b.radius, 20), 4) }
+              : { width: roundPx(num(b.width, 40), 4), height: roundPx(num(b.height, 40), 4) }),
+            restitution: roundPx(num(b.restitution, 0.8), 6),
+            friction: roundPx(num(b.friction, 0.2), 6),
+            fixedRotation: Boolean(b.fixedRotation),
+            ...(b.color != null ? { color: nfc(b.color) } : {}),
+            ...(b.stroke != null ? { stroke: nfc(b.stroke) } : {}),
+            ...(typeof b.label === 'string' && b.label.length > 0 ? { label: nfc(b.label) } : {}),
+            ...(b.collisionGroup !== undefined ? { collisionGroup: num(b.collisionGroup, 0) } : {}),
+            ...(b.collideGroupSelf !== undefined ? { collideGroupSelf: Boolean(b.collideGroupSelf) } : {}),
+          };
+        });
+        const rawColliders = Array.isArray(node._colliders) ? node._colliders : (Array.isArray(node.colliders) ? node.colliders : []);
+        const serializedColliders = rawColliders
+          .filter((c) => !(node.arenaWalls && typeof c?.id === 'string' && c.id.startsWith('__arena_') && c.id.endsWith('__')))
+          .map((c) => ({
+            id: nfc(c.id ?? 'collider'),
+            shape: nfc(c.shape ?? 'box'),
+            x: roundPx(num(c.x, 0), 4),
+            y: roundPx(num(c.y, 0), 4),
+            angle: roundPx(num(c.angle, 0), 6),
+            ...(c.shape === 'circle'
+              ? { radius: roundPx(num(c.radius, 20), 4) }
+              : { width: roundPx(num(c.width, 100), 4), height: roundPx(num(c.height, 20), 4) }),
+            restitution: roundPx(num(c.restitution, 0.8), 6),
+            friction: roundPx(num(c.friction, 0.2), 6),
+            ...(c.color != null ? { color: nfc(c.color) } : {}),
+            ...(c.stroke != null ? { stroke: nfc(c.stroke) } : {}),
+            ...(c.hidden ? { hidden: true } : {}),
+          }));
+        const rawConstraints = Array.isArray(node._constraints) ? node._constraints : (Array.isArray(node.constraints) ? node.constraints : []);
+        const serializedConstraints = rawConstraints.map((cn) => ({
+          id: nfc(cn.id ?? 'constraint'),
+          type: nfc(cn.type ?? 'distance'),
+          bodyA: cn.bodyA,
+          ...(cn.bodyB !== undefined && cn.bodyB !== null ? { bodyB: cn.bodyB } : {}),
+          ...(cn.anchorB ? { anchorB: { x: roundPx(num(cn.anchorB.x, 0), 4), y: roundPx(num(cn.anchorB.y, 0), 4) } } : {}),
+          ...(cn.localAnchorA ? { localAnchorA: { x: roundPx(num(cn.localAnchorA.x, 0), 4), y: roundPx(num(cn.localAnchorA.y, 0), 4) } } : {}),
+          ...(cn.localAnchorB ? { localAnchorB: { x: roundPx(num(cn.localAnchorB.x, 0), 4), y: roundPx(num(cn.localAnchorB.y, 0), 4) } } : {}),
+          ...(cn.length !== undefined ? { length: roundPx(num(cn.length, 0), 4) } : {}),
+          ...(cn.compliance !== undefined ? { compliance: num(cn.compliance, 0) } : {}),
+          ...(cn.stiffness !== undefined ? { stiffness: roundPx(num(cn.stiffness, 100), 4) } : {}),
+          ...(cn.damping !== undefined ? { damping: roundPx(num(cn.damping, 2), 4) } : {}),
+          ...(cn.restLength !== undefined ? { restLength: roundPx(num(cn.restLength, 0), 4) } : {}),
+          ...(cn.collideConnected !== undefined ? { collideConnected: Boolean(cn.collideConnected) } : {}),
+        }));
+        const grav = node.gravity && typeof node.gravity === 'object'
+          ? { x: roundPx(num(node.gravity.x, 0), 4), y: roundPx(num(node.gravity.y, 980), 4) }
+          : { x: 0, y: 980 };
+        atomicProps = {
+          ...atomicProps,
+          fps: num(node.fps, LAYOUT.fps),
+          durationInFrames: Math.max(1, Math.round(num(node.durationInFrames, 300))),
+          substeps: Math.max(4, Math.round(num(node.substeps, 8))),
+          seed: num(node.seed, 1337) >>> 0,
+          gravity: grav,
+          damping: roundPx(num(node.damping, 0), 6),
+          angularDamping: roundPx(num(node.angularDamping, 0), 6),
+          minImpulse: roundPx(num(node.minImpulse, 12), 4),
+          ...(node.bounds && typeof node.bounds === 'object'
+            ? {
+                bounds: {
+                  x: roundPx(num(node.bounds.x, -300), 4),
+                  y: roundPx(num(node.bounds.y, -200), 4),
+                  width: roundPx(num(node.bounds.width, 600), 4),
+                  height: roundPx(num(node.bounds.height, 400), 4),
+                },
+              }
+            : {}),
+          arenaWalls: Boolean(node.arenaWalls),
+          wallRestitution: roundPx(num(node.wallRestitution, 0.85), 6),
+          wallFriction: roundPx(num(node.wallFriction, 0.2), 6),
+          bodyColor: nfc(node.bodyColor ?? PALETTE.bgElevated),
+          strokeColor: nfc(node.strokeColor ?? PALETTE.ink),
+          constraintColor: nfc(node.constraintColor ?? PALETTE.inkMuted),
+          colliderColor: nfc(node.colliderColor ?? PALETTE.inkDim),
+          vectorColor: nfc(node.vectorColor ?? PALETTE.accentSlate),
+          impactColor: nfc(node.impactColor ?? PALETTE.accentAmber),
+          showVelocities: Boolean(node.showVelocities),
+          showImpacts: node.showImpacts !== false,
+          showConstraints: node.showConstraints !== false,
+          showColliders: node.showColliders !== false,
+          showBounds: Boolean(node.showBounds),
+          velocityScale: roundPx(num(node.velocityScale, 0.14), 6),
+          bodies: serializedBodies,
+          colliders: serializedColliders,
+          constraints: serializedConstraints,
+          autoBake: true,
+        };
+        const simLb = typeof node.getLocalBounds === 'function'
+          ? node.getLocalBounds()
+          : { x: 0, y: 0, width: 0, height: 0 };
+        const hasBounds = Boolean(node.bounds && typeof node.bounds === 'object');
+        cwOut.simWorld = {
+          kind: 'PhysicsWorld2D',
+          gravity: grav,
+          substeps: atomicProps.substeps,
+          seed: atomicProps.seed,
+          fps: atomicProps.fps,
+          durationInFrames: atomicProps.durationInFrames,
+          hasBounds,
+          localBoundsCenter: {
+            x: roundPx(num(simLb.x, 0) + num(simLb.width, 0) * 0.5, 6),
+            y: roundPx(num(simLb.y, 0) + num(simLb.height, 0) * 0.5, 6),
+          },
+        };
       }
       cwOut.props = atomicProps;
       builtEl = {
@@ -2488,7 +2647,7 @@ export function generateSceneModule(blueprint, options = {}) {
   if (explicitImport) {
     const journeyImport = hasSpatialJourney ? ', CameraJourney' : '';
     lines.push(
-      `import { PALETTE, LAYOUT, Group, TextNode, MathExpr, VectorPath, HighlightBox, Underbrace, VectorArrow, CrossOut, Callout, ArchivalMedia, TimelineRuler, Molecule2D, VectorField2D, WaveOptics, Iso3D, DataSeries, GeoMap2D, SystemArchitecture, StickCharacterRig, InkStroke, TransformMatchingMath, CodeBlock, MorphShape, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash, EditorialCallout, LowerThird, CitationBadge, SourceWatermark, SvgIcon, SubtitleTrack${journeyImport} } from ${JSON.stringify(explicitImport)};`
+      `import { PALETTE, LAYOUT, Group, TextNode, MathExpr, VectorPath, HighlightBox, Underbrace, VectorArrow, CrossOut, Callout, ArchivalMedia, TimelineRuler, Molecule2D, VectorField2D, WaveOptics, Iso3D, DataSeries, GeoMap2D, SystemArchitecture, StickCharacterRig, InkStroke, TransformMatchingMath, CodeBlock, MorphShape, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash, EditorialCallout, LowerThird, CitationBadge, SourceWatermark, SvgIcon, SubtitleTrack, PhysicsWorld2D${journeyImport} } from ${JSON.stringify(explicitImport)};`
     );
   } else {
     const paletteUrl = new URL('../core/palette.js', import.meta.url).href;
@@ -2514,6 +2673,7 @@ export function generateSceneModule(blueprint, options = {}) {
     const opticsUrl = new URL('../primitives/cinema-optics.js', import.meta.url).href;
     const editorialUrl = new URL('../primitives/editorial-kit.js', import.meta.url).href;
     const subtitleUrl = new URL('../primitives/subtitle-track.js', import.meta.url).href;
+    const physicsUrl = new URL('../sim/physics-world-2d.js', import.meta.url).href;
 
     lines.push(`import { PALETTE, LAYOUT } from ${JSON.stringify(paletteUrl)};`);
     lines.push(`import { Group } from ${JSON.stringify(nodeUrl)};`);
@@ -2538,6 +2698,7 @@ export function generateSceneModule(blueprint, options = {}) {
     lines.push(`import { ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash } from ${JSON.stringify(opticsUrl)};`);
     lines.push(`import { EditorialCallout, LowerThird, CitationBadge, SourceWatermark, SvgIcon } from ${JSON.stringify(editorialUrl)};`);
     lines.push(`import { SubtitleTrack } from ${JSON.stringify(subtitleUrl)};`);
+    lines.push(`import { PhysicsWorld2D } from ${JSON.stringify(physicsUrl)};`);
     if (hasSpatialJourney) {
       const spatialWorldUrl = new URL('../director/spatial-world.js', import.meta.url).href;
       lines.push(`import { CameraJourney } from ${JSON.stringify(spatialWorldUrl)};`);
@@ -2662,6 +2823,8 @@ export function generateSceneModule(blueprint, options = {}) {
       const opts = {
         ...common,
         text: nfc(node.props?.text ?? node.text ?? ''),
+        ...(node.props?.richText ? { richText: true } : {}),
+        ...(Array.isArray(node.props?.spans) ? { spans: deepNormalizeStrings(node.props.spans) } : {}),
         fontSize: roundPx(num(node.props?.fontSize, 36)),
         fontFamily: nfc(node.props?.fontFamily ?? 'sans'),
         color: nfc(node.props?.color ?? PALETTE.inkPure),
@@ -2814,6 +2977,9 @@ export function generateSceneModule(blueprint, options = {}) {
         delete atomicOpts.y;
       }
       lines.push(`  const ${varName} = new SubtitleTrack(${JSON.stringify(atomicOpts)});`);
+    } else if (node.nodeType === 'PhysicsWorld2D') {
+      const atomicOpts = { ...(node.props ?? {}), ...common, autoBake: true };
+      lines.push(`  const ${varName} = new PhysicsWorld2D(${JSON.stringify(atomicOpts)});`);
     } else {
       lines.push(`  const ${varName} = new Group(${JSON.stringify(common)});`);
     }

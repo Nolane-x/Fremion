@@ -138,6 +138,57 @@ body {
   background: #1e1e26;
 }
 
+.fm-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.fm-scene-switcher {
+  max-width: 240px;
+  background: var(--fm-bg);
+  color: var(--fm-ink);
+  border: 1px solid var(--fm-border);
+  border-radius: 0;
+  padding: 3px 6px;
+  font-family: var(--fm-font-mono);
+  font-size: 11px;
+}
+
+.fm-qa-full-report {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.fm-qa-auditor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.fm-qa-auditor-pill {
+  font-family: var(--fm-font-mono);
+  font-size: 10px;
+  padding: 3px 5px;
+  border: 1px solid var(--fm-border);
+  background: var(--fm-bg);
+  color: var(--fm-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fm-qa-auditor-pill.is-pass {
+  border-color: var(--fm-teal);
+  color: var(--fm-teal);
+}
+
+.fm-qa-auditor-pill.is-fail {
+  border-color: var(--fm-coral);
+  color: var(--fm-coral);
+}
+
 .fm-btn-primary {
   border-color: var(--fm-amber);
   color: var(--fm-amber);

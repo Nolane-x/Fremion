@@ -229,8 +229,98 @@ export function renderQaSummary(container, auditResult, enabled) {
   }
 }
 
+/**
+ * Render server-side 4-Auditor QA report (`POST /api/audit`) into `#qa-full-report`
+ * using strictly XSS-safe DOM APIs (`createElement` + `textContent`).
+ */
+export function renderFullAuditReport(container, report) {
+  if (!container) return;
+  container.textContent = '';
+  if (!report) return;
+
+  if (report.loading) {
+    const loadingEl = document.createElement('div');
+    loadingEl.className = 'fm-qa-idle';
+    loadingEl.textContent = 'Running 4-Auditor QA (Visual · Audio · Sim · Asset)…';
+    container.appendChild(loadingEl);
+    return;
+  }
+
+  if (report.error) {
+    const errEl = document.createElement('div');
+    errEl.className = 'fm-qa-violation is-error';
+    errEl.textContent = nfc(report.error);
+    container.appendChild(errEl);
+    return;
+  }
+
+  const head = document.createElement('div');
+  head.className = 'fm-qa-header-row';
+  const badge = document.createElement('span');
+  badge.className = `fm-qa-badge ${report.passed ? 'is-pass' : 'is-fail'}`;
+  badge.textContent = report.passed ? '4/4 PASS' : 'QA FAIL';
+  head.appendChild(badge);
+
+  const counts = document.createElement('span');
+  counts.className = 'fm-qa-metric';
+  const errs = report.summary?.totalErrors ?? 0;
+  const warns = report.summary?.totalWarnings ?? 0;
+  counts.textContent = `${errs} err · ${warns} warn`;
+  head.appendChild(counts);
+  container.appendChild(head);
+
+  const grid = document.createElement('div');
+  grid.className = 'fm-qa-auditor-grid';
+  const defs = [
+    ['visual', 'Visual'],
+    ['audio', 'Audio'],
+    ['sim', 'Sim'],
+    ['asset', 'Asset'],
+  ];
+  const allIssues = [];
+  for (const [key, label] of defs) {
+    const aud = report.auditors?.[key];
+    const ok = Boolean(aud?.passed);
+    const eCnt = aud?.errors?.length ?? 0;
+    const wCnt = aud?.warnings?.length ?? 0;
+    const pill = document.createElement('div');
+    pill.className = `fm-qa-auditor-pill ${ok ? 'is-pass' : 'is-fail'}`;
+    pill.dataset.auditor = key;
+    pill.dataset.passed = String(ok);
+    pill.textContent = `${label}: ${ok ? 'PASS' : `${eCnt}E`}${wCnt > 0 ? ` ${wCnt}W` : ''}`;
+    grid.appendChild(pill);
+
+    for (const err of (aud?.errors || []).slice(0, 3)) {
+      allIssues.push({
+        severity: 'error',
+        text: `[${label}] ${nfc(err.rule || 'error')}${err.message ? `: ${nfc(err.message)}` : ''}`,
+      });
+    }
+    for (const warn of (aud?.warnings || []).slice(0, 2)) {
+      allIssues.push({
+        severity: 'warning',
+        text: `[${label}] ${nfc(warn.rule || 'warn')}${warn.message ? `: ${nfc(warn.message)}` : ''}`,
+      });
+    }
+  }
+  container.appendChild(grid);
+
+  if (allIssues.length > 0) {
+    const list = document.createElement('div');
+    list.className = 'fm-qa-violations';
+    for (const item of allIssues.slice(0, 8)) {
+      const row = document.createElement('div');
+      row.className = `fm-qa-violation is-${item.severity}`;
+      row.textContent = item.text;
+      list.appendChild(row);
+    }
+    container.appendChild(list);
+  }
+}
+
 export default {
   runLiveQaAudit,
   drawVisualAuditOverlay,
   renderQaSummary,
+  renderFullAuditReport,
 };

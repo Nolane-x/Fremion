@@ -7,6 +7,7 @@
  */
 
 import http from 'node:http';
+import { spawn } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -15,9 +16,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { LAYOUT } from '../core/palette.js';
 import { mulMatrix, transformPoint } from '../core/node.js';
+import { createDefaultAssetRegistry } from '../core/asset-registry.js';
 import { Composition, resolveSceneMetadata } from '../core/composition.js';
 import { Timeline } from '../core/timeline.js';
 import { createTimelineAudioBridge, OfflineMixer } from '../audio/offline-mixer.js';
+import { SampleBank } from '../audio/sample-bank.js';
+import { killPidTreeAsync } from '../render/cdp-client.js';
+import { auditSceneGeometry, runVisualAudit } from '../qa/visual-auditor.js';
+import { auditAudioGraph, auditAudioMix } from '../qa/audio-auditor.js';
+import { auditSimulations } from '../qa/sim-auditor.js';
+import { auditAssets } from '../qa/asset-auditor.js';
 import { computeWaveformPeaks } from './ui/waveform.js';
 import {
   ExcalidrawCodecError,
@@ -1187,8 +1195,10 @@ export async function startStudioServer(scenePath, opts = {}) {
   }
 
   const initial = await validateStudioScene(resolvedInitialPath, { props: options.props });
+  const realRepoRoot = await fs.realpath(REPO_ROOT).catch(() => path.resolve(REPO_ROOT));
   const realAssetsDir = await fs.realpath(path.join(REPO_ROOT, 'assets')).catch(() => path.join(REPO_ROOT, 'assets'));
   const realSrcDir = await fs.realpath(path.join(REPO_ROOT, 'src')).catch(() => path.join(REPO_ROOT, 'src'));
+  const realScenesDir = await fs.realpath(path.join(REPO_ROOT, 'scenes')).catch(() => path.join(REPO_ROOT, 'scenes'));
   const sseClients = new Set();
   const csrfToken = randomBytes(24).toString('hex');
   const suppressedSidecarWrites = new Map();
@@ -1199,6 +1209,15 @@ export async function startStudioServer(scenePath, opts = {}) {
   let reloadGeneration = 0;
   let sceneEpoch = 0;
   let openSceneSeq = 0;
+  let renderJobSeq = 0;
+  let activeRenderJob = null;
+  let lastRenderJob = null;
+  let renderStarting = false;
+  let renderCancelling = false;
+  let activeCancelPromise = null;
+  let activeAuditRunning = false;
+  let activeAuditController = null;
+  let activeAuditPromise = null;
   let isClosed = false;
   let writeSeq = 0;
 
@@ -1290,6 +1309,7 @@ export async function startStudioServer(scenePath, opts = {}) {
 
     let comp = null;
     let compCtx = null;
+    let baseLayoutSnapshot = null;
     let nodeEvalError = null;
     try {
       const evaluated = await evaluateSceneInNode(validated.sceneDef);
@@ -1297,6 +1317,9 @@ export async function startStudioServer(scenePath, opts = {}) {
       compCtx = evaluated.compCtx;
       if (timingsSidecar && compCtx?.timeline) {
         compCtx.timeline.loadTimings(timingsSidecar);
+      }
+      if (compCtx?.stage) {
+        baseLayoutSnapshot = captureStageLayoutSnapshot(compCtx.stage, compCtx.timeline);
       }
       if (layoutSidecar && compCtx?.stage) {
         applyLayoutSidecar(compCtx.stage, compCtx.timeline, layoutSidecar);
@@ -1319,6 +1342,7 @@ export async function startStudioServer(scenePath, opts = {}) {
       rewrittenSource,
       comp,
       compCtx,
+      baseLayoutSnapshot,
       nodeEvalError,
       allowedSceneDeps,
       allowedLocalAudio,
@@ -1349,6 +1373,10 @@ export async function startStudioServer(scenePath, opts = {}) {
       allowedLocalAudio,
     });
 
+    const baseLayoutSnapshot = evaluated.compCtx?.stage
+      ? captureStageLayoutSnapshot(evaluated.compCtx.stage, evaluated.compCtx.timeline)
+      : null;
+
     return {
       mode: 'memory',
       version: stateVersion++,
@@ -1359,6 +1387,7 @@ export async function startStudioServer(scenePath, opts = {}) {
       rewrittenSource,
       comp: evaluated.comp,
       compCtx: evaluated.compCtx,
+      baseLayoutSnapshot,
       nodeEvalError: null,
       allowedSceneDeps,
       allowedLocalAudio,
@@ -1446,6 +1475,8 @@ export async function startStudioServer(scenePath, opts = {}) {
       timingsSidecar: s.timingsSidecar ?? null,
       csrfToken,
       desktopMode,
+      sceneEpoch,
+      relPath: isUnderDir(s.scenePath, realRepoRoot) ? toPosixRel(realRepoRoot, s.scenePath) : path.basename(s.scenePath),
       moduleUrl: `/api/scene-module?v=${s.version}`,
       version: s.version,
       source: s.rawSource,
@@ -1678,6 +1709,400 @@ export async function startStudioServer(scenePath, opts = {}) {
     return { ok: true };
   }
 
+  function _verifyCreatorMutation(req) {
+    const csrfCheck = _verifyMutationRequest(req, { requireCsrf: true });
+    if (!csrfCheck.ok) {
+      return csrfCheck;
+    }
+    if (desktopMode) {
+      return _verifyDesktopRequest(req);
+    }
+    return { ok: true };
+  }
+
+  async function listWorkspaceScenes() {
+    const results = [];
+    const visitedDirs = new Set();
+    const seenRelPaths = new Set();
+    const activeKey = activeState?.scenePath ? normalizePathKey(activeState.scenePath) : '';
+
+    const pushSceneFile = (realFile) => {
+      const relPath = nfc(toPosixRel(realRepoRoot, realFile));
+      const relKey = process.platform === 'win32' ? relPath.toLowerCase() : relPath;
+      if (seenRelPaths.has(relKey)) return;
+      seenRelPaths.add(relKey);
+      results.push({
+        relPath,
+        name: nfc(path.basename(path.dirname(realFile)) === 'scenes'
+          ? path.basename(realFile, path.extname(realFile))
+          : `${path.basename(path.dirname(realFile))}/${path.basename(realFile)}`),
+        active: normalizePathKey(realFile) === activeKey,
+      });
+    };
+
+    const walk = async (dirPath, depth = 0) => {
+      if (depth > 4) return;
+      let realDir;
+      try {
+        realDir = await fs.realpath(dirPath);
+      } catch {
+        return;
+      }
+      const dirKey = normalizePathKey(realDir);
+      if (visitedDirs.has(dirKey)) return;
+      const realScenesKey = normalizePathKey(realScenesDir);
+      if (dirKey !== realScenesKey && !isUnderDir(realDir, realScenesDir)) {
+        return;
+      }
+      visitedDirs.add(dirKey);
+
+      let entries;
+      try {
+        entries = await fs.readdir(realDir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+
+      for (const entry of entries) {
+        if (!entry || entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+        const full = path.join(realDir, entry.name);
+        let lstat;
+        try {
+          lstat = await fs.lstat(full);
+        } catch {
+          continue;
+        }
+        if (lstat.isSymbolicLink()) {
+          let targetReal;
+          try {
+            targetReal = await fs.realpath(full);
+          } catch {
+            continue;
+          }
+          if (!isUnderDir(targetReal, realScenesDir)) continue;
+          const st = await fs.stat(targetReal).catch(() => null);
+          if (!st) continue;
+          if (st.isDirectory()) {
+            await walk(targetReal, depth + 1);
+          } else if (st.isFile() && JS_EXTS.has(path.extname(targetReal).toLowerCase())) {
+            pushSceneFile(targetReal);
+          }
+          continue;
+        }
+        if (lstat.isDirectory()) {
+          await walk(full, depth + 1);
+        } else if (lstat.isFile() && JS_EXTS.has(path.extname(entry.name).toLowerCase())) {
+          if (!isUnderDir(full, realScenesDir)) continue;
+          pushSceneFile(full);
+        }
+      }
+    };
+
+    await walk(realScenesDir, 0);
+    results.sort((a, b) => a.relPath.localeCompare(b.relPath));
+    return results;
+  }
+
+  function resolveSafeRenderOutPath(rawOutPath, mode, sceneId, frame) {
+    const requiredExt = mode === 'thumbnail' ? '.png' : '.mp4';
+    const rendersRoot = path.resolve(realRepoRoot, 'renders');
+    let realRendersDir = rendersRoot;
+    let rendersRootExists = false;
+    try {
+      const rLst = fsSync.lstatSync(rendersRoot);
+      if (rLst.isSymbolicLink()) {
+        throw makeHttpError(403, 'Render output root renders/ cannot be a symbolic link');
+      }
+      if (!rLst.isDirectory()) {
+        throw makeHttpError(403, 'Render output root renders/ must be a directory');
+      }
+      realRendersDir = fsSync.realpathSync(rendersRoot);
+      if (!isUnderDir(realRendersDir, realRepoRoot)) {
+        throw makeHttpError(403, 'Render output root escapes workspace root');
+      }
+      rendersRootExists = true;
+    } catch (err) {
+      if (err?.statusCode) throw err;
+      if (err?.code !== 'ENOENT') {
+        throw makeHttpError(403, 'Render output root is inaccessible');
+      }
+    }
+
+    let candidate;
+    if (rawOutPath === undefined || rawOutPath === null || (typeof rawOutPath === 'string' && rawOutPath.trim() === '')) {
+      const safeStem = nfc(sceneId || 'scene').replace(/[^a-zA-Z0-9._-]/g, '_') || 'scene';
+      const fileName = mode === 'thumbnail' ? `${safeStem}-f${frame}.png` : `${safeStem}.mp4`;
+      candidate = path.resolve(realRendersDir, fileName);
+    } else {
+      if (typeof rawOutPath !== 'string') {
+        throw makeHttpError(400, 'outPath must be a string');
+      }
+      const trimmed = rawOutPath.trim();
+      if (!trimmed) {
+        throw makeHttpError(400, 'outPath must be a non-empty string');
+      }
+      if (trimmed.includes('\0') || /%00/i.test(trimmed)) {
+        throw makeHttpError(403, 'Invalid null byte in outPath');
+      }
+      if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(trimmed) || /%2e%2e/i.test(trimmed)) {
+        throw makeHttpError(403, 'Forbidden path traversal in outPath');
+      }
+      if (/^(\\\\|\/\/)/.test(trimmed)) {
+        throw makeHttpError(400, 'UNC network paths are not allowed for outPath');
+      }
+      candidate = path.isAbsolute(trimmed)
+        ? path.resolve(trimmed)
+        : path.resolve(realRepoRoot, trimmed);
+      if (!isUnderDir(candidate, realRendersDir)) {
+        throw makeHttpError(403, 'outPath must reside strictly inside renders/');
+      }
+    }
+
+    // Walk every existing ancestor inside renders/ and reject any symlink, non-dir, or escape
+    const realRendersCmp = normalizePathKey(realRendersDir);
+    let probe = path.dirname(candidate);
+    while (true) {
+      const probeCmp = normalizePathKey(probe);
+      if (probeCmp === realRendersCmp) {
+        break;
+      }
+      if (!isUnderDir(probe, realRendersDir)) {
+        throw makeHttpError(403, 'Render output directory must reside inside renders/');
+      }
+      let probeLstat = null;
+      try {
+        probeLstat = fsSync.lstatSync(probe);
+      } catch (err) {
+        if (err?.code !== 'ENOENT') {
+          throw makeHttpError(403, 'Render output directory is inaccessible');
+        }
+      }
+      if (probeLstat) {
+        if (probeLstat.isSymbolicLink()) {
+          throw makeHttpError(403, 'Forbidden symlink in render output directory');
+        }
+        if (!probeLstat.isDirectory()) {
+          throw makeHttpError(400, 'Render output parent path is not a directory');
+        }
+        let realProbe;
+        try {
+          realProbe = fsSync.realpathSync(probe);
+        } catch {
+          throw makeHttpError(403, 'Forbidden dangling symlink in render output directory');
+        }
+        if (normalizePathKey(realProbe) !== realRendersCmp && !isUnderDir(realProbe, realRendersDir)) {
+          throw makeHttpError(403, 'Render output directory escapes renders/ via symlink');
+        }
+      }
+      const parent = path.dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+    }
+
+    // Check target itself: reject ANY symlink (403) and ANY existing directory (400)
+    let realTarget = candidate;
+    try {
+      const lst = fsSync.lstatSync(candidate);
+      if (lst.isSymbolicLink()) {
+        throw makeHttpError(403, 'Forbidden symbolic link for render outPath');
+      }
+      if (lst.isDirectory()) {
+        throw makeHttpError(400, 'Render outPath cannot be an existing directory');
+      }
+      realTarget = fsSync.realpathSync(candidate);
+      if (!isUnderDir(realTarget, realRendersDir)) {
+        throw makeHttpError(403, 'Render outPath escapes renders/ directory');
+      }
+    } catch (err) {
+      if (err?.statusCode) throw err;
+      if (err?.code !== 'ENOENT') {
+        throw makeHttpError(403, 'Render outPath is inaccessible');
+      }
+      // Target does not exist yet: resolve its nearest existing parent if renders/ exists
+      if (rendersRootExists) {
+        const relFromRenders = path.relative(realRendersDir, candidate);
+        realTarget = path.resolve(realRendersDir, relFromRenders);
+      }
+    }
+
+    // Validate required extension strictly AFTER resolving real paths
+    if (path.extname(realTarget).toLowerCase() !== requiredExt) {
+      throw makeHttpError(400, `outPath for mode="${mode}" must end with "${requiredExt}"`);
+    }
+
+    return {
+      absOutPath: realTarget,
+      relOutPath: nfc(toPosixRel(realRepoRoot, realTarget)),
+      realRendersDir,
+    };
+  }
+
+  function serializeRenderJob(job) {
+    if (!job) return null;
+    return {
+      id: job.id,
+      pid: job.child?.pid ?? null,
+      mode: job.mode,
+      status: job.status,
+      sceneId: job.sceneId,
+      relScenePath: job.relScenePath,
+      outPath: job.relOutPath,
+      frame: job.frame,
+      progress: job.progress,
+      error: job.error,
+      startedEpoch: job.startedEpoch,
+    };
+  }
+
+  async function runServerFullAudit(auditMode = 'full', { signal = null } = {}) {
+    const s = activeState;
+    if (!s?.scenePath || !s?.sceneDef) {
+      throw makeHttpError(404, 'No active scene available to audit');
+    }
+    if (s.mode === 'memory') {
+      throw makeHttpError(409, 'Cannot audit an unsaved in-memory scene; save or select a file-backed scene first');
+    }
+
+    const sceneDef = s.sceneDef;
+    const expectedDurationSec = sceneDef.durationInFrames / sceneDef.fps;
+    const timeline = new Timeline({
+      fps: sceneDef.fps,
+      seed: 1337,
+      duration: expectedDurationSec,
+    });
+    const audioBridge = createTimelineAudioBridge(timeline);
+    let registry = null;
+    try {
+      registry = createDefaultAssetRegistry({ baseUrl: REPO_ROOT });
+      await registry.load();
+    } catch {
+      registry = null;
+    }
+
+    const comp = new Composition(sceneDef);
+    const compCtx = await comp.setup(sceneDef.props ?? sceneDef.defaultProps ?? {}, {
+      timeline,
+      audio: audioBridge,
+      assets: registry,
+      readyOptions: { checkFonts: false, checkMedia: false },
+    });
+    if (s.timingsSidecar && compCtx.timeline) {
+      compCtx.timeline.loadTimings(s.timingsSidecar);
+    }
+    if (s.layoutSidecar && compCtx.stage) {
+      applyLayoutSidecar(compCtx.stage, compCtx.timeline, s.layoutSidecar);
+    }
+    comp.evaluate(0, compCtx);
+
+    // 1. Visual Auditor
+    let visual;
+    try {
+      const visualRaw = auditMode === 'geometry'
+        ? auditSceneGeometry(compCtx.stage, compCtx.timeline, [0, Math.max(0, Math.floor((sceneDef.durationInFrames - 1) * 0.5)), Math.max(0, sceneDef.durationInFrames - 1)], {
+            evaluateFrame: (f) => comp.evaluate(f, compCtx),
+            includeSpatialPan: true,
+          })
+        : await runVisualAudit(s.scenePath, {
+            layoutSidecar: s.layoutSidecar,
+            timingsSidecar: s.timingsSidecar,
+            includeSpatialPan: true,
+            signal,
+          });
+      const vList = Array.isArray(visualRaw.violations) ? visualRaw.violations : [];
+      visual = {
+        auditor: 'visual',
+        passed: Boolean(visualRaw.passed),
+        sampledFrames: visualRaw.sampledFrames ?? [],
+        errors: vList.filter((v) => v.severity === 'error'),
+        warnings: vList.filter((v) => v.severity === 'warning'),
+        violations: vList,
+        metrics: visualRaw.metrics ?? {},
+      };
+    } catch (visErr) {
+      if (signal?.aborted || visErr?.name === 'AbortError' || visErr?.code === 'ABORT_ERR') {
+        throw makeHttpError(503, 'Audit aborted because Studio server is closing');
+      }
+      const errItem = {
+        frame: 0,
+        severity: 'error',
+        rule: 'visual-runtime-error',
+        nodeIds: [],
+        message: nfc(`VisualAudit failed: ${visErr?.message || visErr}`),
+        details: { error: visErr?.message || String(visErr) },
+      };
+      visual = {
+        auditor: 'visual',
+        passed: false,
+        sampledFrames: [],
+        errors: [errItem],
+        warnings: [],
+        violations: [errItem],
+        metrics: {},
+      };
+    }
+
+    // 2. Sim Auditor
+    const sim = auditSimulations(compCtx.stage);
+
+    // 3. Asset Auditor (includes Vietnam Sovereignty QA)
+    const asset = await auditAssets({
+      stage: compCtx.stage,
+      timeline: compCtx.timeline,
+      registry,
+      rootDir: REPO_ROOT,
+      sceneDir: s.sceneDir,
+      checkDisk: true,
+      checkFonts: true,
+    });
+
+    // 4. Audio Auditor
+    let audio;
+    try {
+      const audioGraph = compCtx.timeline.toAudioEventGraph();
+      const mixDurationSec = Math.max(expectedDurationSec, compCtx.timeline.getDuration());
+      const sampleBank = new SampleBank({
+        sampleRate: 48000,
+        baseDir: s.sceneDir ?? REPO_ROOT,
+      });
+      const mixer = new OfflineMixer({
+        sampleRate: 48000,
+        baseDir: s.sceneDir ?? REPO_ROOT,
+        sampleBank,
+        mastering: true,
+      });
+      const mixed = await mixer.mix(
+        { ...audioGraph, durationSec: mixDurationSec, sampleRate: 48000 },
+        { durationSec: mixDurationSec, sampleRate: 48000, mastering: true },
+      );
+      audio = auditAudioMix(mixed, compCtx.timeline, {
+        expectedDurationSec: mixDurationSec,
+        strictLoudness: true,
+      });
+    } catch {
+      audio = auditAudioGraph(compCtx.timeline);
+    }
+
+    const totalErrors =
+      (visual.errors?.length ?? 0)
+      + (audio.errors?.length ?? 0)
+      + (sim.errors?.length ?? 0)
+      + (asset.errors?.length ?? 0);
+    const totalWarnings =
+      (visual.warnings?.length ?? 0)
+      + (audio.warnings?.length ?? 0)
+      + (sim.warnings?.length ?? 0)
+      + (asset.warnings?.length ?? 0);
+
+    return {
+      ok: true,
+      passed: Boolean(visual.passed && audio.passed && sim.passed && asset.passed),
+      sceneId: nfc(sceneDef.id),
+      relPath: isUnderDir(s.scenePath, realRepoRoot) ? nfc(toPosixRel(realRepoRoot, s.scenePath)) : nfc(path.basename(s.scenePath)),
+      auditors: { visual, audio, sim, asset },
+      summary: { totalErrors, totalWarnings },
+    };
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       const rawUrl = req.url || '/';
@@ -1882,6 +2307,13 @@ export async function startStudioServer(scenePath, opts = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/scene-module') {
+        if (desktopMode || LOOPBACK_HOSTS.has(listenHost.toLowerCase())) {
+          const hostCheck = _verifyHostAndOrigin(req);
+          if (!hostCheck.ok) {
+            sendJson(res, hostCheck.status, { ok: false, error: hostCheck.error });
+            return;
+          }
+        }
         sendText(res, 200, activeState.rewrittenSource, 'application/javascript; charset=utf-8', {
           'Cache-Control': 'no-store',
         });
@@ -2142,6 +2574,13 @@ export async function startStudioServer(scenePath, opts = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/excalidraw/export') {
+        if (desktopMode || LOOPBACK_HOSTS.has(listenHost.toLowerCase())) {
+          const hostCheck = _verifyHostAndOrigin(req);
+          if (!hostCheck.ok) {
+            sendJson(res, hostCheck.status, { ok: false, error: hostCheck.error });
+            return;
+          }
+        }
         if (!activeState.compCtx || !activeState.comp) {
           sendJson(res, 500, { error: 'Active scene stage is unavailable for Excalidraw export' });
           return;
@@ -2220,6 +2659,13 @@ export async function startStudioServer(scenePath, opts = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/layout') {
+        if (desktopMode || LOOPBACK_HOSTS.has(listenHost.toLowerCase())) {
+          const hostCheck = _verifyHostAndOrigin(req);
+          if (!hostCheck.ok) {
+            sendJson(res, hostCheck.status, { ok: false, error: hostCheck.error });
+            return;
+          }
+        }
         const customPath = parsedUrl.searchParams.get('path');
         let sidecarPath;
         try {
@@ -2243,7 +2689,7 @@ export async function startStudioServer(scenePath, opts = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/layout') {
-        const authCheck = _verifyMutationRequest(req, { requireCsrf: true });
+        const authCheck = _verifyCreatorMutation(req);
         if (!authCheck.ok) {
           sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
           return;
@@ -2298,6 +2744,9 @@ export async function startStudioServer(scenePath, opts = {}) {
         const prevLayoutSidecar = activeState.layoutSidecar;
         try {
           if (activeState.compCtx?.stage) {
+            if (activeState.baseLayoutSnapshot) {
+              restoreStageLayoutSnapshot(activeState.baseLayoutSnapshot, activeState.compCtx.timeline);
+            }
             applyLayoutSidecar(activeState.compCtx.stage, activeState.compCtx.timeline, validatedLayout);
             activeState.comp?.evaluate(0, activeState.compCtx);
           }
@@ -2336,6 +2785,13 @@ export async function startStudioServer(scenePath, opts = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/timings') {
+        if (desktopMode || LOOPBACK_HOSTS.has(listenHost.toLowerCase())) {
+          const hostCheck = _verifyHostAndOrigin(req);
+          if (!hostCheck.ok) {
+            sendJson(res, hostCheck.status, { ok: false, error: hostCheck.error });
+            return;
+          }
+        }
         const customPath = parsedUrl.searchParams.get('path');
         let sidecarPath;
         try {
@@ -2360,7 +2816,7 @@ export async function startStudioServer(scenePath, opts = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/timings') {
-        const authCheck = _verifyMutationRequest(req, { requireCsrf: true });
+        const authCheck = _verifyCreatorMutation(req);
         if (!authCheck.ok) {
           sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
           return;
@@ -2469,6 +2925,13 @@ export async function startStudioServer(scenePath, opts = {}) {
       }
 
       if (method === 'GET' && (pathname === '/api/health' || pathname === '/api/desktop/health')) {
+        if (desktopMode || LOOPBACK_HOSTS.has(listenHost.toLowerCase())) {
+          const hostCheck = _verifyHostAndOrigin(req);
+          if (!hostCheck.ok) {
+            sendJson(res, hostCheck.status, { ok: false, error: hostCheck.error });
+            return;
+          }
+        }
         sendJson(res, 200, {
           ok: true,
           mode: desktopMode ? 'desktop' : 'browser',
@@ -2631,7 +3094,580 @@ export async function startStudioServer(scenePath, opts = {}) {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/scenes') {
+        if (desktopMode || LOOPBACK_HOSTS.has(listenHost.toLowerCase())) {
+          const hostCheck = _verifyHostAndOrigin(req);
+          if (!hostCheck.ok) {
+            sendJson(res, hostCheck.status, { ok: false, error: hostCheck.error });
+            return;
+          }
+        }
+        const scenes = await listWorkspaceScenes();
+        const activeRelPath = activeState?.scenePath && isUnderDir(activeState.scenePath, realRepoRoot)
+          ? nfc(toPosixRel(realRepoRoot, activeState.scenePath))
+          : null;
+        sendJson(res, 200, {
+          ok: true,
+          activeSceneRelPath: activeRelPath,
+          sceneEpoch,
+          scenes,
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/scene/select') {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+
+        let rawBody;
+        try {
+          rawBody = await readRequestBody(req, MAX_IMPORT_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+          return;
+        }
+        if (!isPlainObject(body)) {
+          sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+          return;
+        }
+
+        const rawTarget = body.scenePath ?? body.relPath ?? body.path;
+        if (typeof rawTarget !== 'string' || !rawTarget.trim()) {
+          sendJson(res, 400, { ok: false, error: 'scenePath must be a non-empty string' });
+          return;
+        }
+        const trimmedTarget = rawTarget.trim();
+        if (
+          trimmedTarget.includes('\0')
+          || /%00/i.test(trimmedTarget)
+          || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(trimmedTarget)
+          || /%2e%2e/i.test(trimmedTarget)
+        ) {
+          sendJson(res, 403, { ok: false, error: 'Forbidden path traversal in scenePath' });
+          return;
+        }
+        if (/^(\\\\|\/\/)/.test(trimmedTarget)) {
+          sendJson(res, 400, { ok: false, error: 'UNC network paths are not allowed for scenePath' });
+          return;
+        }
+
+        const absTarget = path.isAbsolute(trimmedTarget)
+          ? path.resolve(trimmedTarget)
+          : path.resolve(realRepoRoot, trimmedTarget);
+        const ext = path.extname(absTarget).toLowerCase();
+        if (!JS_EXTS.has(ext)) {
+          sendJson(res, 400, { ok: false, error: `Scene file must have .js or .mjs extension, got "${ext || '(none)'}"` });
+          return;
+        }
+        if (!isUnderDir(absTarget, realScenesDir)) {
+          sendJson(res, 403, { ok: false, error: 'Selected scene must reside inside scenes/' });
+          return;
+        }
+
+        let realFile;
+        try {
+          realFile = await assertRealContainment(absTarget, realScenesDir, realScenesDir);
+        } catch (err) {
+          sendJson(res, err?.code === 'ENOENT' ? 404 : 403, { ok: false, error: 'Scene file not found or forbidden' });
+          return;
+        }
+        if (!realFile) {
+          sendJson(res, 403, { ok: false, error: 'Selected scene escapes scenes/ containment' });
+          return;
+        }
+        const realExt = path.extname(realFile).toLowerCase();
+        if (!JS_EXTS.has(realExt)) {
+          sendJson(res, 400, { ok: false, error: `Resolved scene file must have .js or .mjs extension, got "${realExt || '(none)'}"` });
+          return;
+        }
+
+        const myOpenSeq = ++openSceneSeq;
+        let validated;
+        let nextState;
+        try {
+          validated = await validateStudioScene(realFile, { props: options.props });
+          nextState = await buildStateFromFile(validated);
+          if (nextState.nodeEvalError) {
+            throw nextState.nodeEvalError;
+          }
+        } catch (err) {
+          sendJson(res, 422, { ok: false, error: err?.message || 'Invalid scene module' });
+          return;
+        }
+
+        if (myOpenSeq !== openSceneSeq || isClosed) {
+          sendJson(res, 409, { ok: false, error: 'Scene switch superseded by a newer request' });
+          return;
+        }
+
+        sceneEpoch += 1;
+        activeState = nextState;
+        armWatchersForScene(validated);
+
+        const relPath = nfc(toPosixRel(realRepoRoot, activeState.scenePath));
+        const switchPayload = {
+          version: activeState.version,
+          id: nfc(activeState.sceneDef.id),
+          durationInFrames: activeState.sceneDef.durationInFrames,
+          scenePath: activeState.scenePath,
+          relPath,
+          sceneEpoch,
+        };
+        broadcastSse('scene-switched', switchPayload);
+        sendJson(res, 200, { ok: true, ...switchPayload });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/render/status') {
+        if (desktopMode || LOOPBACK_HOSTS.has(listenHost.toLowerCase())) {
+          const hostCheck = _verifyHostAndOrigin(req);
+          if (!hostCheck.ok) {
+            sendJson(res, hostCheck.status, { ok: false, error: hostCheck.error });
+            return;
+          }
+        }
+        sendJson(res, 200, {
+          ok: true,
+          busy: Boolean(renderStarting || renderCancelling || (activeRenderJob && activeRenderJob.status === 'running')),
+          job: serializeRenderJob(activeRenderJob ?? lastRenderJob),
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/render') {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        if (activeState?.mode === 'memory') {
+          sendJson(res, 409, {
+            ok: false,
+            error: 'Cannot render an unsaved in-memory scene; save or select a file-backed scene first',
+          });
+          return;
+        }
+        if (renderStarting || renderCancelling || (activeRenderJob && activeRenderJob.status === 'running')) {
+          sendJson(res, 409, {
+            ok: false,
+            error: 'A render job is already active',
+            job: serializeRenderJob(activeRenderJob),
+          });
+          return;
+        }
+
+        let rawBody;
+        try {
+          rawBody = await readRequestBody(req, MAX_IMPORT_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+
+        // Re-check synchronously after async body read to close TOCTOU double-spawn race
+        if (activeState?.mode === 'memory') {
+          sendJson(res, 409, {
+            ok: false,
+            error: 'Cannot render an unsaved in-memory scene; save or select a file-backed scene first',
+          });
+          return;
+        }
+        if (renderStarting || renderCancelling || (activeRenderJob && activeRenderJob.status === 'running')) {
+          sendJson(res, 409, {
+            ok: false,
+            error: 'A render job is already active',
+            job: serializeRenderJob(activeRenderJob),
+          });
+          return;
+        }
+
+        let body = {};
+        if (rawBody && rawBody.trim()) {
+          try {
+            body = JSON.parse(rawBody);
+          } catch (err) {
+            sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+            return;
+          }
+          if (!isPlainObject(body)) {
+            sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+            return;
+          }
+        }
+
+        const mode = body.mode ?? 'thumbnail';
+        if (mode !== 'thumbnail' && mode !== 'mp4') {
+          sendJson(res, 400, { ok: false, error: `Invalid render mode "${mode}": expected "thumbnail" or "mp4"` });
+          return;
+        }
+
+        const maxFrame = Math.max(0, (activeState?.sceneDef?.durationInFrames ?? 1) - 1);
+        let frame = 0;
+        if (body.frame !== undefined && body.frame !== null) {
+          if (typeof body.frame !== 'number' || !Number.isInteger(body.frame)) {
+            sendJson(res, 400, { ok: false, error: `Invalid frame ${JSON.stringify(body.frame)}: expected integer number` });
+            return;
+          }
+          frame = body.frame;
+        }
+        if (frame < 0 || (mode === 'thumbnail' && frame > maxFrame)) {
+          sendJson(res, 400, { ok: false, error: `Invalid frame ${body.frame}: expected integer in [0, ${maxFrame}]` });
+          return;
+        }
+
+        if (body.chunks !== undefined && body.chunks !== null) {
+          if (typeof body.chunks !== 'boolean') {
+            sendJson(res, 400, { ok: false, error: `Invalid chunks ${JSON.stringify(body.chunks)}: expected boolean` });
+            return;
+          }
+        }
+        if (body.crf !== undefined && body.crf !== null) {
+          if (typeof body.crf !== 'number' || !Number.isInteger(body.crf) || body.crf < 0 || body.crf > 51) {
+            sendJson(res, 400, { ok: false, error: `Invalid crf "${body.crf}": expected integer in [0, 51]` });
+            return;
+          }
+        }
+        if (body.proxy !== undefined && body.proxy !== null) {
+          if (typeof body.proxy !== 'number' || !Number.isFinite(body.proxy) || body.proxy < 0.1 || body.proxy > 1.0) {
+            sendJson(res, 400, { ok: false, error: `Invalid proxy "${body.proxy}": expected finite number in [0.1, 1.0]` });
+            return;
+          }
+        }
+        if (body.chunkFrames !== undefined && body.chunkFrames !== null) {
+          if (typeof body.chunkFrames !== 'number' || !Number.isInteger(body.chunkFrames) || body.chunkFrames < 1) {
+            sendJson(res, 400, { ok: false, error: `Invalid chunkFrames "${body.chunkFrames}": expected integer >= 1` });
+            return;
+          }
+        }
+        if (body.recycleEvery !== undefined && body.recycleEvery !== null) {
+          if (typeof body.recycleEvery !== 'number' || !Number.isInteger(body.recycleEvery) || body.recycleEvery < 0) {
+            sendJson(res, 400, { ok: false, error: `Invalid recycleEvery "${body.recycleEvery}": expected integer >= 0` });
+            return;
+          }
+        }
+
+        let resolvedOut;
+        try {
+          resolvedOut = resolveSafeRenderOutPath(body.outPath, mode, activeState.sceneDef.id, frame);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+
+        renderStarting = true;
+        let child;
+        let job;
+        try {
+          await fs.mkdir(path.dirname(resolvedOut.absOutPath), { recursive: true });
+          const realOutParent = await fs.realpath(path.dirname(resolvedOut.absOutPath));
+          const realRendersAfterMkdir = await fs.realpath(path.resolve(realRepoRoot, 'renders'));
+          if (
+            normalizePathKey(realOutParent) !== normalizePathKey(realRendersAfterMkdir)
+            && !isUnderDir(realOutParent, realRendersAfterMkdir)
+          ) {
+            sendJson(res, 403, { ok: false, error: 'Render output directory escapes renders/ containment' });
+            return;
+          }
+          if (isClosed) {
+            sendJson(res, 503, { ok: false, error: 'Studio server is closing' });
+            return;
+          }
+
+          const cliBin = path.join(REPO_ROOT, 'bin', 'fremion.js');
+          const cliArgs = mode === 'thumbnail'
+            ? [cliBin, 'thumbnail', activeState.scenePath, '--frame', String(frame), '--out', resolvedOut.absOutPath]
+            : [
+                cliBin,
+                'render',
+                activeState.scenePath,
+                '--out',
+                resolvedOut.absOutPath,
+                ...(body.crf !== undefined && body.crf !== null ? ['--crf', String(body.crf)] : []),
+                ...(body.proxy !== undefined && body.proxy !== null ? ['--proxy', String(body.proxy)] : []),
+                ...(body.chunks === true ? ['--chunks'] : []),
+                ...(body.chunkFrames !== undefined && body.chunkFrames !== null ? ['--chunk-frames', String(body.chunkFrames)] : []),
+                ...(body.recycleEvery !== undefined && body.recycleEvery !== null ? ['--recycle-every', String(body.recycleEvery)] : []),
+              ];
+
+          const jobId = `render_${++renderJobSeq}`;
+          child = spawn(process.execPath, cliArgs, {
+            cwd: REPO_ROOT,
+            env: { ...process.env, FREMION_PROGRESS_LINES: '1' },
+            windowsHide: true,
+            detached: process.platform !== 'win32',
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+
+          job = {
+            id: jobId,
+            mode,
+            status: 'running',
+            sceneId: nfc(activeState.sceneDef.id),
+            scenePath: activeState.scenePath,
+            relScenePath: isUnderDir(activeState.scenePath, realRepoRoot)
+              ? nfc(toPosixRel(realRepoRoot, activeState.scenePath))
+              : nfc(path.basename(activeState.scenePath)),
+            outPath: resolvedOut.absOutPath,
+            relOutPath: resolvedOut.relOutPath,
+            frame,
+            progress: 0,
+            error: null,
+            cancelled: false,
+            startedEpoch: sceneEpoch,
+            child,
+            stderrBuf: '',
+          };
+          activeRenderJob = job;
+          lastRenderJob = job;
+        } finally {
+          renderStarting = false;
+        }
+
+        broadcastSse('render-progress', {
+          jobId: job.id,
+          mode: job.mode,
+          status: 'running',
+          progress: 0,
+          outPath: job.relOutPath,
+          frame: job.frame,
+        });
+
+        let stdoutLineBuf = '';
+        child.stdout?.on('data', (chunk) => {
+          if (job.status !== 'running' || job.cancelled || isClosed) return;
+          stdoutLineBuf = (stdoutLineBuf + chunk.toString('utf8')).slice(-4096);
+          const re = /FREMION_PROGRESS\s+(\d{1,3})%/g;
+          let latestPct = null;
+          let match;
+          while ((match = re.exec(stdoutLineBuf)) !== null) {
+            latestPct = Number(match[1]);
+          }
+          const lastNl = stdoutLineBuf.lastIndexOf('\n');
+          if (lastNl >= 0) {
+            stdoutLineBuf = stdoutLineBuf.slice(lastNl + 1);
+          }
+          if (latestPct !== null && Number.isFinite(latestPct)) {
+            const pct = Math.max(0, Math.min(99, latestPct)) / 100;
+            if (pct > job.progress) {
+              job.progress = pct;
+              broadcastSse('render-progress', {
+                jobId: job.id,
+                mode: job.mode,
+                status: 'running',
+                progress: job.progress,
+                outPath: job.relOutPath,
+              });
+            }
+          }
+        });
+
+        child.stderr?.on('data', (chunk) => {
+          job.stderrBuf = (job.stderrBuf + chunk.toString('utf8')).slice(-4096);
+        });
+
+        const finalizeJob = (code, errObj = null) => {
+          if (job.status !== 'running') return;
+          if (activeRenderJob === job && !renderCancelling) {
+            activeRenderJob = null;
+          }
+          if (job.cancelled) {
+            job.status = 'cancelled';
+            broadcastSse('render-cancelled', {
+              jobId: job.id,
+              mode: job.mode,
+              status: 'cancelled',
+              outPath: job.relOutPath,
+            });
+            return;
+          }
+          if (code === 0 && !errObj) {
+            job.status = 'completed';
+            job.progress = 1;
+            broadcastSse('render-complete', {
+              jobId: job.id,
+              mode: job.mode,
+              status: 'completed',
+              progress: 1,
+              outPath: job.relOutPath,
+              frame: job.frame,
+            });
+          } else {
+            job.status = 'error';
+            job.error = nfc(errObj?.message || job.stderrBuf.trim() || `Render exited with code ${code}`);
+            broadcastSse('render-error', {
+              jobId: job.id,
+              mode: job.mode,
+              status: 'error',
+              error: job.error,
+              outPath: job.relOutPath,
+            });
+          }
+        };
+
+        child.once('error', (err) => finalizeJob(1, err));
+        child.once('close', (code) => finalizeJob(code ?? 1));
+
+        sendJson(res, 202, {
+          ok: true,
+          started: true,
+          job: serializeRenderJob(job),
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/render/cancel') {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        if (renderCancelling && activeCancelPromise) {
+          await activeCancelPromise;
+          sendJson(res, 200, {
+            ok: true,
+            cancelled: true,
+            job: serializeRenderJob(lastRenderJob),
+          });
+          return;
+        }
+        const job = activeRenderJob;
+        if (!job || job.status !== 'running') {
+          sendJson(res, 200, {
+            ok: true,
+            cancelled: false,
+            job: serializeRenderJob(lastRenderJob),
+          });
+          return;
+        }
+        job.cancelled = true;
+        job.status = 'cancelled';
+        renderCancelling = true;
+        const pid = job.child?.pid;
+        activeCancelPromise = (async () => {
+          try {
+            if (pid) {
+              await killPidTreeAsync(pid).catch(() => {});
+            }
+          } finally {
+            if (activeRenderJob === job) {
+              activeRenderJob = null;
+            }
+            renderCancelling = false;
+            activeCancelPromise = null;
+          }
+        })();
+        await activeCancelPromise;
+        broadcastSse('render-cancelled', {
+          jobId: job.id,
+          mode: job.mode,
+          status: 'cancelled',
+          outPath: job.relOutPath,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          cancelled: true,
+          job: serializeRenderJob(job),
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/audit') {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        if (activeState?.mode === 'memory') {
+          sendJson(res, 409, {
+            ok: false,
+            error: 'Cannot audit an unsaved in-memory scene; save or select a file-backed scene first',
+          });
+          return;
+        }
+        if (activeAuditRunning) {
+          sendJson(res, 409, { ok: false, error: 'A full QA audit is already running' });
+          return;
+        }
+
+        let rawBody = '';
+        try {
+          rawBody = await readRequestBody(req, MAX_IMPORT_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let body = {};
+        if (rawBody && rawBody.trim()) {
+          try {
+            body = JSON.parse(rawBody);
+          } catch (err) {
+            sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+            return;
+          }
+          if (!isPlainObject(body)) {
+            sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+            return;
+          }
+        }
+        const auditMode = body.mode === 'geometry' ? 'geometry' : 'full';
+
+        // Re-check synchronously after async body read to prevent concurrent audits
+        if (activeState?.mode === 'memory') {
+          sendJson(res, 409, {
+            ok: false,
+            error: 'Cannot audit an unsaved in-memory scene; save or select a file-backed scene first',
+          });
+          return;
+        }
+        if (activeAuditRunning || isClosed) {
+          sendJson(res, isClosed ? 503 : 409, { ok: false, error: isClosed ? 'Studio server is closing' : 'A full QA audit is already running' });
+          return;
+        }
+        activeAuditRunning = true;
+        const auditAc = new AbortController();
+        activeAuditController = auditAc;
+        const auditRun = runServerFullAudit(auditMode, { signal: auditAc.signal });
+        activeAuditPromise = auditRun;
+        try {
+          const report = await auditRun;
+          if (!res.writableEnded) {
+            sendJson(res, 200, report);
+          }
+        } catch (err) {
+          if (!res.writableEnded) {
+            sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Audit failed' });
+          }
+        } finally {
+          if (activeAuditController === auditAc) {
+            activeAuditController = null;
+          }
+          if (activeAuditPromise === auditRun) {
+            activeAuditPromise = null;
+          }
+          activeAuditRunning = false;
+        }
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/events') {
+        if (desktopMode || LOOPBACK_HOSTS.has(listenHost.toLowerCase())) {
+          const hostCheck = _verifyHostAndOrigin(req);
+          if (!hostCheck.ok) {
+            sendJson(res, hostCheck.status, { ok: false, error: hostCheck.error });
+            return;
+          }
+        }
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
           'Cache-Control': 'no-store',
@@ -2792,18 +3828,47 @@ export async function startStudioServer(scenePath, opts = {}) {
       }
     }
     watchers.clear();
-    closePromise = new Promise((resolve) => {
-      for (const client of sseClients) {
-        try {
-          client.end();
-        } catch {
-          // ignore
+    const renderJobToKill = activeRenderJob;
+    const cancelToAwait = activeCancelPromise;
+    const auditToAwait = activeAuditPromise;
+    if (activeAuditController) {
+      try {
+        activeAuditController.abort(new Error('Studio server closing'));
+      } catch {
+        // ignore
+      }
+    }
+    closePromise = (async () => {
+      if (cancelToAwait) {
+        await cancelToAwait.catch(() => {});
+      }
+      if (renderJobToKill && renderJobToKill.status === 'running') {
+        renderJobToKill.cancelled = true;
+        renderJobToKill.status = 'cancelled';
+        const pid = renderJobToKill.child?.pid;
+        if (pid) {
+          await killPidTreeAsync(pid).catch(() => {});
+        }
+        if (activeRenderJob === renderJobToKill) {
+          activeRenderJob = null;
         }
       }
-      sseClients.clear();
-      server.closeAllConnections?.();
-      server.close(() => resolve());
-    });
+      if (auditToAwait) {
+        await auditToAwait.catch(() => {});
+      }
+      await new Promise((resolve) => {
+        for (const client of sseClients) {
+          try {
+            client.end();
+          } catch {
+            // ignore
+          }
+        }
+        sseClients.clear();
+        server.closeAllConnections?.();
+        server.close(() => resolve());
+      });
+    })();
     return closePromise;
   };
 

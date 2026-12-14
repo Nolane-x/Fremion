@@ -75,6 +75,7 @@ export class CharacterPanelController {
     this.onApplyPose = opts.onApplyPose ?? (() => {});
     this.onPreviewAction = opts.onPreviewAction ?? null;
     this.onClearPreview = opts.onClearPreview ?? null;
+    this.onBeforeScheduleAction = opts.onBeforeScheduleAction ?? null;
     this.onScheduleAction = opts.onScheduleAction ?? (() => {});
     this.onClearIk = opts.onClearIk ?? (() => {});
     this.onRender = opts.onRender ?? (() => {});
@@ -604,6 +605,7 @@ export class CharacterPanelController {
         const tl = this.getTimeline();
         if (!activeRig || !tl) return;
         this.onClearPreview?.();
+        const beforeCtx = this.onBeforeScheduleAction?.(activeRig, action);
         if (activeRig._initialState && typeof activeRig.resetToInitialState === 'function') {
           activeRig.resetToInitialState();
         }
@@ -613,7 +615,7 @@ export class CharacterPanelController {
           activeRig.captureInitialState();
         }
         tl.bake?.();
-        this.onScheduleAction(activeRig, action, res);
+        this.onScheduleAction(activeRig, action, res, beforeCtx);
         this.onRender();
         this.onStatus(`Scheduled ${nfc(action.id)} @ ${at.toFixed(2)}s`);
       });

@@ -7,7 +7,7 @@
  */
 
 import { PALETTE, LAYOUT } from './palette.js';
-import { Group, mulMatrix, invertMatrix, transformPoint, normalizeClipRect, quantizeFrame } from './node.js';
+import { Group, mulMatrix, invertMatrix, transformPoint, normalizeClipRect, normalizeClipShape, quantizeFrame } from './node.js';
 import { Camera } from './camera.js';
 import { createPrng, deriveSeed } from './prng.js';
 
@@ -55,45 +55,210 @@ function clipPolygonHalfPlane(poly, a, b) {
   return out;
 }
 
+function isConvexPolygon(poly) {
+  if (!Array.isArray(poly) || poly.length < 3) return false;
+  let sign = 0;
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    const c = poly[(i + 2) % n];
+    const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    if (Math.abs(cross) > 1e-9) {
+      const s = cross > 0 ? 1 : -1;
+      if (sign === 0) sign = s;
+      else if (s !== sign) return false;
+    }
+  }
+  return true;
+}
+
 function fmtClipPx(n) {
   const rounded = Number(n.toFixed(6));
   return Object.is(rounded, -0) ? 0 : rounded;
 }
 
-function computeDomClipPath(node, el, ancestorClips) {
-  const hasOwnClip = !!node.clipRect;
-  if (ancestorClips.length === 0 && !hasOwnClip) {
-    return '';
+function clipShapeToCssSingle(cs, w, h) {
+  if (cs.type === 'circle') {
+    if (cs.r <= 0) return 'inset(50%)';
+    return `circle(${fmtClipPx(cs.r)}px at ${fmtClipPx(w * 0.5 + cs.cx)}px ${fmtClipPx(h * 0.5 + cs.cy)}px)`;
+  }
+  if (cs.type === 'roundedRect') {
+    if (cs.width <= 0 || cs.height <= 0) return 'inset(50%)';
+    const top = fmtClipPx(h * 0.5 + cs.y);
+    const left = fmtClipPx(w * 0.5 + cs.x);
+    const right = fmtClipPx(w * 0.5 - (cs.x + cs.width));
+    const bottom = fmtClipPx(h * 0.5 - (cs.y + cs.height));
+    const rr = fmtClipPx(Math.min(cs.radius, cs.width * 0.5, cs.height * 0.5));
+    return `inset(${top}px ${right}px ${bottom}px ${left}px round ${rr}px)`;
+  }
+  if (cs.type === 'polygon') {
+    const pts = cs.points.map(([px, py]) => `${fmtClipPx(w * 0.5 + px)}px ${fmtClipPx(h * 0.5 + py)}px`);
+    return `polygon(${pts.join(', ')})`;
+  }
+  return '';
+}
+
+function approximateClipShapePolygon(cs, relMat) {
+  if (cs.type === 'circle') {
+    if (cs.r <= 0) return [];
+    const steps = 32;
+    const poly = [];
+    for (let i = 0; i < steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      poly.push(transformPoint(relMat, cs.cx + Math.cos(a) * cs.r, cs.cy + Math.sin(a) * cs.r));
+    }
+    if (polygonSignedArea(poly) < 0) poly.reverse();
+    return poly;
+  }
+  if (cs.type === 'roundedRect') {
+    if (cs.width <= 0 || cs.height <= 0) return [];
+    const rr = Math.min(cs.radius, cs.width * 0.5, cs.height * 0.5);
+    const { x, y, width, height } = cs;
+    const raw = [];
+    if (rr <= 1e-6) {
+      raw.push([x, y], [x + width, y], [x + width, y + height], [x, y + height]);
+    } else {
+      const segs = 6;
+      const corners = [
+        { cx: x + width - rr, cy: y + rr, a0: -Math.PI * 0.5, a1: 0 },
+        { cx: x + width - rr, cy: y + height - rr, a0: 0, a1: Math.PI * 0.5 },
+        { cx: x + rr, cy: y + height - rr, a0: Math.PI * 0.5, a1: Math.PI },
+        { cx: x + rr, cy: y + rr, a0: Math.PI, a1: Math.PI * 1.5 },
+      ];
+      for (const c of corners) {
+        for (let s = 0; s <= segs; s++) {
+          const a = c.a0 + ((c.a1 - c.a0) * s) / segs;
+          raw.push([c.cx + Math.cos(a) * rr, c.cy + Math.sin(a) * rr]);
+        }
+      }
+    }
+    const poly = raw.map(([px, py]) => transformPoint(relMat, px, py));
+    if (polygonSignedArea(poly) < 0) poly.reverse();
+    return poly;
+  }
+  if (cs.type === 'polygon') {
+    const poly = cs.points.map(([px, py]) => transformPoint(relMat, px, py));
+    if (polygonSignedArea(poly) < 0) poly.reverse();
+    return poly;
+  }
+  return [];
+}
+
+function computeDomClipPaths(node, el, ancestorClips) {
+  const hasOwnRect = !!node.clipRect;
+  const hasOwnShape = !!node.clipShape;
+  if (ancestorClips.length === 0 && !hasOwnRect && !hasOwnShape) {
+    return { clipPaths: [], width: 0, height: 0 };
   }
 
   const lb = typeof node.getLocalBounds === 'function' ? node.getLocalBounds() : { width: 0, height: 0 };
   const w = el.offsetWidth || lb.width || 0;
   const h = el.offsetHeight || lb.height || 0;
 
-  if (ancestorClips.length === 0 && hasOwnClip) {
+  if (ancestorClips.length === 0 && hasOwnShape && !hasOwnRect) {
+    const cs = normalizeClipShape(node.clipShape);
+    return { clipPaths: [clipShapeToCssSingle(cs, w, h)], width: w, height: h };
+  }
+
+  if (ancestorClips.length === 0 && hasOwnRect && !hasOwnShape) {
     const cr = normalizeClipRect(node.clipRect);
-    if (cr.width <= 0 || cr.height <= 0) return 'inset(50%)';
+    if (cr.width <= 0 || cr.height <= 0) return { clipPaths: ['inset(50%)'], width: w, height: h };
     const top = h * 0.5 + cr.y;
     const left = w * 0.5 + cr.x;
     const right = w * 0.5 - (cr.x + cr.width);
     const bottom = h * 0.5 - (cr.y + cr.height);
-    return `inset(${top}px ${right}px ${bottom}px ${left}px)`;
+    return { clipPaths: [`inset(${top}px ${right}px ${bottom}px ${left}px)`], width: w, height: h };
   }
 
   const nodeWorldMat = node.getWorldMatrix();
   const invNodeMat = invertMatrix(nodeWorldMat);
-  if (!invNodeMat) return 'inset(50%)';
+  if (!invNodeMat) return { clipPaths: ['inset(50%)'], width: w, height: h };
 
-  const clips = hasOwnClip
-    ? [...ancestorClips, { cr: normalizeClipRect(node.clipRect), worldMat: nodeWorldMat }]
-    : ancestorClips;
+  const clips = [...ancestorClips];
+  if (hasOwnRect) {
+    clips.push({ kind: 'rect', cr: normalizeClipRect(node.clipRect), worldMat: nodeWorldMat });
+  }
+  if (hasOwnShape) {
+    clips.push({ kind: 'shape', cs: normalizeClipShape(node.clipShape), worldMat: nodeWorldMat });
+  }
 
+  // Fast exact CSS path for a single clipShape (e.g. inherited from an ancestor Group)
+  if (clips.length === 1 && clips[0].kind === 'shape') {
+    const c = clips[0];
+    const rel = mulMatrix(invNodeMat, c.worldMat);
+    const cs = c.cs;
+    if (cs.type === 'circle') {
+      const sx = Math.hypot(rel[0], rel[1]);
+      const sy = Math.hypot(rel[2], rel[3]);
+      const dot = rel[0] * rel[2] + rel[1] * rel[3];
+      if (Math.abs(sx - sy) < 1e-6 && Math.abs(dot) < 1e-6) {
+        const center = transformPoint(rel, cs.cx, cs.cy);
+        const effR = cs.r * sx;
+        if (effR <= 0) return { clipPaths: ['inset(50%)'], width: w, height: h };
+        return {
+          clipPaths: [`circle(${fmtClipPx(effR)}px at ${fmtClipPx(w * 0.5 + center.x)}px ${fmtClipPx(h * 0.5 + center.y)}px)`],
+          width: w,
+          height: h,
+        };
+      }
+      const poly = approximateClipShapePolygon(cs, rel);
+      if (poly.length < 3) return { clipPaths: ['inset(50%)'], width: w, height: h };
+      return {
+        clipPaths: [`polygon(${poly.map((p) => `${fmtClipPx(w * 0.5 + p.x)}px ${fmtClipPx(h * 0.5 + p.y)}px`).join(', ')})`],
+        width: w,
+        height: h,
+      };
+    }
+    if (cs.type === 'roundedRect') {
+      if (cs.width <= 0 || cs.height <= 0) return { clipPaths: ['inset(50%)'], width: w, height: h };
+      const axisZeroOffDiag = Math.abs(rel[1]) < 1e-9 && Math.abs(rel[2]) < 1e-9;
+      const sx = Math.abs(rel[0]);
+      const sy = Math.abs(rel[3]);
+      if (axisZeroOffDiag && Math.abs(sx - sy) < 1e-6) {
+        const p0 = transformPoint(rel, cs.x, cs.y);
+        const p1 = transformPoint(rel, cs.x + cs.width, cs.y + cs.height);
+        const minX = Math.min(p0.x, p1.x);
+        const maxX = Math.max(p0.x, p1.x);
+        const minY = Math.min(p0.y, p1.y);
+        const maxY = Math.max(p0.y, p1.y);
+        const top = fmtClipPx(h * 0.5 + minY);
+        const left = fmtClipPx(w * 0.5 + minX);
+        const right = fmtClipPx(w * 0.5 - maxX);
+        const bottom = fmtClipPx(h * 0.5 - maxY);
+        const rr = fmtClipPx(Math.min(cs.radius * sx, (maxX - minX) * 0.5, (maxY - minY) * 0.5));
+        return { clipPaths: [`inset(${top}px ${right}px ${bottom}px ${left}px round ${rr}px)`], width: w, height: h };
+      }
+      const poly = approximateClipShapePolygon(cs, rel);
+      if (poly.length < 3) return { clipPaths: ['inset(50%)'], width: w, height: h };
+      return {
+        clipPaths: [`polygon(${poly.map((p) => `${fmtClipPx(w * 0.5 + p.x)}px ${fmtClipPx(h * 0.5 + p.y)}px`).join(', ')})`],
+        width: w,
+        height: h,
+      };
+    }
+    if (cs.type === 'polygon') {
+      const pts = cs.points.map(([px, py]) => {
+        const tp = transformPoint(rel, px, py);
+        return `${fmtClipPx(w * 0.5 + tp.x)}px ${fmtClipPx(h * 0.5 + tp.y)}px`;
+      });
+      return { clipPaths: [`polygon(${pts.join(', ')})`], width: w, height: h };
+    }
+  }
+
+  const hasAnyShape = clips.some((c) => c.kind === 'shape');
   const quads = [];
-  let allAxisAligned = true;
+  let allAxisAligned = !hasAnyShape;
 
   for (const c of clips) {
-    if (c.cr.width <= 0 || c.cr.height <= 0) return 'inset(50%)';
     const rel = mulMatrix(invNodeMat, c.worldMat);
+    if (c.kind === 'shape') {
+      const shapePoly = approximateClipShapePolygon(c.cs, rel);
+      if (shapePoly.length < 3) return { clipPaths: ['inset(50%)'], width: w, height: h };
+      quads.push(shapePoly);
+      continue;
+    }
+    if (c.cr.width <= 0 || c.cr.height <= 0) return { clipPaths: ['inset(50%)'], width: w, height: h };
     const axisZeroOffDiag = Math.abs(rel[1]) < 1e-9 && Math.abs(rel[2]) < 1e-9;
     const axisZeroDiag = Math.abs(rel[0]) < 1e-9 && Math.abs(rel[3]) < 1e-9;
     if (!axisZeroOffDiag && !axisZeroDiag) {
@@ -128,33 +293,61 @@ function computeDomClipPath(node, el, ancestorClips) {
       maxY = Math.min(maxY, qMaxY);
     }
     if (maxX <= minX + 1e-9 || maxY <= minY + 1e-9) {
-      return 'inset(50%)';
+      return { clipPaths: ['inset(50%)'], width: w, height: h };
     }
     const top = fmtClipPx(h * 0.5 + minY);
     const left = fmtClipPx(w * 0.5 + minX);
     const right = fmtClipPx(w * 0.5 - maxX);
     const bottom = fmtClipPx(h * 0.5 - maxY);
-    return `inset(${top}px ${right}px ${bottom}px ${left}px)`;
+    return { clipPaths: [`inset(${top}px ${right}px ${bottom}px ${left}px)`], width: w, height: h };
   }
 
-  let poly = quads[0];
-  for (let i = 1; i < quads.length; i++) {
-    const clipQuad = quads[i];
+  // Partition into concave vs convex clip polygons.
+  // Sutherland-Hodgman is exact when clipping a single (convex or concave) subject against any number of convex clippers.
+  // When >= 2 concave polygons exist, emit one CSS clip-path per concave polygon (after clipping the first against all convex clippers)
+  // so nested DOM wrapper divs apply exact pixel-level set intersection without truncating interior concavities.
+  const concaveQuads = [];
+  const convexQuads = [];
+  for (const q of quads) {
+    if (isConvexPolygon(q)) convexQuads.push(q);
+    else concaveQuads.push(q);
+  }
+
+  const formatPolyCss = (poly) => {
+    if (!poly || poly.length < 3 || Math.abs(polygonSignedArea(poly)) < 1e-6) {
+      return 'inset(50%)';
+    }
+    const pts = poly.map((p) => `${fmtClipPx(w * 0.5 + p.x)}px ${fmtClipPx(h * 0.5 + p.y)}px`);
+    return `polygon(${pts.join(', ')})`;
+  };
+
+  let primaryPoly = concaveQuads.length > 0 ? concaveQuads[0] : convexQuads[0];
+  const convexClippers = concaveQuads.length > 0 ? convexQuads : convexQuads.slice(1);
+  for (let i = 0; i < convexClippers.length; i++) {
+    const clipQuad = convexClippers[i];
     for (let e = 0; e < clipQuad.length; e++) {
       const a = clipQuad[e];
       const b = clipQuad[(e + 1) % clipQuad.length];
-      poly = clipPolygonHalfPlane(poly, a, b);
-      if (poly.length === 0) break;
+      primaryPoly = clipPolygonHalfPlane(primaryPoly, a, b);
+      if (primaryPoly.length === 0) break;
     }
-    if (poly.length === 0) break;
+    if (primaryPoly.length === 0) break;
   }
 
-  if (poly.length < 3 || Math.abs(polygonSignedArea(poly)) < 1e-6) {
-    return 'inset(50%)';
+  const primaryCss = formatPolyCss(primaryPoly);
+  if (primaryCss === 'inset(50%)' || concaveQuads.length <= 1) {
+    return { clipPaths: [primaryCss], width: w, height: h };
   }
 
-  const pts = poly.map((p) => `${fmtClipPx(w * 0.5 + p.x)}px ${fmtClipPx(h * 0.5 + p.y)}px`);
-  return `polygon(${pts.join(', ')})`;
+  const clipPaths = [primaryCss];
+  for (let cIdx = 1; cIdx < concaveQuads.length; cIdx++) {
+    const cCss = formatPolyCss(concaveQuads[cIdx]);
+    if (cCss === 'inset(50%)') {
+      return { clipPaths: ['inset(50%)'], width: w, height: h };
+    }
+    clipPaths.push(cCss);
+  }
+  return { clipPaths, width: w, height: h };
 }
 
 export class Stage {
@@ -425,6 +618,22 @@ export class Stage {
     const H = this.height;
     let zOrder = 1;
 
+    const unwrapClipWrappers = (el) => {
+      const wrappers = el._fmClipWrappers;
+      if (Array.isArray(wrappers) && wrappers.length > 0) {
+        if (el.parentNode !== layer && typeof layer.appendChild === 'function') {
+          layer.appendChild(el);
+        }
+        const outer = wrappers[0];
+        if (outer?.parentNode && typeof outer.parentNode.removeChild === 'function') {
+          outer.parentNode.removeChild(outer);
+        } else if (typeof outer?.remove === 'function') {
+          outer.remove();
+        }
+        el._fmClipWrappers = null;
+      }
+    };
+
     const visit = (node, parentOpacity, parentVisible, inheritedParallax, ancestorClips = []) => {
       const effectiveVisible = parentVisible && node.visible !== false;
       const effectiveOpacity = parentOpacity * Math.max(0, Math.min(1, node.opacity ?? 1));
@@ -432,15 +641,16 @@ export class Stage {
 
       const el = typeof node.getDomElement === 'function' ? node.getDomElement() : node._domElement;
       if (el) {
-        if (el.parentNode !== layer && typeof layer.appendChild === 'function') {
-          layer.appendChild(el);
-        }
         if (el.style) {
           el.style.position = 'absolute';
           el.style.left = '0px';
           el.style.top = '0px';
           el.style.transformOrigin = '0 0';
           if (!effectiveVisible || effectiveOpacity <= 0.001) {
+            unwrapClipWrappers(el);
+            if (el.parentNode !== layer && typeof layer.appendChild === 'function') {
+              layer.appendChild(el);
+            }
             el.style.visibility = 'hidden';
             el.style.opacity = '0';
             el.style.transform = '';
@@ -449,19 +659,96 @@ export class Stage {
           } else {
             const camMat = this.camera.getTransformMatrix(W, H, t, effectiveParallax);
             const m = mulMatrix(camMat, node.getWorldMatrix());
-            el.style.transform = `matrix(${m[0]}, ${m[1]}, ${m[2]}, ${m[3]}, ${m[4]}, ${m[5]}) translate(-50%, -50%)`;
-            el.style.opacity = String(effectiveOpacity);
-            el.style.visibility = 'visible';
-            el.style.zIndex = String(zOrder++);
-            el.style.clipPath = computeDomClipPath(node, el, ancestorClips);
+            const transformStr = `matrix(${m[0]}, ${m[1]}, ${m[2]}, ${m[3]}, ${m[4]}, ${m[5]}) translate(-50%, -50%)`;
+            const { clipPaths, width: clipW, height: clipH } = computeDomClipPaths(node, el, ancestorClips);
+            const doc = el.ownerDocument || layer.ownerDocument || (typeof document !== 'undefined' ? document : null);
+            const canWrap = clipPaths.length > 1 && doc && typeof doc.createElement === 'function';
+
+            if (canWrap) {
+              const needed = clipPaths.length - 1;
+              let wrappers = Array.isArray(el._fmClipWrappers) ? el._fmClipWrappers : null;
+              if (!wrappers || wrappers.length !== needed) {
+                unwrapClipWrappers(el);
+                wrappers = [];
+                for (let wi = 0; wi < needed; wi++) {
+                  const div = doc.createElement('div');
+                  div.dataset && (div.dataset.fmClipWrapper = String(wi));
+                  wrappers.push(div);
+                }
+                for (let wi = 0; wi < needed - 1; wi++) {
+                  wrappers[wi].appendChild(wrappers[wi + 1]);
+                }
+                wrappers[needed - 1].appendChild(el);
+                if (typeof layer.appendChild === 'function') {
+                  layer.appendChild(wrappers[0]);
+                }
+                el._fmClipWrappers = wrappers;
+              } else {
+                if (wrappers[0].parentNode !== layer && typeof layer.appendChild === 'function') {
+                  layer.appendChild(wrappers[0]);
+                }
+                if (el.parentNode !== wrappers[needed - 1]) {
+                  wrappers[needed - 1].appendChild(el);
+                }
+              }
+
+              const outer = wrappers[0];
+              outer.style.position = 'absolute';
+              outer.style.left = '0px';
+              outer.style.top = '0px';
+              outer.style.width = `${fmtClipPx(clipW)}px`;
+              outer.style.height = `${fmtClipPx(clipH)}px`;
+              outer.style.transformOrigin = '0 0';
+              outer.style.transform = transformStr;
+              outer.style.opacity = String(effectiveOpacity);
+              outer.style.visibility = 'visible';
+              outer.style.zIndex = String(zOrder++);
+              outer.style.clipPath = clipPaths[0];
+
+              for (let wi = 1; wi < needed; wi++) {
+                const mid = wrappers[wi];
+                mid.style.position = 'absolute';
+                mid.style.left = '0px';
+                mid.style.top = '0px';
+                mid.style.width = `${fmtClipPx(clipW)}px`;
+                mid.style.height = `${fmtClipPx(clipH)}px`;
+                mid.style.clipPath = clipPaths[wi];
+              }
+
+              el.style.transform = 'none';
+              el.style.opacity = '1';
+              el.style.visibility = 'visible';
+              el.style.zIndex = '';
+              el.style.clipPath = clipPaths[clipPaths.length - 1];
+            } else {
+              unwrapClipWrappers(el);
+              if (el.parentNode !== layer && typeof layer.appendChild === 'function') {
+                layer.appendChild(el);
+              }
+              el.style.transform = transformStr;
+              el.style.opacity = String(effectiveOpacity);
+              el.style.visibility = 'visible';
+              el.style.zIndex = String(zOrder++);
+              el.style.clipPath = clipPaths[0] ?? '';
+            }
           }
+        } else if (el.parentNode !== layer && typeof layer.appendChild === 'function') {
+          layer.appendChild(el);
         }
       }
 
       if (node.children && node.children.length > 0) {
-        const nextClips = node.clipRect
-          ? [...ancestorClips, { cr: normalizeClipRect(node.clipRect), worldMat: node.getWorldMatrix() }]
-          : ancestorClips;
+        let nextClips = ancestorClips;
+        if (node.clipRect || node.clipShape) {
+          const wm = node.getWorldMatrix();
+          nextClips = [...ancestorClips];
+          if (node.clipRect) {
+            nextClips.push({ kind: 'rect', cr: normalizeClipRect(node.clipRect), worldMat: wm });
+          }
+          if (node.clipShape) {
+            nextClips.push({ kind: 'shape', cs: normalizeClipShape(node.clipShape), worldMat: wm });
+          }
+        }
         const sortedChildren = node.children.slice().sort((a, b) => a.zIndex - b.zIndex);
         for (const child of sortedChildren) {
           visit(child, effectiveOpacity, effectiveVisible, effectiveParallax, nextClips);

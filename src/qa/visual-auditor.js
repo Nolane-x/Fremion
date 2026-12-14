@@ -428,6 +428,17 @@ function collectNodeChromaticColors(node) {
   if (type === 'TextNode') {
     add(node.color);
     if ((node.strokeWidth ?? 0) > 0) add(node.strokeColor);
+    const resolvedSpans = typeof node.getResolvedSpans === 'function'
+      ? node.getResolvedSpans()
+      : (Array.isArray(node.spans) ? node.spans : null);
+    if (Array.isArray(resolvedSpans)) {
+      for (const sp of resolvedSpans) {
+        if (!sp || typeof sp !== 'object') continue;
+        if (typeof sp.text === 'string' && sp.text.length === 0) continue;
+        add(sp.color);
+        add(sp.bg);
+      }
+    }
   } else if (type === 'MathExpr') {
     add(node.color);
   } else if (type === 'VectorPath') {
@@ -3271,6 +3282,59 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
       });
     }
 
+    // 6. Styled TextNode span contrast checks (spans[].color vs spans[].bg / stage.bg >= 4.5)
+    const stageBgRgba = parseColorToRgba(stage.bg ?? PALETTE.bg) ?? [6, 6, 8, 255];
+    for (const entry of activeNodes) {
+      if (entry.type !== 'TextNode' || entry.opacity < 0.8) continue;
+      const resolvedSpans = typeof entry.node?.getResolvedSpans === 'function'
+        ? entry.node.getResolvedSpans()
+        : (Array.isArray(entry.node?.spans) ? entry.node.spans : null);
+      if (!Array.isArray(resolvedSpans) || resolvedSpans.length === 0) continue;
+      for (let sIdx = 0; sIdx < resolvedSpans.length; sIdx++) {
+        const sp = resolvedSpans[sIdx];
+        if (!sp || typeof sp.text !== 'string' || !sp.text.trim()) continue;
+        const fgRgba = parseColorToRgba(sp.color ?? entry.node.color ?? PALETTE.inkPure);
+        if (!fgRgba) continue;
+        const spanBgRaw = sp.bg ? parseColorToRgba(sp.bg) : null;
+        const scaledSpanBg = spanBgRaw
+          ? [
+              spanBgRaw[0],
+              spanBgRaw[1],
+              spanBgRaw[2],
+              clamp(Math.round(spanBgRaw[3] * entry.opacity), 0, 255),
+            ]
+          : null;
+        const effBg = scaledSpanBg
+          ? (scaledSpanBg[3] < 255 ? compositeOver(scaledSpanBg, stageBgRgba) : scaledSpanBg)
+          : stageBgRgba;
+        const scaledFg = [
+          fgRgba[0],
+          fgRgba[1],
+          fgRgba[2],
+          clamp(Math.round(fgRgba[3] * entry.opacity), 0, 255),
+        ];
+        const ratio = computeContrastRatio(scaledFg, effBg);
+        if (ratio < 4.5) {
+          violations.push({
+            frame,
+            severity: 'error',
+            rule: 'contrast',
+            nodeIds: [entry.id],
+            details: {
+              nodeType: 'TextNode',
+              spanIndex: sIdx,
+              spanText: sp.text.slice(0, 40),
+              ratio: Number(ratio.toFixed(3)),
+              minRequired: 4.5,
+              fgRgba: scaledFg,
+              bgRgba: effBg,
+              bounds: entry.screenBounds,
+            },
+          });
+        }
+      }
+    }
+
     geometryPerFrame.push({
       frame,
       width: W,
@@ -5165,6 +5229,24 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
     });
   }
 
+  const signal = opts.signal ?? null;
+  const makeAbortError = () => {
+    const err = new Error(
+      typeof signal?.reason === 'string'
+        ? signal.reason
+        : (signal?.reason?.message || 'Visual audit aborted'),
+    );
+    err.name = 'AbortError';
+    err.code = 'ABORT_ERR';
+    return err;
+  };
+  const throwIfAborted = () => {
+    if (signal?.aborted) {
+      throw makeAbortError();
+    }
+  };
+  throwIfAborted();
+
   let server = null;
   let workspaceDir = null;
   let userDataDir = null;
@@ -5176,8 +5258,41 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
   let primaryError = null;
   let releaseChromeSlot = null;
 
+  let abortReject = null;
+  let abortListener = null;
+  const abortPromise = signal
+    ? new Promise((_, reject) => {
+        abortReject = reject;
+        abortListener = () => {
+          try {
+            if (pageWs && (pageWs.readyState === WebSocket.OPEN || pageWs.readyState === WebSocket.CONNECTING)) {
+              pageWs.close();
+            }
+          } catch {
+            // ignore
+          }
+          reject(makeAbortError());
+        };
+        if (signal.aborted) {
+          abortListener();
+        } else {
+          signal.addEventListener('abort', abortListener, { once: true });
+        }
+      })
+    : null;
+  // Prevent unhandledRejection when abort fires outside an active race
+  if (abortPromise) abortPromise.catch(() => {});
+  const raceAbort = (p) => (abortPromise ? Promise.race([p, abortPromise]) : p);
+
   try {
-    releaseChromeSlot = await acquireChromeSlot(netMod, CHROME_SLOT_PORTS, opts.slotWaitTimeoutMs ?? 300_000);
+    const slotPromise = acquireChromeSlot(netMod, CHROME_SLOT_PORTS, opts.slotWaitTimeoutMs ?? 300_000);
+    try {
+      releaseChromeSlot = await raceAbort(slotPromise);
+    } catch (slotErr) {
+      slotPromise.then((rel) => rel?.()).catch(() => {});
+      throw slotErr;
+    }
+    throwIfAborted();
     try {
     server = httpMod.createServer(async (req, res) => {
       try {
@@ -5313,23 +5428,27 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
     });
 
     const launchBudgetMs = Math.max(15_000, opts.launchTimeoutMs ?? 20_000);
-    const devTools = await discoverCdpEndpoint(
+    const devTools = await raceAbort(discoverCdpEndpoint(
       userDataDir,
       opts.launchTimeoutMs ?? 20_000,
       () => stderr,
-      () => exited,
+      () => exited || Boolean(signal?.aborted),
       fsPromises,
       pathMod,
-    );
+    ));
+    throwIfAborted();
     browserWsUrl = devTools.browserWsUrl;
 
-    const listRes = await fetch(`http://127.0.0.1:${devTools.port}/json/list`, {
-      signal: AbortSignal.timeout(launchBudgetMs),
-    });
+    const listFetchSignal = signal && typeof AbortSignal.any === 'function'
+      ? AbortSignal.any([signal, AbortSignal.timeout(launchBudgetMs)])
+      : AbortSignal.timeout(launchBudgetMs);
+    const listRes = await raceAbort(fetch(`http://127.0.0.1:${devTools.port}/json/list`, {
+      signal: listFetchSignal,
+    }));
     if (!listRes.ok) {
       throw new Error(`Chrome /json/list returned HTTP ${listRes.status}`);
     }
-    const targets = await listRes.json();
+    const targets = await raceAbort(listRes.json());
     const pageTarget = Array.isArray(targets)
       ? targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)
       : null;
@@ -5337,7 +5456,8 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       throw new Error('No page target found in Chrome DevTools /json/list');
     }
 
-    pageWs = await openCdpWebSocket(pageTarget.webSocketDebuggerUrl, Math.min(20_000, launchBudgetMs));
+    pageWs = await raceAbort(openCdpWebSocket(pageTarget.webSocketDebuggerUrl, Math.min(20_000, launchBudgetMs)));
+    throwIfAborted();
     const cdp = attachCdpClient(pageWs, opts.commandTimeoutMs ?? 45_000);
 
     const pageErrors = [];
@@ -5372,16 +5492,16 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
     });
     let navTimer = null;
     try {
-      const navRes = await cdp.send('Page.navigate', { url: `${baseUrl}/__audit_harness.html` });
+      const navRes = await raceAbort(cdp.send('Page.navigate', { url: `${baseUrl}/__audit_harness.html` }));
       if (navRes?.errorText) {
         throw new Error(`Audit harness navigation failed: ${navRes.errorText}`);
       }
-      await Promise.race([
+      await raceAbort(Promise.race([
         navLoaded,
         new Promise((_, reject) => {
           navTimer = setTimeout(() => reject(new Error('Audit harness navigation timeout')), 25_000);
         }),
-      ]);
+      ]));
     } finally {
       if (navTimer !== null) clearTimeout(navTimer);
       offFrameNav();
@@ -5389,12 +5509,13 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
     }
 
     const evalInPage = async (fn, ...args) => {
+      throwIfAborted();
       const expression = `(${fn.toString()})(...${JSON.stringify(args)})`;
-      const res = await cdp.send('Runtime.evaluate', {
+      const res = await raceAbort(cdp.send('Runtime.evaluate', {
         expression,
         awaitPromise: true,
         returnByValue: true,
-      });
+      }));
       if (res.exceptionDetails) {
         const msg = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Runtime.evaluate error';
         throw new Error(`Chrome audit evaluation failed: ${msg}`);
@@ -5438,7 +5559,8 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       if (activeTimings && ctx.timeline && typeof ctx.timeline.loadTimings === 'function') {
         ctx.timeline.loadTimings(activeTimings);
       }
-      if (activeLayout && ctx.stage) {
+      const applyActiveLayoutPatch = () => {
+        if (!activeLayout || !ctx.stage) return;
         const nfcStr = (v) => (v === undefined || v === null ? '' : String(v).normalize('NFC'));
         const nodesMap = activeLayout.nodes && typeof activeLayout.nodes === 'object' ? activeLayout.nodes : {};
         const walkAndApply = (node) => {
@@ -5507,7 +5629,8 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
           });
         }
         ctx.timeline?.bake?.();
-      }
+      };
+      applyActiveLayoutPatch();
 
       const CANVAS_TEXT_TYPES = new Set([
         'TextNode',
@@ -5581,12 +5704,30 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         if (document.fonts.ready) {
           await document.fonts.ready;
         }
+        const invSeen = new WeakSet();
+        const invWalk = (n) => {
+          if (!n || invSeen.has(n)) return;
+          invSeen.add(n);
+          if (typeof n.invalidateBounds === 'function') n.invalidateBounds();
+          if (n._planeNodes instanceof Map) {
+            for (const pn of n._planeNodes.values()) invWalk(pn);
+          }
+          if (Array.isArray(n.children)) {
+            for (const ch of n.children) invWalk(ch);
+          }
+        };
+        invWalk(ctx.stage?.root);
+        invWalk(ctx.stage?.hud);
+        if (typeof ctx.stage?.relayout === 'function') {
+          ctx.stage.relayout();
+        }
+        applyActiveLayoutPatch();
       }
 
       const canvas = document.getElementById('fm-stage');
       const canvasCtx = canvas.getContext('2d');
 
-      window.__cwAudit = { comp, ctx, canvasCtx, auditSceneGeometry, auditVisualMomentum, auditSpatialPanWindows };
+      window.__cwAudit = { comp, ctx, canvasCtx, auditSceneGeometry, auditVisualMomentum, auditSpatialPanWindows, applyActiveLayoutPatch };
     }, opts.inputProps || opts.props || {}, sceneMeta, layoutSidecar ?? null, timingsSidecar ?? null);
 
     const pass1Combined = {
@@ -5671,6 +5812,12 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
           || countConnectedMathNodes() !== connectedBefore
         ) {
           invalidateStageFontBounds(ctx.stage);
+          if (typeof ctx.stage?.relayout === 'function') {
+            ctx.stage.relayout();
+          }
+          if (typeof window.__cwAudit?.applyActiveLayoutPatch === 'function') {
+            window.__cwAudit.applyActiveLayoutPatch();
+          }
           comp.evaluate(f, ctx);
           ctx.stage.renderFrame(canvasCtx, f / comp.fps, { frame: f });
           if (mathLayer) void mathLayer.offsetHeight;
@@ -5703,7 +5850,8 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       }
 
       if (!opts.mp4Path && !opts.framePngPathsOrBuffers) {
-        const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+        throwIfAborted();
+        const shot = await raceAbort(cdp.send('Page.captureScreenshot', { format: 'png' }));
         capturedPngs.push(Buffer.from(shot.data, 'base64'));
       }
     }
@@ -5820,7 +5968,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       // ignore
     }
 
-    if (!exited && browserWsUrl) {
+    if (!exited && browserWsUrl && !signal?.aborted) {
       try {
         const browserWs = await openCdpWebSocket(browserWsUrl, 1500);
         const bClient = attachCdpClient(browserWs, 1500);
@@ -5906,6 +6054,9 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
     }
     }
   } finally {
+    if (signal && abortListener) {
+      signal.removeEventListener('abort', abortListener);
+    }
     if (releaseChromeSlot) {
       await releaseChromeSlot();
     }

@@ -126,6 +126,90 @@ export function normalizeClipRect(cr) {
   };
 }
 
+function assertFiniteClipNumber(val, label) {
+  if (typeof val !== 'number' || !Number.isFinite(val)) {
+    throw new RangeError(`clipShape ${label} must be a finite number, got ${val}`);
+  }
+  return val === 0 ? 0 : val;
+}
+
+function assertNonNegClipNumber(val, label) {
+  const n = assertFiniteClipNumber(val, label);
+  if (n < 0) {
+    throw new RangeError(`clipShape ${label} must be >= 0, got ${val}`);
+  }
+  return n;
+}
+
+/**
+ * Validate and normalize a non-rectangular `Node.clipShape` descriptor:
+ * - `{ type: 'circle', cx, cy, r }`
+ * - `{ type: 'roundedRect', x, y, width, height, radius }`
+ * - `{ type: 'polygon', points: [[x, y], ...] }`
+ */
+export function normalizeClipShape(cs) {
+  if (cs === null || cs === undefined) return null;
+  if (typeof cs !== 'object' || Array.isArray(cs)) {
+    throw new TypeError(`Node clipShape must be a plain object or null, got ${Array.isArray(cs) ? 'array' : typeof cs}`);
+  }
+  const type = cs.type;
+  if (typeof type !== 'string') {
+    throw new TypeError(`Node clipShape.type must be a string, got ${typeof type}`);
+  }
+
+  if (type === 'circle') {
+    const cx = assertFiniteClipNumber(cs.cx ?? 0, 'circle.cx');
+    const cy = assertFiniteClipNumber(cs.cy ?? 0, 'circle.cy');
+    const rawR = cs.r !== undefined ? cs.r : cs.radius;
+    const r = assertNonNegClipNumber(rawR, 'circle.r');
+    return { type: 'circle', cx, cy, r };
+  }
+
+  if (type === 'roundedRect') {
+    const x = assertFiniteClipNumber(cs.x ?? 0, 'roundedRect.x');
+    const y = assertFiniteClipNumber(cs.y ?? 0, 'roundedRect.y');
+    const rawW = cs.width !== undefined ? cs.width : cs.w;
+    const rawH = cs.height !== undefined ? cs.height : cs.h;
+    const width = assertNonNegClipNumber(rawW, 'roundedRect.width');
+    const height = assertNonNegClipNumber(rawH, 'roundedRect.height');
+    const rawRad = cs.radius !== undefined ? cs.radius : (cs.r ?? 0);
+    const radius = assertNonNegClipNumber(rawRad, 'roundedRect.radius');
+    return { type: 'roundedRect', x, y, width, height, radius };
+  }
+
+  if (type === 'polygon') {
+    if (!Array.isArray(cs.points)) {
+      throw new TypeError('clipShape polygon.points must be an array of [x, y] points');
+    }
+    if (cs.points.length < 3) {
+      throw new RangeError(`clipShape polygon requires at least 3 points, got ${cs.points.length}`);
+    }
+    const points = cs.points.map((pt, idx) => {
+      let px;
+      let py;
+      if (Array.isArray(pt)) {
+        if (pt.length < 2) {
+          throw new TypeError(`clipShape polygon.points[${idx}] must have at least 2 coordinates`);
+        }
+        px = pt[0];
+        py = pt[1];
+      } else if (pt && typeof pt === 'object') {
+        px = pt.x;
+        py = pt.y;
+      } else {
+        throw new TypeError(`clipShape polygon.points[${idx}] must be [x, y] or { x, y }`);
+      }
+      return [
+        assertFiniteClipNumber(px, `polygon.points[${idx}][0]`),
+        assertFiniteClipNumber(py, `polygon.points[${idx}][1]`),
+      ];
+    });
+    return { type: 'polygon', points };
+  }
+
+  throw new RangeError(`Unsupported clipShape type "${type}". Expected 'circle', 'roundedRect', or 'polygon'`);
+}
+
 export class Node {
   constructor(opts = {}) {
     this._explicitId = opts.id != null;
@@ -175,8 +259,11 @@ export class Node {
     this.glowBlur = opts.glowBlur ?? 0;
     this.blendMode = opts.blendMode ?? 'source-over';
 
-    // Clipping mask (optional local rect { x, y, width, height } or { x, y, w, h })
+    // Clipping masks (optional local rect and/or non-rectangular shape)
     this.clipRect = opts.clipRect ? normalizeClipRect(opts.clipRect) : null;
+    this.clipShape = opts.clipShape !== undefined && opts.clipShape !== null
+      ? normalizeClipShape(opts.clipShape)
+      : null;
 
     // Hierarchy
     this.parent = null;
@@ -428,6 +515,34 @@ export class Node {
       const cr = normalizeClipRect(this.clipRect);
       ctx.beginPath();
       ctx.rect(cr.x, cr.y, cr.width, cr.height);
+      ctx.clip();
+    }
+
+    if (this.clipShape) {
+      const cs = normalizeClipShape(this.clipShape);
+      ctx.beginPath();
+      if (cs.type === 'circle') {
+        ctx.arc(cs.cx, cs.cy, cs.r, 0, Math.PI * 2);
+      } else if (cs.type === 'roundedRect') {
+        const rr = Math.min(cs.radius, cs.width * 0.5, cs.height * 0.5);
+        if (typeof ctx.roundRect === 'function') {
+          ctx.roundRect(cs.x, cs.y, cs.width, cs.height, rr);
+        } else {
+          const { x, y, width: w, height: h } = cs;
+          ctx.moveTo(x + rr, y);
+          ctx.arcTo(x + w, y, x + w, y + h, rr);
+          ctx.arcTo(x + w, y + h, x, y + h, rr);
+          ctx.arcTo(x, y + h, x, y, rr);
+          ctx.arcTo(x, y, x + w, y, rr);
+          ctx.closePath();
+        }
+      } else if (cs.type === 'polygon') {
+        ctx.moveTo(cs.points[0][0], cs.points[0][1]);
+        for (let i = 1; i < cs.points.length; i++) {
+          ctx.lineTo(cs.points[i][0], cs.points[i][1]);
+        }
+        ctx.closePath();
+      }
       ctx.clip();
     }
 

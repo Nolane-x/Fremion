@@ -2096,6 +2096,14 @@ export class StickCharacterRig extends Node {
     return this;
   }
 
+  clearIkTargets() {
+    this.ikTargets = { handL: null, handR: null, footL: null, footR: null };
+    this.headLookConfig = null;
+    this._headLookNode = null;
+    this._syncJointNodes(this._solveJoints());
+    return this;
+  }
+
   setIkTarget(limbName, targetPtOrNull, opts = {}) {
     if (typeof limbName !== 'string' || !IK_LIMBS.has(limbName)) {
       throw new RangeError(

@@ -21,7 +21,9 @@ import { auditSceneGeometry, runVisualAudit } from '../qa/visual-auditor.js';
 import {
   briefToSpatialWorld,
   directorV2SceneModule,
+  directorV4SceneModule,
   runDirectorV2Pipeline,
+  runDirectorV4Pipeline,
 } from './spatial-world.js';
 
 export {
@@ -32,7 +34,9 @@ export {
   briefToSpatialWorld,
   briefToSpatialExcalidraw,
   directorV2SceneModule,
+  directorV4SceneModule,
   runDirectorV2Pipeline,
+  runDirectorV4Pipeline,
 } from './spatial-world.js';
 
 export const DOMAIN_PRESETS = Object.freeze({
@@ -513,6 +517,54 @@ export function validateDirectorBrief(briefOrJson) {
         );
       }
       normalizedBeat.allowStaticHold = b.allowStaticHold;
+    }
+    const VALID_BEAT_KINDS = new Set(['physics', 'map', 'character', 'editorial', 'math', 'data', 'code', 'auto']);
+    const VALID_GEO_PROJECTIONS = new Set(['equirectangular', 'mercator', 'naturalEarth', 'equalEarth', 'orthographic']);
+    if (b.kind !== undefined && b.kind !== null) {
+      if (typeof b.kind !== 'string' || !b.kind.trim()) {
+        throw new DirectorValidationError(
+          `Invalid DirectorBrief: beat "${beatId}" kind must be a non-empty string`,
+          { field: `beats[${i}].kind` },
+        );
+      }
+      const normKind = b.kind.trim().toLowerCase().normalize('NFC');
+      if (!VALID_BEAT_KINDS.has(normKind)) {
+        throw new DirectorValidationError(
+          `Invalid DirectorBrief: beat "${beatId}" has unknown kind "${normKind}" (expected one of ${[...VALID_BEAT_KINDS].join(', ')})`,
+          { field: `beats[${i}].kind` },
+        );
+      }
+      normalizedBeat.kind = normKind;
+    }
+    if (isPlainObject(b.sim)) {
+      normalizedBeat.sim = deepNormalizeStrings(b.sim);
+    }
+    if (isPlainObject(b.character)) {
+      normalizedBeat.character = deepNormalizeStrings(b.character);
+    } else if (typeof b.character === 'string' && b.character.trim()) {
+      normalizedBeat.character = { action: b.character.trim().normalize('NFC') };
+    }
+    if (typeof b.action === 'string' && b.action.trim()) {
+      normalizedBeat.action = b.action.trim().normalize('NFC');
+    }
+    if (b.geoProjection !== undefined && b.geoProjection !== null) {
+      if (typeof b.geoProjection !== 'string' || !b.geoProjection.trim()) {
+        throw new DirectorValidationError(
+          `Invalid DirectorBrief: beat "${beatId}" geoProjection must be a non-empty string`,
+          { field: `beats[${i}].geoProjection` },
+        );
+      }
+      const normProj = b.geoProjection.trim().normalize('NFC');
+      if (!VALID_GEO_PROJECTIONS.has(normProj)) {
+        throw new DirectorValidationError(
+          `Invalid DirectorBrief: beat "${beatId}" has unknown geoProjection "${normProj}" (expected one of ${[...VALID_GEO_PROJECTIONS].join(', ')})`,
+          { field: `beats[${i}].geoProjection` },
+        );
+      }
+      normalizedBeat.geoProjection = normProj;
+    }
+    if (typeof b.richText === 'boolean') {
+      normalizedBeat.richText = b.richText;
     }
     beats.push(normalizedBeat);
   }
@@ -2031,6 +2083,14 @@ export class DirectorPipeline {
     });
   }
 
+  toDirectorV4Scene(briefOrJson, options = {}) {
+    const safeOpts = options && typeof options === 'object' ? options : {};
+    return directorV4SceneModule(briefOrJson, {
+      ...this.defaultOptions,
+      ...safeOpts,
+    });
+  }
+
   scorePacing(briefOrWorldOrTimeline, options = {}) {
     return scoreRetentionPacing(briefOrWorldOrTimeline, options);
   }
@@ -2038,6 +2098,11 @@ export class DirectorPipeline {
   async runV2(briefOrJson, options = {}) {
     const safeOpts = options && typeof options === 'object' ? options : {};
     return runDirectorV2Pipeline(briefOrJson, { ...this.defaultOptions, ...safeOpts });
+  }
+
+  async runV4(briefOrJson, options = {}) {
+    const safeOpts = options && typeof options === 'object' ? options : {};
+    return runDirectorV4Pipeline(briefOrJson, { ...this.defaultOptions, ...safeOpts });
   }
 }
 
