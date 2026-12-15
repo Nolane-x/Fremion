@@ -110,8 +110,16 @@ function isDomLike(val) {
 }
 
 function snapshotOwnProps(obj) {
+  if (!obj || typeof obj !== 'object') return {};
+  if (typeof obj._capturePropSnapshot === 'function') {
+    const snap = obj._capturePropSnapshot();
+    if (typeof obj.peek === 'function' && Object.hasOwn(obj, '_value') && !Object.hasOwn(snap, 'value')) {
+      const val = obj._value;
+      snap.value = typeof val === 'object' && val !== null ? deepClone(val) : val;
+    }
+    return snap;
+  }
   const snap = {};
-  if (!obj || typeof obj !== 'object') return snap;
   for (const [k, v] of Object.entries(obj)) {
     if (k.startsWith('_') || k === 'parent' || k === 'children' || k === 'meta') continue;
     if (k === 'value' && obj._valueSignal != null) continue;

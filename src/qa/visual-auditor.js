@@ -71,6 +71,7 @@ const SAFE_MARGIN_ERROR_TYPES = new Set([
   'LinearTransformGrid',
   'ComplexPlane',
   'MatrixNode',
+  'Viewport3D',
   'Table',
   'Callout',
   'Underbrace',
@@ -499,6 +500,98 @@ function collectNodeChromaticColors(node) {
       if (hasWarp) {
         add(node.transformedGridColor);
         if (node.transformedImagGridColor) add(node.transformedImagGridColor);
+      }
+    }
+  } else if (type === 'Viewport3D') {
+    add(node.backgroundColor);
+    if ((node.borderWidth ?? 0) > 0) add(node.borderColor);
+    if (Array.isArray(node.objects3d)) {
+      for (const obj of node.objects3d) {
+        if (!obj || obj.visible === false || (obj.opacity ?? 1) <= 0.05) continue;
+        const oType = obj.constructor?.name || obj.type || '';
+        if (oType === 'ThreeDAxes') {
+          add(obj.axisColor);
+          if (obj.showGridXY) add(obj.gridColor);
+          if (obj.showAxisLabels) add(obj.labelColor);
+        } else if (oType === 'Vector3D' || oType === 'Arrow3D') {
+          if ((obj.progress ?? 1) > 1e-4) {
+            add(obj.color);
+            if (obj.label) add(obj.labelColor ?? obj.color);
+          }
+        } else if (oType === 'Plane3D') {
+          add(obj.fill);
+          if ((obj.strokeWidth ?? 0) > 0) add(obj.stroke);
+          if (obj.showNormal) add(obj.normalColor);
+        } else if (oType === 'TangentPlane3D') {
+          add(obj.fill);
+          if ((obj.strokeWidth ?? 0) > 0) add(obj.stroke);
+          if (obj.showNormal) add(obj.normalColor);
+          if (obj.showContactDot) add(obj.dotColor);
+        } else if (oType === 'LinearTransform3D') {
+          if (obj.showBasisVectors !== false) {
+            add(obj.basisIColor);
+            add(obj.basisJColor);
+            add(obj.basisKColor);
+          }
+          if (obj.showUnitCube !== false) {
+            const det = typeof obj.getDeterminant === 'function' ? obj.getDeterminant() : 1;
+            if (det >= 0) {
+              add(obj.cubePositiveFill);
+              add(obj.cubePositiveStroke);
+            } else {
+              add(obj.cubeNegativeFill);
+              add(obj.cubeNegativeStroke);
+            }
+          }
+          if (obj.showReferenceCube !== false) add(obj.referenceCubeColor);
+          if (obj.showGridLattice !== false) add(obj.latticeColor);
+          if (Array.isArray(obj.vectors)) {
+            for (const v of obj.vectors) add(v?.color);
+          }
+        } else if (oType === 'ParametricSurface3D') {
+          if ((obj.progress ?? 1) > 1e-4) {
+            if (obj.shading !== 'wireframe' && (obj.fillOpacity ?? 0.78) > 0.05) {
+              if (obj.colorMode === 'height') {
+                add(obj.lowColor);
+                add(obj.midColor);
+                add(obj.highColor);
+              } else if (obj.colorMode === 'solid') {
+                add(obj.color);
+              }
+            }
+            if (obj.shading === 'wireframe') {
+              if (obj.colorMode === 'solid') {
+                add(obj.color);
+              }
+            } else if (obj.showWireframe && (obj.wireframeWidth ?? 0.75) > 0) {
+              add(obj.wireframeColor);
+            }
+          }
+        } else if (oType === 'ParametricCurve3D') {
+          if ((obj.progress ?? 1) > 1e-4 && (obj.strokeWidth ?? 3) > 0) {
+            add(obj.stroke);
+          }
+        } else if (oType === 'Polyhedron3D') {
+          if ((obj.fillOpacity ?? 0.85) > 0.05) {
+            const hasPent = Boolean(obj.pentagonFill)
+              && (typeof obj.hasPentagonFaces !== 'function' || obj.hasPentagonFaces());
+            const hasNonPent = typeof obj.hasNonPentagonFaces === 'function'
+              ? obj.hasNonPentagonFaces()
+              : (Array.isArray(obj._faces) ? obj._faces.some((f) => f.length !== 5) : true);
+            if (!obj.pentagonFill || hasNonPent) {
+              add(obj.fill);
+            }
+            if (hasPent) {
+              add(obj.pentagonFill);
+            }
+          }
+          if ((obj.strokeWidth ?? 1.4) > 0) add(obj.stroke);
+          if (obj.showVertices) add(obj.vertexColor);
+        } else {
+          for (const key of ['color', 'stroke', 'fill', 'normalColor']) {
+            if (typeof obj[key] === 'string') add(obj[key]);
+          }
+        }
       }
     }
   } else if (type === 'Iso3D') {
@@ -1317,6 +1410,17 @@ const TRACKED_NUMERIC_PROPS = [
   'sliceY',
   'yaw',
   'pitch',
+  'phi',
+  'theta',
+  'gamma',
+  'explode',
+  'zoom',
+  'distance',
+  'targetX',
+  'targetY',
+  'targetZ',
+  'focalLength',
+  'scalePx',
 ];
 
 const TRACKED_VALUE_PROPS = ['color', 'fill', 'text', 'latex'];
@@ -1386,7 +1490,17 @@ function captureForegroundSignatures(stage, brief, tSample) {
     const nodeType = node.type || node.constructor?.name || 'Node';
     if (nodeType === 'TimelineRuler') return;
 
-    const isContinuous = node.isTimeDependent === true || CONTINUOUS_MOMENTUM_TYPES.has(nodeType);
+    let isContinuous = node.isTimeDependent === true || CONTINUOUS_MOMENTUM_TYPES.has(nodeType);
+    if (nodeType === 'Viewport3D') {
+      const cam3d = node.camera3d;
+      const rate = Number(cam3d?.ambientRotationRate ?? 0);
+      const startT = Number(cam3d?.ambientStartTime ?? 0);
+      const endT = cam3d?.ambientEndTime;
+      isContinuous = Number.isFinite(rate)
+        && Math.abs(rate) > 1e-9
+        && tSample >= startT - 1e-6
+        && (endT === null || endT === undefined || tSample <= Number(endT) + 1e-6);
+    }
     if (isContinuous) {
       hasContinuousMomentum = true;
     }
@@ -1434,7 +1548,42 @@ function captureForegroundSignatures(stage, brief, tSample) {
           ]);
         }
       }
-      nodes.set(node.id, { id: node.id, props, joints, allowStatic });
+      let objects3dState = null;
+      if (nodeType === 'Viewport3D' && Array.isArray(node.objects3d)) {
+        objects3dState = [];
+        for (let oi = 0; oi < node.objects3d.length; oi++) {
+          const obj = node.objects3d[oi];
+          if (!obj || typeof obj !== 'object') continue;
+          objects3dState.push([
+            oi,
+            obj.visible === false ? 0 : 1,
+            Number.isFinite(obj.opacity) ? Number(obj.opacity) : 1,
+            Number.isFinite(obj.progress) ? Number(obj.progress) : 0,
+            Number.isFinite(obj.explode) ? Number(obj.explode) : 0,
+            Number.isFinite(obj.u0) ? Number(obj.u0) : 0,
+            Number.isFinite(obj.v0) ? Number(obj.v0) : 0,
+            Number.isFinite(obj.radius) ? Number(obj.radius) : 0,
+            Number.isFinite(obj.size) ? Number(obj.size) : 0,
+            Number.isFinite(obj.normalLength) ? Number(obj.normalLength) : 0,
+            Array.isArray(obj.rotation) && Number.isFinite(obj.rotation[0]) ? Number(obj.rotation[0]) : 0,
+            Array.isArray(obj.rotation) && Number.isFinite(obj.rotation[1]) ? Number(obj.rotation[1]) : 0,
+            Array.isArray(obj.rotation) && Number.isFinite(obj.rotation[2]) ? Number(obj.rotation[2]) : 0,
+            Array.isArray(obj.center) && Number.isFinite(obj.center[0]) ? Number(obj.center[0]) : 0,
+            Array.isArray(obj.center) && Number.isFinite(obj.center[1]) ? Number(obj.center[1]) : 0,
+            Array.isArray(obj.center) && Number.isFinite(obj.center[2]) ? Number(obj.center[2]) : 0,
+            Array.isArray(obj.start) && Number.isFinite(obj.start[0]) ? Number(obj.start[0]) : 0,
+            Array.isArray(obj.start) && Number.isFinite(obj.start[1]) ? Number(obj.start[1]) : 0,
+            Array.isArray(obj.start) && Number.isFinite(obj.start[2]) ? Number(obj.start[2]) : 0,
+            Array.isArray(obj.end) && Number.isFinite(obj.end[0]) ? Number(obj.end[0]) : 0,
+            Array.isArray(obj.end) && Number.isFinite(obj.end[1]) ? Number(obj.end[1]) : 0,
+            Array.isArray(obj.end) && Number.isFinite(obj.end[2]) ? Number(obj.end[2]) : 0,
+            Array.isArray(obj.point) && Number.isFinite(obj.point[0]) ? Number(obj.point[0]) : 0,
+            Array.isArray(obj.point) && Number.isFinite(obj.point[1]) ? Number(obj.point[1]) : 0,
+            Array.isArray(obj.point) && Number.isFinite(obj.point[2]) ? Number(obj.point[2]) : 0,
+          ]);
+        }
+      }
+      nodes.set(node.id, { id: node.id, props, joints, objects3dState, allowStatic });
     }
 
     if (node._planeNodes instanceof Map) {
@@ -1507,6 +1656,17 @@ function didNodeSignatureChange(prevEntry, currEntry, minPropEpsilon) {
         || Math.abs(jA[i][3] - jB[i][3]) > minPropEpsilon
       ) {
         return true;
+      }
+    }
+  }
+  const oA = prevEntry.objects3dState;
+  const oB = currEntry.objects3dState;
+  if (oA || oB) {
+    if (!oA || !oB || oA.length !== oB.length) return true;
+    for (let i = 0; i < oA.length; i++) {
+      if (oA[i].length !== oB[i].length) return true;
+      for (let k = 0; k < oA[i].length; k++) {
+        if (Math.abs(oA[i][k] - oB[i][k]) > minPropEpsilon) return true;
       }
     }
   }
@@ -3250,8 +3410,12 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
         if ((a.type === 'TimelineRuler' && !b.isHud) || (b.type === 'TimelineRuler' && !a.isHud)) {
           continue;
         }
-        // Exempt ancestor / descendant pairs and MultiPlaneMedia host <-> plane pairs
+        // Exempt ancestor / descendant pairs, MultiPlaneMedia host <-> plane pairs,
+        // and Viewport3D <-> nodes pinned to that Viewport3D via pinNodeTo3D()
         if (isAncestor(a.node, b.node) || isAncestor(b.node, a.node)) {
+          continue;
+        }
+        if (a.node?._pinnedViewport === b.node || b.node?._pinnedViewport === a.node) {
           continue;
         }
         if (a.mpmHost && (a.mpmHost === b.node || a.mpmHost === b.mpmHost)) {
@@ -4474,6 +4638,9 @@ import * as TransformMatchingMathMod from '/src/primitives/transform-matching-ma
 import * as ManimAnimationsMod from '/src/primitives/manim-animations.js';
 import * as ComplexPlaneMod from '/src/primitives/complex-plane.js';
 import * as MatrixNodeMod from '/src/primitives/matrix-node.js';
+import * as Camera3DMod from '/src/primitives/camera-3d.js';
+import * as ThreeDAxesMod from '/src/primitives/three-d-axes.js';
+import * as Surfaces3DMod from '/src/primitives/surfaces-3d.js';
 import * as CodeBlockMod from '/src/primitives/code-block.js';
 import * as ContourMorphMod from '/src/primitives/contour-morph.js';
 import * as CinemaOpticsMod from '/src/primitives/cinema-optics.js';
@@ -4529,6 +4696,9 @@ const { autoInstrumentLatex, matchMathTokens, matchStructuralElements, Transform
 const { CircumscribeRing, FlashBurst, FocusRing, BroadcastRipple, indicate, circumscribe, wiggle, focusOn, flash, broadcast, applyWave, create, uncreate, drawBorderThenFill, growFromCenter, growFromPoint, growFromEdge, growArrow, spinInFromNothing, spiralIn, shrinkToCenter, addTextLetterByLetter, showIncreasingSubsets, replacementTransform, transformFromCopy, fadeTransform, transformMatchingShapes, swap, cyclicReplace, restore, homotopy, complexHomotopy } = ManimAnimationsMod;
 const { normalizeComplex, complexAdd, complexSub, complexMul, complexDiv, complexPow, complexExp, complexLog, complexSin, complexCos, complexAbs, complexArg, complexConj, formatComplexLabel, COMPLEX_MAPS, ComplexPlane } = ComplexPlaneMod;
 const { matrixMultiply, matrixDeterminant, matrixTranspose, matrixTrace, computeRrefSteps, MatrixNode, animateMatrixDotProduct, animateMatrixMultiply, animateRowOperation } = MatrixNodeMod;
+const { normalizeVec3, vec3Add, vec3Sub, vec3Scale, vec3Dot, vec3Cross, vec3Length, vec3Normalize, vec3Lerp, normalizeMatrix3x3, mat3MulVec3, mat3Mul, mat3Determinant, mat3Transpose, mat3Inverse, parseCssColor3D, shadeColor3D, Camera3D, moveCamera, Viewport3D } = Camera3DMod;
+const { Vector3D, Arrow3D, ThreeDAxes, Plane3D, TangentPlane3D, decomposePolar3x3, interpolateMatrix3x3, LinearTransform3D } = ThreeDAxesMod;
+const { SURFACE_PRESETS, ParametricSurface3D, integrateOde3DRK4, CURVE_3D_PRESETS, ParametricCurve3D, POLYHEDRON_PRESETS, computePolyhedronTopology, Polyhedron3D } = Surfaces3DMod;
 const { CODE_LANGUAGES, CODE_THEMES, tokenizeCode, patienceDiff, CodeBlock } = CodeBlockMod;
 const { flattenPathToPolylines, resampleRing, alignRingRotation, alignContours, morphPaths, MorphShape } = ContourMorphMod;
 const { TRANSITION_PRESETS, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash, scheduleImpactFrames, showPassingFlash } = CinemaOpticsMod;
@@ -5740,6 +5910,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         'LinearTransformGrid',
         'ComplexPlane',
         'MatrixNode',
+        'Viewport3D',
         'AgentSim2D',
         'AlgoTrace',
         'NeuralNetViz',

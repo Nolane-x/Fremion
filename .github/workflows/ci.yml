@@ -419,8 +419,8 @@ jobs:
               queue.push(target);
             }
           }
-          if (visited.size < 73) {
-            throw new Error(`Expected >= 73 modules in src/index.js static graph, found ${visited.size}`);
+          if (visited.size < 76) {
+            throw new Error(`Expected >= 76 modules in src/index.js static graph, found ${visited.size}`);
           }
 
           // 3. Zero personal Windows/POSIX home path leaks across tracked source/config/docs/tests
@@ -615,6 +615,7 @@ jobs:
             test/w7m5.flagship-atlas.test.js \
             test/w8m1.reactivity-animations.test.js \
             test/w8m2.linear-complex-matrix.test.js \
+            test/w8m3.three-d-engine.test.js \
             test/studio.v3.test.js
 
   windows-desktop:
