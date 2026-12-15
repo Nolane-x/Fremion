@@ -67,6 +67,8 @@ export * from './primitives/multi-plane-media.js';
 export * from './primitives/editorial-kit.js';
 export * from './primitives/subtitle-track.js';
 export * from './primitives/manim-animations.js';
+export * from './primitives/complex-plane.js';
+export * from './primitives/matrix-node.js';
 
 // Audio Engine & Voiceover Adapters (M4 + W4-M3)
 export * from './audio/foley.js';

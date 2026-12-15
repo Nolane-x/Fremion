@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 70 M2-M5 + Wave 2-8 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 72 M2-M5 + Wave 2-8 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,7 +53,7 @@ test('src/index.js re-exports every public named symbol from all 70 M2-M5 + Wave
     }
   }
 
-  assert.equal(moduleCount, 70, `Expected 70 modules across M2-M5 and Wave 2-8, found ${moduleCount}`);
+  assert.equal(moduleCount, 72, `Expected 72 modules across M2-M5 and Wave 2-8, found ${moduleCount}`);
   assert.ok(expectedExports.size >= 200, `Expected >= 200 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
@@ -69,7 +69,9 @@ test('src/index.js re-exports every public named symbol from all 70 M2-M5 + Wave
     'animationGroup', 'laggedStart', 'laggedStartMap', 'succession',
     'Composition', 'Sequence', 'Series', 'TransitionSeries', 'TRANSITION_PRESETS', 'RenderGate', 'resolveSceneMetadata',
     'nextTo', 'alignTo', 'arrange', 'arrangeInGrid', 'fitIntoSafeArea', 'fitText', 'toEdge', 'toCorner', 'moveTo', 'shift', 'scaleAboutPoint', 'rotateAboutPoint', 'Stack', 'FlexRow', 'FlexCol',
-    'VectorPath', 'MathExpr', 'TextNode', 'Axes', 'NumberPlane', 'RiemannGroup', 'PolarPlane', 'LinearTransformGrid',
+    'VectorPath', 'MathExpr', 'TextNode', 'Axes', 'NumberPlane', 'RiemannGroup', 'PolarPlane', 'LinearTransformGrid', 'decomposePolar2x2', 'interpolateMatrix2x2',
+    'normalizeComplex', 'complexAdd', 'complexSub', 'complexMul', 'complexDiv', 'complexPow', 'complexExp', 'complexLog', 'complexSin', 'complexCos', 'complexAbs', 'complexArg', 'complexConj', 'formatComplexLabel', 'COMPLEX_MAPS', 'ComplexPlane',
+    'matrixMultiply', 'matrixDeterminant', 'matrixTranspose', 'matrixTrace', 'computeRrefSteps', 'MatrixNode', 'animateMatrixDotProduct', 'animateMatrixMultiply', 'animateRowOperation',
     'HighlightBox', 'Underbrace', 'VectorArrow', 'CrossOut', 'Callout',
     'squashStretch', 'arcMove', 'smearTrail', 'followThrough', 'hitStop',
     'SmearWedge', 'SwingSmear', 'FeatheredHalo',
@@ -175,7 +177,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 71, `Expected >= 71 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 73, `Expected >= 73 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {

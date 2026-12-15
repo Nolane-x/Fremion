@@ -53,6 +53,7 @@ const TEXT_CONTRAST_TYPES = new Set([
   'CitationBadge',
   'SourceWatermark',
   'SubtitleTrack',
+  'MatrixNode',
 ]);
 
 const SAFE_MARGIN_ERROR_TYPES = new Set([
@@ -68,6 +69,8 @@ const SAFE_MARGIN_ERROR_TYPES = new Set([
   'NumberPlane',
   'PolarPlane',
   'LinearTransformGrid',
+  'ComplexPlane',
+  'MatrixNode',
   'Table',
   'Callout',
   'Underbrace',
@@ -481,13 +484,22 @@ function collectNodeChromaticColors(node) {
     add(node.color);
     add(node.lineColor);
     if ((node.dotRadius ?? 0) > 0) add(node.dotColor);
-  } else if (type === 'Axes' || type === 'NumberPlane') {
+  } else if (type === 'Axes' || type === 'NumberPlane' || type === 'ComplexPlane') {
     add(node.axisColor);
     add(node.tickColor);
     add(node.labelColor);
-    if (node.showGrid) {
+    const hasWarp = type === 'ComplexPlane' && node.complexMapFn != null && Math.abs(node.mapProgress ?? 0) > 1e-9;
+    const gridActive = hasWarp ? (node.showBackgroundGrid ?? true) : node.showGrid;
+    if (gridActive) {
       add(node.gridColor);
       add(node.minorGridColor);
+    }
+    if (type === 'ComplexPlane') {
+      if (node.showPolarGrid) add(node.polarGridColor);
+      if (hasWarp) {
+        add(node.transformedGridColor);
+        if (node.transformedImagGridColor) add(node.transformedImagGridColor);
+      }
     }
   } else if (type === 'Iso3D') {
     if ((node.strokeWidth ?? 1.75) > 0 || node.shadingMode === 'wireframe') {
@@ -945,6 +957,51 @@ function collectNodeChromaticColors(node) {
       add(node.basisIColor);
       add(node.basisJColor);
     }
+    if (node.showEigenvectors) add(node.eigenColor);
+    if (node.showEigenlines) add(node.eigenLineColor);
+    if (node.showDeterminantArea) {
+      const det = typeof node.getDeterminant === 'function' ? node.getDeterminant() : 1;
+      if (det >= 0) {
+        add(node.detPositiveFill);
+        add(node.detPositiveStroke);
+      } else {
+        add(node.detNegativeFill);
+        add(node.detNegativeStroke);
+      }
+    }
+    if (Array.isArray(node.vectors)) {
+      for (const v of node.vectors) add(v?.color);
+    }
+    if (Array.isArray(node.regions)) {
+      for (const r of node.regions) {
+        add(r?.fill);
+        if ((r?.strokeWidth ?? 2) > 0) add(r?.stroke);
+      }
+    }
+  } else if (type === 'MatrixNode') {
+    add(node.color);
+    if (node.bracketType !== 'none') add(node.bracketColor);
+    if (node.augmentedCol != null) add(node.augmentedLineColor);
+    if (node.rowLabels || node.colLabels) add(node.labelColor);
+    const iterHighlightItems = (raw) => {
+      if (Array.isArray(raw)) return raw;
+      if (raw instanceof Map) return [...raw.values()];
+      if (raw && typeof raw === 'object') return Object.values(raw);
+      return [];
+    };
+    const highlightSpecs = [
+      [node.cellHighlights, PALETTE.accentAmber],
+      [node.rowHighlights, PALETTE.accentAmber],
+      [node.colHighlights, PALETTE.accentSlate],
+    ];
+    for (const [list, fallbackColor] of highlightSpecs) {
+      for (const h of iterHighlightItems(list)) {
+        if (!h || typeof h !== 'object') continue;
+        const col = h.color ?? fallbackColor;
+        add(col);
+        add(h.stroke ?? col);
+      }
+    }
   } else if (type === 'CodeBlock') {
     const theme = node.theme || {};
     add(theme.bgColor);
@@ -1124,7 +1181,7 @@ function findAxesAncestor(node) {
   let curr = node?.parent;
   while (curr) {
     const t = curr.type || curr.constructor?.name;
-    if (t === 'Axes' || t === 'NumberPlane') return curr;
+    if (t === 'Axes' || t === 'NumberPlane' || t === 'ComplexPlane' || t === 'PolarPlane') return curr;
     curr = curr.parent;
   }
   return null;
@@ -1251,6 +1308,7 @@ const TRACKED_NUMERIC_PROPS = [
   'revealProgress',
   'morphProgress',
   'progress',
+  'mapProgress',
   'diffProgress',
   'streamProgress',
   'streamPhase',
@@ -3202,14 +3260,20 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
         if (b.mpmHost && b.mpmHost === a.node) {
           continue;
         }
-        // Exempt geometric curves/plots sharing the same Axes/NumberPlane coordinate plane
-        if (
-          a.axesAncestor
-          && a.axesAncestor === b.axesAncestor
-          && !TEXT_CONTRAST_TYPES.has(a.type)
-          && !TEXT_CONTRAST_TYPES.has(b.type)
-        ) {
-          continue;
+        // Exempt geometric curves/plots sharing the same Axes/NumberPlane coordinate plane,
+        // and inline plot labels (contour/point/vector labels) overlapping sibling VectorPath curves
+        // while keeping TextNode-vs-TextNode overlap checks intact.
+        if (a.axesAncestor && a.axesAncestor === b.axesAncestor) {
+          const aIsText = TEXT_CONTRAST_TYPES.has(a.type);
+          const bIsText = TEXT_CONTRAST_TYPES.has(b.type);
+          if (!aIsText && !bIsText) {
+            continue;
+          }
+          const aIsPlotLabel = a.type === 'TextNode' && Boolean(a.meta?.isPlotLabel);
+          const bIsPlotLabel = b.type === 'TextNode' && Boolean(b.meta?.isPlotLabel);
+          if ((aIsPlotLabel && b.type === 'VectorPath') || (bIsPlotLabel && a.type === 'VectorPath')) {
+            continue;
+          }
         }
 
         const area = intersectionArea(a.screenBounds, b.screenBounds);
@@ -4408,6 +4472,8 @@ import * as SpringRibbonMod from '/src/primitives/spring-ribbon.js';
 import * as InkStrokeMod from '/src/primitives/ink-stroke.js';
 import * as TransformMatchingMathMod from '/src/primitives/transform-matching-math.js';
 import * as ManimAnimationsMod from '/src/primitives/manim-animations.js';
+import * as ComplexPlaneMod from '/src/primitives/complex-plane.js';
+import * as MatrixNodeMod from '/src/primitives/matrix-node.js';
 import * as CodeBlockMod from '/src/primitives/code-block.js';
 import * as ContourMorphMod from '/src/primitives/contour-morph.js';
 import * as CinemaOpticsMod from '/src/primitives/cinema-optics.js';
@@ -4444,7 +4510,7 @@ const { AlwaysRedraw, alwaysRedraw } = AlwaysRedrawMod;
 const { HighlightBox, Underbrace, VectorArrow, CrossOut, Callout } = AnnotationsMod;
 const { ArchivalMedia } = ArchivalMediaMod;
 const { MultiPlaneMedia } = MultiPlaneMediaMod;
-const { Axes, NumberPlane, PolarPlane, LinearTransformGrid } = AxesMod;
+const { Axes, NumberPlane, PolarPlane, LinearTransformGrid, decomposePolar2x2, interpolateMatrix2x2 } = AxesMod;
 const { Iso3D, CONIC_PRESETS, computeTorque } = Iso3DMod;
 const { MathExpr } = MathExprMod;
 const { squashStretch, arcMove, smearTrail, followThrough, hitStop, SmearWedge, SwingSmear, FeatheredHalo } = MotionFxMod;
@@ -4461,6 +4527,8 @@ const { SpringRibbon, createVerletRibbon } = SpringRibbonMod;
 const { INK_MODES, computeVariableWidthStroke, InkStroke } = InkStrokeMod;
 const { autoInstrumentLatex, matchMathTokens, matchStructuralElements, TransformMatchingMath, MathDerivation, transformMatchingMath, indicatePart, circumscribePart } = TransformMatchingMathMod;
 const { CircumscribeRing, FlashBurst, FocusRing, BroadcastRipple, indicate, circumscribe, wiggle, focusOn, flash, broadcast, applyWave, create, uncreate, drawBorderThenFill, growFromCenter, growFromPoint, growFromEdge, growArrow, spinInFromNothing, spiralIn, shrinkToCenter, addTextLetterByLetter, showIncreasingSubsets, replacementTransform, transformFromCopy, fadeTransform, transformMatchingShapes, swap, cyclicReplace, restore, homotopy, complexHomotopy } = ManimAnimationsMod;
+const { normalizeComplex, complexAdd, complexSub, complexMul, complexDiv, complexPow, complexExp, complexLog, complexSin, complexCos, complexAbs, complexArg, complexConj, formatComplexLabel, COMPLEX_MAPS, ComplexPlane } = ComplexPlaneMod;
+const { matrixMultiply, matrixDeterminant, matrixTranspose, matrixTrace, computeRrefSteps, MatrixNode, animateMatrixDotProduct, animateMatrixMultiply, animateRowOperation } = MatrixNodeMod;
 const { CODE_LANGUAGES, CODE_THEMES, tokenizeCode, patienceDiff, CodeBlock } = CodeBlockMod;
 const { flattenPathToPolylines, resampleRing, alignRingRotation, alignContours, morphPaths, MorphShape } = ContourMorphMod;
 const { TRANSITION_PRESETS, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash, scheduleImpactFrames, showPassingFlash } = CinemaOpticsMod;
@@ -5670,6 +5738,8 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         'Odometer',
         'PolarPlane',
         'LinearTransformGrid',
+        'ComplexPlane',
+        'MatrixNode',
         'AgentSim2D',
         'AlgoTrace',
         'NeuralNetViz',
