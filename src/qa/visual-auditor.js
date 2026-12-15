@@ -54,6 +54,14 @@ const TEXT_CONTRAST_TYPES = new Set([
   'SourceWatermark',
   'SubtitleTrack',
   'MatrixNode',
+  'NumberLine',
+  'UnitInterval',
+  'Angle',
+  'BraceBetweenPoints',
+  'MathGraph',
+  'DiGraph',
+  'SampleSpace',
+  'SecantSlopeGroup',
 ]);
 
 const SAFE_MARGIN_ERROR_TYPES = new Set([
@@ -90,6 +98,23 @@ const SAFE_MARGIN_ERROR_TYPES = new Set([
   'SourceWatermark',
   'SubtitleTrack',
   'SvgIcon',
+  'NumberLine',
+  'UnitInterval',
+  'MathGraph',
+  'DiGraph',
+  'FourierEpicycles',
+  'SampleSpace',
+  'BraceBetweenPoints',
+  'Angle',
+  'RightAngle',
+  'Sector',
+  'Annulus',
+  'RegularPolygon',
+  'StarPolygon',
+  'DashedLine',
+  'ArcBetweenPoints',
+  'SecantSlopeGroup',
+  'TaylorApproximation',
 ]);
 
 const CONTAINER_ONLY_TYPES = new Set([
@@ -1071,6 +1096,77 @@ function collectNodeChromaticColors(node) {
         if ((r?.strokeWidth ?? 2) > 0) add(r?.stroke);
       }
     }
+  } else if (type === 'NumberLine' || type === 'UnitInterval') {
+    add(node.color);
+    if (node.includeTicks !== false) add(node.tickColor);
+    if (node.includeNumbers !== false) add(node.labelColor);
+  } else if (type === 'Angle') {
+    if ((node.strokeWidth ?? 2) > 0 || (node.dot && (node.dotRadius ?? 3.5) > 0)) {
+      add(node.stroke ?? PALETTE.accentAmber);
+    }
+    if (node.fill && (node.fillOpacity ?? 0.2) > 0.001) add(node.fill);
+    if (node.label) add(node.labelColor);
+  } else if (
+    type === 'RightAngle'
+    || type === 'ArcBetweenPoints'
+    || type === 'Sector'
+    || type === 'Annulus'
+    || type === 'RegularPolygon'
+    || type === 'StarPolygon'
+    || type === 'DashedLine'
+  ) {
+    if ((node.strokeWidth ?? 1) > 0) add(node.stroke);
+    if (node.fill && (node.fillOpacity ?? 1) > 0.001) add(node.fill);
+  } else if (type === 'BraceBetweenPoints') {
+    if ((node.strokeWidth ?? 2) > 0) add(node.stroke);
+    if (node.label) add(node.labelColor);
+  } else if (type === 'MathGraph' || type === 'DiGraph') {
+    add(node.vertexFill);
+    add(node.vertexStroke);
+    add(node.edgeColor);
+    if (node.showLabels !== false) add(node.labelColor);
+    if (node.showWeights || (Array.isArray(node.edges) && node.edges.some((e) => e && e.label))) {
+      add(node.weightColor);
+    }
+    const hasActive = (Array.isArray(node.activeEdges) && node.activeEdges.length > 0)
+      || Object.values(node.vertexStates || {}).some((s) => s === 'active' || s === 'path')
+      || Object.values(node.edgeStates || {}).some((s) => s === 'active' || s === 'path');
+    const hasVisited = (Array.isArray(node.highlightedEdges) && node.highlightedEdges.length > 0)
+      || Object.values(node.vertexStates || {}).some((s) => s === 'visited')
+      || Object.values(node.edgeStates || {}).some((s) => s === 'visited');
+    if (hasActive) add(node.activeColor);
+    if (hasVisited) add(node.visitedColor);
+    if (node.vertexColors && typeof node.vertexColors === 'object') {
+      for (const vc of Object.values(node.vertexColors)) add(vc);
+    }
+    if (Array.isArray(node.edges)) {
+      for (const e of node.edges) {
+        if (e && e.color) add(e.color);
+      }
+    }
+  } else if (type === 'FourierEpicycles') {
+    if (node.showCircles && (node.circleWidth ?? 1.1) > 0) add(node.circleColor);
+    if (node.showArms && (node.armWidth ?? 1.5) > 0) add(node.armColor);
+    if (node.showTrace && (node.progress ?? 0) > 1e-6 && (node.traceWidth ?? 2.6) > 0) add(node.traceColor);
+    if ((node.tipRadius ?? 4.5) > 0) add(node.tipColor);
+  } else if (type === 'SecantSlopeGroup') {
+    if ((node.strokeWidth ?? 2.6) > 0 || node.showEndpoints) add(node.secantColor);
+    if ((node.showDeltaTriangle || node.showEndpoints) && Math.abs(node.dx ?? 0) > 1e-4) add(node.deltaColor);
+    if (node.showSlopeLabel) add(node.labelColor);
+  } else if (type === 'TaylorApproximation') {
+    if ((node.strokeWidth ?? 3) > 0) add(node.stroke);
+  } else if (type === 'SampleSpace') {
+    add(node.fill);
+    if ((node.strokeWidth ?? 1.5) > 0) add(node.stroke);
+    if ((node.innerStrokeWidth ?? 1.5) > 0) add(node.strokeInner);
+    add(node.labelColor);
+    if (node.topLabels || node.leftLabels) add(node.mutedLabelColor);
+    const divP = Number.isFinite(node.divisionProgress) ? node.divisionProgress : 1;
+    const leaves = typeof node.getParts === 'function' ? node.getParts() : [];
+    for (const part of leaves) {
+      if (divP > 0.001 && part && part.color && (part.fillOpacity ?? 1) > 0.001) add(part.color);
+      if (divP > 0.25 && part && part.textColor) add(part.textColor);
+    }
   } else if (type === 'MatrixNode') {
     add(node.color);
     if (node.bracketType !== 'none') add(node.bracketColor);
@@ -1274,7 +1370,7 @@ function findAxesAncestor(node) {
   let curr = node?.parent;
   while (curr) {
     const t = curr.type || curr.constructor?.name;
-    if (t === 'Axes' || t === 'NumberPlane' || t === 'ComplexPlane' || t === 'PolarPlane') return curr;
+    if (t === 'Axes' || t === 'NumberPlane' || t === 'ComplexPlane' || t === 'PolarPlane' || t === 'NumberLine' || t === 'UnitInterval') return curr;
     curr = curr.parent;
   }
   return null;
@@ -1421,6 +1517,12 @@ const TRACKED_NUMERIC_PROPS = [
   'targetZ',
   'focalLength',
   'scalePx',
+  'dx',
+  'x0',
+  'angle',
+  'order',
+  'numHarmonics',
+  'divisionProgress',
 ];
 
 const TRACKED_VALUE_PROPS = ['color', 'fill', 'text', 'latex'];
@@ -3180,6 +3282,7 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
             color: node.color ?? node.stroke ?? node.axisColor ?? null,
             strokeColor: node.strokeColor ?? node.stroke ?? null,
             fill: node.fill ?? null,
+            ...(nodeType === 'Angle' ? { hasLabel: Boolean(node.label) } : {}),
             meta: entryMeta,
           });
         }
@@ -3435,7 +3538,12 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
           }
           const aIsPlotLabel = a.type === 'TextNode' && Boolean(a.meta?.isPlotLabel);
           const bIsPlotLabel = b.type === 'TextNode' && Boolean(b.meta?.isPlotLabel);
-          if ((aIsPlotLabel && b.type === 'VectorPath') || (bIsPlotLabel && a.type === 'VectorPath')) {
+          const isAxesCurve = (t) => t === 'VectorPath' || t === 'TaylorApproximation';
+          const isAxesAnnotation = (t) => t === 'SecantSlopeGroup' || t === 'Angle' || t === 'BraceBetweenPoints';
+          if ((aIsPlotLabel && isAxesCurve(b.type)) || (bIsPlotLabel && isAxesCurve(a.type))) {
+            continue;
+          }
+          if ((isAxesAnnotation(a.type) && isAxesCurve(b.type)) || (isAxesAnnotation(b.type) && isAxesCurve(a.type))) {
             continue;
           }
         }
@@ -3603,6 +3711,7 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
         color: n.color,
         strokeColor: n.strokeColor,
         fill: n.fill,
+        ...(n.hasLabel !== undefined ? { hasLabel: n.hasLabel } : {}),
         meta: n.meta,
       })),
     });
@@ -4021,7 +4130,7 @@ export function auditCanvasPixels(canvasOrRgba, geometryFrame = null, options = 
         continue;
       }
 
-      const minRequired = TEXT_CONTRAST_TYPES.has(node.type) ? 4.5 : 3.0;
+      const minRequired = (TEXT_CONTRAST_TYPES.has(node.type) && !(node.type === 'Angle' && node.hasLabel === false)) ? 4.5 : 3.0;
       let measured = null;
 
       if (isDomMath) {
@@ -4236,7 +4345,7 @@ export async function auditRenderedFrames(framePngPathsOrBuffers, geometryPerFra
 
     if (activeNodes.length > 0) {
       for (const node of activeNodes) {
-        const minRequired = TEXT_CONTRAST_TYPES.has(node.type) ? 4.5 : 3.0;
+        const minRequired = (TEXT_CONTRAST_TYPES.has(node.type) && !(node.type === 'Angle' && node.hasLabel === false)) ? 4.5 : 3.0;
         const measured = measureBoxContrast(parsed, node.screenBounds, {
           ringPx: 4,
           fallbackBg: defaultBg,
@@ -4641,6 +4750,11 @@ import * as MatrixNodeMod from '/src/primitives/matrix-node.js';
 import * as Camera3DMod from '/src/primitives/camera-3d.js';
 import * as ThreeDAxesMod from '/src/primitives/three-d-axes.js';
 import * as Surfaces3DMod from '/src/primitives/surfaces-3d.js';
+import * as NumberLineMod from '/src/primitives/number-line.js';
+import * as GeometryKitMod from '/src/primitives/geometry-kit.js';
+import * as MathGraphMod from '/src/primitives/math-graph.js';
+import * as CalculusKitMod from '/src/primitives/calculus-kit.js';
+import * as SampleSpaceMod from '/src/primitives/sample-space.js';
 import * as CodeBlockMod from '/src/primitives/code-block.js';
 import * as ContourMorphMod from '/src/primitives/contour-morph.js';
 import * as CinemaOpticsMod from '/src/primitives/cinema-optics.js';
@@ -4699,6 +4813,11 @@ const { matrixMultiply, matrixDeterminant, matrixTranspose, matrixTrace, compute
 const { normalizeVec3, vec3Add, vec3Sub, vec3Scale, vec3Dot, vec3Cross, vec3Length, vec3Normalize, vec3Lerp, normalizeMatrix3x3, mat3MulVec3, mat3Mul, mat3Determinant, mat3Transpose, mat3Inverse, parseCssColor3D, shadeColor3D, Camera3D, moveCamera, Viewport3D } = Camera3DMod;
 const { Vector3D, Arrow3D, ThreeDAxes, Plane3D, TangentPlane3D, decomposePolar3x3, interpolateMatrix3x3, LinearTransform3D } = ThreeDAxesMod;
 const { SURFACE_PRESETS, ParametricSurface3D, integrateOde3DRK4, CURVE_3D_PRESETS, ParametricCurve3D, POLYHEDRON_PRESETS, computePolyhedronTopology, Polyhedron3D } = Surfaces3DMod;
+const { NumberLine, UnitInterval } = NumberLineMod;
+const { computeCircumcircle, computeIncircle, computePerpendicularFoot, computeLineIntersection, polygonSignedArea, pointInPolygon, Angle, RightAngle, ArcBetweenPoints, Sector, Annulus, RegularPolygon, StarPolygon, DashedLine, BraceBetweenPoints, booleanUnion, booleanIntersection, booleanDifference, booleanExclusion, Cutout } = GeometryKitMod;
+const { MathGraph, DiGraph } = MathGraphMod;
+const { computeDft2D, FourierEpicycles, SecantSlopeGroup, createSecantSlopeGroup, computeTaylorCoeffs, TaylorApproximation } = CalculusKitMod;
+const { SampleSpace } = SampleSpaceMod;
 const { CODE_LANGUAGES, CODE_THEMES, tokenizeCode, patienceDiff, CodeBlock } = CodeBlockMod;
 const { flattenPathToPolylines, resampleRing, alignRingRotation, alignContours, morphPaths, MorphShape } = ContourMorphMod;
 const { TRANSITION_PRESETS, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash, scheduleImpactFrames, showPassingFlash } = CinemaOpticsMod;
@@ -5911,6 +6030,14 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         'ComplexPlane',
         'MatrixNode',
         'Viewport3D',
+        'NumberLine',
+        'UnitInterval',
+        'BraceBetweenPoints',
+        'Angle',
+        'MathGraph',
+        'DiGraph',
+        'SecantSlopeGroup',
+        'SampleSpace',
         'AgentSim2D',
         'AlgoTrace',
         'NeuralNetViz',

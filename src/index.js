@@ -72,6 +72,11 @@ export * from './primitives/matrix-node.js';
 export * from './primitives/camera-3d.js';
 export * from './primitives/three-d-axes.js';
 export * from './primitives/surfaces-3d.js';
+export * from './primitives/number-line.js';
+export * from './primitives/geometry-kit.js';
+export * from './primitives/math-graph.js';
+export * from './primitives/calculus-kit.js';
+export * from './primitives/sample-space.js';
 
 // Audio Engine & Voiceover Adapters (M4 + W4-M3)
 export * from './audio/foley.js';

@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 75 M2-M5 + Wave 2-8 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 80 M2-M5 + Wave 2-8 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,7 +53,7 @@ test('src/index.js re-exports every public named symbol from all 75 M2-M5 + Wave
     }
   }
 
-  assert.equal(moduleCount, 75, `Expected 75 modules across M2-M5 and Wave 2-8, found ${moduleCount}`);
+  assert.equal(moduleCount, 80, `Expected 80 modules across M2-M5 and Wave 2-8, found ${moduleCount}`);
   assert.ok(expectedExports.size >= 200, `Expected >= 200 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
@@ -78,6 +78,13 @@ test('src/index.js re-exports every public named symbol from all 75 M2-M5 + Wave
     'ThreeDAxes', 'Vector3D', 'Arrow3D', 'Plane3D', 'TangentPlane3D', 'decomposePolar3x3', 'interpolateMatrix3x3', 'LinearTransform3D',
     'SURFACE_PRESETS', 'ParametricSurface3D', 'integrateOde3DRK4', 'CURVE_3D_PRESETS', 'ParametricCurve3D',
     'POLYHEDRON_PRESETS', 'computePolyhedronTopology', 'Polyhedron3D',
+    'NumberLine', 'UnitInterval',
+    'computeCircumcircle', 'computeIncircle', 'computePerpendicularFoot', 'computeLineIntersection', 'polygonSignedArea', 'pointInPolygon',
+    'Angle', 'RightAngle', 'ArcBetweenPoints', 'Sector', 'Annulus', 'RegularPolygon', 'StarPolygon', 'DashedLine', 'BraceBetweenPoints',
+    'booleanUnion', 'booleanIntersection', 'booleanDifference', 'booleanExclusion', 'Cutout',
+    'MathGraph', 'DiGraph',
+    'computeDft2D', 'FourierEpicycles', 'SecantSlopeGroup', 'createSecantSlopeGroup', 'computeTaylorCoeffs', 'TaylorApproximation',
+    'SampleSpace',
     'HighlightBox', 'Underbrace', 'VectorArrow', 'CrossOut', 'Callout',
     'squashStretch', 'arcMove', 'smearTrail', 'followThrough', 'hitStop',
     'SmearWedge', 'SwingSmear', 'FeatheredHalo',
@@ -183,7 +190,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 76, `Expected >= 76 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 81, `Expected >= 81 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {
