@@ -60,10 +60,19 @@ export function applyPointwiseFunction(points, fn, alpha = 1) {
 
 function snapshotTimelineState(timeline) {
   const saved = [];
+  const signalSaved = [];
+  const redrawSaved = [];
   const seen = new Set();
   const saveObj = (obj) => {
     if (!obj || typeof obj !== 'object' || seen.has(obj)) return;
     seen.add(obj);
+    if (typeof obj.peek === 'function' && Object.hasOwn(obj, '_value')) {
+      const sv = obj._value;
+      signalSaved.push([obj, typeof sv === 'object' && sv !== null ? deepClone(sv) : sv]);
+    }
+    if (typeof obj._captureRedrawSnapshot === 'function') {
+      redrawSaved.push([obj, obj._captureRedrawSnapshot()]);
+    }
     const props = {};
     for (const [k, v] of Object.entries(obj)) {
       if (k.startsWith('_') || k === 'parent' || k === 'children' || k === 'meta' || typeof v === 'function') continue;
@@ -79,11 +88,19 @@ function snapshotTimelineState(timeline) {
   for (const r of timeline._rootNodes || []) saveObj(r);
   for (const c of timeline._cameras || []) saveObj(c);
   for (const t of timeline._targets || []) saveObj(t);
-  return saved;
+  return { saved, signalSaved, redrawSaved };
 }
 
-function restoreTimelineState(saved) {
-  for (const [obj, props] of saved) {
+function restoreTimelineState(snapshot) {
+  for (const [obj, val] of snapshot.signalSaved) {
+    obj._value = typeof val === 'object' && val !== null ? deepClone(val) : val;
+  }
+  for (const [obj, redrawSnap] of snapshot.redrawSaved) {
+    if (typeof obj._restoreRedrawSnapshot === 'function') {
+      obj._restoreRedrawSnapshot(redrawSnap);
+    }
+  }
+  for (const [obj, props] of snapshot.saved) {
     for (const [k, v] of Object.entries(props)) {
       obj[k] = typeof v === 'object' && v !== null ? deepClone(v) : v;
     }
@@ -154,6 +171,7 @@ export class TracedPath extends Node {
     this.lineJoin = safeOpts.lineJoin ?? 'round';
 
     this._lastTime = safeOpts.initialTime ?? this.startTime;
+    this._sampling = false;
   }
 
   _buildTimestamps(tEval) {
@@ -204,11 +222,14 @@ export class TracedPath extends Node {
         pts[i] = extractXY(this.samplePointFn(times[i]));
       }
     } else if (this.target && this.timeline && typeof this.timeline._evaluateOpsAt === 'function') {
-      if (!this.timeline._baked && typeof this.timeline.bake === 'function') {
-        this.timeline.bake();
-      }
-      const saved = snapshotTimelineState(this.timeline);
+      if (this._sampling) return [];
+      this._sampling = true;
+      let saved = null;
       try {
+        if (!this.timeline._baked && typeof this.timeline.bake === 'function') {
+          this.timeline.bake();
+        }
+        saved = snapshotTimelineState(this.timeline);
         for (let i = 0; i < times.length; i++) {
           this.timeline._evaluateOpsAt(times[i]);
           const pos = this.useWorldPosition && typeof this.target.getWorldPosition === 'function'
@@ -217,7 +238,8 @@ export class TracedPath extends Node {
           pts[i] = extractXY(pos);
         }
       } finally {
-        restoreTimelineState(saved);
+        if (saved) restoreTimelineState(saved);
+        this._sampling = false;
       }
     } else if (this.target) {
       const pos = this.useWorldPosition && typeof this.target.getWorldPosition === 'function'

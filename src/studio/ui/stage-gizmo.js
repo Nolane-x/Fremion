@@ -34,7 +34,7 @@ function createSvgEl(svgRoot, tag, attrs = {}) {
   return el;
 }
 
-const CONTAINER_SKIP_TYPES = new Set(['Group', 'RiemannGroup', 'ShutterMotionBlur', 'Stack', 'FlexRow', 'FlexCol']);
+const CONTAINER_SKIP_TYPES = new Set(['Group', 'RiemannGroup', 'ShutterMotionBlur', 'Stack', 'FlexRow', 'FlexCol', 'AlwaysRedraw']);
 const IK_HANDLE_LIMBS = Object.freeze([
   ['handL', 'shoulderL', 'HL'],
   ['handR', 'shoulderR', 'HR'],

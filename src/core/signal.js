@@ -113,5 +113,93 @@ export class Computed {
   }
 }
 
+function assertFiniteNumber(val, label) {
+  if (typeof val !== 'number' || !Number.isFinite(val)) {
+    throw new RangeError(`${label} must be a finite number, got ${val}`);
+  }
+  return val;
+}
+
+/**
+ * Manim-style numeric reactive tracker extending Signal with fluent value helpers
+ * and deterministic Timeline tweening via `animateTo()`.
+ */
+export class ValueTracker extends Signal {
+  constructor(initialValue = 0, opts = {}) {
+    assertFiniteNumber(initialValue, 'ValueTracker initialValue');
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    super(initialValue, { name: safeOpts.name ?? 'valueTracker', ...safeOpts });
+  }
+
+  get value() {
+    return super.value;
+  }
+
+  set value(nextValue) {
+    assertFiniteNumber(nextValue, 'ValueTracker value');
+    super.value = nextValue;
+  }
+
+  getValue() {
+    return this.value;
+  }
+
+  setValue(nextValue) {
+    assertFiniteNumber(nextValue, 'ValueTracker.setValue');
+    this.value = nextValue;
+    return this;
+  }
+
+  incrementValue(delta) {
+    assertFiniteNumber(delta, 'ValueTracker.incrementValue');
+    const next = this._value + delta;
+    assertFiniteNumber(next, 'ValueTracker.incrementValue result');
+    this.value = next;
+    return this;
+  }
+
+  animateTo(timeline, targetValue, opts = {}) {
+    if (!timeline || typeof timeline.to !== 'function') {
+      throw new TypeError('ValueTracker.animateTo requires a Timeline instance');
+    }
+    assertFiniteNumber(targetValue, 'ValueTracker.animateTo targetValue');
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const tweenOpts = {
+      duration: safeOpts.duration ?? 0.65,
+      ease: safeOpts.ease ?? 'power3.inOut',
+    };
+    if (safeOpts.at !== undefined) tweenOpts.at = safeOpts.at;
+    if (safeOpts.sfx !== undefined) tweenOpts.sfx = safeOpts.sfx;
+    if (safeOpts.advance !== undefined) tweenOpts.advance = safeOpts.advance;
+    if (safeOpts.label !== undefined) tweenOpts.label = safeOpts.label;
+    if (safeOpts.from !== undefined) {
+      if (typeof safeOpts.from === 'number') {
+        assertFiniteNumber(safeOpts.from, 'ValueTracker.animateTo from');
+        tweenOpts.from = { value: safeOpts.from };
+      } else if (safeOpts.from && typeof safeOpts.from === 'object') {
+        if (safeOpts.from.value !== undefined) {
+          assertFiniteNumber(safeOpts.from.value, 'ValueTracker.animateTo from.value');
+        }
+        tweenOpts.from = { ...safeOpts.from };
+      } else {
+        throw new TypeError('ValueTracker.animateTo from must be a finite number or object');
+      }
+    }
+    timeline.to(this, { value: targetValue }, tweenOpts);
+    return this;
+  }
+
+  captureInitialState() {
+    assertFiniteNumber(this._value, 'ValueTracker initial state');
+    return super.captureInitialState();
+  }
+
+  resetToInitialState() {
+    super.resetToInitialState();
+    return this;
+  }
+}
+
 export const signal = (initialValue, opts) => new Signal(initialValue, opts);
 export const computed = (fn, opts) => new Computed(fn, opts);
+export const valueTracker = (initialValue = 0, opts) => new ValueTracker(initialValue, opts);

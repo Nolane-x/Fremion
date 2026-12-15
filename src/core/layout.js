@@ -817,3 +817,267 @@ export class FlexCol extends Stack {
     super({ idPrefix: 'flex_col', direction: 'column', ...safeOpts });
   }
 }
+
+// --- Manim Spatial Ergonomics (W8-M1) ---
+
+const EDGE_ALIASES = {
+  left: 'left',
+  right: 'right',
+  top: 'top',
+  up: 'top',
+  bottom: 'bottom',
+  down: 'bottom',
+};
+
+const CORNER_ALIASES = {
+  topleft: ['top', 'left'],
+  'top-left': ['top', 'left'],
+  upleft: ['top', 'left'],
+  ul: ['top', 'left'],
+  topright: ['top', 'right'],
+  'top-right': ['top', 'right'],
+  upright: ['top', 'right'],
+  ur: ['top', 'right'],
+  bottomleft: ['bottom', 'left'],
+  'bottom-left': ['bottom', 'left'],
+  downleft: ['bottom', 'left'],
+  dl: ['bottom', 'left'],
+  bottomright: ['bottom', 'right'],
+  'bottom-right': ['bottom', 'right'],
+  downright: ['bottom', 'right'],
+  dr: ['bottom', 'right'],
+};
+
+function parsePoint2D(pt, fnName, argName = 'point') {
+  if (pt instanceof Node) {
+    return { x: pt.x, y: pt.y };
+  }
+  if (Array.isArray(pt) && pt.length >= 2) {
+    assertFiniteNumber(pt[0], fnName, `${argName}[0]`);
+    assertFiniteNumber(pt[1], fnName, `${argName}[1]`);
+    return { x: pt[0], y: pt[1] };
+  }
+  if (pt && typeof pt === 'object') {
+    assertFiniteNumber(pt.x, fnName, `${argName}.x`);
+    assertFiniteNumber(pt.y, fnName, `${argName}.y`);
+    return { x: pt.x, y: pt.y };
+  }
+  throw new TypeError(`${fnName} expects { x, y }, [x, y], or Node for "${argName}"`);
+}
+
+function applyScreenDeltaToNode(node, screenDx, screenDy, camera, width, height) {
+  if (Math.abs(screenDx) <= 1e-9 && Math.abs(screenDy) <= 1e-9) return;
+  const parallax = node.getEffectiveParallax();
+  const camMat = camera
+    ? camera.getTransformMatrix(width, height, 0, parallax)
+    : [1, 0, 0, 1, width * 0.5, height * 0.5];
+  const parentWorld = node.parent ? node.parent.getWorldMatrix() : [1, 0, 0, 1, 0, 0];
+  const parentToScreen = mulMatrix(camMat, parentWorld);
+  const inv = invertMatrix([parentToScreen[0], parentToScreen[1], parentToScreen[2], parentToScreen[3], 0, 0]);
+  if (inv) {
+    node.x = normZero(node.x + inv[0] * screenDx + inv[2] * screenDy);
+    node.y = normZero(node.y + inv[1] * screenDx + inv[3] * screenDy);
+  } else {
+    node.x = normZero(node.x + screenDx);
+    node.y = normZero(node.y + screenDy);
+  }
+}
+
+/**
+ * Position `node` flush against a stage edge ('left' | 'right' | 'top' | 'bottom' | 'up' | 'down'),
+ * respecting safe margins and TimelineRuler clearance by default.
+ */
+export function toEdge(node, edge = 'top', opts = {}) {
+  assertNode(node, 'toEdge', 'node');
+  const normEdge = typeof edge === 'string' ? EDGE_ALIASES[edge.toLowerCase()] : null;
+  if (!normEdge) {
+    throw new RangeError(`toEdge edge must be 'left', 'right', 'top', 'bottom', 'up', or 'down', got "${edge}"`);
+  }
+
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const buff = safeOpts.buff ?? 0;
+  const width = safeOpts.width ?? LAYOUT.width;
+  const height = safeOpts.height ?? LAYOUT.height;
+  const safeX = safeOpts.safeX ?? LAYOUT.safeX;
+  const safeY = safeOpts.safeY ?? LAYOUT.safeY;
+  const rulerHeight = safeOpts.rulerHeight ?? LAYOUT.rulerHeight;
+  const hasTimelineRuler = safeOpts.hasTimelineRuler ?? true;
+  const respectSafeArea = safeOpts.respectSafeArea ?? true;
+  const camera = safeOpts.camera ?? null;
+
+  assertFiniteNumber(buff, 'toEdge', 'buff');
+  assertFiniteNumber(width, 'toEdge', 'width');
+  assertFiniteNumber(height, 'toEdge', 'height');
+  assertFiniteNumber(safeX, 'toEdge', 'safeX');
+  assertFiniteNumber(safeY, 'toEdge', 'safeY');
+  assertFiniteNumber(rulerHeight, 'toEdge', 'rulerHeight');
+
+  const bottomReserve = hasTimelineRuler ? Math.max(safeY, rulerHeight) : safeY;
+  const minX = (respectSafeArea ? safeX : 0) + buff;
+  const maxX = width - (respectSafeArea ? safeX : 0) - buff;
+  const minY = (respectSafeArea ? safeY : 0) + buff;
+  const maxY = height - (respectSafeArea ? bottomReserve : 0) - buff;
+
+  const sb = node.getScreenBounds(camera, width, height, 0);
+  let screenDx = 0;
+  let screenDy = 0;
+  if (normEdge === 'left') {
+    screenDx = minX - sb.x;
+  } else if (normEdge === 'right') {
+    screenDx = maxX - (sb.x + sb.width);
+  } else if (normEdge === 'top') {
+    screenDy = minY - sb.y;
+  } else if (normEdge === 'bottom') {
+    screenDy = maxY - (sb.y + sb.height);
+  }
+
+  applyScreenDeltaToNode(node, screenDx, screenDy, camera, width, height);
+  return node;
+}
+
+/**
+ * Position `node` into a stage corner ('topLeft' | 'topRight' | 'bottomLeft' | 'bottomRight' | 'UL' | 'UR' | 'DL' | 'DR').
+ */
+export function toCorner(node, corner = 'topLeft', opts = {}) {
+  assertNode(node, 'toCorner', 'node');
+  const pair = typeof corner === 'string' ? CORNER_ALIASES[corner.toLowerCase()] : null;
+  if (!pair) {
+    throw new RangeError(
+      `toCorner corner must be 'topLeft'/'UL', 'topRight'/'UR', 'bottomLeft'/'DL', or 'bottomRight'/'DR', got "${corner}"`
+    );
+  }
+  toEdge(node, pair[0], opts);
+  toEdge(node, pair[1], opts);
+  return node;
+}
+
+/**
+ * Move `node` so its center (or `opts.alignedEdge`) coincides with `target` (Node, `{ x, y }`, or `[x, y]`).
+ */
+export function moveTo(node, target, opts = {}) {
+  assertNode(node, 'moveTo', 'node');
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const alignedEdge = safeOpts.alignedEdge ?? 'center';
+  const validAligned = new Set(['center', 'left', 'right', 'top', 'bottom', 'up', 'down']);
+  if (!validAligned.has(alignedEdge)) {
+    throw new RangeError(`moveTo alignedEdge invalid: "${alignedEdge}"`);
+  }
+
+  let targetX;
+  let targetY;
+  let space = 'parent';
+
+  if (target instanceof Node) {
+    const sameParent = node.parent === target.parent;
+    space = sameParent ? 'parent' : 'world';
+    const tb = sameParent ? getBoundsInParent(target, safeOpts) : getBoundsInWorld(target, safeOpts);
+    targetX = tb.x + tb.width * 0.5;
+    targetY = tb.y + tb.height * 0.5;
+  } else {
+    const pt = parsePoint2D(target, 'moveTo', 'target');
+    targetX = pt.x;
+    targetY = pt.y;
+    space = safeOpts.space === 'world' ? 'world' : 'parent';
+  }
+
+  const nb = space === 'world' ? getBoundsInWorld(node, safeOpts) : getBoundsInParent(node, safeOpts);
+  let anchorX = nb.x + nb.width * 0.5;
+  let anchorY = nb.y + nb.height * 0.5;
+  if (alignedEdge === 'left') anchorX = nb.x;
+  else if (alignedEdge === 'right') anchorX = nb.x + nb.width;
+  else if (alignedEdge === 'top' || alignedEdge === 'up') anchorY = nb.y;
+  else if (alignedEdge === 'bottom' || alignedEdge === 'down') anchorY = nb.y + nb.height;
+
+  applyDeltaToNode(node, targetX - anchorX, targetY - anchorY, space);
+  return node;
+}
+
+/**
+ * Translate `node` by `(dx, dy)` (also accepts `{ x, y }` or `[dx, dy]`).
+ */
+export function shift(node, dxOrVec = 0, dyArg = 0) {
+  assertNode(node, 'shift', 'node');
+  let dx;
+  let dy;
+  if (dxOrVec && typeof dxOrVec === 'object') {
+    const pt = parsePoint2D(dxOrVec, 'shift', 'delta');
+    dx = pt.x;
+    dy = pt.y;
+  } else {
+    dx = dxOrVec;
+    dy = dyArg;
+    assertFiniteNumber(dx, 'shift', 'dx');
+    assertFiniteNumber(dy, 'shift', 'dy');
+  }
+  node.x = normZero(node.x + dx);
+  node.y = normZero(node.y + dy);
+  return node;
+}
+
+function resolvePivotInNodeParent(node, point, fnName) {
+  if (point instanceof Node && point.parent !== node.parent) {
+    const wp = point.getWorldPosition();
+    if (node.parent && typeof node.parent.getWorldMatrix === 'function') {
+      const inv = invertMatrix(node.parent.getWorldMatrix());
+      if (inv) {
+        return transformPoint(inv, wp.x, wp.y);
+      }
+    }
+    return { x: wp.x, y: wp.y };
+  }
+  return parsePoint2D(point, fnName, 'point');
+}
+
+/**
+ * Scale `node` by `factor` (scalar or `{ x, y }` / `[fx, fy]`) around `point` (`{ x, y }`, `[x, y]`, or `Node`).
+ * When `point` is a `Node` in a different parent, its world position is converted into `node.parent`'s local space.
+ * Note: non-uniform `{ x, y }` scaling on a rotated node applies `fx`/`fy` along the node's own local axes
+ * (without introducing affine shear) while scaling the node's center offset from `point` along parent axes.
+ */
+export function scaleAboutPoint(node, factor, point = { x: 0, y: 0 }) {
+  assertNode(node, 'scaleAboutPoint', 'node');
+  let fx;
+  let fy;
+  if (typeof factor === 'number') {
+    assertFiniteNumber(factor, 'scaleAboutPoint', 'factor');
+    fx = factor;
+    fy = factor;
+  } else if (Array.isArray(factor) && factor.length >= 2) {
+    assertFiniteNumber(factor[0], 'scaleAboutPoint', 'factor[0]');
+    assertFiniteNumber(factor[1], 'scaleAboutPoint', 'factor[1]');
+    fx = factor[0];
+    fy = factor[1];
+  } else if (factor && typeof factor === 'object') {
+    assertFiniteNumber(factor.x, 'scaleAboutPoint', 'factor.x');
+    assertFiniteNumber(factor.y, 'scaleAboutPoint', 'factor.y');
+    fx = factor.x;
+    fy = factor.y;
+  } else {
+    throw new TypeError(`scaleAboutPoint factor must be a finite number or { x, y }, got ${typeof factor}`);
+  }
+
+  const p = resolvePivotInNodeParent(node, point, 'scaleAboutPoint');
+  node.scaleX = normZero(node.scaleX * fx);
+  node.scaleY = normZero(node.scaleY * fy);
+  node.x = normZero(p.x + (node.x - p.x) * fx);
+  node.y = normZero(p.y + (node.y - p.y) * fy);
+  return node;
+}
+
+/**
+ * Rotate `node` by `angleRad` radians around `point` (`{ x, y }`, `[x, y]`, or `Node`).
+ * When `point` is a `Node` in a different parent, its world position is converted into `node.parent`'s local space.
+ */
+export function rotateAboutPoint(node, angleRad, point = { x: 0, y: 0 }) {
+  assertNode(node, 'rotateAboutPoint', 'node');
+  assertFiniteNumber(angleRad, 'rotateAboutPoint', 'angleRad');
+  const p = resolvePivotInNodeParent(node, point, 'rotateAboutPoint');
+  const cos = Math.cos(angleRad);
+  const sin = Math.sin(angleRad);
+  const vx = node.x - p.x;
+  const vy = node.y - p.y;
+  node.x = normZero(p.x + vx * cos - vy * sin);
+  node.y = normZero(p.y + vx * sin + vy * cos);
+  node.rotation = normZero(node.rotation + angleRad);
+  return node;
+}

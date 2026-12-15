@@ -1,8 +1,8 @@
-# Fremion Studio — Multi-Phase Development Roadmap (Wave 1 → Wave 7)
+# Fremion Studio — Multi-Phase Development Roadmap (Wave 1 → Wave 8)
 
-**Document Status:** Wave 1 (`M1`–`M7`), Wave 2, Wave 3, Wave 4 (`W4-M1`–`W4-M5`), Wave 5 (`W5-M1`–`W5-M6`), Wave 6 (`W6-M1`–`W6-M5`), and **Wave 7 (`W7-M1`–`W7-M5`)** Shipped & Verified
+**Document Status:** Wave 1 (`M1`–`M7`), Wave 2–7, and **Wave 8 (`W8-M1`)** Shipped & Verified; `W8-M2`–`W8-M6` Planned
 **Governance:** Controlled Scope Progression (R5) — Zero Hollow Shells, Contract-Locked Core, Anti-Bloat Entry Gates
-**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`030`) for locked contracts covering Wave 2 → Wave 7; Wave 6 (`ADR-021`–`ADR-025`) specified in [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md).
+**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`031`) for locked contracts covering Wave 2 → Wave 8; Wave 6 (`ADR-021`–`ADR-025`) specified in [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md).
 
 ---
 
@@ -18,7 +18,7 @@ Fremion Studio scales across seven sequential **Waves**:
 - **Wave 6 (Completed — Lightweight Desktop Studio `.exe`, High-FPS Character Kinematics & Alan Becker Library, `W6-M1`–`W6-M5`):** Adds resilient chunk worker recycling (`--recycle-every`, `--cdp-timeout`) & `OfflineMixer` peak-safety alignment (`ADR-021`), a `< 200 KB` `csc.exe` Windows Desktop Studio launcher (`dist/fremion-studio.exe`) + cross-platform `--desktop` mode (`ADR-022`), selectable `12–60fps` character kinematics with Cubic Hermite/Catmull-Rom splines, anti-skate `footLock` IK & expression grammar (`ADR-023`), `>= 32` offline poses & `>= 18` Alan Becker actions under `assets/poses/` & `assets/actions/` (`ADR-024`), and Browser Studio v4 Character Director UI + 60fps showcase (`ADR-025`). See [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md).
 - **Wave 7 (Completed — Cross-Platform Hardening, Realistic Cartography, Cinema Maps, Editorial/Studio v5/Director v4 & Flagship Atlas Showcase, `W7-M1`–`W7-M5`):** Hardens cross-OS CI (`ubuntu`/`windows`/`macos`), `.gitattributes` LF/binary asset integrity, Linux CI Chrome sandboxing & macOS/Linux browser discovery (`ADR-026`, `W7-M1`); ships the zero-dependency TopoJSON v1 decoder, Public Domain Natural Earth offline world (`110m`/`50m`) & high-detail Vietnam Sovereignty Atlas (`ADR-027`, `W7-M2`); upgrades `GeoMap2D` v2 with `naturalEarth`/`equalEarth`/3D `orthographic` globe projections, curved graticules, `evenodd` polygon holes, bounded LRU `Path2D` caching, zoomed Hoàng Sa & Trường Sa editorial inset panels, choropleth `featureStyles`, Pole-of-Inaccessibility collision-free labels, cartographic chrome, deterministic `flyTo()`/`rotateGlobe()`, and `VisualAuditor` chromatic accounting (`ADR-028`, `W7-M3`); delivers `TextNode` inline rich-text spans, non-rectangular `Node.clipShape` (Canvas2D + `#fm-math-layer` CSS `clip-path`), Browser/Desktop Studio v5 creator loop (Scene Switcher, In-App Render + Cancel, Full 4-Auditor QA, Undo/Redo `Ctrl+Z`/`Ctrl+Y`), AI Director v4 (`core/layout.js`, `SimWorld`, 60fps `StickActionLibrary`, `GeoMap2D` v2), and Excalidraw `SimWorld` round-trip (`ADR-029`, `W7-M4`); and culminates in the 45-second (`2,700`-frame @ `1080p60`) Flagship Bilingual Documentary Atlas Showcase `scenes/wave7-vietnam-world-atlas/` with rendered & full-audited `output.mp4`, CI-wired `test/w7m5.flagship-atlas.test.js`, and Tier 4 E2E `s16-wave7-atlas.e2e.mjs` (`ADR-030`, `W7-M5`).
 
-**Dependency DAG:** `M1 -> M2 -> { M3, M4 } -> M5 -> M6 -> M7 -> Wave 2 -> Wave 3 -> Wave 4 -> Wave 5 -> Wave 6 -> Wave 7`.
+**Dependency DAG:** `M1 -> M2 -> { M3, M4 } -> M5 -> M6 -> M7 -> Wave 2 -> Wave 3 -> Wave 4 -> Wave 5 -> Wave 6 -> Wave 7 -> Wave 8`.
 
 ---
 
@@ -109,9 +109,22 @@ Full research, tooling probe, and R5 gate analysis are specified in [docs/WAVE6_
 
 ---
 
-## 8. R5 Anti-Bloat Entry Gates (Mandatory for All Wave 2 → Wave 7 Features)
+## 8. Wave 8 (In Progress) — Manim Ergonomics, Advanced STEM Geometry, Camera/Lighting & Flagship Math Showcase (`W8-M1` → `W8-M6`)
 
-Before any Wave 2–7 module enters implementation, it must pass **all six** R5 architectural gates:
+| Milestone | ADR | Status | Core Deliverables | Dependencies | Primary Exit Criteria |
+|---|---|---|---|---|---|
+| **`W8-M1`** | [ADR-031](adr/031-manim-reactivity-animations-math-v2.md) | **Completed** | **Manim Reactivity, Animation Library & `MathExpr` / `TransformMatchingMath` v2:** 10 Manim rate functions + `squishRateFunc` (`src/core/easing.js`); reactive `ValueTracker` (`src/core/signal.js`); frame-pure global `(priority, regOrder)` `Node` updaters + `saveState()`/`restoreState()` + `TracedPath` `Signal._value` restoration; deterministic `AlwaysRedraw` (`src/core/always-redraw.js`) with Law 1 ID stamping, `Stage._syncMathLayer` `#fm-math-layer` zero-leak pruning, and `Axes`/`PolarPlane` `{ attach: false }` option; `layout.js` (`toEdge`, `toCorner`, `moveTo`, `shift`, `scaleAboutPoint`, `rotateAboutPoint`), `VectorPath` (`getPointAt`, `getTangentAt`, `clone`, `become`, `applyFunction`, `applyMatrix`), and `choreography.js` combinators; `src/primitives/manim-animations.js` (attention FX, creation/destruction, `transformMatchingShapes`, `swap`, `cyclicReplace`, `restore`, `homotopy`, `complexHomotopy`); `MathExpr` v2 (`substringsToIsolate`, `setColorByTex`, `setPartStyle`, `revealMode: 'write'`) & `TransformMatchingMath` v2 (structural `.frac-line`/`.sqrt-sign`/delimiter matching, `indicatePart`, `circumscribePart`); `VisualAuditor` & `StageGizmo` integration (`70` barrel modules). | `W7-M5` | `test/w8m1.reactivity-animations.test.js` passes chaos-seek (`0 -> 500 -> 120 -> 500`) ID/geometry identity, 0 `#fm-math-layer` DOM leaks across 120 frames in Headless Chrome, `walkSetupNodes` KaTeX preload through `AlwaysRedraw`, `MathExpr` v2 & `TransformMatchingMath` v2, and `VisualAuditor` accent checks. |
+| **`W8-M2`** | `ADR-032` | **Planned** | **Euclidean Geometry, Angle/Brace/Matrix Primitives & Complex Plane:** Dynamic `Angle`, `RightAngle`, `ArcBetweenPoints`, `MatrixNode`, `BraceBetweenPoints`, `ComplexPlane`, and `NumberLine` v2 with reactive `ValueTracker` bindings. | `W8-M1` | Exact analytical bounds, seek-invariance, and Chrome CDP verification. |
+| **`W8-M3`** | `ADR-033` | **Planned** | **3D Surface/Parametric Mesh & Orthographic/Perspective `Iso3D` v2:** Painter's-algorithm depth-sorted parametric surfaces, wireframe + subtle Obsidian specular shading, animated 3D camera orbit, and tangent planes in pure Canvas2D. | `W8-M1` | Zero WebGL bloat (R5 Gate G2), `< 30ms` steady-state 1080p frame time, deterministic seek invariance. |
+| **`W8-M4`** | `ADR-034` | **Planned** | **Graph Theory, Automata, Matrix Algebra & Calculus Proof Primitives:** Weighted/directed `Graph2D` with force/layered deterministic layouts, animated BFS/DFS/Dijkstra edge traversals, row-reduction `MatrixNode` animations, and `Axes` secant-to-tangent limit builders. | `W8-M2` | Zero overlap via `VisualAuditor`, deterministic layouts, and `FOLEY_PRESETS` cue parity. |
+| **`W8-M5`** | `ADR-035` | **Planned** | **AI Director v5 Manim Choreography Compiler & Studio v6 Reactive Inspector:** Director v5 emits idiomatic `ValueTracker` + `AlwaysRedraw` + `manim-animations` + `MathExpr` v2 scenes; Studio v6 adds live `ValueTracker` sliders and updater graph inspection. | `W8-M1`–`W8-M4` | Director v5 passes 4-auditor QA cleanly; Studio v6 E2E passes with 0 console errors. |
+| **`W8-M6`** | `ADR-036` | **Planned** | **Wave 8 Flagship 3Blue1Brown-Caliber Calculus & Linear Algebra Showcase:** 60-second (`3,600`-frame @ `1080p60`) bilingual Vietnamese/Math showcase combining `ValueTracker`, `AlwaysRedraw`, `MathExpr` v2 `write` reveals, `TransformMatchingMath` v2, `homotopy`, and `-14.0 LUFS` broadcast audio. | `W8-M1`–`W8-M5` | Rendered `output.mp4` passes `ffprobe`, full 4-auditor QA, dual-render determinism, and Tier 4 E2E. |
+
+---
+
+## 9. R5 Anti-Bloat Entry Gates (Mandatory for All Wave 2 → Wave 8 Features)
+
+Before any Wave 2–8 module enters implementation, it must pass **all six** R5 architectural gates:
 
 | Gate | Requirement | Rejection Criterion |
 |---|---|---|
@@ -124,7 +137,7 @@ Before any Wave 2–7 module enters implementation, it must pass **all six** R5 
 
 ---
 
-## 9. Hardware & Environment Risk Matrix
+## 10. Hardware & Environment Risk Matrix
 
 | Verified Host Risk | Empirical Constraint | Engine Mitigation Built Into Roadmap |
 |---|---|---|

@@ -398,7 +398,9 @@ export class Axes extends Node {
       subpathBreaks,
       closedSubpaths,
     });
-    this.add(curve);
+    if (opts.attach !== false) {
+      this.add(curve);
+    }
     return curve;
   }
 
@@ -445,7 +447,9 @@ export class Axes extends Node {
       stroke: opts.stroke !== undefined ? opts.stroke : null,
       strokeWidth: opts.strokeWidth ?? 0,
     });
-    this.add(areaPath);
+    if (opts.attach !== false) {
+      this.add(areaPath);
+    }
     return areaPath;
   }
 
@@ -511,7 +515,9 @@ export class Axes extends Node {
       lineDash: opts.lineDash ?? [],
       meta: { x, y: y0, slope },
     });
-    this.add(line);
+    if (opts.attach !== false) {
+      this.add(line);
+    }
     return line;
   }
 
@@ -578,7 +584,9 @@ export class Axes extends Node {
     }
 
     group.totalArea = totalArea;
-    this.add(group);
+    if (opts.attach !== false) {
+      this.add(group);
+    }
     return group;
   }
 
@@ -711,7 +719,9 @@ export class Axes extends Node {
       subpathBreaks,
       closedSubpaths,
     });
-    this.add(curve);
+    if (opts.attach !== false) {
+      this.add(curve);
+    }
     return curve;
   }
 
@@ -927,7 +937,9 @@ export class Axes extends Node {
       subpathBreaks,
       closedSubpaths,
     });
-    this.add(contour);
+    if (opts.attach !== false) {
+      this.add(contour);
+    }
     return contour;
   }
 
@@ -1280,7 +1292,9 @@ export class PolarPlane extends Node {
       subpathBreaks,
       closedSubpaths,
     });
-    this.add(curve);
+    if (opts.attach !== false) {
+      this.add(curve);
+    }
     return curve;
   }
 

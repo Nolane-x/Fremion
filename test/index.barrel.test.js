@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 68 M2-M5 + Wave 2-7 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 70 M2-M5 + Wave 2-8 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,19 +53,22 @@ test('src/index.js re-exports every public named symbol from all 68 M2-M5 + Wave
     }
   }
 
-  assert.equal(moduleCount, 68, `Expected 68 modules across M2-M5 and Wave 2-7, found ${moduleCount}`);
+  assert.equal(moduleCount, 70, `Expected 70 modules across M2-M5 and Wave 2-8, found ${moduleCount}`);
   assert.ok(expectedExports.size >= 200, `Expected >= 200 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
   for (const requiredSymbol of [
     'PALETTE', 'TYPOGRAPHY', 'LAYOUT',
     'createPrng', 'deriveSeed', 'mulberry32', 'pseudoNoise',
-    'Signal', 'Computed', 'signal', 'computed',
+    'Signal', 'Computed', 'ValueTracker', 'signal', 'computed', 'valueTracker',
+    'AlwaysRedraw', 'alwaysRedraw',
+    'thereAndBack', 'thereAndBackWithPause', 'rushInto', 'rushFrom', 'runningStart', 'doubleSmooth', 'wiggleRate', 'lingering', 'notQuiteThere', 'squishRateFunc',
     'Camera', 'Node', 'Group', 'Stage', 'Timeline', 'quantizeFrame', 'quantizeTime',
     'describeEasing',
     'CHOREO_EFFECT', 'normalizeCueText', 'resolveCueTimestamp', 'waitFor', 'waitUntil', 'all', 'chain', 'sequence', 'runChoreography',
+    'animationGroup', 'laggedStart', 'laggedStartMap', 'succession',
     'Composition', 'Sequence', 'Series', 'TransitionSeries', 'TRANSITION_PRESETS', 'RenderGate', 'resolveSceneMetadata',
-    'nextTo', 'alignTo', 'arrange', 'arrangeInGrid', 'fitIntoSafeArea', 'fitText', 'Stack', 'FlexRow', 'FlexCol',
+    'nextTo', 'alignTo', 'arrange', 'arrangeInGrid', 'fitIntoSafeArea', 'fitText', 'toEdge', 'toCorner', 'moveTo', 'shift', 'scaleAboutPoint', 'rotateAboutPoint', 'Stack', 'FlexRow', 'FlexCol',
     'VectorPath', 'MathExpr', 'TextNode', 'Axes', 'NumberPlane', 'RiemannGroup', 'PolarPlane', 'LinearTransformGrid',
     'HighlightBox', 'Underbrace', 'VectorArrow', 'CrossOut', 'Callout',
     'squashStretch', 'arcMove', 'smearTrail', 'followThrough', 'hitStop',
@@ -82,7 +85,12 @@ test('src/index.js re-exports every public named symbol from all 68 M2-M5 + Wave
     'PoseActionLibrary', 'loadPosePreset', 'loadActionClip', 'applyPosePreset', 'playCharacterAction', 'sequenceCharacterActions',
     'SpringRibbon', 'createVerletRibbon',
     'INK_MODES', 'computeVariableWidthStroke', 'InkStroke',
-    'autoInstrumentLatex', 'matchMathTokens', 'TransformMatchingMath', 'MathDerivation', 'transformMatchingMath',
+    'autoInstrumentLatex', 'matchMathTokens', 'matchStructuralElements', 'TransformMatchingMath', 'MathDerivation', 'transformMatchingMath', 'indicatePart', 'circumscribePart',
+    'CircumscribeRing', 'FlashBurst', 'FocusRing', 'BroadcastRipple',
+    'indicate', 'circumscribe', 'wiggle', 'focusOn', 'flash', 'broadcast', 'applyWave',
+    'create', 'uncreate', 'drawBorderThenFill', 'growFromCenter', 'growFromPoint', 'growFromEdge', 'growArrow',
+    'spinInFromNothing', 'spiralIn', 'shrinkToCenter', 'addTextLetterByLetter', 'showIncreasingSubsets',
+    'replacementTransform', 'transformFromCopy', 'fadeTransform', 'transformMatchingShapes', 'swap', 'cyclicReplace', 'restore', 'homotopy', 'complexHomotopy',
     'CODE_LANGUAGES', 'CODE_THEMES', 'tokenizeCode', 'patienceDiff', 'CodeBlock',
     'flattenPathToPolylines', 'resampleRing', 'alignRingRotation', 'alignContours', 'morphPaths', 'MorphShape',
     'ImpactFrameFX', 'ShutterMotionBlur', 'ZoomedLens', 'ShowPassingFlash', 'scheduleImpactFrames', 'showPassingFlash',
@@ -167,7 +175,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 69, `Expected >= 69 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 71, `Expected >= 71 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {

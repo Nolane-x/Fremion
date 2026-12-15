@@ -336,6 +336,263 @@ export function* sequence(stepSec, ...tasks) {
   return yield makeEffect('sequence', { stepSec, tasks });
 }
 
+function isTimelineLike(obj) {
+  return Boolean(
+    obj
+    && typeof obj === 'object'
+    && typeof obj.to === 'function'
+    && typeof obj.action === 'function'
+    && typeof obj.cursor === 'number'
+  );
+}
+
+function measureAddedMaxEnd(timeline, prevTweenCount, prevActionCount, fallbackTime) {
+  let maxEnd = Math.max(fallbackTime, timeline.cursor);
+  if (Array.isArray(timeline.tweens)) {
+    for (let i = prevTweenCount; i < timeline.tweens.length; i++) {
+      const end = timeline.tweens[i]?.end;
+      if (typeof end === 'number' && Number.isFinite(end) && end > maxEnd) {
+        maxEnd = end;
+      }
+    }
+  }
+  if (Array.isArray(timeline.actions)) {
+    for (let i = prevActionCount; i < timeline.actions.length; i++) {
+      const end = timeline.actions[i]?.end;
+      if (typeof end === 'number' && Number.isFinite(end) && end > maxEnd) {
+        maxEnd = end;
+      }
+    }
+  }
+  return maxEnd;
+}
+
+function runImperativeGroup(timeline, anims, opts = {}, defaultLagRatio = 0) {
+  if (!Array.isArray(anims)) {
+    throw new TypeError(`animationGroup/laggedStart expects an array of animation functions, got ${typeof anims}`);
+  }
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const lagRatio = safeOpts.lagRatio ?? defaultLagRatio;
+  if (typeof lagRatio !== 'number' || !Number.isFinite(lagRatio) || lagRatio < 0) {
+    throw new RangeError(`lagRatio must be a finite number >= 0, got ${lagRatio}`);
+  }
+  if (safeOpts.stepSec !== undefined && (typeof safeOpts.stepSec !== 'number' || !Number.isFinite(safeOpts.stepSec) || safeOpts.stepSec < 0)) {
+    throw new RangeError(`stepSec must be a finite number >= 0, got ${safeOpts.stepSec}`);
+  }
+  if (safeOpts.runTime !== undefined && (typeof safeOpts.runTime !== 'number' || !Number.isFinite(safeOpts.runTime) || safeOpts.runTime <= 0)) {
+    throw new RangeError(`runTime must be a finite number > 0, got ${safeOpts.runTime}`);
+  }
+
+  const prevCursor = timeline.cursor;
+  let baseStart = prevCursor;
+  if (safeOpts.at !== undefined) {
+    if (typeof safeOpts.at !== 'number' || !Number.isFinite(safeOpts.at) || safeOpts.at < 0) {
+      throw new RangeError(`at must be a finite number >= 0, got ${safeOpts.at}`);
+    }
+    baseStart = safeOpts.at;
+  }
+
+  let curStart = baseStart;
+  let maxEnd = baseStart;
+  const shouldAdvance = safeOpts.advance !== undefined ? Boolean(safeOpts.advance) : safeOpts.at === undefined;
+
+  try {
+    for (let i = 0; i < anims.length; i++) {
+      const fn = anims[i];
+      if (typeof fn !== 'function') {
+        throw new TypeError(`Animation entry [${i}] must be a function(timeline, startAt, opts), got ${typeof fn}`);
+      }
+      const prevTweens = Array.isArray(timeline.tweens) ? timeline.tweens.length : 0;
+      const prevActions = Array.isArray(timeline.actions) ? timeline.actions.length : 0;
+      timeline.cursor = curStart;
+      fn(timeline, curStart, { ...safeOpts, index: i, at: curStart });
+      const itemEnd = measureAddedMaxEnd(timeline, prevTweens, prevActions, curStart);
+      if (itemEnd > maxEnd) maxEnd = itemEnd;
+      const itemDur = Math.max(0, itemEnd - curStart);
+      if (safeOpts.stepSec !== undefined) {
+        curStart += safeOpts.stepSec;
+      } else if (lagRatio > 0) {
+        const refDur = safeOpts.runTime ?? (itemDur > 0 ? itemDur : 0.65);
+        curStart += lagRatio * refDur;
+      }
+    }
+  } finally {
+    timeline.cursor = shouldAdvance ? Math.max(prevCursor, maxEnd) : prevCursor;
+  }
+
+  return timeline;
+}
+
+function runImperativeSuccession(timeline, anims, opts = {}) {
+  if (!Array.isArray(anims)) {
+    throw new TypeError(`succession expects an array of animation functions, got ${typeof anims}`);
+  }
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const gap = safeOpts.gap ?? 0;
+  if (typeof gap !== 'number' || !Number.isFinite(gap) || gap < 0) {
+    throw new RangeError(`succession gap must be a finite number >= 0, got ${gap}`);
+  }
+  const prevCursor = timeline.cursor;
+  let baseStart = prevCursor;
+  if (safeOpts.at !== undefined) {
+    if (typeof safeOpts.at !== 'number' || !Number.isFinite(safeOpts.at) || safeOpts.at < 0) {
+      throw new RangeError(`succession at must be a finite number >= 0, got ${safeOpts.at}`);
+    }
+    baseStart = safeOpts.at;
+  }
+  const shouldAdvance = safeOpts.advance !== undefined ? Boolean(safeOpts.advance) : safeOpts.at === undefined;
+
+  let curStart = baseStart;
+  try {
+    for (let i = 0; i < anims.length; i++) {
+      const fn = anims[i];
+      if (typeof fn !== 'function') {
+        throw new TypeError(`succession entry [${i}] must be a function(timeline, startAt, opts), got ${typeof fn}`);
+      }
+      const prevTweens = Array.isArray(timeline.tweens) ? timeline.tweens.length : 0;
+      const prevActions = Array.isArray(timeline.actions) ? timeline.actions.length : 0;
+      timeline.cursor = curStart;
+      fn(timeline, curStart, { ...safeOpts, index: i, at: curStart });
+      const itemEnd = measureAddedMaxEnd(timeline, prevTweens, prevActions, curStart);
+      curStart = itemEnd + (i < anims.length - 1 ? gap : 0);
+    }
+  } finally {
+    timeline.cursor = shouldAdvance ? Math.max(prevCursor, curStart) : prevCursor;
+  }
+
+  return timeline;
+}
+
+/**
+ * Dual-mode Manim `AnimationGroup`:
+ * - Imperative: `animationGroup(timeline, [fn1, fn2, ...], { lagRatio?, at?, advance? })`
+ * - Choreography generator: `yield* animationGroup([task1, task2], opts)` or `yield* animationGroup(t1, t2)`
+ */
+export function animationGroup(first, ...rest) {
+  if (isTimelineLike(first)) {
+    const [animsOrFirst, maybeOpts] = rest;
+    if (Array.isArray(animsOrFirst)) {
+      return runImperativeGroup(first, animsOrFirst, maybeOpts ?? {}, 0);
+    }
+    return runImperativeGroup(first, rest, {}, 0);
+  }
+  let tasks;
+  let opts = {};
+  if (Array.isArray(first)) {
+    tasks = first;
+    opts = rest[0] && typeof rest[0] === 'object' ? rest[0] : {};
+  } else {
+    tasks = [first, ...rest].filter((x) => x !== undefined);
+  }
+  return makeLazyEffectGen('animationGroup', { tasks, opts });
+}
+
+/**
+ * Dual-mode Manim `LaggedStart`:
+ * - Imperative: `laggedStart(timeline, [fn1, fn2, ...], { lagRatio = 0.2, at?, advance? })`
+ * - Choreography generator: `yield* laggedStart([t1, t2], { lagRatio = 0.2 })` or `yield* laggedStart(0.2, t1, t2)`
+ */
+export function laggedStart(first, ...rest) {
+  if (isTimelineLike(first)) {
+    const [animsOrFirst, maybeOpts] = rest;
+    if (Array.isArray(animsOrFirst)) {
+      return runImperativeGroup(first, animsOrFirst, maybeOpts ?? {}, 0.2);
+    }
+    return runImperativeGroup(first, rest, {}, 0.2);
+  }
+  let tasks;
+  let opts = {};
+  if (typeof first === 'number') {
+    opts = { lagRatio: first };
+    tasks = Array.isArray(rest[0]) ? rest[0] : rest;
+  } else if (Array.isArray(first)) {
+    tasks = first;
+    opts = rest[0] && typeof rest[0] === 'object' ? rest[0] : {};
+  } else {
+    tasks = [first, ...rest].filter((x) => x !== undefined);
+  }
+  return makeLazyEffectGen('laggedStart', { tasks, opts });
+}
+
+/**
+ * Dual-mode Manim `LaggedStartMap`:
+ * - Imperative: `laggedStartMap(timeline, animFn, items, { lagRatio = 0.2, ... })`
+ *   (also accepts `(timeline, items, animFn, opts)`)
+ * - Choreography generator: `yield* laggedStartMap(items, taskFactory, opts)`
+ *   (also accepts `(taskFactory, items, opts)`)
+ */
+export function laggedStartMap(first, second, third, fourth) {
+  if (isTimelineLike(first)) {
+    const timeline = first;
+    let animFn;
+    let items;
+    let opts;
+    let itemFirst = false;
+    if (typeof second === 'function' && Array.isArray(third)) {
+      animFn = second;
+      items = third;
+      opts = fourth && typeof fourth === 'object' ? fourth : {};
+    } else if (Array.isArray(second) && typeof third === 'function') {
+      items = second;
+      animFn = third;
+      opts = fourth && typeof fourth === 'object' ? fourth : {};
+      itemFirst = true;
+    } else {
+      throw new TypeError('laggedStartMap(timeline, animFn, items, opts) requires a function and an array of items');
+    }
+
+    const { lagRatio = 0.2, stepSec, runTime, at, advance, ...innerOpts } = opts;
+    const anims = items.map((item, idx) => (tl, startAt) => {
+      const callOpts = { ...innerOpts, at: startAt, advance: true, index: idx };
+      if (itemFirst) {
+        return animFn(item, idx, tl, callOpts);
+      }
+      return animFn(tl, item, callOpts);
+    });
+    return runImperativeGroup(timeline, anims, { lagRatio, stepSec, runTime, at, advance }, 0.2);
+  }
+
+  let items;
+  let taskFactory;
+  let opts;
+  if (Array.isArray(first) && typeof second === 'function') {
+    items = first;
+    taskFactory = second;
+    opts = third && typeof third === 'object' ? third : {};
+  } else if (typeof first === 'function' && Array.isArray(second)) {
+    taskFactory = first;
+    items = second;
+    opts = third && typeof third === 'object' ? third : {};
+  } else {
+    throw new TypeError('laggedStartMap requires an items array and a taskFactory function');
+  }
+  return makeLazyEffectGen('laggedStartMap', { items, taskFactory, opts });
+}
+
+/**
+ * Dual-mode Manim `Succession`:
+ * - Imperative: `succession(timeline, [fn1, fn2, ...], { gap?, at?, advance? })`
+ * - Choreography generator: `yield* succession(t1, t2, ...)` or `yield* succession([t1, t2], opts)`
+ */
+export function succession(first, ...rest) {
+  if (isTimelineLike(first)) {
+    const [animsOrFirst, maybeOpts] = rest;
+    if (Array.isArray(animsOrFirst)) {
+      return runImperativeSuccession(first, animsOrFirst, maybeOpts ?? {});
+    }
+    return runImperativeSuccession(first, rest, {});
+  }
+  let tasks;
+  let opts = {};
+  if (Array.isArray(first)) {
+    tasks = first;
+    opts = rest[0] && typeof rest[0] === 'object' ? rest[0] : {};
+  } else {
+    tasks = [first, ...rest].filter((x) => x !== undefined);
+  }
+  return makeLazyEffectGen('succession', { tasks, opts });
+}
+
 function makeLazyEffectGen(kind, payload) {
   return (function* () {
     return yield makeEffect(kind, payload);
@@ -391,6 +648,18 @@ function createChoreoContext(timeline, branchState) {
     },
     sequence(stepSec, ...tasks) {
       return sequence(stepSec, ...tasks);
+    },
+    animationGroup(...args) {
+      return animationGroup(...args);
+    },
+    laggedStart(...args) {
+      return laggedStart(...args);
+    },
+    laggedStartMap(a, b, c) {
+      return laggedStartMap(a, b, c);
+    },
+    succession(...args) {
+      return succession(...args);
     },
   };
 }
@@ -477,6 +746,94 @@ function executeEffect(effect, branchState, runnerState) {
         }
       }
       branchState.cursor = maxEnd;
+      return branchState.cursor;
+    }
+
+    case 'animationGroup':
+    case 'laggedStart': {
+      const opts = effect.opts && typeof effect.opts === 'object' ? effect.opts : {};
+      const defaultLag = effect.kind === 'laggedStart' ? 0.2 : 0;
+      const lagRatio = opts.lagRatio ?? defaultLag;
+      if (typeof lagRatio !== 'number' || !Number.isFinite(lagRatio) || lagRatio < 0) {
+        throw new RangeError(`${effect.kind} lagRatio must be a finite number >= 0, got ${lagRatio}`);
+      }
+      if (opts.stepSec !== undefined && (typeof opts.stepSec !== 'number' || !Number.isFinite(opts.stepSec) || opts.stepSec < 0)) {
+        throw new RangeError(`${effect.kind} stepSec must be a finite number >= 0, got ${opts.stepSec}`);
+      }
+      if (opts.runTime !== undefined && (typeof opts.runTime !== 'number' || !Number.isFinite(opts.runTime) || opts.runTime <= 0)) {
+        throw new RangeError(`${effect.kind} runTime must be a finite number > 0, got ${opts.runTime}`);
+      }
+      const tasks = Array.isArray(effect.tasks) ? effect.tasks : [];
+      let curStart = branchState.cursor;
+      let maxEnd = curStart;
+      for (let i = 0; i < tasks.length; i++) {
+        const childState = { cursor: curStart };
+        runTask(tasks[i], childState, runnerState);
+        const taskDur = Math.max(0, childState.cursor - curStart);
+        if (childState.cursor > maxEnd) {
+          maxEnd = childState.cursor;
+        }
+        if (opts.stepSec !== undefined) {
+          curStart += opts.stepSec;
+        } else if (lagRatio > 0) {
+          const refDur = opts.runTime ?? (taskDur > 0 ? taskDur : 0.65);
+          curStart += lagRatio * refDur;
+        }
+      }
+      branchState.cursor = maxEnd;
+      return branchState.cursor;
+    }
+
+    case 'laggedStartMap': {
+      const opts = effect.opts && typeof effect.opts === 'object' ? effect.opts : {};
+      const items = Array.isArray(effect.items) ? effect.items : [];
+      const taskFactory = effect.taskFactory;
+      if (typeof taskFactory !== 'function') {
+        throw new TypeError('laggedStartMap requires a taskFactory function');
+      }
+      const lagRatio = opts.lagRatio ?? 0.2;
+      if (typeof lagRatio !== 'number' || !Number.isFinite(lagRatio) || lagRatio < 0) {
+        throw new RangeError(`laggedStartMap lagRatio must be a finite number >= 0, got ${lagRatio}`);
+      }
+      if (opts.stepSec !== undefined && (typeof opts.stepSec !== 'number' || !Number.isFinite(opts.stepSec) || opts.stepSec < 0)) {
+        throw new RangeError(`laggedStartMap stepSec must be a finite number >= 0, got ${opts.stepSec}`);
+      }
+      if (opts.runTime !== undefined && (typeof opts.runTime !== 'number' || !Number.isFinite(opts.runTime) || opts.runTime <= 0)) {
+        throw new RangeError(`laggedStartMap runTime must be a finite number > 0, got ${opts.runTime}`);
+      }
+      let curStart = branchState.cursor;
+      let maxEnd = curStart;
+      for (let i = 0; i < items.length; i++) {
+        const childState = { cursor: curStart };
+        runTask((ctx) => taskFactory(items[i], i, ctx), childState, runnerState);
+        const taskDur = Math.max(0, childState.cursor - curStart);
+        if (childState.cursor > maxEnd) {
+          maxEnd = childState.cursor;
+        }
+        if (opts.stepSec !== undefined) {
+          curStart += opts.stepSec;
+        } else if (lagRatio > 0) {
+          const refDur = opts.runTime ?? (taskDur > 0 ? taskDur : 0.65);
+          curStart += lagRatio * refDur;
+        }
+      }
+      branchState.cursor = maxEnd;
+      return branchState.cursor;
+    }
+
+    case 'succession': {
+      const opts = effect.opts && typeof effect.opts === 'object' ? effect.opts : {};
+      const gap = opts.gap ?? 0;
+      if (typeof gap !== 'number' || !Number.isFinite(gap) || gap < 0) {
+        throw new RangeError(`succession gap must be a finite number >= 0, got ${gap}`);
+      }
+      const tasks = Array.isArray(effect.tasks) ? effect.tasks : [];
+      for (let i = 0; i < tasks.length; i++) {
+        runTask(tasks[i], branchState, runnerState);
+        if (gap > 0 && i < tasks.length - 1) {
+          branchState.cursor += gap;
+        }
+      }
       return branchState.cursor;
     }
 

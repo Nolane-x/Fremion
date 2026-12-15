@@ -95,6 +95,7 @@ const CONTAINER_ONLY_TYPES = new Set([
   'Stack',
   'FlexRow',
   'FlexCol',
+  'AlwaysRedraw',
 ]);
 
 const DOM_MATH_TYPES = new Set([
@@ -440,6 +441,26 @@ function collectNodeChromaticColors(node) {
       }
     }
   } else if (type === 'MathExpr') {
+    add(node.color);
+    if (node.partColors && typeof node.partColors === 'object') {
+      for (const c of Object.values(node.partColors)) {
+        add(c);
+      }
+    }
+    if (node.partStyles && typeof node.partStyles === 'object') {
+      for (const st of Object.values(node.partStyles)) {
+        if (st && typeof st === 'object') {
+          add(st.color);
+          add(st.backgroundColor);
+        }
+      }
+    }
+  } else if (
+    type === 'CircumscribeRing'
+    || type === 'FlashBurst'
+    || type === 'FocusRing'
+    || type === 'BroadcastRipple'
+  ) {
     add(node.color);
   } else if (type === 'VectorPath') {
     if ((node.strokeWidth ?? 1) > 0) add(node.stroke);
@@ -4366,6 +4387,7 @@ import * as PrngMod from '/src/core/prng.js';
 import * as SignalMod from '/src/core/signal.js';
 import * as StageMod from '/src/core/stage.js';
 import * as TimelineMod from '/src/core/timeline.js';
+import * as AlwaysRedrawMod from '/src/core/always-redraw.js';
 import * as AnnotationsMod from '/src/primitives/annotations.js';
 import * as ArchivalMediaMod from '/src/primitives/archival-media.js';
 import * as MultiPlaneMediaMod from '/src/primitives/multi-plane-media.js';
@@ -4385,6 +4407,7 @@ import * as StickKinematicsMod from '/src/primitives/stick-kinematics.js';
 import * as SpringRibbonMod from '/src/primitives/spring-ribbon.js';
 import * as InkStrokeMod from '/src/primitives/ink-stroke.js';
 import * as TransformMatchingMathMod from '/src/primitives/transform-matching-math.js';
+import * as ManimAnimationsMod from '/src/primitives/manim-animations.js';
 import * as CodeBlockMod from '/src/primitives/code-block.js';
 import * as ContourMorphMod from '/src/primitives/contour-morph.js';
 import * as CinemaOpticsMod from '/src/primitives/cinema-optics.js';
@@ -4407,16 +4430,17 @@ import * as NeuralNetVizMod from '/src/sim/neural-net-viz.js';
 ${includeSpatialWorld ? "import * as SpatialWorldMod from '/src/director/spatial-world.js';" : 'const SpatialWorldMod = {};'}
 
 const { Camera } = CameraMod;
-const { CHOREO_EFFECT, all, chain, sequence, waitFor, waitUntil, runChoreography } = ChoreographyMod;
+const { CHOREO_EFFECT, all, chain, sequence, waitFor, waitUntil, runChoreography, animationGroup, laggedStart, laggedStartMap, succession } = ChoreographyMod;
 const { Composition, RenderGate, Sequence, Series, TransitionSeries, resolveSceneMetadata } = CompositionMod;
-const { resolveEasing, clamp, lerp, cubicBezier, spring, springEasing, describeEasing, evaluateCubicHermite, evaluateCatmullRom } = EasingMod;
-const { nextTo, alignTo, arrange, arrangeInGrid, fitIntoSafeArea, fitText, Stack, FlexRow, FlexCol } = LayoutMod;
+const { resolveEasing, clamp, lerp, cubicBezier, spring, springEasing, describeEasing, evaluateCubicHermite, evaluateCatmullRom, thereAndBack, thereAndBackWithPause, rushInto, rushFrom, runningStart, doubleSmooth, wiggleRate, lingering, notQuiteThere, squishRateFunc } = EasingMod;
+const { nextTo, alignTo, arrange, arrangeInGrid, fitIntoSafeArea, fitText, toEdge, toCorner, moveTo, shift, scaleAboutPoint, rotateAboutPoint, Stack, FlexRow, FlexCol } = LayoutMod;
 const { Node, Group, quantizeFrame, quantizeTime } = NodeMod;
 const { PALETTE, TYPOGRAPHY, LAYOUT } = PaletteMod;
 const { createPrng, deriveSeed } = PrngMod;
-const { Signal, Computed } = SignalMod;
+const { Signal, Computed, ValueTracker, signal, computed, valueTracker } = SignalMod;
 const { Stage } = StageMod;
 const { Timeline } = TimelineMod;
+const { AlwaysRedraw, alwaysRedraw } = AlwaysRedrawMod;
 const { HighlightBox, Underbrace, VectorArrow, CrossOut, Callout } = AnnotationsMod;
 const { ArchivalMedia } = ArchivalMediaMod;
 const { MultiPlaneMedia } = MultiPlaneMediaMod;
@@ -4435,7 +4459,8 @@ const { StickCharacterRig, STICK_POSE_BONE_KEYS, STICK_BONE_GROUPS, STICK_PROP_S
 const { VALID_CHARACTER_FPS, CHARACTER_EXPRESSIONS, validateCharacterFps, validateCharacterExpression, quantizeCharacterFrame, quantizeCharacterTime, evaluatePoseTrack, computeVolumePreservingScale, clampGroundY, normalizeFootLockConfig, solveFootLockTargets } = StickKinematicsMod;
 const { SpringRibbon, createVerletRibbon } = SpringRibbonMod;
 const { INK_MODES, computeVariableWidthStroke, InkStroke } = InkStrokeMod;
-const { autoInstrumentLatex, matchMathTokens, TransformMatchingMath, MathDerivation, transformMatchingMath } = TransformMatchingMathMod;
+const { autoInstrumentLatex, matchMathTokens, matchStructuralElements, TransformMatchingMath, MathDerivation, transformMatchingMath, indicatePart, circumscribePart } = TransformMatchingMathMod;
+const { CircumscribeRing, FlashBurst, FocusRing, BroadcastRipple, indicate, circumscribe, wiggle, focusOn, flash, broadcast, applyWave, create, uncreate, drawBorderThenFill, growFromCenter, growFromPoint, growFromEdge, growArrow, spinInFromNothing, spiralIn, shrinkToCenter, addTextLetterByLetter, showIncreasingSubsets, replacementTransform, transformFromCopy, fadeTransform, transformMatchingShapes, swap, cyclicReplace, restore, homotopy, complexHomotopy } = ManimAnimationsMod;
 const { CODE_LANGUAGES, CODE_THEMES, tokenizeCode, patienceDiff, CodeBlock } = CodeBlockMod;
 const { flattenPathToPolylines, resampleRing, alignRingRotation, alignContours, morphPaths, MorphShape } = ContourMorphMod;
 const { TRANSITION_PRESETS, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash, scheduleImpactFrames, showPassingFlash } = CinemaOpticsMod;
@@ -5673,6 +5698,9 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         if (!node || typeof node !== 'object' || seenSetupNodes.has(node)) return;
         seenSetupNodes.add(node);
         const type = node.type || node.constructor?.name || '';
+        if (type === 'AlwaysRedraw' && typeof node.ensureBuilt === 'function') {
+          node.ensureBuilt();
+        }
         if (type === 'MathExpr' || type === 'TransformMatchingMath' || type === 'MathDerivation') hasMathExpr = true;
         if (CANVAS_TEXT_TYPES.has(type)) hasCanvasText = true;
         if (node._planeNodes instanceof Map) {

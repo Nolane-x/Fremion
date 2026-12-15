@@ -10,10 +10,11 @@
  */
 
 import katexEsm from '../../assets/katex/katex.mjs';
-import { Node } from '../core/node.js';
+import { Node, invertMatrix, transformPoint } from '../core/node.js';
 import { PALETTE } from '../core/palette.js';
-import { clamp, lerp } from '../core/easing.js';
+import { clamp, lerp, thereAndBack } from '../core/easing.js';
 import { MathExpr, instrumentLatex } from './math-expr.js';
+import { CircumscribeRing } from './manim-animations.js';
 
 const AUTO_GROUP_RE = /^(?:fm_g|auto_)\d+$/;
 const NUMERIC_ALIAS_RE = /^\d+$/;
@@ -792,9 +793,118 @@ function offsetBounds(bounds, dx, dy) {
 
 const KATEX_IGNORED_STRUCTURAL_CLS_RE = /\b(?:katex-display|katex|katex-html|katex-base|katex-strut|pstrut|vlist-s|nulldelimiter)\b/;
 
+function getElementClassStr(el) {
+  if (!el || typeof el !== 'object') return '';
+  if (typeof el.className === 'string') return el.className;
+  if (typeof el.getAttribute === 'function') return String(el.getAttribute('class') || '');
+  return '';
+}
+
+function classifyStructuralElement(el) {
+  const cls = getElementClassStr(el);
+  if (/\bfrac-line\b/.test(cls)) return 'frac-line';
+  if (/\b(?:sqrt-sign|hide-tail)\b/.test(cls)) return 'sqrt-sign';
+  if (/\b(?:delimsizing|delim-size\d|mopen|mclose)\b/.test(cls)) {
+    const txt = String(el?.textContent || '').normalize('NFC').trim();
+    return `delim:${txt || 'generic'}`;
+  }
+  if (/\b(?:overline-line|underline-line|hline)\b/.test(cls)) return 'bar-line';
+  if (/\baccent-body\b/.test(cls)) return 'accent-body';
+  return 'other';
+}
+
+function measureStructuralElementBox(expr, el) {
+  const rootEl = expr?._domElement;
+  if (!rootEl || !el || !rootEl.isConnected || rootEl.offsetWidth <= 0 || rootEl.offsetHeight <= 0) {
+    return null;
+  }
+  if (typeof rootEl.getBoundingClientRect !== 'function' || typeof el.getBoundingClientRect !== 'function') {
+    return null;
+  }
+  const prevTransform = rootEl.style.transform;
+  try {
+    rootEl.style.transform = 'none';
+    const elRect = rootEl.getBoundingClientRect();
+    const partRect = el.getBoundingClientRect();
+    if (elRect.width <= 0 || elRect.height <= 0 || (partRect.width <= 0 && partRect.height <= 0)) {
+      return null;
+    }
+    const scaleX = elRect.width / rootEl.offsetWidth;
+    const scaleY = elRect.height / rootEl.offsetHeight;
+    const w = rootEl.offsetWidth;
+    const h = rootEl.offsetHeight;
+    return {
+      x: normZero((partRect.left - elRect.left) / scaleX - w * 0.5 + (expr.x ?? 0)),
+      y: normZero((partRect.top - elRect.top) / scaleY - h * 0.5 + (expr.y ?? 0)),
+      width: normZero(Math.max(1, partRect.width / scaleX)),
+      height: normZero(Math.max(1, partRect.height / scaleY)),
+    };
+  } finally {
+    rootEl.style.transform = prevTransform;
+  }
+}
+
+export function matchStructuralElements(srcExpr, dstExpr) {
+  const srcEls = collectUntaggedStructuralElements(srcExpr);
+  const dstEls = collectUntaggedStructuralElements(dstExpr);
+
+  const srcItems = srcEls.map((el, idx) => ({
+    idx,
+    el,
+    kind: classifyStructuralElement(el),
+    box: measureStructuralElementBox(srcExpr, el),
+  }));
+  const dstItems = dstEls.map((el, idx) => ({
+    idx,
+    el,
+    kind: classifyStructuralElement(el),
+    box: measureStructuralElementBox(dstExpr, el),
+  }));
+
+  const usedSrc = new Set();
+  const usedDst = new Set();
+  const matched = [];
+
+  // Group by structural kind (excluding generic 'other' which still fades cleanly)
+  const candidates = [];
+  for (const s of srcItems) {
+    if (s.kind === 'other') continue;
+    for (const d of dstItems) {
+      if (d.kind !== s.kind) continue;
+      let dist = Math.abs(s.idx - d.idx) * 10;
+      if (s.box && d.box) {
+        const scx = s.box.x + s.box.width * 0.5;
+        const scy = s.box.y + s.box.height * 0.5;
+        const dcx = d.box.x + d.box.width * 0.5;
+        const dcy = d.box.y + d.box.height * 0.5;
+        dist = Math.hypot(dcx - scx, dcy - scy);
+      }
+      candidates.push({ s, d, dist });
+    }
+  }
+  candidates.sort((a, b) => (a.dist - b.dist) || (a.s.idx - b.s.idx) || (a.d.idx - b.d.idx));
+
+  for (const cand of candidates) {
+    if (usedSrc.has(cand.s.idx) || usedDst.has(cand.d.idx)) continue;
+    usedSrc.add(cand.s.idx);
+    usedDst.add(cand.d.idx);
+    matched.push({
+      kind: cand.s.kind,
+      srcEl: cand.s.el,
+      dstEl: cand.d.el,
+      srcBox: cand.s.box,
+      dstBox: cand.d.box,
+    });
+  }
+
+  const exit = srcItems.filter((s) => !usedSrc.has(s.idx)).map((s) => s.el);
+  const enter = dstItems.filter((d) => !usedDst.has(d.idx)).map((d) => d.el);
+  return { matched, exit, enter };
+}
+
 function collectUntaggedStructuralElements(expr) {
   const root = expr?._contentElement;
-  if (!root || !Array.isArray(root.children) || root.children.length === 0) return [];
+  if (!root || !root.children || root.children.length === 0) return [];
 
   const partSet = new Set();
   if (typeof root.querySelectorAll === 'function') {
@@ -814,9 +924,18 @@ function collectUntaggedStructuralElements(expr) {
       || Boolean(node.attributes?.['data-part'] || node.dataset?.part || node.id);
     if (isTagged) return true;
 
-    const cls = String(node.className || '');
+    const cls = getElementClassStr(node);
     const nextInHtml = insideKatexHtml || /\bkatex-html\b/.test(cls);
-    const children = Array.isArray(node.children) ? node.children : [];
+    const isPriorityStruct = nextInHtml
+      && !KATEX_IGNORED_STRUCTURAL_CLS_RE.test(cls)
+      && /\b(?:frac-line|hide-tail|sqrt-sign|delimsizing|delim-size\d|overline-line|underline-line|hline)\b/.test(cls);
+
+    if (isPriorityStruct) {
+      structural.push(node);
+      return false;
+    }
+
+    const children = node.children ? Array.from(node.children) : [];
     let hasTaggedChild = false;
     for (const ch of children) {
       if (visit(ch, nextInHtml)) {
@@ -826,7 +945,7 @@ function collectUntaggedStructuralElements(expr) {
     if (hasTaggedChild) return true;
 
     if (nextInHtml && !KATEX_IGNORED_STRUCTURAL_CLS_RE.test(cls)) {
-      const isStructuralClass = /\b(?:frac-line|hide-tail|sqrt-sign|mop|delimsizing|overline-line|underline-line|accent-body|hline)\b/.test(cls);
+      const isStructuralClass = /\b(?:mop|accent-body|mopen|mclose)\b/.test(cls);
       const hasSvgOrText = Boolean(node.textContent && node.textContent.trim())
         || children.some((c) => String(c?.tagName || '').toLowerCase() === 'svg');
       if (isStructuralClass || hasSvgOrText) {
@@ -939,6 +1058,11 @@ export class TransformMatchingMath extends Node {
     this._targetHost = null;
     this._matchCacheKey = '';
     this._matchResult = null;
+    this._lastStructuralMatches = [];
+  }
+
+  getStructuralMatches() {
+    return [...this._lastStructuralMatches];
   }
 
   _maybeAutoInstrument(rawLatex, fallbackId, displayMode, throwOnError, macros) {
@@ -1199,6 +1323,7 @@ export class TransformMatchingMath extends Node {
     this._targetHost.style.transform = `translate(calc(-50% + ${normZero(this._targetExpr.x)}px), calc(-50% + ${normZero(this._targetExpr.y)}px))`;
 
     if (p <= 1e-6) {
+      this._lastStructuralMatches = [];
       const b = offsetBounds(this._sourceExpr.getLocalBounds(), this._sourceExpr.x, this._sourceExpr.y);
       el.style.width = `${Math.max(1, b.width)}px`;
       el.style.height = `${Math.max(1, b.height)}px`;
@@ -1210,6 +1335,7 @@ export class TransformMatchingMath extends Node {
     }
 
     if (p >= 1 - 1e-6) {
+      this._lastStructuralMatches = [];
       const b = offsetBounds(this._targetExpr.getLocalBounds(), this._targetExpr.x, this._targetExpr.y);
       el.style.width = `${Math.max(1, b.width)}px`;
       el.style.height = `${Math.max(1, b.height)}px`;
@@ -1290,12 +1416,55 @@ export class TransformMatchingMath extends Node {
       }
     }
 
-    for (const structEl of collectUntaggedStructuralElements(this._sourceExpr)) {
+    const structPlan = matchStructuralElements(this._sourceExpr, this._targetExpr);
+    this._lastStructuralMatches = structPlan.matched.map((m) => ({
+      kind: m.kind,
+      srcBox: m.srcBox,
+      dstBox: m.dstBox,
+    }));
+
+    const structSrcOpacity = exitOpacity;
+    const structDstOpacity = enterOpacity;
+    for (const pair of structPlan.matched) {
+      if (pair.srcBox && pair.dstBox) {
+        const srcCx = pair.srcBox.x + pair.srcBox.width * 0.5;
+        const srcCy = pair.srcBox.y + pair.srcBox.height * 0.5;
+        const dstCx = pair.dstBox.x + pair.dstBox.width * 0.5;
+        const dstCy = pair.dstBox.y + pair.dstBox.height * 0.5;
+        const curCenter = evalPathArcPoint(srcCx, srcCy, dstCx, dstCy, p, this.pathArc);
+        const targetSx = pair.srcBox.width > 1e-6 ? pair.dstBox.width / pair.srcBox.width : 1;
+        const targetSy = pair.srcBox.height > 1e-6 ? pair.dstBox.height / pair.srcBox.height : 1;
+        const invSx = pair.dstBox.width > 1e-6 ? pair.srcBox.width / pair.dstBox.width : 1;
+        const invSy = pair.dstBox.height > 1e-6 ? pair.srcBox.height / pair.dstBox.height : 1;
+
+        if (pair.srcEl?.style) {
+          const dx = curCenter.x - srcCx;
+          const dy = curCenter.y - srcCy;
+          pair.srcEl.style.display = 'inline-block';
+          pair.srcEl.style.transformOrigin = 'center center';
+          pair.srcEl.style.transform = `translate(${dx.toFixed(4)}px, ${dy.toFixed(4)}px) scale(${lerp(1, targetSx, p).toFixed(4)}, ${lerp(1, targetSy, p).toFixed(4)})`;
+          pair.srcEl.style.opacity = String(normZero(structSrcOpacity));
+        }
+        if (pair.dstEl?.style) {
+          const dx = curCenter.x - dstCx;
+          const dy = curCenter.y - dstCy;
+          pair.dstEl.style.display = 'inline-block';
+          pair.dstEl.style.transformOrigin = 'center center';
+          pair.dstEl.style.transform = `translate(${dx.toFixed(4)}px, ${dy.toFixed(4)}px) scale(${lerp(invSx, 1, p).toFixed(4)}, ${lerp(invSy, 1, p).toFixed(4)})`;
+          pair.dstEl.style.opacity = String(normZero(structDstOpacity));
+        }
+      } else {
+        if (pair.srcEl?.style) pair.srcEl.style.opacity = String(normZero(structSrcOpacity));
+        if (pair.dstEl?.style) pair.dstEl.style.opacity = String(normZero(structDstOpacity));
+      }
+    }
+
+    for (const structEl of structPlan.exit) {
       if (structEl?.style) {
         structEl.style.opacity = String(exitOpacity);
       }
     }
-    for (const structEl of collectUntaggedStructuralElements(this._targetExpr)) {
+    for (const structEl of structPlan.enter) {
       if (structEl?.style) {
         structEl.style.opacity = String(enterOpacity);
       }
@@ -1858,4 +2027,225 @@ export function transformMatchingMath(timeline, sourceExpr, targetExpr, opts = {
   timeline.to(node, { progress: clamp(Number(resolvedOpts.toProgress ?? 1), 0, 1) }, tweenOpts);
 
   return { node, timeline };
+}
+
+function resolveMathExprPartOrThrow(mathExpr, selector, fnName, autoIsolate = true) {
+  if (!(mathExpr instanceof MathExpr)) {
+    throw new TypeError(`${fnName} requires a MathExpr instance, got ${mathExpr?.type ?? typeof mathExpr}`);
+  }
+  if (typeof selector !== 'string' || !selector.trim()) {
+    throw new TypeError(`${fnName} requires a non-empty part selector string`);
+  }
+  const key = selector.normalize('NFC');
+  let part = mathExpr.getPart(key);
+  if (!part && autoIsolate && typeof mathExpr._ensureIsolatedPattern === 'function') {
+    mathExpr._ensureIsolatedPattern(key);
+    part = mathExpr.getPart(key);
+  }
+  if (!part) {
+    throw new RangeError(`${fnName}: could not resolve part "${key}" in MathExpr "${mathExpr.id}"`);
+  }
+  return part;
+}
+
+/**
+ * Highlight a single isolated part of a `MathExpr` with a smooth `thereAndBack`
+ * scale & accent color pulse (seek-invariant via snapshot-safe `MathExpr.partStyles`).
+ */
+export function indicatePart(timeline, mathExpr, selector, opts = {}) {
+  if (!timeline || typeof timeline.action !== 'function') {
+    throw new TypeError('indicatePart requires a Timeline instance');
+  }
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const part = resolveMathExprPartOrThrow(mathExpr, selector, 'indicatePart', safeOpts.autoIsolate !== false);
+  const canonicalId = part.canonicalId;
+
+  const duration = Number(safeOpts.duration ?? 0.7);
+  if (!Number.isFinite(duration) || duration <= 0) {
+    throw new RangeError(`indicatePart duration must be > 0, got ${safeOpts.duration}`);
+  }
+  let start = timeline.cursor;
+  if (safeOpts.at !== undefined) {
+    if (typeof safeOpts.at !== 'number' || !Number.isFinite(safeOpts.at) || safeOpts.at < 0) {
+      throw new RangeError(`indicatePart at must be a finite number >= 0, got ${safeOpts.at}`);
+    }
+    start = safeOpts.at;
+  }
+  const scaleFactor = Number(safeOpts.scaleFactor ?? 1.22);
+  if (!Number.isFinite(scaleFactor) || scaleFactor <= 0) {
+    throw new RangeError(`indicatePart scaleFactor must be > 0, got ${safeOpts.scaleFactor}`);
+  }
+  const color = safeOpts.color ?? PALETTE.accentAmber;
+  const sfx = safeOpts.sfx === false || safeOpts.sfx === null
+    ? undefined
+    : (safeOpts.sfx !== undefined ? safeOpts.sfx : 'ping');
+  const shouldAdvance = safeOpts.advance !== undefined ? Boolean(safeOpts.advance) : safeOpts.at === undefined;
+
+  timeline.registerTarget(mathExpr);
+
+  timeline.action(
+    (p) => {
+      const env = thereAndBack(clamp(p, 0, 1));
+      if (env > 1e-4) {
+        if (!mathExpr.partStyles || typeof mathExpr.partStyles !== 'object') {
+          mathExpr.partStyles = {};
+        }
+        const prevStyle = mathExpr.partStyles[canonicalId];
+        mathExpr.partStyles[canonicalId] = {
+          ...(prevStyle && typeof prevStyle === 'object' ? prevStyle : {}),
+          color,
+          scale: lerp(1, scaleFactor, env),
+          textShadow: `0 0 ${(12 * env).toFixed(2)}px ${color}`,
+        };
+      }
+      if (typeof document !== 'undefined' && mathExpr._domElement) {
+        mathExpr._syncDynamicDomStyles();
+      }
+    },
+    {
+      target: mathExpr,
+      at: start,
+      duration,
+      ease: safeOpts.ease ?? 'linear',
+      persist: true,
+      advance: shouldAdvance,
+      sfx,
+      label: safeOpts.label ?? `indicatePart_${canonicalId}`,
+    },
+  );
+
+  return { partId: canonicalId, timeline };
+}
+
+/**
+ * Draw a transient `CircumscribeRing` around an isolated part of a `MathExpr`,
+ * dynamically syncing to DOM-measured `part.worldBounds` on every evaluated frame.
+ */
+export function circumscribePart(timeline, mathExpr, selector, opts = {}) {
+  if (!timeline || typeof timeline.action !== 'function') {
+    throw new TypeError('circumscribePart requires a Timeline instance');
+  }
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const part = resolveMathExprPartOrThrow(mathExpr, selector, 'circumscribePart', safeOpts.autoIsolate !== false);
+  const canonicalId = part.canonicalId;
+
+  const duration = Number(safeOpts.duration ?? 0.9);
+  if (!Number.isFinite(duration) || duration <= 0) {
+    throw new RangeError(`circumscribePart duration must be > 0, got ${safeOpts.duration}`);
+  }
+  let start = timeline.cursor;
+  if (safeOpts.at !== undefined) {
+    if (typeof safeOpts.at !== 'number' || !Number.isFinite(safeOpts.at) || safeOpts.at < 0) {
+      throw new RangeError(`circumscribePart at must be a finite number >= 0, got ${safeOpts.at}`);
+    }
+    start = safeOpts.at;
+  }
+  const sfx = safeOpts.sfx === false || safeOpts.sfx === null
+    ? undefined
+    : (safeOpts.sfx !== undefined ? safeOpts.sfx : 'highlighter');
+  const shouldAdvance = safeOpts.advance !== undefined ? Boolean(safeOpts.advance) : safeOpts.at === undefined;
+
+  const wb = part.worldBounds;
+  const ring = new CircumscribeRing({
+    x: wb.x + wb.width * 0.5,
+    y: wb.y + wb.height * 0.5,
+    width: Math.max(12, wb.width),
+    height: Math.max(12, wb.height),
+    buff: safeOpts.buff ?? 10,
+    shape: safeOpts.shape ?? 'rect',
+    color: safeOpts.color ?? PALETTE.accentAmber,
+    strokeWidth: safeOpts.strokeWidth ?? 2.5,
+    cornerRadius: safeOpts.cornerRadius ?? 6,
+    fadeOut: safeOpts.fadeOut ?? true,
+    opacity: 0,
+    visible: false,
+    progress: 0,
+  });
+
+  const syncRingToWorldBounds = (b) => {
+    if (!b) return;
+    const cx = b.x + b.width * 0.5;
+    const cy = b.y + b.height * 0.5;
+    if (ring.parent && typeof ring.parent.getWorldMatrix === 'function') {
+      const inv = invertMatrix(ring.parent.getWorldMatrix());
+      if (inv) {
+        const localCenter = transformPoint(inv, cx, cy);
+        const corners = [
+          transformPoint(inv, b.x, b.y),
+          transformPoint(inv, b.x + b.width, b.y),
+          transformPoint(inv, b.x + b.width, b.y + b.height),
+          transformPoint(inv, b.x, b.y + b.height),
+        ];
+        const minX = Math.min(...corners.map((c) => c.x));
+        const maxX = Math.max(...corners.map((c) => c.x));
+        const minY = Math.min(...corners.map((c) => c.y));
+        const maxY = Math.max(...corners.map((c) => c.y));
+        ring.x = localCenter.x;
+        ring.y = localCenter.y;
+        ring.width = Math.max(12, maxX - minX);
+        ring.height = Math.max(12, maxY - minY);
+        return;
+      }
+    }
+    ring.x = cx;
+    ring.y = cy;
+    ring.width = Math.max(12, b.width);
+    ring.height = Math.max(12, b.height);
+  };
+
+  const isHudNode = (n, st) => {
+    let cur = n;
+    while (cur) {
+      if ((st && cur === st.hud) || cur.id === 'stage_hud') return true;
+      cur = cur.parent;
+    }
+    return false;
+  };
+  const mountOnStage = (st) => {
+    if (isHudNode(mathExpr, st) && typeof st.addHud === 'function') {
+      st.addHud(ring);
+    } else {
+      if (typeof mathExpr.getEffectiveParallax === 'function') {
+        ring.parallax = mathExpr.getEffectiveParallax();
+      }
+      st.add(ring);
+    }
+  };
+  if (safeOpts.stage && typeof safeOpts.stage.add === 'function') {
+    mountOnStage(safeOpts.stage);
+  } else if (safeOpts.parent && typeof safeOpts.parent.add === 'function') {
+    safeOpts.parent.add(ring);
+  } else if (mathExpr._stage && typeof mathExpr._stage.add === 'function') {
+    mountOnStage(mathExpr._stage);
+  } else if (mathExpr.parent && typeof mathExpr.parent.add === 'function') {
+    mathExpr.parent.add(ring);
+  }
+  syncRingToWorldBounds(wb);
+
+  timeline.registerTarget(ring);
+
+  timeline.action(
+    (p) => {
+      const curPart = mathExpr.getPart(canonicalId);
+      if (curPart?.worldBounds) {
+        syncRingToWorldBounds(curPart.worldBounds);
+      }
+      const active = ring.fadeOut ? (p > 1e-5 && p < 1 - 1e-5) : (p > 1e-5);
+      ring.visible = active;
+      ring.opacity = active ? 1 : 0;
+      ring.progress = clamp(p, 0, 1);
+    },
+    {
+      target: ring,
+      at: start,
+      duration,
+      ease: safeOpts.ease ?? 'linear',
+      persist: true,
+      advance: shouldAdvance,
+      sfx,
+      label: safeOpts.label ?? `circumscribePart_${canonicalId}`,
+    },
+  );
+
+  return { ring, partId: canonicalId, timeline };
 }

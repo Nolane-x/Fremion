@@ -492,6 +492,193 @@ export const EASINGS = {
   ),
 };
 
+// --- Manim Rate Functions (W8-M1) ---
+
+function assertFiniteRateParam(val, fnName, argName) {
+  if (typeof val !== 'number' || !Number.isFinite(val)) {
+    throw new RangeError(`${fnName} "${argName}" must be a finite number, got ${val}`);
+  }
+  return val;
+}
+
+function manimSmooth(t, inflection = 10) {
+  const x = clamp(t, 0, 1);
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const err = 1 / (1 + Math.exp(inflection * 0.5));
+  const raw = 1 / (1 + Math.exp(-inflection * (x - 0.5)));
+  return clamp((raw - err) / (1 - 2 * err), 0, 1);
+}
+
+export function thereAndBack(t, inflection = 10) {
+  assertFiniteRateParam(t, 'thereAndBack', 't');
+  assertFiniteRateParam(inflection, 'thereAndBack', 'inflection');
+  if (inflection <= 0) {
+    throw new RangeError(`thereAndBack "inflection" must be > 0, got ${inflection}`);
+  }
+  const x = clamp(t, 0, 1);
+  const u = x < 0.5 ? 2 * x : 2 * (1 - x);
+  return manimSmooth(u, inflection);
+}
+
+export function thereAndBackWithPause(t, pauseRatio = 1 / 3) {
+  assertFiniteRateParam(t, 'thereAndBackWithPause', 't');
+  assertFiniteRateParam(pauseRatio, 'thereAndBackWithPause', 'pauseRatio');
+  if (pauseRatio < 0 || pauseRatio >= 1) {
+    throw new RangeError(`thereAndBackWithPause "pauseRatio" must be in [0, 1), got ${pauseRatio}`);
+  }
+  const x = clamp(t, 0, 1);
+  const a = 2 / (1 - pauseRatio);
+  if (x < 0.5 - pauseRatio * 0.5) {
+    return manimSmooth(a * x);
+  }
+  if (x <= 0.5 + pauseRatio * 0.5) {
+    return 1;
+  }
+  return manimSmooth(a * (1 - x));
+}
+
+export function rushInto(t, inflection = 10) {
+  assertFiniteRateParam(t, 'rushInto', 't');
+  assertFiniteRateParam(inflection, 'rushInto', 'inflection');
+  if (inflection <= 0) {
+    throw new RangeError(`rushInto "inflection" must be > 0, got ${inflection}`);
+  }
+  const x = clamp(t, 0, 1);
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  return 2 * manimSmooth(x * 0.5, inflection);
+}
+
+export function rushFrom(t, inflection = 10) {
+  assertFiniteRateParam(t, 'rushFrom', 't');
+  assertFiniteRateParam(inflection, 'rushFrom', 'inflection');
+  if (inflection <= 0) {
+    throw new RangeError(`rushFrom "inflection" must be > 0, got ${inflection}`);
+  }
+  const x = clamp(t, 0, 1);
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  return 2 * manimSmooth(0.5 + x * 0.5, inflection) - 1;
+}
+
+export function runningStart(t, pullFactor = -0.5) {
+  assertFiniteRateParam(t, 'runningStart', 't');
+  assertFiniteRateParam(pullFactor, 'runningStart', 'pullFactor');
+  const x = clamp(t, 0, 1);
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const mt = 1 - x;
+  const x2 = x * x;
+  const x3 = x2 * x;
+  const x4 = x2 * x2;
+  const x5 = x4 * x;
+  const x6 = x3 * x3;
+  const mt2 = mt * mt;
+  const mt3 = mt2 * mt;
+  const mt4 = mt2 * mt2;
+  // Degree-6 Bernstein polynomial with Manim control points [0, 0, pullFactor, pullFactor, 1, 1, 1]
+  return (
+    15 * x2 * mt4 * pullFactor
+    + 20 * x3 * mt3 * pullFactor
+    + 15 * x4 * mt2
+    + 6 * x5 * mt
+    + x6
+  );
+}
+
+export function doubleSmooth(t) {
+  assertFiniteRateParam(t, 'doubleSmooth', 't');
+  const x = clamp(t, 0, 1);
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  if (x < 0.5) {
+    return 0.5 * manimSmooth(2 * x);
+  }
+  return 0.5 * (1 + manimSmooth(2 * x - 1));
+}
+
+export function wiggleRate(t, wiggles = 2) {
+  assertFiniteRateParam(t, 'wiggleRate', 't');
+  assertFiniteRateParam(wiggles, 'wiggleRate', 'wiggles');
+  if (wiggles <= 0) {
+    throw new RangeError(`wiggleRate "wiggles" must be > 0, got ${wiggles}`);
+  }
+  const x = clamp(t, 0, 1);
+  if (x <= 0 || x >= 1) return 0;
+  return thereAndBack(x) * Math.sin(wiggles * Math.PI * x);
+}
+
+export function lingering(t) {
+  assertFiniteRateParam(t, 'lingering', 't');
+  const x = clamp(t, 0, 1);
+  return x < 0.8 ? x / 0.8 : 1;
+}
+
+export function notQuiteThere(tOrFn, proportion = 0.7) {
+  assertFiniteRateParam(proportion, 'notQuiteThere', 'proportion');
+  if (typeof tOrFn === 'function') {
+    const inner = tOrFn;
+    const wrapped = (t) => {
+      assertFiniteRateParam(t, 'notQuiteThere', 't');
+      return proportion * inner(clamp(t, 0, 1));
+    };
+    return attachEaseSpec(wrapped, {
+      kind: 'notQuiteThere',
+      proportion,
+      inner: describeEasing(inner),
+    });
+  }
+  assertFiniteRateParam(tOrFn, 'notQuiteThere', 't');
+  return proportion * manimSmooth(clamp(tOrFn, 0, 1));
+}
+
+export function squishRateFunc(fn, alphaStart = 0, alphaEnd = 1) {
+  if (typeof fn !== 'function' && typeof fn !== 'string' && !(fn && typeof fn === 'object' && !Array.isArray(fn))) {
+    throw new TypeError(`squishRateFunc requires a rate function or easing preset, got ${fn === null ? 'null' : typeof fn}`);
+  }
+  const resolved = typeof fn === 'function' ? fn : resolveEasing(fn);
+  if (typeof alphaStart !== 'number' || !Number.isFinite(alphaStart)) {
+    throw new RangeError(`squishRateFunc alphaStart must be a finite number, got ${alphaStart}`);
+  }
+  if (typeof alphaEnd !== 'number' || !Number.isFinite(alphaEnd)) {
+    throw new RangeError(`squishRateFunc alphaEnd must be a finite number, got ${alphaEnd}`);
+  }
+  if (alphaStart < 0 || alphaEnd > 1 || alphaStart >= alphaEnd) {
+    throw new RangeError(`squishRateFunc requires 0 <= alphaStart < alphaEnd <= 1, got [${alphaStart}, ${alphaEnd}]`);
+  }
+
+  const span = alphaEnd - alphaStart;
+  const squished = (t) => {
+    assertFiniteRateParam(t, 'squishRateFunc', 't');
+    if (t <= alphaStart) return resolved(0);
+    if (t >= alphaEnd) return resolved(1);
+    return resolved((t - alphaStart) / span);
+  };
+
+  return attachEaseSpec(squished, {
+    kind: 'squish',
+    alphaStart,
+    alphaEnd,
+    inner: describeEasing(resolved),
+  });
+}
+
+for (const [name, fn] of [
+  ['thereAndBack', thereAndBack],
+  ['thereAndBackWithPause', thereAndBackWithPause],
+  ['rushInto', rushInto],
+  ['rushFrom', rushFrom],
+  ['runningStart', runningStart],
+  ['doubleSmooth', doubleSmooth],
+  ['wiggleRate', wiggleRate],
+  ['lingering', lingering],
+  ['notQuiteThere', notQuiteThere],
+]) {
+  attachEaseSpec(fn, { kind: 'preset', name });
+  EASINGS[name] = fn;
+}
+
 const STRICT_NUMERIC_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 const CUBIC_BEZIER_RE = /^cubic-?[bB]ezier\(([^,]*),([^,]*),([^,]*),([^)]*)\)$/;
 const SPRING_EASE_RE = /^spring\(([^,]*),([^,)]*)(?:,([^)]*))?\)$/;
@@ -586,6 +773,31 @@ export function describeEasing(easeOrFn, rawInput = null) {
         damping: spec.damping,
         overshootClamping: spec.overshootClamping,
         durationRestThreshold: spec.durationRestThreshold,
+      };
+    }
+    if (spec.kind === 'squish') {
+      const innerName = spec.inner?.name ?? 'custom';
+      const name = typeof raw === 'string' && raw.length > 0
+        ? raw
+        : `squish(${innerName}, ${spec.alphaStart}, ${spec.alphaEnd})`;
+      return {
+        kind: 'squish',
+        name,
+        alphaStart: spec.alphaStart,
+        alphaEnd: spec.alphaEnd,
+        inner: spec.inner ? { ...spec.inner } : null,
+      };
+    }
+    if (spec.kind === 'notQuiteThere') {
+      const innerName = spec.inner?.name ?? 'smooth';
+      const name = typeof raw === 'string' && raw.length > 0
+        ? raw
+        : `notQuiteThere(${innerName}, ${spec.proportion})`;
+      return {
+        kind: 'notQuiteThere',
+        name,
+        proportion: spec.proportion,
+        inner: spec.inner ? { ...spec.inner } : null,
       };
     }
   }

@@ -374,6 +374,8 @@ export class Stage {
     this.mathLayer = opts.mathLayer ?? null;
 
     this._idCounters = new Map();
+    this._updaterSeq = 0;
+    this._managedMathEls = new WeakSet();
     this.camera = opts.camera || new Camera({ seed: this.seed });
     this.root = new Group({ id: 'stage_root', stage: this });
     this.hud = new Group({ id: 'stage_hud', parallax: 0, stage: this });
@@ -389,6 +391,10 @@ export class Stage {
     const next = (this._idCounters.get(key) ?? 0) + 1;
     this._idCounters.set(key, next);
     return `${key}_${next}`;
+  }
+
+  allocateUpdaterOrder() {
+    return ++this._updaterSeq;
   }
 
   add(...nodes) {
@@ -617,6 +623,7 @@ export class Stage {
     const W = this.width;
     const H = this.height;
     let zOrder = 1;
+    const visitedEls = new Set();
 
     const unwrapClipWrappers = (el) => {
       const wrappers = el._fmClipWrappers;
@@ -625,6 +632,7 @@ export class Stage {
           layer.appendChild(el);
         }
         const outer = wrappers[0];
+        if (outer) outer._fmWrappedMathEl = null;
         if (outer?.parentNode && typeof outer.parentNode.removeChild === 'function') {
           outer.parentNode.removeChild(outer);
         } else if (typeof outer?.remove === 'function') {
@@ -641,6 +649,9 @@ export class Stage {
 
       const el = typeof node.getDomElement === 'function' ? node.getDomElement() : node._domElement;
       if (el) {
+        const wasConnected = Boolean(el.isConnected);
+        visitedEls.add(el);
+        this._managedMathEls.add(el);
         if (el.style) {
           el.style.position = 'absolute';
           el.style.left = '0px';
@@ -657,6 +668,12 @@ export class Stage {
             el.style.clipPath = '';
             el.style.zIndex = '';
           } else {
+            if (!wasConnected && el.parentNode !== layer && typeof layer.appendChild === 'function') {
+              layer.appendChild(el);
+              if (el.isConnected && typeof node._syncDomTransform === 'function') {
+                node._syncDomTransform();
+              }
+            }
             const camMat = this.camera.getTransformMatrix(W, H, t, effectiveParallax);
             const m = mulMatrix(camMat, node.getWorldMatrix());
             const transformStr = `matrix(${m[0]}, ${m[1]}, ${m[2]}, ${m[3]}, ${m[4]}, ${m[5]}) translate(-50%, -50%)`;
@@ -679,11 +696,13 @@ export class Stage {
                   wrappers[wi].appendChild(wrappers[wi + 1]);
                 }
                 wrappers[needed - 1].appendChild(el);
+                wrappers[0]._fmWrappedMathEl = el;
                 if (typeof layer.appendChild === 'function') {
                   layer.appendChild(wrappers[0]);
                 }
                 el._fmClipWrappers = wrappers;
               } else {
+                wrappers[0]._fmWrappedMathEl = el;
                 if (wrappers[0].parentNode !== layer && typeof layer.appendChild === 'function') {
                   layer.appendChild(wrappers[0]);
                 }
@@ -785,6 +804,29 @@ export class Stage {
       .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
     for (const node of hudOverlayNodes) {
       visit(node, 1, true, 0);
+    }
+
+    // Prune detached/unvisited Fremion-managed math elements (e.g. replaced by AlwaysRedraw)
+    // while never touching foreign DOM elements inside #fm-math-layer.
+    const rawLayerChildren = layer.children ?? layer.childNodes ?? null;
+    if (rawLayerChildren && typeof rawLayerChildren[Symbol.iterator] === 'function') {
+      const snapshot = Array.from(rawLayerChildren);
+      for (const childEl of snapshot) {
+        if (!childEl || typeof childEl !== 'object') continue;
+        const targetEl = childEl._fmWrappedMathEl ?? childEl;
+        if (!this._managedMathEls.has(targetEl) || visitedEls.has(targetEl)) continue;
+        unwrapClipWrappers(targetEl);
+        if (targetEl.parentNode && typeof targetEl.parentNode.removeChild === 'function') {
+          targetEl.parentNode.removeChild(targetEl);
+        } else if (typeof targetEl.remove === 'function') {
+          targetEl.remove();
+        }
+        if (childEl !== targetEl && childEl.parentNode && typeof childEl.parentNode.removeChild === 'function') {
+          childEl.parentNode.removeChild(childEl);
+        } else if (childEl !== targetEl && typeof childEl.remove === 'function') {
+          childEl.remove();
+        }
+      }
     }
   }
 

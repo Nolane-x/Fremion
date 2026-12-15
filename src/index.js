@@ -21,6 +21,7 @@ export * from './core/timeline.js';
 export * from './core/choreography.js';
 export * from './core/stage.js';
 export * from './core/layout.js';
+export * from './core/always-redraw.js';
 export * from './core/asset-registry.js';
 
 // Pre-Baked Simulation Engine (W5-M2)
@@ -65,6 +66,7 @@ export * from './primitives/spring-ribbon.js';
 export * from './primitives/multi-plane-media.js';
 export * from './primitives/editorial-kit.js';
 export * from './primitives/subtitle-track.js';
+export * from './primitives/manim-animations.js';
 
 // Audio Engine & Voiceover Adapters (M4 + W4-M3)
 export * from './audio/foley.js';

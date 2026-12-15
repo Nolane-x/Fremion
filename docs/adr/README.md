@@ -1,4 +1,4 @@
-# Fremion Architecture Decision Records (ADRs) — Wave 2 → Wave 7
+# Fremion Architecture Decision Records (ADRs) — Wave 2 → Wave 8
 
 **Status:** Authoritative Design Specifications (Milestone M1)  
 **Parent Research:** [`../RESEARCH_COMPARISON.md`](../RESEARCH_COMPARISON.md)  
@@ -42,6 +42,7 @@
 | [ADR-028](./028-geomap-v2-cinema-cartography.md) | Cinema-Grade `GeoMap2D` v2 Cartography Engine (`W7-M3`) | Wave 7 (M3) | `src/primitives/{geo-projections,geo-map-2d}.js`, `src/index.js`, `src/qa/visual-auditor.js`, `test/{w7m3.geomap-v2,primitives.geo-map-2d,index.barrel}.test.js`, `.github/workflows/ci.yml` | Accepted |
 | [ADR-029](./029-rich-text-clipshape-studio-v5-director-v4.md) | Inline Rich-Text Spans, Non-Rectangular `Node.clipShape`, Studio v5 Creator Loop, AI Director v4 & Excalidraw `SimWorld` Round-Trip (`W7-M4`) | Wave 7 (M4) | `src/primitives/text-node.js`, `src/core/{node,stage}.js`, `src/qa/visual-auditor.js`, `src/studio/{server,ui/*}.js`, `src/director/{director-pipeline,spatial-world}.js`, `src/bridge/excalidraw-codec.js`, `test/w7m4.editorial-studio-director.test.js`, `.github/workflows/ci.yml` | Accepted |
 | [ADR-030](./030-wave7-flagship-atlas-showcase.md) | Wave 7 Flagship Bilingual Documentary Atlas Showcase (`W7-M5`) | Wave 7 (M5) | `scenes/wave7-vietnam-world-atlas/{director-brief.json,captions.vtt,scene.js,output.mp4}`, `test/w7m5.flagship-atlas.test.js`, `test/e2e/tier4/s16-wave7-atlas.e2e.mjs`, `.github/workflows/ci.yml`, `docs/ROADMAP.md`, `README.md` | Accepted |
+| [ADR-031](./031-manim-reactivity-animations-math-v2.md) | Manim Reactivity (`ValueTracker`, `AlwaysRedraw`, Global-Priority Updaters), Manim Rate Functions & Animation Library, `MathExpr` v2 & `TransformMatchingMath` v2 (`W8-M1`) | Wave 8 (M1) | `src/core/{easing,signal,node,stage,timeline,always-redraw,layout,choreography}.js`, `src/primitives/{axes,vector-path,space-warp,manim-animations,math-expr,transform-matching-math}.js`, `src/qa/visual-auditor.js`, `src/studio/ui/stage-gizmo.js`, `src/index.js`, `test/w8m1.reactivity-animations.test.js`, `.github/workflows/ci.yml` | Accepted |
 
 ---
 

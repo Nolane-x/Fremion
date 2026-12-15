@@ -7,7 +7,7 @@
  * - Exact analytical cubic extrema getLocalBounds() + M2 Node affine conformance
  */
 
-import { Node } from '../core/node.js';
+import { Node, deepClone, transformPoint } from '../core/node.js';
 import { PALETTE } from '../core/palette.js';
 import { clamp, lerp } from '../core/easing.js';
 import { alignContours } from './contour-morph.js';
@@ -1374,6 +1374,291 @@ export class VectorPath extends Node {
       total += cubicLength(seg, stepsPerSegment);
     }
     return total;
+  }
+
+  _locateParam(segs, t, byArcLength = this.byArcLength) {
+    const n = segs.length;
+    if (n === 0) return null;
+    const u = clamp(t, 0, 1);
+
+    if (byArcLength) {
+      const lens = segs.map((s) => cubicLength(s, 24));
+      const total = lens.reduce((acc, v) => acc + v, 0);
+      if (total > EPS) {
+        const targetDist = u * total;
+        let acc = 0;
+        for (let i = 0; i < n; i++) {
+          const next = i === n - 1 ? total : acc + lens[i];
+          if (targetDist <= next + EPS || i === n - 1) {
+            const span = next - acc;
+            const localU = span > EPS ? clamp((targetDist - acc) / span, 0, 1) : 0;
+            return { segIdx: i, localU };
+          }
+          acc = next;
+        }
+      }
+    }
+
+    const scaled = u * n;
+    const segIdx = Math.min(n - 1, Math.floor(scaled));
+    const localU = u >= 1 ? 1 : clamp(scaled - segIdx, 0, 1);
+    return { segIdx, localU };
+  }
+
+  /**
+   * Sample point on the path at normalized parameter `t` in [0, 1].
+   */
+  getPointAt(t, opts = {}) {
+    if (typeof t !== 'number' || !Number.isFinite(t)) {
+      throw new RangeError(`VectorPath.getPointAt expects finite t, got ${t}`);
+    }
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const segs = safeOpts.active ? this._getActiveGeometry().segments : this.segments;
+    if (!segs || segs.length === 0) {
+      return null;
+    }
+    const loc = this._locateParam(segs, t, safeOpts.byArcLength ?? this.byArcLength);
+    if (!loc) return null;
+    const p = cubicPointAt(segs[loc.segIdx], loc.localU);
+    if (safeOpts.world === true) {
+      return transformPoint(this.getWorldMatrix(), p.x, p.y);
+    }
+    return p;
+  }
+
+  /**
+   * Sample tangent vector on the path at normalized parameter `t` in [0, 1].
+   * Normalized by default (`opts.normalize !== false`).
+   */
+  getTangentAt(t, opts = {}) {
+    if (typeof t !== 'number' || !Number.isFinite(t)) {
+      throw new RangeError(`VectorPath.getTangentAt expects finite t, got ${t}`);
+    }
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const segs = safeOpts.active ? this._getActiveGeometry().segments : this.segments;
+    if (!segs || segs.length === 0) {
+      return null;
+    }
+    const byArcLength = safeOpts.byArcLength ?? this.byArcLength;
+    const u = clamp(t, 0, 1);
+    const loc = this._locateParam(segs, u, byArcLength);
+    if (!loc) return null;
+
+    let d = cubicTangentAt(segs[loc.segIdx], loc.localU);
+    if (Math.hypot(d.x, d.y) < 1e-10) {
+      const h = 1e-4;
+      const pA = this.getPointAt(Math.max(0, u - h), { byArcLength, active: safeOpts.active });
+      const pB = this.getPointAt(Math.min(1, u + h), { byArcLength, active: safeOpts.active });
+      if (pA && pB) {
+        d = { x: pB.x - pA.x, y: pB.y - pA.y };
+      }
+    }
+
+    if (safeOpts.world === true) {
+      const m = this.getWorldMatrix();
+      d = {
+        x: m[0] * d.x + m[2] * d.y,
+        y: m[1] * d.x + m[3] * d.y,
+      };
+    }
+
+    if (safeOpts.normalize !== false) {
+      const mag = Math.hypot(d.x, d.y);
+      if (mag > EPS) {
+        return { x: d.x / mag, y: d.y / mag };
+      }
+      return { x: 1, y: 0 };
+    }
+    return d;
+  }
+
+  /**
+   * Return an independent deep clone of this VectorPath (without copying `id` unless overridden).
+   */
+  clone(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    return new VectorPath({
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      stroke: this.stroke,
+      fill: this.fill,
+      fillRule: this.fillRule,
+      fillOpacity: this.fillOpacity,
+      fillDuringDraw: this.fillDuringDraw,
+      strokeWidth: this.strokeWidth,
+      lineCap: this.lineCap,
+      lineJoin: this.lineJoin,
+      lineDash: [...this.lineDash],
+      lineDashOffset: this.lineDashOffset,
+      drawStart: this.drawStart,
+      drawEnd: this.drawEnd,
+      drawProgress: this.drawProgress,
+      byArcLength: this.byArcLength,
+      segments: this.segments.map(cloneSeg),
+      subpathBreaks: [...this.subpathBreaks],
+      closedSubpaths: [...this.closedSubpaths],
+      ...safeOpts,
+    });
+  }
+
+  /**
+   * Mutate this VectorPath's geometry (and style unless `opts.geometryOnly === true`)
+   * to match `otherPath` (Manim `mobject.become(other)`).
+   */
+  become(otherPath, opts = {}) {
+    if (!(otherPath instanceof VectorPath)) {
+      throw new TypeError(`VectorPath.become requires a VectorPath instance, got ${otherPath === null ? 'null' : typeof otherPath}`);
+    }
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    this.segments = otherPath.segments.map(cloneSeg);
+    this.subpathBreaks = [...otherPath.subpathBreaks];
+    this.closedSubpaths = [...otherPath.closedSubpaths];
+    this._morphAlignedA = null;
+    this._morphAlignedB = null;
+    this.morphAlpha = 0;
+
+    if (safeOpts.geometryOnly !== true) {
+      this.stroke = otherPath.stroke;
+      this.fill = otherPath.fill;
+      this.fillRule = otherPath.fillRule;
+      this.fillOpacity = otherPath.fillOpacity;
+      this.fillDuringDraw = otherPath.fillDuringDraw;
+      this.strokeWidth = otherPath.strokeWidth;
+      this.lineCap = otherPath.lineCap;
+      this.lineJoin = otherPath.lineJoin;
+      this.lineDash = [...otherPath.lineDash];
+      this.lineDashOffset = otherPath.lineDashOffset;
+    }
+    if (safeOpts.matchTransform === true) {
+      this.x = otherPath.x;
+      this.y = otherPath.y;
+      this.scaleX = otherPath.scaleX;
+      this.scaleY = otherPath.scaleY;
+      this.rotation = otherPath.rotation;
+    }
+    return this;
+  }
+
+  /**
+   * Apply a pointwise warp `fn(x, y) -> { x, y } | [x, y]` to all Bézier control points,
+   * optionally subdividing each cubic segment into `subdivideSteps` pieces first.
+   */
+  applyFunction(fn, opts = {}) {
+    if (typeof fn !== 'function') {
+      throw new TypeError(`VectorPath.applyFunction requires a function fn(x, y), got ${typeof fn}`);
+    }
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const subdivideSteps = safeOpts.subdivideSteps ?? 1;
+    if (typeof subdivideSteps !== 'number' || !Number.isInteger(subdivideSteps) || subdivideSteps < 1) {
+      throw new RangeError(`VectorPath.applyFunction subdivideSteps must be an integer >= 1, got ${subdivideSteps}`);
+    }
+
+    let segs = this.segments.map(cloneSeg);
+    let breaks = [...this.subpathBreaks];
+    if (subdivideSteps > 1 && segs.length > 0) {
+      const nextSegs = [];
+      const breakSet = new Set(breaks);
+      const nextBreaks = [];
+      for (let i = 0; i < segs.length; i++) {
+        if (breakSet.has(i)) nextBreaks.push(nextSegs.length);
+        let remaining = segs[i];
+        for (let k = 0; k < subdivideSteps; k++) {
+          if (k === subdivideSteps - 1) {
+            nextSegs.push(remaining);
+          } else {
+            const frac = 1 / (subdivideSteps - k);
+            const [left, right] = splitCubicAt(remaining, frac);
+            nextSegs.push(left);
+            remaining = right;
+          }
+        }
+      }
+      segs = nextSegs;
+      breaks = nextBreaks;
+    }
+
+    const mapPoint = (p) => {
+      const res = fn(p.x, p.y);
+      let nx;
+      let ny;
+      if (Array.isArray(res) && res.length >= 2) {
+        nx = res[0];
+        ny = res[1];
+      } else if (res && typeof res === 'object') {
+        nx = res.x;
+        ny = res.y;
+      } else {
+        throw new TypeError('VectorPath.applyFunction callback must return { x, y } or [x, y]');
+      }
+      if (typeof nx !== 'number' || !Number.isFinite(nx) || typeof ny !== 'number' || !Number.isFinite(ny)) {
+        throw new RangeError(`VectorPath.applyFunction produced non-finite coordinates (${nx}, ${ny})`);
+      }
+      return { x: nx, y: ny };
+    };
+
+    this.segments = segs.map(([p0, c1, c2, p1]) => [
+      mapPoint(p0),
+      mapPoint(c1),
+      mapPoint(c2),
+      mapPoint(p1),
+    ]);
+    this.subpathBreaks = breaks;
+    this._morphAlignedA = null;
+    this._morphAlignedB = null;
+    return this;
+  }
+
+  /**
+   * Apply a 2x2 linear matrix (`[a, b, c, d]` or `[[a, b], [c, d]]`) or 6-element
+   * Canvas2D affine matrix (`[a, b, c, d, e, f]`) to all control points in place.
+   */
+  applyMatrix(m) {
+    if (!Array.isArray(m)) {
+      throw new TypeError('VectorPath.applyMatrix requires a 2x2, 4-element, or 6-element matrix array');
+    }
+    let fn;
+    if (m.length === 2 && Array.isArray(m[0]) && Array.isArray(m[1])) {
+      if (m[0].length !== 2 || m[1].length !== 2) {
+        throw new RangeError('VectorPath.applyMatrix 2x2 matrix rows must have length 2');
+      }
+      const [a, b] = m[0];
+      const [c, d] = m[1];
+      if (![a, b, c, d].every((v) => typeof v === 'number' && Number.isFinite(v))) {
+        throw new RangeError('VectorPath.applyMatrix entries must be finite numbers');
+      }
+      fn = (x, y) => ({ x: a * x + b * y, y: c * x + d * y });
+    } else if (m.length === 4) {
+      const [a, b, c, d] = m;
+      if (![a, b, c, d].every((v) => typeof v === 'number' && Number.isFinite(v))) {
+        throw new RangeError('VectorPath.applyMatrix entries must be finite numbers');
+      }
+      fn = (x, y) => ({ x: a * x + b * y, y: c * x + d * y });
+    } else if (m.length === 6) {
+      const [a, b, c, d, e, f] = m;
+      if (![a, b, c, d, e, f].every((v) => typeof v === 'number' && Number.isFinite(v))) {
+        throw new RangeError('VectorPath.applyMatrix entries must be finite numbers');
+      }
+      fn = (x, y) => ({ x: a * x + c * y + e, y: b * x + d * y + f });
+    } else {
+      throw new RangeError(`VectorPath.applyMatrix expects 2x2, 4, or 6 entries, got length ${m.length}`);
+    }
+    return this.applyFunction(fn, { subdivideSteps: 1 });
   }
 
   getLocalBounds({ includeStroke = false } = {}) {

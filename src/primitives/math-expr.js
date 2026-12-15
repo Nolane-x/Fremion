@@ -10,7 +10,7 @@
  */
 
 import katexEsm from '../../assets/katex/katex.mjs';
-import { Node, mulMatrix, transformPoint } from '../core/node.js';
+import { Node, deepClone, mulMatrix, transformPoint } from '../core/node.js';
 import { PALETTE, TYPOGRAPHY, LAYOUT } from '../core/palette.js';
 import { clamp } from '../core/easing.js';
 
@@ -278,6 +278,65 @@ const STARRED_ARG_TAKING_CMDS = new Set([
   'tag',
   'hspace',
   'vspace',
+]);
+
+const DELIMITER_TAKING_CMDS = new Set([
+  'left',
+  'right',
+  'middle',
+  'big',
+  'Big',
+  'bigg',
+  'Bigg',
+  'bigl',
+  'bigr',
+  'bigm',
+  'Bigl',
+  'Bigr',
+  'Bigm',
+  'biggl',
+  'biggr',
+  'biggm',
+  'Biggl',
+  'Biggr',
+  'Biggm',
+]);
+
+const OPTIONAL_ARG_TAKING_CMDS = new Set([
+  'sqrt',
+  'xleftarrow',
+  'xrightarrow',
+  'xLeftarrow',
+  'xRightarrow',
+  'xleftrightarrow',
+  'xLeftrightarrow',
+  'xhookleftarrow',
+  'xhookrightarrow',
+  'xtwoheadleftarrow',
+  'xtwoheadrightarrow',
+  'xleftharpoonup',
+  'xleftharpoondown',
+  'xrightharpoonup',
+  'xrightharpoondown',
+  'xleftrightharpoons',
+  'xrightleftharpoons',
+  'xmapsto',
+  'xlongequal',
+  'xtofrom',
+  'smash',
+  'raisebox',
+  'rule',
+  'includegraphics',
+]);
+
+const INFIX_CMDS = new Set([
+  'over',
+  'choose',
+  'atop',
+  'above',
+  'overwithdelims',
+  'atopwithdelims',
+  'abovewithdelims',
 ]);
 
 const NON_ARG_DELIM_CHARS = new Set(['^', '_', '{', '}', '[', ']', '&', '\\', '%', '#', '$']);
@@ -562,14 +621,44 @@ function analyzeLatexContext(latex) {
               }
             }
           }
+        } else if (OPTIONAL_ARG_TAKING_CMDS.has(cmdName)) {
+          let optIdx = i;
+          while (optIdx < n && /\s/.test(latex[optIdx])) optIdx++;
+          if (optIdx < n && latex[optIdx] === '[') {
+            const closeBr = findMatchingBracket(latex, optIdx);
+            if (closeBr !== -1) {
+              if (cmdName === 'smash') {
+                for (let k = optIdx; k <= closeBr; k++) inBlockedArg[k] = 1;
+              } else {
+                inBlockedArg[optIdx] = 1;
+                inBlockedArg[closeBr] = 1;
+              }
+            }
+          }
         }
       } else {
+        const isLineBreak = i + 1 < n && latex[i + 1] === '\\';
         escaped[i] = 1;
         i++;
         if (i < n) {
           depth[i] = braceDepth;
           escaped[i] = 1;
           i++;
+        }
+        if (isLineBreak) {
+          let optIdx = i;
+          while (optIdx < n && /\s/.test(latex[optIdx])) optIdx++;
+          if (optIdx < n && latex[optIdx] === '*') {
+            inBlockedArg[optIdx] = 1;
+            optIdx++;
+            while (optIdx < n && /\s/.test(latex[optIdx])) optIdx++;
+          }
+          if (optIdx < n && latex[optIdx] === '[') {
+            const closeBr = findMatchingBracket(latex, optIdx);
+            if (closeBr !== -1) {
+              for (let k = optIdx; k <= closeBr; k++) inBlockedArg[k] = 1;
+            }
+          }
         }
       }
       continue;
@@ -687,11 +776,106 @@ function isUnbracedCmdArgPosition(latex, k, ctx) {
   return false;
 }
 
-function findSafeMatch(latex, sub) {
-  if (!sub || /^\s*[\^_]/.test(sub)) return null;
-  const ctx = analyzeLatexContext(latex);
+function isSingleTexArgument(sub) {
+  const s = sub.trim();
+  if (!s) return false;
+  if (s.length === 1) return s !== '{' && s !== '}' && s !== '\\';
+  if (s[0] === '{') {
+    return findMatchingBrace(s, 0) === s.length - 1;
+  }
+  if (s[0] === '\\') {
+    if (s.length === 2) return s[1] !== '\\' && !/\s/.test(s[1]);
+    if (/^\\[a-zA-Z]+$/.test(s)) {
+      const cmdName = s.slice(1);
+      return !ARG_TAKING_CMDS.has(cmdName) && !DELIMITER_TAKING_CMDS.has(cmdName);
+    }
+    return false;
+  }
+  return false;
+}
+
+function isUnsafeIsolationSubstring(sub) {
+  if (!sub || typeof sub !== 'string') return true;
+  if (/^\s*[\^_]/.test(sub)) return true;
+  if (/^\s*\\(?:limits|nolimits|displaylimits)(?![a-zA-Z])/.test(sub)) return true;
+  const trimmedEnd = sub.trimEnd();
+  if (!trimmedEnd) return true;
+  const lastCh = trimmedEnd[trimmedEnd.length - 1];
+  if ((lastCh === '^' || lastCh === '_') && !isEscapedAt(trimmedEnd, trimmedEnd.length - 1)) {
+    return true;
+  }
+
+  let leftCount = 0;
+  let rightCount = 0;
+  for (let i = 0; i < sub.length; ) {
+    const ch = sub[i];
+    if (ch === '\\') {
+      const verbEnd = matchVerbSpan(sub, i);
+      if (verbEnd !== -1) {
+        i = verbEnd + 1;
+        continue;
+      }
+      if (i + 1 < sub.length && sub[i + 1] === '\\') {
+        // Unescaped line break `\\` cannot be safely isolated inside `\htmlData`
+        return true;
+      }
+      if (i + 1 < sub.length && /[a-zA-Z]/.test(sub[i + 1])) {
+        let j = i + 1;
+        while (j < sub.length && /[a-zA-Z]/.test(sub[j])) j++;
+        const cmdName = sub.slice(i + 1, j);
+        if (INFIX_CMDS.has(cmdName)) return true;
+        if (cmdName === 'left') {
+          leftCount++;
+        } else if (cmdName === 'right') {
+          rightCount++;
+          if (rightCount > leftCount) return true;
+        } else if (cmdName === 'middle' && leftCount <= rightCount) {
+          return true;
+        }
+        i = j;
+        continue;
+      }
+      // Single-char escaped symbol (e.g. \&, \{, \_, \%)
+      i += 2;
+      continue;
+    }
+    if (ch === '&') return true;
+    i++;
+  }
+
+  if (leftCount !== rightCount) return true;
+
+  // Reject substrings ending in a bare arg-taking or delimiter-taking command (incl. starred variants)
+  let endPos = trimmedEnd.length - 1;
+  let sawTrailingStar = false;
+  if (trimmedEnd[endPos] === '*' && !isEscapedAt(trimmedEnd, endPos)) {
+    sawTrailingStar = true;
+    endPos--;
+    while (endPos >= 0 && /\s/.test(trimmedEnd[endPos])) endPos--;
+  }
+  if (endPos >= 0 && /[a-zA-Z]/.test(trimmedEnd[endPos])) {
+    let cmdStart = endPos;
+    while (cmdStart > 0 && /[a-zA-Z]/.test(trimmedEnd[cmdStart - 1])) cmdStart--;
+    const slashIdx = cmdStart - 1;
+    if (slashIdx >= 0 && trimmedEnd[slashIdx] === '\\' && !isEscapedAt(trimmedEnd, slashIdx)) {
+      const endCmd = trimmedEnd.slice(cmdStart, endPos + 1);
+      if (sawTrailingStar) {
+        if (STARRED_ARG_TAKING_CMDS.has(endCmd)) return true;
+      } else if (ARG_TAKING_CMDS.has(endCmd) || DELIMITER_TAKING_CMDS.has(endCmd)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function findSafeMatch(latex, sub, startPos = 0, precomputedCtx = null) {
+  if (isUnsafeIsolationSubstring(sub)) return null;
+  const ctx = precomputedCtx ?? analyzeLatexContext(latex);
   const n = latex.length;
-  let pos = 0;
+  const startsWithBracket = sub.trimStart().startsWith('[');
+  let pos = Math.max(0, startPos);
 
   while (pos <= n - sub.length) {
     const idx = latex.indexOf(sub, pos);
@@ -723,13 +907,91 @@ function findSafeMatch(latex, sub) {
     if (valid) {
       let prevK = idx - 1;
       while (prevK >= 0 && /\s/.test(latex[prevK])) prevK--;
-      const needsOuterBraces = isUnbracedCmdArgPosition(latex, prevK, ctx);
-      return { idx, needsOuterBraces };
+
+      if (prevK >= 0 && ctx.cmdId[prevK] !== -1) {
+        let prevStart = prevK;
+        const prevId = ctx.cmdId[prevK];
+        while (prevStart > 0 && ctx.cmdId[prevStart - 1] === prevId) prevStart--;
+        const prevCmdName = latex.slice(prevStart + 1, prevK + 1);
+        if (DELIMITER_TAKING_CMDS.has(prevCmdName)) {
+          valid = false;
+        } else if (startsWithBracket && OPTIONAL_ARG_TAKING_CMDS.has(prevCmdName)) {
+          valid = false;
+        }
+      } else if (
+        startsWithBracket
+        && prevK >= 1
+        && latex[prevK] === '\\'
+        && latex[prevK - 1] === '\\'
+        && !isEscapedAt(latex, prevK - 1)
+      ) {
+        valid = false;
+      }
+
+      if (valid) {
+        let nextK = endIdx;
+        while (nextK < n && /\s/.test(latex[nextK])) nextK++;
+        if (nextK < n && /^\\(?:limits|nolimits|displaylimits)(?![a-zA-Z])/.test(latex.slice(nextK))) {
+          valid = false;
+        }
+      }
+
+      if (valid) {
+        // Reject substrings that end inside an incomplete arg-taking command (e.g. `\frac{1}` in `\frac{1}{2}`)
+        let lastNonWs = endIdx - 1;
+        while (lastNonWs >= idx && /\s/.test(latex[lastNonWs])) lastNonWs--;
+        if (lastNonWs >= idx && isUnbracedCmdArgPosition(latex, lastNonWs, ctx)) {
+          valid = false;
+        }
+      }
+
+      if (valid) {
+        const needsOuterBraces = isUnbracedCmdArgPosition(latex, prevK, ctx);
+        if (needsOuterBraces && !isSingleTexArgument(sub)) {
+          valid = false;
+        } else {
+          return { idx, endIdx, needsOuterBraces };
+        }
+      }
     }
 
     pos = idx + 1;
   }
   return null;
+}
+
+function collectExistingHtmlWrapperRanges(str) {
+  const ranges = [];
+  let i = 0;
+  while (i < str.length) {
+    if (str[i] === '\\') {
+      const isData = str.startsWith('\\htmlData', i) && !/[a-zA-Z]/.test(str[i + 9] ?? '');
+      const isId = !isData && str.startsWith('\\htmlId', i) && !/[a-zA-Z]/.test(str[i + 7] ?? '');
+      if (isData || isId) {
+        let j = i + (isData ? 9 : 7);
+        while (j < str.length && /\s/.test(str[j])) j++;
+        if (str[j] === '{') {
+          const closeAttr = findMatchingBrace(str, j, { skipComments: false });
+          if (closeAttr !== -1) {
+            let k = closeAttr + 1;
+            while (k < str.length && /\s/.test(str[k])) k++;
+            if (str[k] === '{') {
+              const closeBody = findMatchingBrace(str, k);
+              if (closeBody !== -1) {
+                ranges.push([i, closeBody + 1]);
+                i = closeBody + 1;
+                continue;
+              }
+            }
+          }
+        }
+      }
+      i += 2;
+      continue;
+    }
+    i++;
+  }
+  return ranges;
 }
 
 /**
@@ -739,9 +1001,20 @@ function findSafeMatch(latex, sub) {
 export function instrumentLatex(rawLatex, nodeId = 'math', opts = {}) {
   const nfc = String(rawLatex ?? '').normalize('NFC');
   const registry = new Map(); // alias -> { type: 'id' | 'part', attrVal: string, canonicalId: string }
+  const aliasLists = new Map(); // alias -> canonicalId[]
   const orderedParts = [];
   const seenCanonical = new Set();
   const groupState = { nextIdx: 0 };
+
+  const registerAliasList = (alias, canonicalId) => {
+    if (!alias || typeof alias !== 'string') return;
+    let list = aliasLists.get(alias);
+    if (!list) {
+      list = [];
+      aliasLists.set(alias, list);
+    }
+    if (!list.includes(canonicalId)) list.push(canonicalId);
+  };
 
   const addCanonical = (canonicalId, target) => {
     if (!seenCanonical.has(canonicalId)) {
@@ -749,6 +1022,7 @@ export function instrumentLatex(rawLatex, nodeId = 'math', opts = {}) {
       orderedParts.push(canonicalId);
     }
     registerAlias(registry, canonicalId, target);
+    registerAliasList(canonicalId, canonicalId);
   };
 
   function matchVerbatimFirstArgCmdEnd(str, idx) {
@@ -919,14 +1193,92 @@ export function instrumentLatex(rawLatex, nodeId = 'math', opts = {}) {
         insertedAny = true;
       }
     }
-    if (insertedAny) {
+      if (insertedAny) {
       orderedParts.length = 0;
       seenCanonical.clear();
       scanExistingTags(prepared);
     }
   }
 
-  return { nfc, prepared, registry, orderedParts };
+  // Optional opts.substringsToIsolate auto-wrapping (longest-first non-overlapping right-to-left splice)
+  if (Array.isArray(opts.substringsToIsolate) && opts.substringsToIsolate.length > 0) {
+    const normalizedSubs = [];
+    const seenSub = new Set();
+    for (let i = 0; i < opts.substringsToIsolate.length; i++) {
+      const raw = opts.substringsToIsolate[i];
+      if (typeof raw !== 'string') continue;
+      const subNfc = raw.normalize('NFC');
+      if (!subNfc || seenSub.has(subNfc)) continue;
+      seenSub.add(subNfc);
+      normalizedSubs.push({ sub: subNfc, origIdx: i });
+    }
+    // Longest substrings first so compound expressions (e.g. \text{Đạo hàm}, x^2) beat single chars
+    normalizedSubs.sort((a, b) => (b.sub.length - a.sub.length) || (a.origIdx - b.origIdx));
+
+    const existingRanges = collectExistingHtmlWrapperRanges(prepared);
+    const ctx = analyzeLatexContext(prepared);
+    const chosenMatches = [];
+
+    const overlapsAny = (start, end) => {
+      for (const [rs, re] of existingRanges) {
+        if (start < re && end > rs) return true;
+      }
+      for (const m of chosenMatches) {
+        if (start < m.endIdx && end > m.idx) return true;
+      }
+      return false;
+    };
+
+    for (const item of normalizedSubs) {
+      let searchPos = 0;
+      let occ = 0;
+      while (searchPos <= prepared.length - item.sub.length) {
+        const m = findSafeMatch(prepared, item.sub, searchPos, ctx);
+        if (!m) break;
+        if (!overlapsAny(m.idx, m.endIdx)) {
+          const partId = occ === 0 ? `iso_${item.origIdx}` : `iso_${item.origIdx}_${occ}`;
+          chosenMatches.push({
+            idx: m.idx,
+            endIdx: m.endIdx,
+            needsOuterBraces: m.needsOuterBraces,
+            sub: item.sub,
+            partId,
+          });
+          occ += 1;
+          searchPos = m.endIdx;
+        } else {
+          searchPos = m.idx + 1;
+        }
+      }
+    }
+
+    if (chosenMatches.length > 0) {
+      // Splice right-to-left so indices remain exact
+      chosenMatches.sort((a, b) => b.idx - a.idx);
+      for (const m of chosenMatches) {
+        const wrapped = m.needsOuterBraces
+          ? `{\\htmlData{part=${m.partId}}{${m.sub}}}`
+          : `\\htmlData{part=${m.partId}}{${m.sub}}`;
+        prepared = prepared.slice(0, m.idx) + wrapped + prepared.slice(m.endIdx);
+      }
+
+      // Register aliases in left-to-right order
+      chosenMatches.sort((a, b) => a.idx - b.idx);
+      for (const m of chosenMatches) {
+        const target = { type: 'part', attrVal: m.partId, canonicalId: m.partId };
+        registerAlias(registry, m.partId, target);
+        registerAlias(registry, m.sub, target);
+        registerAliasList(m.partId, m.partId);
+        registerAliasList(m.sub, m.partId);
+      }
+
+      orderedParts.length = 0;
+      seenCanonical.clear();
+      scanExistingTags(prepared);
+    }
+  }
+
+  return { nfc, prepared, registry, orderedParts, aliasLists };
 }
 
 function measureVirtualKatexTree(katexLib, preparedLatex, opts) {
@@ -1145,10 +1497,42 @@ export class MathExpr extends Node {
     this.fontSize = opts.fontSize ?? 42;
     this.color = opts.color ?? PALETTE.inkPure;
     this.revealProgress = opts.revealProgress ?? 1;
-    this.revealMode = opts.revealMode ?? 'wipe'; // 'wipe' | 'tokens'
+    this.revealMode = opts.revealMode ?? 'wipe'; // 'wipe' | 'tokens' | 'write'
     this.throwOnError = opts.throwOnError ?? true;
     this.macros = opts.macros ? { ...opts.macros } : {};
     this.parts = opts.parts ? { ...opts.parts } : null;
+
+    if (opts.substringsToIsolate !== undefined && opts.substringsToIsolate !== null && !Array.isArray(opts.substringsToIsolate)) {
+      throw new TypeError(`MathExpr "substringsToIsolate" must be an Array of strings, got ${typeof opts.substringsToIsolate}`);
+    }
+    this.substringsToIsolate = Array.isArray(opts.substringsToIsolate)
+      ? opts.substringsToIsolate.map((s) => {
+          if (typeof s !== 'string') {
+            throw new TypeError(`MathExpr substringsToIsolate entries must be strings, got ${typeof s}`);
+          }
+          return s.normalize('NFC');
+        })
+      : null;
+
+    if (opts.partColors !== undefined && opts.partColors !== null && (typeof opts.partColors !== 'object' || Array.isArray(opts.partColors))) {
+      throw new TypeError('MathExpr "partColors" must be a plain object');
+    }
+    this.partColors = {};
+    if (opts.partColors) {
+      for (const [k, v] of Object.entries(opts.partColors)) {
+        this.partColors[String(k).normalize('NFC')] = v;
+      }
+    }
+
+    if (opts.partStyles !== undefined && opts.partStyles !== null && (typeof opts.partStyles !== 'object' || Array.isArray(opts.partStyles))) {
+      throw new TypeError('MathExpr "partStyles" must be a plain object');
+    }
+    this.partStyles = {};
+    if (opts.partStyles) {
+      for (const [k, v] of Object.entries(opts.partStyles)) {
+        this.partStyles[String(k).normalize('NFC')] = deepClone(v);
+      }
+    }
 
     this._katex = opts.katex ?? globalThis.katex ?? katexEsm;
     this._renderGate = opts.renderGate ?? null;
@@ -1156,6 +1540,7 @@ export class MathExpr extends Node {
     this._contentElement = null;
     this._partElements = new Map();
     this._partRegistry = new Map();
+    this._partAliasLists = new Map();
     this._orderedParts = [];
     this._preparedLatex = '';
     this._partLocalBounds = new Map();
@@ -1164,6 +1549,8 @@ export class MathExpr extends Node {
     this._renderedSignature = '';
     this._domSignature = '';
     this._fontReadyAttached = false;
+    this._styledPartEls = new Set();
+    this._writeLeafEls = [];
 
     this._ensurePrepared();
     if (typeof document !== 'undefined') {
@@ -1233,12 +1620,21 @@ export class MathExpr extends Node {
   _getContentSignature() {
     const norm = String(this.latex ?? '').normalize('NFC');
     if (this.latex !== norm) this.latex = norm;
+    const partColorKeys = this.partColors && typeof this.partColors === 'object'
+      ? Object.keys(this.partColors).map((k) => String(k).normalize('NFC')).sort()
+      : [];
+    const partStyleKeys = this.partStyles && typeof this.partStyles === 'object'
+      ? Object.keys(this.partStyles).map((k) => String(k).normalize('NFC')).sort()
+      : [];
     return [
       norm,
       this.displayMode ? '1' : '0',
       this.throwOnError ? '1' : '0',
       JSON.stringify(this.macros || {}),
       JSON.stringify(this.parts || null),
+      JSON.stringify(this.substringsToIsolate || null),
+      JSON.stringify(partColorKeys),
+      JSON.stringify(partStyleKeys),
       this.id,
     ].join('|');
   }
@@ -1247,18 +1643,58 @@ export class MathExpr extends Node {
     const sig = this._getContentSignature();
     if (this._renderedSignature === sig) return sig;
 
-    const info = instrumentLatex(this.latex, this.id, { parts: this.parts });
+    let info = instrumentLatex(this.latex, this.id, {
+      parts: this.parts,
+      substringsToIsolate: this.substringsToIsolate,
+    });
+
+    // Auto-isolate any unregistered keys declared in partColors/partStyles (e.g. constructor options
+    // or post-construction direct mutation) without mutating `this.substringsToIsolate`.
+    const extraIso = [];
+    const seenExtra = new Set(Array.isArray(this.substringsToIsolate) ? this.substringsToIsolate : []);
+    const collectExtra = (mapObj) => {
+      if (!mapObj || typeof mapObj !== 'object') return;
+      for (const rawKey of Object.keys(mapObj)) {
+        const key = String(rawKey).normalize('NFC');
+        if (!key || seenExtra.has(key) || info.registry.has(key)) continue;
+        seenExtra.add(key);
+        extraIso.push(key);
+      }
+    };
+    collectExtra(this.partColors);
+    collectExtra(this.partStyles);
+
+    if (extraIso.length > 0) {
+      const mergedIso = Array.isArray(this.substringsToIsolate)
+        ? [...this.substringsToIsolate, ...extraIso]
+        : extraIso;
+      info = instrumentLatex(this.latex, this.id, {
+        parts: this.parts,
+        substringsToIsolate: mergedIso,
+      });
+    }
+
+    const prevPrepared = this._preparedLatex;
     this._preparedLatex = info.prepared;
     this._partRegistry = info.registry;
+    this._partAliasLists = info.aliasLists;
     this._orderedParts = info.orderedParts;
     this._renderedSignature = sig;
-    this.invalidateBounds();
+    if (prevPrepared !== this._preparedLatex) {
+      this.invalidateBounds();
+    }
     return sig;
   }
 
   _ensureNodeMetrics() {
-    const sig = this._ensurePrepared();
-    const mSig = `${sig}|fs=${this.fontSize}`;
+    this._ensurePrepared();
+    const mSig = [
+      this._preparedLatex,
+      this.displayMode ? '1' : '0',
+      this.throwOnError ? '1' : '0',
+      JSON.stringify(this.macros || {}),
+      `fs=${this.fontSize}`,
+    ].join('|');
     if (this._nodeMetrics && this._nodeMetrics.sig === mSig) {
       return this._nodeMetrics;
     }
@@ -1302,8 +1738,15 @@ export class MathExpr extends Node {
       }
     }
 
-    const sig = this._ensurePrepared();
-    if (this._domSignature !== sig) {
+    this._ensurePrepared();
+    const domSig = [
+      this._preparedLatex,
+      this.displayMode ? '1' : '0',
+      this.throwOnError ? '1' : '0',
+      JSON.stringify(this.macros || {}),
+      this.id,
+    ].join('|');
+    if (this._domSignature !== domSig) {
       this._katex.render(this._preparedLatex, this._contentElement, {
         displayMode: this.displayMode,
         trust: true,
@@ -1311,7 +1754,7 @@ export class MathExpr extends Node {
         throwOnError: this.throwOnError,
         macros: this.macros,
       });
-      this._domSignature = sig;
+      this._domSignature = domSig;
       this.invalidateBounds();
 
       // Normalize .katex-display margin inline as defense-in-depth
@@ -1329,6 +1772,7 @@ export class MathExpr extends Node {
 
   _indexDomPartElements() {
     this._partElements.clear();
+    this._writeLeafEls = [];
     if (!this._contentElement || typeof this._contentElement.querySelectorAll !== 'function') return;
 
     const idMap = new Map();
@@ -1347,6 +1791,244 @@ export class MathExpr extends Node {
         this._partElements.set(alias, found);
       }
     }
+
+    // Collect visual leaf spans inside .katex-html for progressive `revealMode: 'write'`
+    const katexHtml = typeof this._contentElement.querySelector === 'function'
+      ? this._contentElement.querySelector('.katex-html')
+      : null;
+    if (katexHtml) {
+      const leaves = [];
+      const SKIP_CLS = /\b(?:katex-mathml|katex-strut|pstrut|vlist-s|nulldelimiter)\b/;
+      const STRUCT_LEAF_CLS = /\b(?:frac-line|sqrt-sign|hide-tail|overline-line|underline-line|hline)\b/;
+      const walkLeaves = (el) => {
+        if (!el || el.nodeType === 3) return;
+        const cls = typeof el.className === 'string'
+          ? el.className
+          : (typeof el.getAttribute === 'function' ? String(el.getAttribute('class') || '') : '');
+        if (SKIP_CLS.test(cls)) return;
+        const tag = String(el.tagName || '').toLowerCase();
+        if (tag === 'svg') {
+          leaves.push(el);
+          return;
+        }
+        if (STRUCT_LEAF_CLS.test(cls)) {
+          leaves.push(el);
+          return;
+        }
+        const children = Array.from(el.children || []);
+        if (children.length === 0) {
+          const txt = typeof el.textContent === 'string' ? el.textContent.replace(/\u200B/g, '').trim() : '';
+          if (txt.length > 0) {
+            leaves.push(el);
+          }
+          return;
+        }
+        for (const ch of children) walkLeaves(ch);
+      };
+      walkLeaves(katexHtml);
+      this._writeLeafEls = leaves;
+    }
+  }
+
+  _resolveCanonicalIdsForKey(pattern) {
+    this._ensurePrepared();
+    if (typeof pattern === 'string') {
+      const key = pattern.normalize('NFC');
+      const list = this._partAliasLists.get(key);
+      if (list && list.length > 0) return [...list];
+      const reg = this._partRegistry.get(key);
+      if (reg?.canonicalId) return [reg.canonicalId];
+      // Also check matching by rendered text content of canonical parts
+      const matched = [];
+      for (const cid of this._orderedParts) {
+        const el = this._partElements.get(cid);
+        const txt = el?.textContent ? el.textContent.normalize('NFC').trim() : '';
+        if (txt && txt === key) matched.push(cid);
+      }
+      return matched;
+    }
+    if (pattern instanceof RegExp) {
+      const safeRe = new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, ''));
+      const matched = new Set();
+      for (const [alias, info] of this._partRegistry.entries()) {
+        if (safeRe.test(alias)) matched.add(info.canonicalId);
+      }
+      for (const cid of this._orderedParts) {
+        const el = this._partElements.get(cid);
+        const txt = el?.textContent ? el.textContent.normalize('NFC').trim() : '';
+        if (txt && safeRe.test(txt)) matched.add(cid);
+      }
+      return Array.from(matched);
+    }
+    return [];
+  }
+
+  _ensureIsolatedPattern(strPattern) {
+    const key = strPattern.normalize('NFC');
+    this._ensurePrepared();
+    if (this._partRegistry.has(key)) return;
+    const nextIso = Array.isArray(this.substringsToIsolate) ? [...this.substringsToIsolate] : [];
+    if (!nextIso.includes(key)) {
+      nextIso.push(key);
+      this.substringsToIsolate = nextIso;
+      this._renderedSignature = '';
+      this._ensurePrepared();
+      if (typeof document !== 'undefined' && this._domElement) {
+        this._ensureDomRendered();
+      }
+    }
+  }
+
+  /**
+   * Color all isolated occurrences matching `pattern` (string substring, part ID, or RegExp).
+   * Automatically isolates string patterns if not already isolated. Snapshot-safe via `this.partColors`.
+   */
+  setColorByTex(pattern, color) {
+    if (typeof pattern !== 'string' && !(pattern instanceof RegExp)) {
+      throw new TypeError(`MathExpr.setColorByTex pattern must be a string or RegExp, got ${typeof pattern}`);
+    }
+    if (color !== null && typeof color !== 'string') {
+      throw new TypeError(`MathExpr.setColorByTex color must be a CSS color string or null, got ${typeof color}`);
+    }
+    if (!this.partColors || typeof this.partColors !== 'object') {
+      this.partColors = {};
+    }
+    if (typeof pattern === 'string') {
+      const key = pattern.normalize('NFC');
+      if (!key) throw new TypeError('MathExpr.setColorByTex pattern must be non-empty');
+      if (color === null) {
+        delete this.partColors[key];
+      } else {
+        this._ensureIsolatedPattern(key);
+        this.partColors[key] = color;
+      }
+    } else {
+      const cids = this._resolveCanonicalIdsForKey(pattern);
+      for (const cid of cids) {
+        if (color === null) delete this.partColors[cid];
+        else this.partColors[cid] = color;
+      }
+    }
+    if (typeof document !== 'undefined' && this._domElement) {
+      this._syncDynamicDomStyles();
+    }
+    return this;
+  }
+
+  /**
+   * Apply a plain snapshot-safe style object `{ color?, opacity?, scale?, backgroundColor?, fontWeight?, textShadow?, filter?, offsetX?, offsetY? }`
+   * to isolated occurrences matching `pattern`.
+   */
+  setPartStyle(pattern, style) {
+    if (typeof pattern !== 'string' && !(pattern instanceof RegExp)) {
+      throw new TypeError(`MathExpr.setPartStyle pattern must be a string or RegExp, got ${typeof pattern}`);
+    }
+    if (style !== null && (typeof style !== 'object' || Array.isArray(style))) {
+      throw new TypeError(`MathExpr.setPartStyle style must be a plain object or null, got ${typeof style}`);
+    }
+    if (!this.partStyles || typeof this.partStyles !== 'object') {
+      this.partStyles = {};
+    }
+    if (typeof pattern === 'string') {
+      const key = pattern.normalize('NFC');
+      if (!key) throw new TypeError('MathExpr.setPartStyle pattern must be non-empty');
+      if (style === null) {
+        delete this.partStyles[key];
+      } else {
+        this._ensureIsolatedPattern(key);
+        this.partStyles[key] = deepClone(style);
+      }
+    } else {
+      const cids = this._resolveCanonicalIdsForKey(pattern);
+      for (const cid of cids) {
+        if (style === null) delete this.partStyles[cid];
+        else this.partStyles[cid] = deepClone(style);
+      }
+    }
+    if (typeof document !== 'undefined' && this._domElement) {
+      this._syncDynamicDomStyles();
+    }
+    return this;
+  }
+
+  getParts(tokenId, camera = null, width = LAYOUT.width, height = LAYOUT.height, t = 0) {
+    if (tokenId == null) return [];
+    this._ensurePrepared();
+    const key = String(tokenId).normalize('NFC');
+    const cids = this._resolveCanonicalIdsForKey(key);
+    if (cids.length === 0) {
+      const single = this.getPart(key, camera, width, height, t);
+      return single ? [single] : [];
+    }
+    return cids.map((cid) => this.getPart(cid, camera, width, height, t)).filter(Boolean);
+  }
+
+  getWriteLeafCount() {
+    if (typeof document !== 'undefined') {
+      this._ensureDomRendered();
+      return this._writeLeafEls.length;
+    }
+    return this._orderedParts.length;
+  }
+
+  _applyPartColorsAndStyles() {
+    // Clear previously applied styles for full seek-invariance
+    for (const el of this._styledPartEls) {
+      if (!el?.style) continue;
+      el.style.color = '';
+      el.style.backgroundColor = '';
+      el.style.fontWeight = '';
+      el.style.textShadow = '';
+      el.style.filter = '';
+      el.style.transform = '';
+      el.style.display = '';
+      el.style.transformOrigin = '';
+      el.style.opacity = '';
+    }
+    this._styledPartEls.clear();
+
+    const applyToIds = (cids, styleObj) => {
+      for (const cid of cids) {
+        const el = this._partElements.get(cid);
+        if (!el || !el.style) continue;
+        this._styledPartEls.add(el);
+        if (typeof styleObj.color === 'string') el.style.color = styleObj.color;
+        if (typeof styleObj.backgroundColor === 'string') el.style.backgroundColor = styleObj.backgroundColor;
+        if (styleObj.fontWeight != null) el.style.fontWeight = String(styleObj.fontWeight);
+        if (typeof styleObj.textShadow === 'string') el.style.textShadow = styleObj.textShadow;
+        if (typeof styleObj.filter === 'string') el.style.filter = styleObj.filter;
+        if (typeof styleObj.opacity === 'number' && Number.isFinite(styleObj.opacity)) {
+          el.style.opacity = String(clamp(styleObj.opacity, 0, 1));
+        }
+        const hasScale = typeof styleObj.scale === 'number' && Number.isFinite(styleObj.scale) && Math.abs(styleObj.scale - 1) > 1e-6;
+        const hasOff = (typeof styleObj.offsetX === 'number' && Math.abs(styleObj.offsetX) > 1e-6)
+          || (typeof styleObj.offsetY === 'number' && Math.abs(styleObj.offsetY) > 1e-6);
+        if (hasScale || hasOff) {
+          const ox = Number.isFinite(styleObj.offsetX) ? styleObj.offsetX : 0;
+          const oy = Number.isFinite(styleObj.offsetY) ? styleObj.offsetY : 0;
+          const sc = Number.isFinite(styleObj.scale) ? styleObj.scale : 1;
+          el.style.display = 'inline-block';
+          el.style.transformOrigin = 'center center';
+          el.style.transform = `translate(${ox.toFixed(4)}px, ${oy.toFixed(4)}px) scale(${sc.toFixed(4)})`;
+        }
+      }
+    };
+
+    if (this.partColors && typeof this.partColors === 'object') {
+      for (const [key, color] of Object.entries(this.partColors)) {
+        if (typeof color !== 'string' || !color) continue;
+        const cids = this._resolveCanonicalIdsForKey(key);
+        applyToIds(cids, { color });
+      }
+    }
+
+    if (this.partStyles && typeof this.partStyles === 'object') {
+      for (const [key, st] of Object.entries(this.partStyles)) {
+        if (!st || typeof st !== 'object') continue;
+        const cids = this._resolveCanonicalIdsForKey(key);
+        applyToIds(cids, st);
+      }
+    }
   }
 
   _syncDynamicDomStyles() {
@@ -1362,8 +2044,43 @@ export class MathExpr extends Node {
     }
     this._domElement.style.color = this.color;
 
+    // Reset write-mode leaf styles cleanly before re-evaluating mode
+    for (const leaf of this._writeLeafEls) {
+      if (!leaf?.style) continue;
+      leaf.style.opacity = '';
+      leaf.style.clipPath = '';
+      leaf.style.textShadow = '';
+    }
+
+    // Apply per-part colors & styles (seek-invariant)
+    this._applyPartColorsAndStyles();
+
     const p = clamp(Number(this.revealProgress ?? 1), 0, 1);
-    if (this.revealMode === 'tokens' && this._orderedParts.length > 0) {
+    if (this.revealMode === 'write' && this._writeLeafEls.length > 0) {
+      this._contentElement.style.clipPath = '';
+      const count = this._writeLeafEls.length;
+      if (p < 1 - 1e-6) {
+        const spanWidth = Math.max(1 / count, Math.min(0.22, 2.2 / count));
+        for (let i = 0; i < count; i++) {
+          const leaf = this._writeLeafEls[i];
+          if (!leaf?.style) continue;
+          const start = count > 1 ? (i / (count - 1)) * (1 - spanWidth) : 0;
+          const localP = clamp((p - start) / Math.max(1e-6, spanWidth), 0, 1);
+          const baseLeafOp = leaf.style.opacity !== '' ? parseFloat(leaf.style.opacity) : 1;
+          const effectiveOp = Number.isFinite(baseLeafOp) ? baseLeafOp * localP : localP;
+          leaf.style.opacity = String(normZero(effectiveOp));
+          if (localP > 0.01 && localP < 0.99) {
+            const rightPct = ((1 - localP) * 100).toFixed(2);
+            leaf.style.clipPath = `inset(0 ${rightPct}% 0 0)`;
+            if (!leaf.style.textShadow) {
+              leaf.style.textShadow = '0 0 10px rgba(255, 255, 255, 0.5)';
+            }
+          } else {
+            leaf.style.clipPath = '';
+          }
+        }
+      }
+    } else if (this.revealMode === 'tokens' && this._orderedParts.length > 0) {
       this._contentElement.style.clipPath = '';
       const count = this._orderedParts.length;
       for (let i = 0; i < count; i++) {
@@ -1377,7 +2094,9 @@ export class MathExpr extends Node {
       }
     } else {
       for (const el of this._partElements.values()) {
-        if (el?.style && el.style.opacity !== '') el.style.opacity = '';
+        if (el?.style && !this._styledPartEls.has(el) && el.style.opacity !== '') {
+          el.style.opacity = '';
+        }
       }
       if (p >= 1 - 1e-6) {
         this._contentElement.style.clipPath = '';

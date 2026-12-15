@@ -125,6 +125,10 @@ function snapshotOwnProps(obj) {
       }
     }
   }
+  if (typeof obj.peek === 'function' && Object.hasOwn(obj, '_value') && !Object.hasOwn(snap, 'value')) {
+    const val = obj._value;
+    snap.value = typeof val === 'object' && val !== null ? deepClone(val) : val;
+  }
   return snap;
 }
 
@@ -2156,6 +2160,51 @@ export class Timeline {
             const rawP = clamp((tEff - op.start) / op.duration, 0, 1);
             op.fn(op.easeFn(rawP), tEff);
           }
+        }
+      }
+
+      // Execute frame-pure Node updaters globally in ascending (priority, regOrder) order
+      // BEFORE onTimelineEvaluate() so AlwaysRedraw observes updated values on the same frame.
+      const updaterEntries = [];
+      const updaterVisited = new Set();
+      let treeVisitIdx = 0;
+      const collectUpdaters = (obj) => {
+        if (!obj || typeof obj !== 'object' || updaterVisited.has(obj)) return;
+        updaterVisited.add(obj);
+        const myTreeIdx = treeVisitIdx++;
+        if (!obj._updatersSuspended && Array.isArray(obj._updaters) && obj._updaters.length > 0) {
+          for (const u of obj._updaters) {
+            updaterEntries.push({
+              node: obj,
+              ref: u,
+              fn: u.fn,
+              priority: u.priority,
+              regOrder: u.regOrder,
+              treeIdx: myTreeIdx,
+              localOrder: u.localOrder,
+            });
+          }
+        }
+        if (Array.isArray(obj.children)) {
+          for (const ch of obj.children) collectUpdaters(ch);
+        }
+      };
+      for (const root of this._rootNodes) collectUpdaters(root);
+      for (const target of this._targets) collectUpdaters(target);
+
+      if (updaterEntries.length > 0) {
+        updaterEntries.sort((a, b) => {
+          if (a.priority !== b.priority) return a.priority - b.priority;
+          const ra = a.regOrder ?? Infinity;
+          const rb = b.regOrder ?? Infinity;
+          if (ra !== rb) return ra - rb;
+          if (a.treeIdx !== b.treeIdx) return a.treeIdx - b.treeIdx;
+          return a.localOrder - b.localOrder;
+        });
+        const frame = Math.round(t * this.fps);
+        for (const entry of updaterEntries) {
+          if (entry.node._updatersSuspended || !entry.node._updaters?.includes(entry.ref)) continue;
+          entry.fn(entry.node, t, frame, this);
         }
       }
 

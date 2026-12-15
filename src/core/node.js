@@ -274,6 +274,12 @@ export class Node {
 
     // Snapshot of initial animatable props for deterministic reset on seek
     this._initialState = null;
+
+    // Frame-pure reactive updaters & Manim saveState()/restoreState() snapshot
+    this._updaters = [];
+    this._updaterLocalSeq = 0;
+    this._updatersSuspended = false;
+    this._savedState = null;
   }
 
   get scale() {
@@ -291,6 +297,13 @@ export class Node {
       this._stage = stage;
       if (!this._explicitId && typeof stage.allocateId === 'function') {
         this.id = stage.allocateId(this._idPrefix);
+      }
+      if (Array.isArray(this._updaters) && this._updaters.length > 0 && typeof stage.allocateUpdaterOrder === 'function') {
+        for (const u of this._updaters) {
+          if (u.regOrder === null) {
+            u.regOrder = stage.allocateUpdaterOrder();
+          }
+        }
       }
     }
     for (const child of this.children) {
@@ -323,38 +336,143 @@ export class Node {
   }
 
   /**
+   * Register a deterministic frame-pure updater `fn(node, t, frame, timeline)`.
+   * Executed globally in ascending `(priority, regOrder)` order before `onTimelineEvaluate()`.
+   */
+  addUpdater(fn, opts = {}) {
+    if (typeof fn !== 'function') {
+      throw new TypeError(`Node.addUpdater requires a function, got ${fn === null ? 'null' : typeof fn}`);
+    }
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const priority = safeOpts.priority ?? 0;
+    if (typeof priority !== 'number' || !Number.isFinite(priority)) {
+      throw new RangeError(`Node.addUpdater priority must be a finite number, got ${priority}`);
+    }
+    const id = safeOpts.id !== undefined && safeOpts.id !== null ? String(safeOpts.id) : null;
+    if (id !== null) {
+      this._updaters = this._updaters.filter((u) => u.id !== id);
+    }
+    const regOrder = this._stage && typeof this._stage.allocateUpdaterOrder === 'function'
+      ? this._stage.allocateUpdaterOrder()
+      : null;
+    this._updaters.push({
+      fn,
+      priority,
+      id,
+      regOrder,
+      localOrder: this._updaterLocalSeq++,
+    });
+    return this;
+  }
+
+  removeUpdater(fnOrId) {
+    if (typeof fnOrId === 'function') {
+      this._updaters = this._updaters.filter((u) => u.fn !== fnOrId);
+    } else if (fnOrId !== undefined && fnOrId !== null) {
+      const targetId = String(fnOrId);
+      this._updaters = this._updaters.filter((u) => u.id !== targetId);
+    }
+    return this;
+  }
+
+  clearUpdaters() {
+    this._updaters = [];
+    return this;
+  }
+
+  suspendUpdaters() {
+    this._updatersSuspended = true;
+    return this;
+  }
+
+  resumeUpdaters() {
+    this._updatersSuspended = false;
+    return this;
+  }
+
+  _capturePropSnapshot() {
+    const snap = {};
+    for (const [k, v] of Object.entries(this)) {
+      if (k.startsWith('_') || k === 'parent' || k === 'children' || k === 'meta' || k === 'id' || k === 'type') continue;
+      if (k === 'value' && this._valueSignal != null) continue;
+      if (typeof v === 'function' || isDomNode(v)) continue;
+      if (v === null || v === undefined || typeof v !== 'object') {
+        snap[k] = v;
+      } else {
+        const cloned = deepClone(v);
+        if (cloned !== undefined) {
+          snap[k] = cloned;
+        }
+      }
+    }
+    return snap;
+  }
+
+  _applyPropSnapshot(snap) {
+    if (!snap) return;
+    for (const [k, v] of Object.entries(snap)) {
+      if (k === 'id' || k === 'type') continue;
+      if (k === 'value' && this._valueSignal != null) continue;
+      if (v === null || v === undefined || typeof v !== 'object') {
+        this[k] = v;
+      } else {
+        this[k] = deepClone(v);
+      }
+    }
+  }
+
+  /**
+   * Save a Manim-style target snapshot of this node's current properties (and children by default)
+   * for later `restoreState()` or `restore(timeline, node)` animation.
+   */
+  saveState(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    this._savedState = this._capturePropSnapshot();
+    if (safeOpts.recursive !== false) {
+      for (const c of this.children) {
+        if (typeof c.saveState === 'function') c.saveState(safeOpts);
+      }
+    }
+    return this;
+  }
+
+  getSavedState() {
+    return this._savedState ? deepClone(this._savedState) : null;
+  }
+
+  /**
+   * Immediately restore this node's properties to the snapshot captured by `saveState()`.
+   * Throws loudly if `saveState()` was never called.
+   */
+  restoreState(opts = {}) {
+    if (!this._savedState) {
+      throw new Error(`Node "${this.id}" has no saved state; call saveState() first`);
+    }
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    this._applyPropSnapshot(this._savedState);
+    if (safeOpts.recursive !== false) {
+      for (const c of this.children) {
+        if (c && c._savedState && typeof c.restoreState === 'function') {
+          c.restoreState(safeOpts);
+        }
+      }
+    }
+    return this;
+  }
+
+  /**
    * Deep-snapshot initial properties (primitives, arrays, typed arrays, plain objects)
    * so timeline can deterministically reset state before evaluating any frame.
    */
   captureInitialState() {
-    this._initialState = {};
-    for (const [k, v] of Object.entries(this)) {
-      if (k.startsWith('_') || k === 'parent' || k === 'children' || k === 'meta') continue;
-      if (k === 'value' && this._valueSignal != null) continue;
-      if (typeof v === 'function' || isDomNode(v)) continue;
-      if (v === null || v === undefined || typeof v !== 'object') {
-        this._initialState[k] = v;
-      } else {
-        const cloned = deepClone(v);
-        if (cloned !== undefined) {
-          this._initialState[k] = cloned;
-        }
-      }
-    }
+    this._initialState = this._capturePropSnapshot();
     for (const c of this.children) c.captureInitialState();
     return this;
   }
 
   resetToInitialState() {
     if (this._initialState) {
-      for (const [k, v] of Object.entries(this._initialState)) {
-        if (k === 'value' && this._valueSignal != null) continue;
-        if (v === null || v === undefined || typeof v !== 'object') {
-          this[k] = v;
-        } else {
-          this[k] = deepClone(v);
-        }
-      }
+      this._applyPropSnapshot(this._initialState);
     }
     for (const c of this.children) c.resetToInitialState();
   }
