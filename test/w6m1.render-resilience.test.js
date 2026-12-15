@@ -397,8 +397,11 @@ test('W6-M1 forwards and enforces cdpTimeoutMs on real Chrome CDP commands with 
     await cdpShot.evaluate(() => {
       setTimeout(() => {
         while (true) {}
-      }, 20);
+      }, 5);
     });
+    // Wait until the renderer main thread has deterministically entered the infinite loop
+    // so fast runners cannot complete Page.captureScreenshot before the 5ms timer fires.
+    await new Promise((r) => setTimeout(r, 80));
     const t0 = performance.now();
     await assert.rejects(
       () => cdpShot.captureScreenshot({ format: 'png' }),
