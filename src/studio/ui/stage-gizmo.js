@@ -34,7 +34,7 @@ function createSvgEl(svgRoot, tag, attrs = {}) {
   return el;
 }
 
-const CONTAINER_SKIP_TYPES = new Set(['Group', 'RiemannGroup', 'ShutterMotionBlur', 'Stack', 'FlexRow', 'FlexCol', 'AlwaysRedraw']);
+const CONTAINER_SKIP_TYPES = new Set(['Group', 'RiemannGroup', 'ShutterMotionBlur', 'Stack', 'FlexRow', 'FlexCol']);
 const IK_HANDLE_LIMBS = Object.freeze([
   ['handL', 'shoulderL', 'HL'],
   ['handR', 'shoulderR', 'HR'],
@@ -49,6 +49,91 @@ function isCharacterRigNode(node) {
     || node.constructor?.name === 'StickCharacterRig'
     || typeof node.setIkTarget === 'function'
   );
+}
+
+function isAlwaysRedrawNode(node) {
+  if (!node || typeof node !== 'object') return false;
+  return (
+    node.type === 'AlwaysRedraw'
+    || node.constructor?.name === 'AlwaysRedraw'
+    || (typeof node.rebuild === 'function' && (typeof node._builderFn === 'function' || typeof node.builderFn === 'function'))
+  );
+}
+
+function findEnclosingAlwaysRedraw(node) {
+  let cur = node?.parent ?? null;
+  let guard = 0;
+  let outermost = null;
+  while (cur && guard < 32) {
+    if (isAlwaysRedrawNode(cur)) outermost = cur;
+    cur = cur.parent ?? null;
+    guard += 1;
+  }
+  return outermost;
+}
+
+function isViewport3DNode(node) {
+  if (!node || typeof node !== 'object') return false;
+  return (
+    node.type === 'Viewport3D'
+    || node.constructor?.name === 'Viewport3D'
+    || (node.camera3d && typeof node.camera3d === 'object' && typeof node.camera3d.project === 'function')
+  );
+}
+
+function readCamera3dState(node) {
+  const cam = node?.camera3d;
+  if (!cam || typeof cam !== 'object') return null;
+  return {
+    phi: roundTo(Number.isFinite(cam.phi) ? cam.phi : 1.134, 4),
+    theta: roundTo(Number.isFinite(cam.theta) ? cam.theta : -0.7854, 4),
+    gamma: roundTo(Number.isFinite(cam.gamma) ? cam.gamma : 0, 4),
+    zoom: roundTo(Number.isFinite(cam.zoom) ? cam.zoom : 1, 3),
+    distance: roundTo(Number.isFinite(cam.distance) ? cam.distance : 12, 3),
+  };
+}
+
+function projectOrbitAxis(cam, ax, ay, az, radius = 38, t = 0) {
+  if (cam && typeof cam.getBasis === 'function') {
+    const basis = cam.getBasis(t);
+    const r = basis?.right;
+    const u = basis?.up;
+    const d = basis?.camDir ?? basis?.forward;
+    if (r && u && d) {
+      const px = ax * r[0] + ay * r[1] + az * r[2];
+      const py = ax * u[0] + ay * u[1] + az * u[2];
+      const depth = ax * d[0] + ay * d[1] + az * d[2];
+      return { x: 56 + px * radius, y: 56 - py * radius, depth };
+    }
+  }
+  const phi = Number.isFinite(cam?.phi) ? cam.phi : 1.134;
+  const theta = Number.isFinite(cam?.theta) ? cam.theta : -0.7854;
+  const gamma = Number.isFinite(cam?.gamma) ? cam.gamma : 0;
+  const sp = Math.sin(phi);
+  const cp = Math.cos(phi);
+  const st = Math.sin(theta);
+  const ct = Math.cos(theta);
+  const r0x = -st;
+  const r0y = ct;
+  const r0z = 0;
+  const u0x = -cp * ct;
+  const u0y = -cp * st;
+  const u0z = sp;
+  const cg = Math.cos(gamma);
+  const sg = Math.sin(gamma);
+  const rx = cg * r0x + sg * u0x;
+  const ry = cg * r0y + sg * u0y;
+  const rz = cg * r0z + sg * u0z;
+  const ux = -sg * r0x + cg * u0x;
+  const uy = -sg * r0y + cg * u0y;
+  const uz = -sg * r0z + cg * u0z;
+  const dx = sp * ct;
+  const dy = sp * st;
+  const dz = cp;
+  const px = ax * rx + ay * ry + az * rz;
+  const py = ax * ux + ay * uy + az * uz;
+  const depth = ax * dx + ay * dy + az * dz;
+  return { x: 56 + px * radius, y: 56 - py * radius, depth };
 }
 
 function cloneIkTargets(ik) {
@@ -71,11 +156,15 @@ export class StageGizmoController {
     this.readoutEl = opts.readoutEl ?? null;
     this.snapBtn = opts.snapBtn ?? null;
     this.resetBtn = opts.resetBtn ?? null;
+    this.orbitOverlayEl = opts.orbitOverlayEl ?? null;
     this.getStageContext = opts.getStageContext ?? (() => ({}));
+    this.getBaseCamera3d = opts.getBaseCamera3d ?? (() => null);
     this.onPreviewTransform = opts.onPreviewTransform ?? (() => {});
     this.onCommitTransform = opts.onCommitTransform ?? (async () => {});
     this.onPreviewCharacterIk = opts.onPreviewCharacterIk ?? (() => {});
     this.onCommitCharacterIk = opts.onCommitCharacterIk ?? (async () => {});
+    this.onPreviewCamera3D = opts.onPreviewCamera3D ?? (() => {});
+    this.onCommitCamera3D = opts.onCommitCamera3D ?? (async () => {});
     this.onSelectTarget = opts.onSelectTarget ?? (() => {});
 
     this.snapEnabled = Boolean(opts.snapEnabled ?? false);
@@ -83,6 +172,10 @@ export class StageGizmoController {
     this.selected = null; // { kind: 'node' | 'waypoint', id: string }
     this._drag = null;
     this._activeDragCleanup = null;
+    this._orbitDragCleanup = null;
+    this._orbitCancelFn = null;
+    this._orbitUiNodeId = null;
+    this._orbitDragging = false;
     this._ac = new AbortController();
 
     this._bindEvents();
@@ -114,6 +207,8 @@ export class StageGizmoController {
         if (handleType === 'waypoint-move' && wpId) {
           this.selected = { kind: 'waypoint', id: nfc(wpId) };
           this._startDrag(e, 'waypoint-move');
+        } else if (handleType === 'orbit-3d' && this.selected?.kind === 'node') {
+          this._startOrbitDrag(e, this.selected.id);
         } else if (this.selected) {
           this._startDrag(e, handleType);
         }
@@ -136,9 +231,16 @@ export class StageGizmoController {
     };
 
     this._onKeyDown = (e) => {
-      if (e.key === 'Escape' && this._drag) {
-        e.preventDefault();
-        this._cancelDrag();
+      if (e.key === 'Escape') {
+        if (this._orbitDragging) {
+          e.preventDefault();
+          this._cancelOrbitDrag();
+          return;
+        }
+        if (this._drag) {
+          e.preventDefault();
+          this._cancelDrag();
+        }
       }
     };
 
@@ -338,7 +440,16 @@ export class StageGizmoController {
     }
     if (hits.length === 0) return null;
     hits.sort((a, b) => a.area - b.area);
-    return { kind: 'node', id: nfc(hits[0].node.id) };
+    const topNode = hits[0].node;
+    const enclosingAr = findEnclosingAlwaysRedraw(topNode);
+    if (enclosingAr && enclosingAr.id) {
+      return {
+        kind: 'node',
+        id: nfc(enclosingAr.id),
+        routedFromChildId: nfc(topNode.id),
+      };
+    }
+    return { kind: 'node', id: nfc(topNode.id) };
   }
 
   selectNode(nodeId) {
@@ -346,7 +457,22 @@ export class StageGizmoController {
       this.clearSelection();
       return;
     }
-    this.selected = { kind: 'node', id: nfc(nodeId) };
+    let resolvedId = nfc(nodeId);
+    let routedFromChildId = null;
+    const ctx = this.getStageContext();
+    if (ctx?.stage) {
+      const fps = ctx.fps > 0 ? ctx.fps : 60;
+      const t = (ctx.currentFrame || 0) / fps;
+      const found = this._findNodeById(ctx.stage, resolvedId, t);
+      const enclosingAr = found ? findEnclosingAlwaysRedraw(found) : null;
+      if (enclosingAr && enclosingAr.id) {
+        routedFromChildId = resolvedId;
+        resolvedId = nfc(enclosingAr.id);
+      }
+    }
+    this.selected = routedFromChildId
+      ? { kind: 'node', id: resolvedId, routedFromChildId }
+      : { kind: 'node', id: resolvedId };
     this.onSelectTarget(this.selected);
     this.render();
   }
@@ -362,6 +488,12 @@ export class StageGizmoController {
   }
 
   clearSelection() {
+    if (typeof this._activeDragCleanup === 'function') {
+      this._activeDragCleanup();
+    }
+    if (typeof this._orbitDragCleanup === 'function') {
+      this._orbitDragCleanup();
+    }
     this.selected = null;
     this.onSelectTarget(null);
     this.render();
@@ -754,6 +886,7 @@ export class StageGizmoController {
         label.textContent = `WP: ${wp.id}`;
         g.appendChild(label);
         this.svg.appendChild(g);
+        this._syncOrbitOverlay(null);
         this._updateReadout(`WP ${wp.id} · x:${roundTo(wp.x, 1)} y:${roundTo(wp.y, 1)} zoom:${roundTo(wp.zoom, 2)}`);
         return;
       }
@@ -943,20 +1076,363 @@ export class StageGizmoController {
           g.appendChild(lookLbl);
         }
 
+        if (isViewport3DNode(node)) {
+          const orbX = clamp(bx + bw - 24, 24, W - 24);
+          const orbY = clamp(by + 24, 24, H - 24);
+          g.appendChild(createSvgEl(this.svg, 'circle', {
+            cx: orbX,
+            cy: orbY,
+            r: 14,
+            fill: 'rgba(234, 179, 8, 0.22)',
+            stroke: '#EAB308',
+            'stroke-width': 2,
+            'data-gizmo-handle': 'orbit-3d',
+            style: 'cursor: grab;',
+          }));
+          const orbLbl = createSvgEl(this.svg, 'text', {
+            x: orbX,
+            y: orbY + 4,
+            fill: '#EAB308',
+            'font-size': 11,
+            'font-weight': 700,
+            'text-anchor': 'middle',
+            'font-family': 'JetBrains Mono, monospace',
+            'pointer-events': 'none',
+          });
+          orbLbl.textContent = '3D';
+          g.appendChild(orbLbl);
+        }
+
         this.svg.appendChild(g);
+        this._syncOrbitOverlay(isViewport3DNode(node) ? node : null, t);
         const deg = roundTo(((Number.isFinite(node.rotation) ? node.rotation : 0) * 180) / Math.PI, 1);
-        this._updateReadout(
-          `${nfc(node.id)} · x:${roundTo(node.x, 1)} y:${roundTo(node.y, 1)} scale:${roundTo(node.scaleX ?? 1, 2)},${roundTo(node.scaleY ?? 1, 2)} rot:${deg}°`,
-        );
+        if (isAlwaysRedrawNode(node)) {
+          const childCount = Array.isArray(node.children) ? node.children.length : 0;
+          const keyStatus = (typeof node._keyFn === 'function' || typeof node.keyFn === 'function') ? 'key:cached' : 'key:frame';
+          const routedNote = this.selected?.routedFromChildId
+            ? ` · routed:${this.selected.routedFromChildId}`
+            : '';
+          this._updateReadout(
+            `${nfc(node.id)} · children:${childCount} · ${keyStatus}${routedNote} · x:${roundTo(node.x, 1)} y:${roundTo(node.y, 1)}`,
+            { reactive: true },
+          );
+        } else if (isViewport3DNode(node)) {
+          const cam3 = readCamera3dState(node);
+          this._updateReadout(
+            `${nfc(node.id)} (3D) · φ:${roundTo(cam3?.phi, 2)} θ:${roundTo(cam3?.theta, 2)} γ:${roundTo(cam3?.gamma, 2)} z:${roundTo(cam3?.zoom, 2)}`,
+          );
+        } else {
+          this._updateReadout(
+            `${nfc(node.id)} · x:${roundTo(node.x, 1)} y:${roundTo(node.y, 1)} scale:${roundTo(node.scaleX ?? 1, 2)},${roundTo(node.scaleY ?? 1, 2)} rot:${deg}°`,
+          );
+        }
         return;
       }
     }
 
+    this._syncOrbitOverlay(null);
     this._updateReadout('Click a stage node or waypoint');
   }
 
-  _updateReadout(text) {
-    if (this.readoutEl) {
+  _syncOrbitOverlay(vpNode, t = 0) {
+    const el = this.orbitOverlayEl;
+    if (!el) return;
+    if (!vpNode || !isViewport3DNode(vpNode)) {
+      el.hidden = true;
+      el.dataset.viewportId = '';
+      this._orbitUiNodeId = null;
+      return;
+    }
+    const nodeId = nfc(vpNode.id);
+    const cam = vpNode.camera3d;
+    const camState = readCamera3dState(vpNode);
+    if (!camState) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    el.dataset.viewportId = nodeId;
+
+    if (this._orbitUiNodeId !== nodeId || !el.querySelector('.fm-orbit-svg')) {
+      this._buildOrbitOverlayDom(el, nodeId);
+      this._orbitUiNodeId = nodeId;
+    }
+
+    const titleEl = el.querySelector('.fm-orbit-title');
+    if (titleEl) titleEl.textContent = `ORBIT · ${nodeId}`;
+
+    // Update projected X (amber), Y (slate), Z (white) orientation axes
+    const svg = el.querySelector('.fm-orbit-svg');
+    if (svg) {
+      svg.textContent = '';
+      svg.appendChild(createSvgEl(svg, 'circle', {
+        cx: 56, cy: 56, r: 44,
+        fill: 'rgba(12, 12, 16, 0.9)',
+        stroke: '#27272A',
+        'stroke-width': 1.5,
+      }));
+      svg.appendChild(createSvgEl(svg, 'ellipse', {
+        cx: 56, cy: 56, rx: 44, ry: Math.max(4, Math.abs(Math.cos(camState.phi)) * 44),
+        fill: 'none',
+        stroke: '#27272A',
+        'stroke-width': 1,
+        'stroke-dasharray': '3 3',
+      }));
+      const axes = [
+        { label: 'X', color: '#EAB308', vec: [1, 0, 0] },
+        { label: 'Y', color: '#60A5FA', vec: [0, 1, 0] },
+        { label: 'Z', color: '#FFFFFF', vec: [0, 0, 1] },
+      ].map((a) => ({ ...a, pt: projectOrbitAxis(cam, a.vec[0], a.vec[1], a.vec[2], 36, t) }));
+      axes.sort((a, b) => a.pt.depth - b.pt.depth);
+      for (const a of axes) {
+        svg.appendChild(createSvgEl(svg, 'line', {
+          x1: 56,
+          y1: 56,
+          x2: roundTo(a.pt.x, 1),
+          y2: roundTo(a.pt.y, 1),
+          stroke: a.color,
+          'stroke-width': 2.2,
+          'stroke-linecap': 'round',
+        }));
+        svg.appendChild(createSvgEl(svg, 'circle', {
+          cx: roundTo(a.pt.x, 1),
+          cy: roundTo(a.pt.y, 1),
+          r: 4,
+          fill: a.color,
+        }));
+        const tx = 56 + (a.pt.x - 56) * 1.24;
+        const ty = 56 + (a.pt.y - 56) * 1.24 + 3.5;
+        const txt = createSvgEl(svg, 'text', {
+          x: roundTo(clamp(tx, 10, 102), 1),
+          y: roundTo(clamp(ty, 12, 104), 1),
+          fill: a.color,
+          'font-size': 10,
+          'font-weight': 700,
+          'text-anchor': 'middle',
+          'font-family': 'JetBrains Mono, monospace',
+          'pointer-events': 'none',
+        });
+        txt.textContent = a.label;
+        svg.appendChild(txt);
+      }
+      svg.appendChild(createSvgEl(svg, 'circle', {
+        cx: 56, cy: 56, r: 2.5, fill: '#A1A1AA',
+      }));
+    }
+
+    const activeEl = document.activeElement;
+    for (const [prop, val] of [
+      ['phi', camState.phi],
+      ['theta', camState.theta],
+      ['gamma', camState.gamma],
+      ['zoom', camState.zoom],
+    ]) {
+      const inp = el.querySelector(`input[data-orbit-prop="${prop}"]`);
+      if (inp && inp !== activeEl) {
+        inp.value = String(val);
+      }
+    }
+  }
+
+  _buildOrbitOverlayDom(el, nodeId) {
+    el.textContent = '';
+
+    const header = document.createElement('div');
+    header.className = 'fm-orbit-header';
+    const title = document.createElement('span');
+    title.className = 'fm-orbit-title';
+    title.textContent = `ORBIT · ${nodeId}`;
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'fm-btn fm-btn-sm';
+    resetBtn.dataset.orbitReset = 'true';
+    resetBtn.textContent = 'Reset';
+    resetBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const ctx = this.getStageContext();
+      const fps = ctx.fps > 0 ? ctx.fps : 60;
+      const t = (ctx.currentFrame || 0) / fps;
+      const vp = ctx?.stage ? this._findNodeById(ctx.stage, nodeId, t) : null;
+      if (!vp || !isViewport3DNode(vp)) return;
+      const base = this.getBaseCamera3d(nodeId)
+        || vp._initialCamera3d
+        || vp.camera3d?._initialState
+        || { phi: 1.134, theta: -0.7854, gamma: 0, zoom: 1, distance: 12 };
+      const resetPatch = {
+        phi: roundTo(Number.isFinite(base.phi) ? base.phi : 1.134, 4),
+        theta: roundTo(Number.isFinite(base.theta) ? base.theta : -0.7854, 4),
+        gamma: roundTo(Number.isFinite(base.gamma) ? base.gamma : 0, 4),
+        zoom: roundTo(Number.isFinite(base.zoom) ? base.zoom : 1, 3),
+        distance: roundTo(Number.isFinite(base.distance) ? base.distance : 12, 3),
+      };
+      this.onCommitCamera3D({ id: nodeId, camera3d: resetPatch, reset: true });
+    });
+    header.appendChild(title);
+    header.appendChild(resetBtn);
+    el.appendChild(header);
+
+    const svgWrap = document.createElement('div');
+    svgWrap.className = 'fm-orbit-svg-wrap';
+    const svg = createSvgEl(this.svg, 'svg', {
+      viewBox: '0 0 112 112',
+      class: 'fm-orbit-svg',
+      'aria-label': 'Drag to orbit 3D viewport',
+    });
+    svg.addEventListener('pointerdown', (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this._startOrbitDrag(e, nodeId, svg);
+    });
+    svgWrap.appendChild(svg);
+    el.appendChild(svgWrap);
+
+    const grid = document.createElement('div');
+    grid.className = 'fm-orbit-grid';
+    const fields = [
+      { prop: 'phi', label: 'φ', min: 0.05, max: 3.09, step: 0.05 },
+      { prop: 'theta', label: 'θ', min: -6.283, max: 6.283, step: 0.05 },
+      { prop: 'gamma', label: 'γ', min: -3.142, max: 3.142, step: 0.05 },
+      { prop: 'zoom', label: 'zoom', min: 0.2, max: 5, step: 0.05 },
+    ];
+    for (const f of fields) {
+      const lbl = document.createElement('label');
+      lbl.className = 'fm-orbit-field';
+      const span = document.createElement('span');
+      span.textContent = f.label;
+      const inp = document.createElement('input');
+      inp.type = 'number';
+      inp.min = String(f.min);
+      inp.max = String(f.max);
+      inp.step = String(f.step);
+      inp.dataset.orbitProp = f.prop;
+      inp.addEventListener('input', () => {
+        if (inp.value.trim() === '') return;
+        const val = Number(inp.value);
+        if (!Number.isFinite(val)) return;
+        const ctx = this.getStageContext();
+        const fps = ctx.fps > 0 ? ctx.fps : 60;
+        const t = (ctx.currentFrame || 0) / fps;
+        const vp = ctx?.stage ? this._findNodeById(ctx.stage, nodeId, t) : null;
+        if (!vp || !isViewport3DNode(vp)) return;
+        const cur = readCamera3dState(vp);
+        const clamped = clamp(val, f.min, f.max);
+        const nextCam = { ...cur, [f.prop]: roundTo(clamped, f.prop === 'zoom' ? 3 : 4) };
+        this.onPreviewCamera3D({ id: nodeId, camera3d: nextCam });
+      });
+      inp.addEventListener('change', () => {
+        if (inp.value.trim() === '') return;
+        const val = Number(inp.value);
+        if (!Number.isFinite(val)) return;
+        const ctx = this.getStageContext();
+        const fps = ctx.fps > 0 ? ctx.fps : 60;
+        const t = (ctx.currentFrame || 0) / fps;
+        const vp = ctx?.stage ? this._findNodeById(ctx.stage, nodeId, t) : null;
+        if (!vp || !isViewport3DNode(vp)) return;
+        const cur = readCamera3dState(vp);
+        const clamped = clamp(val, f.min, f.max);
+        const rounded = roundTo(clamped, f.prop === 'zoom' ? 3 : 4);
+        inp.value = String(rounded);
+        const nextCam = { ...cur, [f.prop]: rounded };
+        this.onCommitCamera3D({ id: nodeId, camera3d: nextCam });
+      });
+      lbl.appendChild(span);
+      lbl.appendChild(inp);
+      grid.appendChild(lbl);
+    }
+    el.appendChild(grid);
+  }
+
+  _startOrbitDrag(e, nodeId, svgEl = null) {
+    const ctx = this.getStageContext();
+    const fps = ctx.fps > 0 ? ctx.fps : 60;
+    const t = (ctx.currentFrame || 0) / fps;
+    const vp = ctx?.stage ? this._findNodeById(ctx.stage, nodeId, t) : null;
+    if (!vp || !isViewport3DNode(vp)) return;
+    const startCam = readCamera3dState(vp);
+    if (!startCam) return;
+
+    if (typeof this._orbitDragCleanup === 'function') {
+      this._orbitDragCleanup();
+    }
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let lastCam = { ...startCam };
+    let moved = false;
+    this._orbitDragging = true;
+    svgEl?.classList.add('is-dragging');
+
+    const computeNext = (clientX, clientY) => {
+      const dx = clientX - startX;
+      const dy = clientY - startY;
+      const theta = roundTo(startCam.theta - dx * 0.015, 4);
+      const phi = roundTo(clamp(startCam.phi - dy * 0.012, 0.05, Math.PI - 0.05), 4);
+      return { ...startCam, phi, theta };
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      this._orbitDragging = false;
+      svgEl?.classList.remove('is-dragging');
+      if (this._orbitDragCleanup === cleanup) {
+        this._orbitDragCleanup = null;
+      }
+      if (this._orbitCancelFn === onCancel) {
+        this._orbitCancelFn = null;
+      }
+    };
+
+    const onMove = (ev) => {
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 1) {
+        moved = true;
+      }
+      lastCam = computeNext(ev.clientX, ev.clientY);
+      this.onPreviewCamera3D({ id: nodeId, camera3d: lastCam });
+    };
+
+    const onUp = (ev) => {
+      cleanup();
+      if (moved || Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 1) {
+        lastCam = computeNext(ev.clientX, ev.clientY);
+        this.onCommitCamera3D({ id: nodeId, camera3d: lastCam });
+      }
+    };
+
+    const onCancel = () => {
+      cleanup();
+      this.onPreviewCamera3D({ id: nodeId, camera3d: startCam, cancelled: true });
+    };
+
+    this._orbitDragCleanup = cleanup;
+    this._orbitCancelFn = onCancel;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  }
+
+  _cancelOrbitDrag() {
+    if (typeof this._orbitCancelFn === 'function') {
+      const cancelFn = this._orbitCancelFn;
+      this._orbitCancelFn = null;
+      cancelFn();
+    } else if (typeof this._orbitDragCleanup === 'function') {
+      this._orbitDragCleanup();
+    }
+  }
+
+  _updateReadout(text, opts = {}) {
+    if (!this.readoutEl) return;
+    this.readoutEl.textContent = '';
+    if (opts.reactive) {
+      const badge = document.createElement('span');
+      badge.className = 'fm-badge-reactive';
+      badge.textContent = 'REACTIVE';
+      this.readoutEl.appendChild(badge);
+      this.readoutEl.appendChild(document.createTextNode(` ${nfc(text)}`));
+    } else {
       this.readoutEl.textContent = nfc(text);
     }
   }
@@ -965,6 +1441,10 @@ export class StageGizmoController {
     if (typeof this._activeDragCleanup === 'function') {
       this._activeDragCleanup();
     }
+    if (typeof this._orbitDragCleanup === 'function') {
+      this._orbitDragCleanup();
+    }
+    this._orbitCancelFn = null;
     this._drag = null;
     this._ac.abort();
     this.svg.removeEventListener('pointerdown', this._onSvgPointerDown);

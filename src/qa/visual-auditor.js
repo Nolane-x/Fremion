@@ -4738,9 +4738,13 @@ import * as TextNodeMod from '/src/primitives/text-node.js';
 import * as TimelineRulerMod from '/src/primitives/timeline-ruler.js';
 import * as VectorPathMod from '/src/primitives/vector-path.js';
 import * as VectorField2DMod from '/src/primitives/vector-field-2d.js';
+import * as WaveOpticsMod from '/src/primitives/wave-optics.js';
+import * as DataSeriesMod from '/src/primitives/data-series.js';
+import * as SystemArchitectureMod from '/src/primitives/system-architecture.js';
 import * as Molecule2DMod from '/src/primitives/molecule-2d.js';
 import * as StickCharacterRigMod from '/src/primitives/stick-character-rig.js';
 import * as StickKinematicsMod from '/src/primitives/stick-kinematics.js';
+import * as StickActionLibraryMod from '/src/primitives/stick-action-library.js';
 import * as SpringRibbonMod from '/src/primitives/spring-ribbon.js';
 import * as InkStrokeMod from '/src/primitives/ink-stroke.js';
 import * as TransformMatchingMathMod from '/src/primitives/transform-matching-math.js';
@@ -4781,7 +4785,7 @@ const { CHOREO_EFFECT, all, chain, sequence, waitFor, waitUntil, runChoreography
 const { Composition, RenderGate, Sequence, Series, TransitionSeries, resolveSceneMetadata } = CompositionMod;
 const { resolveEasing, clamp, lerp, cubicBezier, spring, springEasing, describeEasing, evaluateCubicHermite, evaluateCatmullRom, thereAndBack, thereAndBackWithPause, rushInto, rushFrom, runningStart, doubleSmooth, wiggleRate, lingering, notQuiteThere, squishRateFunc } = EasingMod;
 const { nextTo, alignTo, arrange, arrangeInGrid, fitIntoSafeArea, fitText, toEdge, toCorner, moveTo, shift, scaleAboutPoint, rotateAboutPoint, Stack, FlexRow, FlexCol } = LayoutMod;
-const { Node, Group, quantizeFrame, quantizeTime } = NodeMod;
+const { Node, Group, normalizeClipShape, quantizeFrame, quantizeTime } = NodeMod;
 const { PALETTE, TYPOGRAPHY, LAYOUT } = PaletteMod;
 const { createPrng, deriveSeed } = PrngMod;
 const { Signal, Computed, ValueTracker, signal, computed, valueTracker } = SignalMod;
@@ -4791,19 +4795,23 @@ const { AlwaysRedraw, alwaysRedraw } = AlwaysRedrawMod;
 const { HighlightBox, Underbrace, VectorArrow, CrossOut, Callout } = AnnotationsMod;
 const { ArchivalMedia } = ArchivalMediaMod;
 const { MultiPlaneMedia } = MultiPlaneMediaMod;
-const { Axes, NumberPlane, PolarPlane, LinearTransformGrid, decomposePolar2x2, interpolateMatrix2x2 } = AxesMod;
+const { Axes, NumberPlane, RiemannGroup, PolarPlane, LinearTransformGrid, decomposePolar2x2, interpolateMatrix2x2 } = AxesMod;
 const { Iso3D, CONIC_PRESETS, computeTorque } = Iso3DMod;
 const { MathExpr } = MathExprMod;
 const { squashStretch, arcMove, smearTrail, followThrough, hitStop, SmearWedge, SwingSmear, FeatheredHalo } = MotionFxMod;
 const { Particles } = ParticlesMod;
 const { Table } = TableMod;
-const { TextNode } = TextNodeMod;
+const { TextNode, parseRichTextSpans, resolveFontFamily } = TextNodeMod;
 const { TimelineRuler } = TimelineRulerMod;
 const { VectorPath } = VectorPathMod;
 const { VectorField2D, integrateStreamlineRK4, sampleScalarOperator, computeLinearEigenmodes } = VectorField2DMod;
+const { WaveOptics, computeFraunhoferIntensity, computePhasorVectors } = WaveOpticsMod;
+const { DataSeries, DATA_SERIES_MODES, computeOhlcStats, evaluateCompounding } = DataSeriesMod;
+const { SystemArchitecture, SYSTEM_ARCH_MODES, BIG_O_FUNCTIONS, evaluatePacketPulse } = SystemArchitectureMod;
 const { Molecule2D, BOND_TYPES, ORBITAL_TYPES, createReactionCoordinatePlot, syncStoichiometry } = Molecule2DMod;
 const { StickCharacterRig, STICK_POSE_BONE_KEYS, STICK_BONE_GROUPS, STICK_PROP_SOCKETS, STICK_POSES, normalizeBoneMask, normalizePartialPoseInput, solveTwoBoneIK } = StickCharacterRigMod;
 const { VALID_CHARACTER_FPS, CHARACTER_EXPRESSIONS, validateCharacterFps, validateCharacterExpression, quantizeCharacterFrame, quantizeCharacterTime, evaluatePoseTrack, computeVolumePreservingScale, clampGroundY, normalizeFootLockConfig, solveFootLockTargets } = StickKinematicsMod;
+const { POSE_SCHEMA_VERSION, ACTION_SCHEMA_VERSION, validatePosePreset, validateActionClip, PoseActionLibrary, loadPosePreset, loadActionClip, applyPosePreset, playCharacterAction, sequenceCharacterActions } = StickActionLibraryMod;
 const { SpringRibbon, createVerletRibbon } = SpringRibbonMod;
 const { INK_MODES, computeVariableWidthStroke, InkStroke } = InkStrokeMod;
 const { autoInstrumentLatex, matchMathTokens, matchStructuralElements, TransformMatchingMath, MathDerivation, transformMatchingMath, indicatePart, circumscribePart } = TransformMatchingMathMod;
@@ -4837,7 +4845,7 @@ const { PhysicsWorld2D, createNewtonsCradle, createPendulum, createInclinedPlane
 const { AGENT_SIM_MAX_AGENTS, AGENT_SIM_CHANNELS, AGENT_SIM_MODES, SpatialHashGrid2D, AgentSim2D } = AgentSim2DMod;
 const { ALGO_SORT_ALGORITHMS, ALGO_GRAPH_ALGORITHMS, ALGO_DS_ALGORITHMS, ALGO_TRACE_ALGORITHMS, AlgoTrace } = AlgoTraceMod;
 const { NN_DATASETS, NN_ACTIVATIONS, NN_OPTIMIZERS, MAX_HEATMAP_ALPHA, NeuralNetViz } = NeuralNetVizMod;
-const { SPATIAL_LAYOUT_PRESETS, DEFAULT_SPATIAL_OPTIONS, SpatialWorld, CameraJourney, briefToSpatialWorld, briefToSpatialExcalidraw, directorV2SceneModule, runDirectorV2Pipeline } = SpatialWorldMod;
+const { SPATIAL_LAYOUT_PRESETS, DEFAULT_SPATIAL_OPTIONS, SpatialWorld, CameraJourney, briefToSpatialWorld, briefToSpatialExcalidraw, directorV2SceneModule, directorV4SceneModule, runDirectorV2Pipeline, runDirectorV4Pipeline } = SpatialWorldMod;
 
 export const id = ${JSON.stringify(sceneObj.id)};
 export const width = ${Number(sceneObj.width ?? LAYOUT.width)};
@@ -5562,13 +5570,14 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       layoutPath: opts.layoutPath,
       timings: timingsSidecar,
       timingsPath: opts.timingsPath,
+      deferNearClip: true,
     });
     layoutSidecar = resolvedSidecars.layout;
     timingsSidecar = resolvedSidecars.timings;
   } else {
     if (layoutSidecar && typeof layoutSidecar === 'object') {
       const { validateLayoutSidecar } = await import('../studio/server.js');
-      layoutSidecar = validateLayoutSidecar(layoutSidecar);
+      layoutSidecar = validateLayoutSidecar(layoutSidecar, { deferNearClip: true });
     } else if (layoutSidecar === false) {
       layoutSidecar = null;
     }
@@ -5961,6 +5970,20 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
                 node[prop] = patch[prop];
                 if (node._initialState && typeof node._initialState === 'object') {
                   node._initialState[prop] = patch[prop];
+                }
+              }
+            }
+            if (patch.camera3d && typeof patch.camera3d === 'object' && node.camera3d && typeof node.camera3d === 'object') {
+              for (const cProp of ['phi', 'theta', 'gamma', 'zoom', 'distance']) {
+                if (Number.isFinite(patch.camera3d[cProp])) {
+                  if ((cProp === 'zoom' || cProp === 'distance') && patch.camera3d[cProp] <= 0) continue;
+                  node.camera3d[cProp] = patch.camera3d[cProp];
+                  if (node.camera3d._initialState && typeof node.camera3d._initialState === 'object') {
+                    node.camera3d._initialState[cProp] = patch.camera3d[cProp];
+                  }
+                  if (node._initialCamera3d && typeof node._initialCamera3d === 'object') {
+                    node._initialCamera3d[cProp] = patch.camera3d[cProp];
+                  }
                 }
               }
             }
@@ -6459,6 +6482,264 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
   }
 }
 
+const ALLOWED_CAMERA3D_SIDECAR_KEYS = new Set(['phi', 'theta', 'gamma', 'zoom', 'distance']);
+const ALLOWED_NODE_TRANSFORM_KEYS = new Set(['x', 'y', 'scaleX', 'scaleY', 'rotation']);
+const ALLOWED_WAYPOINT_KEYS = new Set(['x', 'y', 'zoom', 'rotation']);
+const FORBIDDEN_SIDECAR_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SIDECAR_CAMERA3D_UPDATER_ID = '__fm_sidecar_camera3d';
+
+function isPlainSidecarObject(val) {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+function collectStageNodesById(stage, nfcStr) {
+  const byId = new Map();
+  if (!stage) return byId;
+  const visited = new WeakSet();
+  const walk = (node) => {
+    if (!node || visited.has(node)) return;
+    visited.add(node);
+    const id1 = nfcStr(node.id);
+    const id2 = nfcStr(node.meta?.fremion?.nodeId);
+    if (id1 && !byId.has(id1)) byId.set(id1, node);
+    if (id2 && !byId.has(id2)) byId.set(id2, node);
+    if (node._planeNodes instanceof Map) {
+      for (const pNode of node._planeNodes.values()) walk(pNode);
+    }
+    if (Array.isArray(node.children)) {
+      for (const ch of node.children) walk(ch);
+    }
+  };
+  walk(stage.root);
+  walk(stage.hud);
+  return byId;
+}
+
+/**
+ * Browser-safe helper applying validated layout (including `camera3d` orbital overrides)
+ * and timings sidecars onto an evaluated Stage & Timeline.
+ */
+export function applySidecarsToScene(stage, timeline, sidecars = {}) {
+  const opts = sidecars && typeof sidecars === 'object' ? sidecars : {};
+  const rawTimings = opts.timingsSidecar ?? opts.timings ?? null;
+  const rawLayout = opts.layoutSidecar ?? opts.layout ?? (opts.nodes || opts.waypoints ? opts : null);
+
+  let appliedTimings = null;
+  if (rawTimings && typeof rawTimings === 'object' && !Array.isArray(rawTimings)) {
+    appliedTimings = rawTimings;
+    if (timeline && typeof timeline.loadTimings === 'function') {
+      timeline.loadTimings(appliedTimings);
+    }
+  }
+
+  let appliedLayout = null;
+  if (rawLayout !== null && rawLayout !== undefined) {
+    if (!isPlainSidecarObject(rawLayout)) {
+      throw new TypeError('Layout sidecar must be a plain object');
+    }
+    const nfcStr = (v) => (v === undefined || v === null ? '' : String(v).normalize('NFC'));
+    if (rawLayout.nodes !== undefined && rawLayout.nodes !== null && !isPlainSidecarObject(rawLayout.nodes)) {
+      throw new TypeError('Layout sidecar "nodes" must be a plain object');
+    }
+    if (rawLayout.waypoints !== undefined && rawLayout.waypoints !== null && !isPlainSidecarObject(rawLayout.waypoints)) {
+      throw new TypeError('Layout sidecar "waypoints" must be a plain object');
+    }
+    const nodesMap = rawLayout.nodes ?? {};
+    const wpMap = rawLayout.waypoints ?? {};
+    const stageNodesById = collectStageNodesById(stage, nfcStr);
+
+    // Validate nodes & camera3d entries loudly
+    for (const [rawNodeId, patch] of Object.entries(nodesMap)) {
+      const nodeId = nfcStr(rawNodeId).trim();
+      if (FORBIDDEN_SIDECAR_KEYS.has(rawNodeId) || FORBIDDEN_SIDECAR_KEYS.has(nodeId)) {
+        throw new RangeError(`Forbidden sidecar node id "${rawNodeId}"`);
+      }
+      if (!nodeId || !isPlainSidecarObject(patch)) {
+        throw new TypeError(`Sidecar node "${rawNodeId}" must be a plain object`);
+      }
+      for (const [prop, val] of Object.entries(patch)) {
+        if (prop === 'camera3d') continue;
+        if (!ALLOWED_NODE_TRANSFORM_KEYS.has(prop)) {
+          throw new RangeError(`Unknown sidecar transform field "${prop}" on "${nodeId}"`);
+        }
+        if (typeof val !== 'number' || !Number.isFinite(val)) {
+          throw new RangeError(`Sidecar "${nodeId}".${prop} must be a finite number`);
+        }
+      }
+      if (patch.camera3d !== undefined && patch.camera3d !== null) {
+        if (!isPlainSidecarObject(patch.camera3d)) {
+          throw new TypeError(`Sidecar node "${nodeId}".camera3d must be a plain object`);
+        }
+        const matchedNode = stageNodesById.get(nodeId) ?? null;
+        const nearClip = Number.isFinite(matchedNode?.camera3d?.nearClip)
+          ? matchedNode.camera3d.nearClip
+          : 0.25;
+        for (const [k, v] of Object.entries(patch.camera3d)) {
+          if (!ALLOWED_CAMERA3D_SIDECAR_KEYS.has(k)) {
+            throw new RangeError(`Unknown camera3d sidecar field "${k}" on "${nodeId}"`);
+          }
+          if (typeof v !== 'number' || !Number.isFinite(v)) {
+            throw new RangeError(`Sidecar "${nodeId}".camera3d.${k} must be a finite number`);
+          }
+          if (k === 'zoom' && v <= 0) {
+            throw new RangeError(`Sidecar "${nodeId}".camera3d.zoom must be > 0, got ${v}`);
+          }
+          if (k === 'distance' && v <= nearClip) {
+            throw new RangeError(`Sidecar "${nodeId}".camera3d.distance (${v}) must be > nearClip (${nearClip})`);
+          }
+        }
+      }
+    }
+
+    // Validate waypoints entries loudly
+    for (const [rawWpId, patch] of Object.entries(wpMap)) {
+      const wpId = nfcStr(rawWpId).trim();
+      if (FORBIDDEN_SIDECAR_KEYS.has(rawWpId) || FORBIDDEN_SIDECAR_KEYS.has(wpId)) {
+        throw new RangeError(`Forbidden sidecar waypoint id "${rawWpId}"`);
+      }
+      if (!wpId || !isPlainSidecarObject(patch)) {
+        throw new TypeError(`Sidecar waypoint "${rawWpId}" must be a plain object`);
+      }
+      for (const [prop, val] of Object.entries(patch)) {
+        if (!ALLOWED_WAYPOINT_KEYS.has(prop)) {
+          throw new RangeError(`Unknown sidecar waypoint field "${prop}" on "${wpId}"`);
+        }
+        if (typeof val !== 'number' || !Number.isFinite(val)) {
+          throw new RangeError(`Sidecar waypoint "${wpId}".${prop} must be a finite number`);
+        }
+        if (prop === 'zoom' && (val <= 0.05 || val > 10)) {
+          throw new RangeError(`Sidecar waypoint "${wpId}".zoom must be in (0.05, 10], got ${val}`);
+        }
+      }
+    }
+
+    appliedLayout = rawLayout;
+    const visited = new WeakSet();
+    const walkAndApply = (node) => {
+      if (!node || visited.has(node)) return;
+      visited.add(node);
+      const candidates = [nfcStr(node.id), nfcStr(node.meta?.fremion?.nodeId)].filter(Boolean);
+      let patch = null;
+      for (const key of candidates) {
+        if (Object.hasOwn(nodesMap, key)) {
+          patch = nodesMap[key];
+          break;
+        }
+      }
+      if (patch && typeof patch === 'object') {
+        for (const prop of ALLOWED_NODE_TRANSFORM_KEYS) {
+          if (Number.isFinite(patch[prop])) {
+            node[prop] = patch[prop];
+            if (node._initialState && typeof node._initialState === 'object') {
+              node._initialState[prop] = patch[prop];
+            }
+          }
+        }
+        if (node.camera3d && typeof node.camera3d === 'object') {
+          if (patch.camera3d && typeof patch.camera3d === 'object') {
+            const nearClip = Number.isFinite(node.camera3d.nearClip) ? node.camera3d.nearClip : 0.25;
+            const camEntries = [];
+            for (const cProp of ALLOWED_CAMERA3D_SIDECAR_KEYS) {
+              if (Number.isFinite(patch.camera3d[cProp])) {
+                const cVal = patch.camera3d[cProp];
+                if (cProp === 'zoom' && cVal <= 0) {
+                  throw new RangeError(`Sidecar "${node.id}".camera3d.zoom must be > 0, got ${cVal}`);
+                }
+                if (cProp === 'distance' && cVal <= nearClip) {
+                  throw new RangeError(`Sidecar "${node.id}".camera3d.distance (${cVal}) must be > nearClip (${nearClip})`);
+                }
+                node.camera3d[cProp] = cVal;
+                if (node.camera3d._initialState && typeof node.camera3d._initialState === 'object') {
+                  node.camera3d._initialState[cProp] = cVal;
+                }
+                if (node._initialCamera3d && typeof node._initialCamera3d === 'object') {
+                  node._initialCamera3d[cProp] = cVal;
+                }
+                if (node._initialState && typeof node._initialState === 'object') {
+                  node._initialState[cProp] = cVal;
+                }
+                camEntries.push([cProp, cVal]);
+              }
+            }
+            if (camEntries.length > 0 && typeof node.addUpdater === 'function') {
+              node.addUpdater((n) => {
+                if (!n?.camera3d) return;
+                for (let i = 0; i < camEntries.length; i++) {
+                  n.camera3d[camEntries[i][0]] = camEntries[i][1];
+                }
+              }, { priority: -1e9, id: SIDECAR_CAMERA3D_UPDATER_ID });
+            } else if (typeof node.removeUpdater === 'function') {
+              node.removeUpdater(SIDECAR_CAMERA3D_UPDATER_ID);
+            }
+          } else if (typeof node.removeUpdater === 'function') {
+            node.removeUpdater(SIDECAR_CAMERA3D_UPDATER_ID);
+          }
+        }
+        if (typeof node.invalidateBounds === 'function') {
+          node.invalidateBounds();
+        }
+      } else if (node.camera3d && typeof node.removeUpdater === 'function') {
+        node.removeUpdater(SIDECAR_CAMERA3D_UPDATER_ID);
+      }
+      if (node._planeNodes instanceof Map) {
+        for (const pNode of node._planeNodes.values()) walkAndApply(pNode);
+      }
+      if (Array.isArray(node.children)) {
+        for (const ch of node.children) walkAndApply(ch);
+      }
+    };
+    if (stage) {
+      walkAndApply(stage.root);
+      walkAndApply(stage.hud);
+      if (timeline && typeof timeline.registerRoot === 'function') {
+        if (stage.root && !timeline._rootNodes?.has(stage.root)) {
+          timeline.registerRoot(stage.root);
+        }
+        if (stage.hud && !timeline._rootNodes?.has(stage.hud)) {
+          timeline.registerRoot(stage.hud);
+        }
+      }
+    }
+
+    const wpLists = [
+      stage?.meta?.cameraJourney?.waypoints,
+      stage?.meta?.fremionSpatialWorld?.waypoints,
+      stage?.meta?.spatialWorld?.waypoints,
+    ];
+    for (const list of wpLists) {
+      if (!Array.isArray(list)) continue;
+      for (const wp of list) {
+        if (!wp || !wp.id) continue;
+        const wpKey = nfcStr(wp.id);
+        if (!Object.hasOwn(wpMap, wpKey)) continue;
+        const patch = wpMap[wpKey];
+        if (!patch || typeof patch !== 'object') continue;
+        if (Number.isFinite(patch.x)) wp.x = patch.x;
+        if (Number.isFinite(patch.y)) wp.y = patch.y;
+        if (Number.isFinite(patch.zoom) && patch.zoom > 0.05 && patch.zoom <= 10) wp.zoom = patch.zoom;
+        if (Number.isFinite(patch.rotation)) wp.rotation = patch.rotation;
+      }
+    }
+    if (timeline && stage?.camera && Array.isArray(timeline.tweens)) {
+      const camTweens = timeline.tweens.filter((tw) => tw.target === stage.camera);
+      camTweens.forEach((tw, idx) => {
+        const key = nfcStr(tw.label || `wp_${String(idx + 1).padStart(2, '0')}`);
+        const patch = Object.hasOwn(wpMap, key) ? wpMap[key] : null;
+        if (!patch) return;
+        if (Number.isFinite(patch.x) && tw.props.x !== undefined) tw.props.x = patch.x;
+        if (Number.isFinite(patch.y) && tw.props.y !== undefined) tw.props.y = patch.y;
+        if (Number.isFinite(patch.zoom) && tw.props.zoom !== undefined) tw.props.zoom = patch.zoom;
+        if (Number.isFinite(patch.rotation) && tw.props.rotation !== undefined) tw.props.rotation = patch.rotation;
+      });
+    }
+    timeline?.bake?.();
+  }
+
+  return { layout: appliedLayout, timings: appliedTimings };
+}
+
 export default {
   DEFAULT_MOMENTUM_OPTIONS,
   auditCompoundSubBounds,
@@ -6471,4 +6752,5 @@ export default {
   parsePngBuffer,
   computeContrastRatio,
   checkEdgeBleed,
+  applySidecarsToScene,
 };

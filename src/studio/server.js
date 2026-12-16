@@ -275,7 +275,33 @@ export function resolveSidecarPath(scenePath, kind, customPath = null) {
   return candidate;
 }
 
-export function validateLayoutSidecar(payload) {
+const FORBIDDEN_SIDECAR_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SIDECAR_CAMERA3D_UPDATER_ID = '__fm_sidecar_camera3d';
+
+function collectStageNodesById(stage) {
+  const byId = new Map();
+  if (!stage) return byId;
+  const visited = new WeakSet();
+  const walk = (node) => {
+    if (!node || visited.has(node)) return;
+    visited.add(node);
+    const id1 = nfc(node.id);
+    const id2 = nfc(node.meta?.fremion?.nodeId);
+    if (id1 && !byId.has(id1)) byId.set(id1, node);
+    if (id2 && !byId.has(id2)) byId.set(id2, node);
+    if (node._planeNodes instanceof Map) {
+      for (const pNode of node._planeNodes.values()) walk(pNode);
+    }
+    if (Array.isArray(node.children)) {
+      for (const ch of node.children) walk(ch);
+    }
+  };
+  walk(stage.root);
+  walk(stage.hud);
+  return byId;
+}
+
+export function validateLayoutSidecar(payload, opts = {}) {
   if (!isPlainObject(payload)) {
     throw makeHttpError(400, 'Layout sidecar must be a JSON object');
   }
@@ -289,14 +315,19 @@ export function validateLayoutSidecar(payload) {
     throw makeHttpError(400, `Layout sidecar version must be 1, got ${payload.version}`);
   }
 
+  const stageNodesById = opts?.stage ? collectStageNodesById(opts.stage) : null;
   const outNodes = {};
   if (payload.nodes !== undefined) {
     if (!isPlainObject(payload.nodes)) {
       throw makeHttpError(400, 'Layout sidecar "nodes" must be an object');
     }
-    const allowedNodeProps = new Set(['x', 'y', 'scaleX', 'scaleY', 'rotation']);
+    const allowedNodeProps = new Set(['x', 'y', 'scaleX', 'scaleY', 'rotation', 'camera3d']);
+    const allowedCamera3dProps = new Set(['phi', 'theta', 'gamma', 'zoom', 'distance']);
     for (const [rawId, val] of Object.entries(payload.nodes)) {
       const id = nfc(rawId).trim();
+      if (FORBIDDEN_SIDECAR_KEYS.has(rawId) || FORBIDDEN_SIDECAR_KEYS.has(id)) {
+        throw makeHttpError(400, `Forbidden node id "${rawId}" in layout sidecar`);
+      }
       if (!id || !isPlainObject(val)) {
         throw makeHttpError(400, `Invalid node transform entry "${rawId}"`);
       }
@@ -304,6 +335,39 @@ export function validateLayoutSidecar(payload) {
       for (const [prop, num] of Object.entries(val)) {
         if (!allowedNodeProps.has(prop)) {
           throw makeHttpError(400, `Unknown node transform property "${prop}" on "${id}"`);
+        }
+        if (prop === 'camera3d') {
+          if (!isPlainObject(num)) {
+            throw makeHttpError(400, `Node "${id}".camera3d must be a plain object`);
+          }
+          const matchedNode = stageNodesById?.get(id) ?? null;
+          const nearClip = Number.isFinite(matchedNode?.camera3d?.nearClip)
+            ? matchedNode.camera3d.nearClip
+            : 0.25;
+          const cleanCam = {};
+          for (const [cProp, cVal] of Object.entries(num)) {
+            if (!allowedCamera3dProps.has(cProp)) {
+              throw makeHttpError(400, `Unknown camera3d property "${cProp}" on "${id}"`);
+            }
+            if (typeof cVal !== 'number' || !Number.isFinite(cVal)) {
+              throw makeHttpError(400, `Node "${id}".camera3d.${cProp} must be a finite number`);
+            }
+            if (cProp === 'zoom' && cVal <= 0) {
+              throw makeHttpError(400, `Node "${id}".camera3d.zoom must be > 0, got ${cVal}`);
+            }
+            if (cProp === 'distance') {
+              if (!opts?.stage && opts?.deferNearClip === true) {
+                if (cVal <= 0) {
+                  throw makeHttpError(400, `Node "${id}".camera3d.distance must be > 0, got ${cVal}`);
+                }
+              } else if (cVal <= nearClip) {
+                throw makeHttpError(400, `Node "${id}".camera3d.distance (${cVal}) must be > nearClip (${nearClip})`);
+              }
+            }
+            cleanCam[cProp] = cVal;
+          }
+          clean.camera3d = cleanCam;
+          continue;
         }
         if (typeof num !== 'number' || !Number.isFinite(num)) {
           throw makeHttpError(400, `Node "${id}".${prop} must be a finite number`);
@@ -322,6 +386,9 @@ export function validateLayoutSidecar(payload) {
     const allowedWpProps = new Set(['x', 'y', 'zoom', 'rotation']);
     for (const [rawId, val] of Object.entries(payload.waypoints)) {
       const id = nfc(rawId).trim();
+      if (FORBIDDEN_SIDECAR_KEYS.has(rawId) || FORBIDDEN_SIDECAR_KEYS.has(id)) {
+        throw makeHttpError(400, `Forbidden waypoint id "${rawId}" in layout sidecar`);
+      }
       if (!id || !isPlainObject(val)) {
         throw makeHttpError(400, `Invalid waypoint entry "${rawId}"`);
       }
@@ -562,9 +629,54 @@ export function applyLayoutSidecar(stage, timeline, layout) {
           }
         }
       }
+      if (node.camera3d && typeof node.camera3d === 'object') {
+        if (patch.camera3d && typeof patch.camera3d === 'object') {
+          const nearClip = Number.isFinite(node.camera3d.nearClip) ? node.camera3d.nearClip : 0.25;
+          const camEntries = [];
+          for (const cProp of ['phi', 'theta', 'gamma', 'zoom', 'distance']) {
+            if (patch.camera3d[cProp] !== undefined) {
+              const cVal = patch.camera3d[cProp];
+              if (typeof cVal !== 'number' || !Number.isFinite(cVal)) {
+                throw makeHttpError(400, `Node "${node.id}".camera3d.${cProp} must be a finite number`);
+              }
+              if (cProp === 'zoom' && cVal <= 0) {
+                throw makeHttpError(400, `Node "${node.id}".camera3d.zoom must be > 0, got ${cVal}`);
+              }
+              if (cProp === 'distance' && cVal <= nearClip) {
+                throw makeHttpError(400, `Node "${node.id}".camera3d.distance (${cVal}) must be > nearClip (${nearClip})`);
+              }
+              node.camera3d[cProp] = cVal;
+              if (node.camera3d._initialState && typeof node.camera3d._initialState === 'object') {
+                node.camera3d._initialState[cProp] = cVal;
+              }
+              if (node._initialCamera3d && typeof node._initialCamera3d === 'object') {
+                node._initialCamera3d[cProp] = cVal;
+              }
+              if (node._initialState && typeof node._initialState === 'object') {
+                node._initialState[cProp] = cVal;
+              }
+              camEntries.push([cProp, cVal]);
+            }
+          }
+          if (camEntries.length > 0 && typeof node.addUpdater === 'function') {
+            node.addUpdater((n) => {
+              if (!n?.camera3d) return;
+              for (let i = 0; i < camEntries.length; i++) {
+                n.camera3d[camEntries[i][0]] = camEntries[i][1];
+              }
+            }, { priority: -1e9, id: SIDECAR_CAMERA3D_UPDATER_ID });
+          } else if (typeof node.removeUpdater === 'function') {
+            node.removeUpdater(SIDECAR_CAMERA3D_UPDATER_ID);
+          }
+        } else if (typeof node.removeUpdater === 'function') {
+          node.removeUpdater(SIDECAR_CAMERA3D_UPDATER_ID);
+        }
+      }
       if (typeof node.invalidateBounds === 'function') {
         node.invalidateBounds();
       }
+    } else if (node.camera3d && typeof node.removeUpdater === 'function') {
+      node.removeUpdater(SIDECAR_CAMERA3D_UPDATER_ID);
     }
     if (node._planeNodes instanceof Map) {
       for (const pNode of node._planeNodes.values()) {
@@ -581,6 +693,14 @@ export function applyLayoutSidecar(stage, timeline, layout) {
   if (stage) {
     walkAndApply(stage.root);
     walkAndApply(stage.hud);
+    if (timeline && typeof timeline.registerRoot === 'function') {
+      if (stage.root && !timeline._rootNodes?.has(stage.root)) {
+        timeline.registerRoot(stage.root);
+      }
+      if (stage.hud && !timeline._rootNodes?.has(stage.hud)) {
+        timeline.registerRoot(stage.hud);
+      }
+    }
   }
 
   const wpMap = layout.waypoints && typeof layout.waypoints === 'object' ? layout.waypoints : {};
@@ -1022,6 +1142,9 @@ function captureStageLayoutSnapshot(stage, timeline) {
   const walk = (node) => {
     if (!node || visited.has(node)) return;
     visited.add(node);
+    const existingCamUpdater = Array.isArray(node._updaters)
+      ? (node._updaters.find((u) => u && u.id === SIDECAR_CAMERA3D_UPDATER_ID)?.fn ?? null)
+      : null;
     nodes.push({
       node,
       x: node.x,
@@ -1029,6 +1152,16 @@ function captureStageLayoutSnapshot(stage, timeline) {
       scaleX: node.scaleX,
       scaleY: node.scaleY,
       rotation: node.rotation,
+      camera3d: node.camera3d && typeof node.camera3d === 'object'
+        ? {
+            phi: node.camera3d.phi,
+            theta: node.camera3d.theta,
+            gamma: node.camera3d.gamma,
+            zoom: node.camera3d.zoom,
+            distance: node.camera3d.distance,
+          }
+        : null,
+      sidecarCamera3dUpdaterFn: existingCamUpdater,
       initialState: node._initialState && typeof node._initialState === 'object'
         ? {
             x: node._initialState.x,
@@ -1036,6 +1169,15 @@ function captureStageLayoutSnapshot(stage, timeline) {
             scaleX: node._initialState.scaleX,
             scaleY: node._initialState.scaleY,
             rotation: node._initialState.rotation,
+            ...(node.camera3d && typeof node.camera3d === 'object'
+              ? {
+                  phi: node._initialState.phi,
+                  theta: node._initialState.theta,
+                  gamma: node._initialState.gamma,
+                  zoom: node._initialState.zoom,
+                  distance: node._initialState.distance,
+                }
+              : {}),
           }
         : null,
     });
@@ -1095,6 +1237,27 @@ function restoreStageLayoutSnapshot(snap, timeline) {
       node._initialState.scaleX = initialState.scaleX;
       node._initialState.scaleY = initialState.scaleY;
       node._initialState.rotation = initialState.rotation;
+    }
+    if (item.camera3d && node.camera3d && typeof node.camera3d === 'object') {
+      for (const cProp of ['phi', 'theta', 'gamma', 'zoom', 'distance']) {
+        if (Number.isFinite(item.camera3d[cProp])) {
+          node.camera3d[cProp] = item.camera3d[cProp];
+          if (node.camera3d._initialState && typeof node.camera3d._initialState === 'object') {
+            node.camera3d._initialState[cProp] = item.camera3d[cProp];
+          }
+          if (node._initialCamera3d && typeof node._initialCamera3d === 'object') {
+            node._initialCamera3d[cProp] = item.camera3d[cProp];
+          }
+          if (node._initialState && typeof node._initialState === 'object') {
+            node._initialState[cProp] = Number.isFinite(initialState?.[cProp]) ? initialState[cProp] : item.camera3d[cProp];
+          }
+        }
+      }
+      if (typeof item.sidecarCamera3dUpdaterFn === 'function' && typeof node.addUpdater === 'function') {
+        node.addUpdater(item.sidecarCamera3dUpdaterFn, { priority: -1e9, id: SIDECAR_CAMERA3D_UPDATER_ID });
+      } else if (typeof node.removeUpdater === 'function') {
+        node.removeUpdater(SIDECAR_CAMERA3D_UPDATER_ID);
+      }
     }
     if (typeof node.invalidateBounds === 'function') {
       node.invalidateBounds();
@@ -1224,7 +1387,7 @@ export async function startStudioServer(scenePath, opts = {}) {
   let stateVersion = 1;
   let activeState = null;
 
-  async function readSidecarIfExists(absScenePath, kind) {
+  async function readSidecarIfExists(absScenePath, kind, opts = {}) {
     const filePath = resolveSidecarPath(absScenePath, kind);
     let raw;
     try {
@@ -1234,7 +1397,7 @@ export async function startStudioServer(scenePath, opts = {}) {
       throw err;
     }
     const parsed = JSON.parse(raw);
-    return kind === 'layout' ? validateLayoutSidecar(parsed) : validateTimingsSidecar(parsed);
+    return kind === 'layout' ? validateLayoutSidecar(parsed, opts) : validateTimingsSidecar(parsed);
   }
 
   async function writeSidecarAtomic(filePath, dataObj) {
@@ -1304,7 +1467,6 @@ export async function startStudioServer(scenePath, opts = {}) {
       allowedLocalAudio,
     });
 
-    const layoutSidecar = await readSidecarIfExists(validated.absScenePath, 'layout');
     const timingsSidecar = await readSidecarIfExists(validated.absScenePath, 'timings');
 
     let comp = null;
@@ -1321,15 +1483,24 @@ export async function startStudioServer(scenePath, opts = {}) {
       if (compCtx?.stage) {
         baseLayoutSnapshot = captureStageLayoutSnapshot(compCtx.stage, compCtx.timeline);
       }
-      if (layoutSidecar && compCtx?.stage) {
-        applyLayoutSidecar(compCtx.stage, compCtx.timeline, layoutSidecar);
-      }
-      if (comp && compCtx) {
-        comp.evaluate(0, compCtx);
-      }
-      collectAudioWhitelistFromTimeline(compCtx.timeline, allowedLocalAudio);
     } catch (err) {
       nodeEvalError = err;
+    }
+
+    const layoutSidecar = await readSidecarIfExists(validated.absScenePath, 'layout', {
+      stage: compCtx?.stage ?? null,
+    });
+
+    if (!nodeEvalError && comp && compCtx) {
+      try {
+        if (layoutSidecar && compCtx.stage) {
+          applyLayoutSidecar(compCtx.stage, compCtx.timeline, layoutSidecar);
+        }
+        comp.evaluate(0, compCtx);
+        collectAudioWhitelistFromTimeline(compCtx.timeline, allowedLocalAudio);
+      } catch (err) {
+        nodeEvalError = err;
+      }
     }
 
     return {
@@ -2677,7 +2848,7 @@ export async function startStudioServer(scenePath, opts = {}) {
         let layout = activeState.layoutSidecar ?? { version: 1, nodes: {}, waypoints: {} };
         try {
           const raw = await fs.readFile(sidecarPath, 'utf8');
-          layout = validateLayoutSidecar(JSON.parse(raw));
+          layout = validateLayoutSidecar(JSON.parse(raw), { stage: activeState.compCtx?.stage });
         } catch (err) {
           if (err?.code !== 'ENOENT') {
             sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -2688,7 +2859,7 @@ export async function startStudioServer(scenePath, opts = {}) {
         return;
       }
 
-      if (method === 'POST' && pathname === '/api/layout') {
+      if (method === 'POST' && (pathname === '/api/layout' || pathname === '/api/sidecar')) {
         const authCheck = _verifyCreatorMutation(req);
         if (!authCheck.ok) {
           sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
@@ -2728,13 +2899,27 @@ export async function startStudioServer(scenePath, opts = {}) {
 
         let sidecarPath;
         let validatedLayout;
+        let layoutPayload;
+        if (pathname === '/api/sidecar' && Object.hasOwn(parsedBody, 'layout')) {
+          const extraKeys = Object.keys(parsedBody).filter((k) => k !== 'layout');
+          if (extraKeys.length > 0) {
+            sendJson(res, 400, {
+              ok: false,
+              error: `Unknown top-level field(s) alongside "layout" in /api/sidecar request: ${extraKeys.join(', ')}`,
+            });
+            return;
+          }
+          layoutPayload = parsedBody.layout;
+        } else {
+          layoutPayload = parsedBody;
+        }
         try {
           sidecarPath = resolveSidecarPath(
             activeState.scenePath,
             'layout',
             queryPath && queryPath.length > 0 ? queryPath : bodyPath,
           );
-          validatedLayout = validateLayoutSidecar(parsedBody);
+          validatedLayout = validateLayoutSidecar(layoutPayload, { stage: activeState.compCtx?.stage });
         } catch (err) {
           sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
           return;

@@ -772,7 +772,10 @@ export class Composition {
 
     const setupFn = this._setup ?? (typeof services.setup === 'function' ? services.setup : null);
     if (setupFn && !renderGate._error && !ctx.assets?._loadError) {
-      await setupFn(ctx);
+      const setupResult = await setupFn(ctx);
+      if (setupResult !== undefined) {
+        ctx.setupResult = setupResult;
+      }
     }
 
     if (ctx.assets && ctx.assets !== services.assets && typeof ctx.assets.registerWithRenderGate === 'function') {

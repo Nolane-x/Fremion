@@ -7,6 +7,8 @@ import { PALETTE, LAYOUT } from '../core/palette.js';
 import { clamp } from '../core/easing.js';
 import { deriveSeed } from '../core/prng.js';
 import { serializeSvgPath } from '../primitives/vector-path.js';
+import { COMPLEX_MAPS } from '../primitives/complex-plane.js';
+import { SURFACE_PRESETS } from '../primitives/surfaces-3d.js';
 
 const VALID_ELEMENT_TYPES = new Set([
   'frame',
@@ -88,6 +90,7 @@ function normalizeFremionMeta(rawCw) {
   if (rawCw.worldFrame !== undefined) out.worldFrame = Boolean(rawCw.worldFrame);
   if (rawCw.spatialZone != null) out.spatialZone = nfc(rawCw.spatialZone);
   if (rawCw.allowOffscreen !== undefined) out.allowOffscreen = Boolean(rawCw.allowOffscreen);
+  if (rawCw.allowOverlap !== undefined) out.allowOverlap = Boolean(rawCw.allowOverlap);
   if (rawCw.allowStaticHold !== undefined) out.allowStaticHold = Boolean(rawCw.allowStaticHold);
   if (rawCw.isBackdrop !== undefined) out.isBackdrop = Boolean(rawCw.isBackdrop);
   if (rawCw.isHud !== undefined) out.isHud = Boolean(rawCw.isHud);
@@ -96,6 +99,21 @@ function normalizeFremionMeta(rawCw) {
   }
   if (rawCw.props && typeof rawCw.props === 'object' && !Array.isArray(rawCw.props)) {
     out.props = deepNormalizeStrings(rawCw.props);
+  }
+  if (rawCw.pinTo3D && typeof rawCw.pinTo3D === 'object' && !Array.isArray(rawCw.pinTo3D)) {
+    out.pinTo3D = deepNormalizeStrings(rawCw.pinTo3D);
+  }
+  if (rawCw.moveCamera && typeof rawCw.moveCamera === 'object' && !Array.isArray(rawCw.moveCamera)) {
+    out.moveCamera = deepNormalizeStrings(rawCw.moveCamera);
+  }
+  if (rawCw.syncMatrixNodeId != null) {
+    out.syncMatrixNodeId = nfc(rawCw.syncMatrixNodeId);
+  }
+  if (rawCw.animateTraversal && typeof rawCw.animateTraversal === 'object' && !Array.isArray(rawCw.animateTraversal)) {
+    out.animateTraversal = deepNormalizeStrings(rawCw.animateTraversal);
+  }
+  if (rawCw.animateProgress && typeof rawCw.animateProgress === 'object' && !Array.isArray(rawCw.animateProgress)) {
+    out.animateProgress = deepNormalizeStrings(rawCw.animateProgress);
   }
   return out;
 }
@@ -513,6 +531,25 @@ function parseMathText(rawText, cwMeta) {
 const ATOMIC_COMPOSITE_TYPES = new Set([
   'Axes',
   'NumberPlane',
+  'LinearTransformGrid',
+  'ComplexPlane',
+  'MatrixNode',
+  'Viewport3D',
+  'NumberLine',
+  'UnitInterval',
+  'MathGraph',
+  'DiGraph',
+  'SampleSpace',
+  'Angle',
+  'RightAngle',
+  'ArcBetweenPoints',
+  'Sector',
+  'Annulus',
+  'RegularPolygon',
+  'StarPolygon',
+  'DashedLine',
+  'BraceBetweenPoints',
+  'FourierEpicycles',
   'Molecule2D',
   'VectorField2D',
   'WaveOptics',
@@ -539,6 +576,25 @@ const ATOMIC_COMPOSITE_TYPES = new Set([
 ]);
 
 const WAVE2_WAVE3_ATOMIC_TYPES = new Set([
+  'LinearTransformGrid',
+  'ComplexPlane',
+  'MatrixNode',
+  'Viewport3D',
+  'NumberLine',
+  'UnitInterval',
+  'MathGraph',
+  'DiGraph',
+  'SampleSpace',
+  'Angle',
+  'RightAngle',
+  'ArcBetweenPoints',
+  'Sector',
+  'Annulus',
+  'RegularPolygon',
+  'StarPolygon',
+  'DashedLine',
+  'BraceBetweenPoints',
+  'FourierEpicycles',
   'Molecule2D',
   'VectorField2D',
   'WaveOptics',
@@ -570,6 +626,41 @@ const INTRINSIC_SIZED_ATOMIC_TYPES = new Set([
   'CitationBadge',
   'SourceWatermark',
   'SubtitleTrack',
+  'MatrixNode',
+  'NumberLine',
+  'UnitInterval',
+  'Angle',
+  'RightAngle',
+  'ArcBetweenPoints',
+  'Sector',
+  'Annulus',
+  'RegularPolygon',
+  'StarPolygon',
+  'DashedLine',
+  'BraceBetweenPoints',
+  'FourierEpicycles',
+]);
+
+const WAVE8_OFFCENTER_BOUNDS_TYPES = new Set([
+  'LinearTransformGrid',
+  'ComplexPlane',
+  'MatrixNode',
+  'Viewport3D',
+  'NumberLine',
+  'UnitInterval',
+  'MathGraph',
+  'DiGraph',
+  'SampleSpace',
+  'Angle',
+  'RightAngle',
+  'ArcBetweenPoints',
+  'Sector',
+  'Annulus',
+  'RegularPolygon',
+  'StarPolygon',
+  'DashedLine',
+  'BraceBetweenPoints',
+  'FourierEpicycles',
 ]);
 
 /**
@@ -718,10 +809,22 @@ export function excalidrawToSceneSpec(excalidrawJson, options = {}) {
           if (!explicitlyUnbounded && !atomicProps.bounds && atomicProps.width === undefined && w > 0) atomicProps.width = w;
           if (!explicitlyUnbounded && !atomicProps.bounds && atomicProps.height === undefined && h > 0) atomicProps.height = h;
           if (atomicProps.bounds === null) delete atomicProps.bounds;
-        } else if (!INTRINSIC_SIZED_ATOMIC_TYPES.has(resolvedNodeType)) {
-          if (atomicProps.width === undefined && w > 0) atomicProps.width = w;
-          if (resolvedNodeType !== 'EditorialCallout' && atomicProps.height === undefined && h > 0) {
-            atomicProps.height = h;
+        } else {
+          const lbc = atomicProps._localBoundsCenter;
+          if (lbc && Number.isFinite(Number(lbc.x)) && Number.isFinite(Number(lbc.y))) {
+            const lx = Number(lbc.x);
+            const ly = Number(lbc.y);
+            const cosR = rotation !== 0 ? Math.cos(rotation) : 1;
+            const sinR = rotation !== 0 ? Math.sin(rotation) : 0;
+            cx = roundPx(cx - (lx * cosR - ly * sinR));
+            cy = roundPx(cy - (lx * sinR + ly * cosR));
+          }
+          delete atomicProps._localBoundsCenter;
+          if (!INTRINSIC_SIZED_ATOMIC_TYPES.has(resolvedNodeType)) {
+            if (atomicProps.width === undefined && w > 0) atomicProps.width = w;
+            if (resolvedNodeType !== 'EditorialCallout' && atomicProps.height === undefined && h > 0) {
+              atomicProps.height = h;
+            }
           }
         }
         if (resolvedNodeType === 'SvgIcon' && atomicProps.size === undefined && w > 0) {
@@ -1106,6 +1209,7 @@ export function excalidrawToSceneSpec(excalidrawJson, options = {}) {
     if (
       z != null
       || cwMeta?.allowOffscreen !== undefined
+      || cwMeta?.allowOverlap !== undefined
       || cwMeta?.allowStaticHold !== undefined
       || cwMeta?.isBackdrop !== undefined
     ) {
@@ -1113,6 +1217,7 @@ export function excalidrawToSceneSpec(excalidrawJson, options = {}) {
         ...(n.meta ?? {}),
         ...(z != null ? { spatialZone: z } : {}),
         ...(cwMeta?.allowOffscreen !== undefined ? { allowOffscreen: Boolean(cwMeta.allowOffscreen) } : {}),
+        ...(cwMeta?.allowOverlap !== undefined ? { allowOverlap: Boolean(cwMeta.allowOverlap) } : {}),
         ...(cwMeta?.allowStaticHold !== undefined ? { allowStaticHold: Boolean(cwMeta.allowStaticHold) } : {}),
         ...(cwMeta?.isBackdrop !== undefined ? { isBackdrop: Boolean(cwMeta.isBackdrop) } : {}),
       };
@@ -1468,6 +1573,19 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
     const exMeta = node.meta?.excalidraw;
     const cwMeta = node.meta?.fremion;
     const twInfo = tweenMap.get(node);
+
+    // Transparent reactive container: flatten current evaluated children without emitting a phantom rectangle
+    if (className === 'AlwaysRedraw') {
+      if (typeof node.ensureBuilt === 'function') {
+        node.ensureBuilt();
+      }
+      if (Array.isArray(node.children)) {
+        for (const child of node.children) {
+          convertNode(child, frameOffset, isHud);
+        }
+      }
+      return;
+    }
 
     // Handle frame Groups vs plain container Groups
     if (className === 'Group') {
@@ -2499,6 +2617,633 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
             y: roundPx(num(simLb.y, 0) + num(simLb.height, 0) * 0.5, 6),
           },
         };
+      } else if (className === 'ComplexPlane') {
+        let mapPreset = null;
+        let mobiusParams = null;
+        if (typeof node.complexMapFn === 'function') {
+          for (const [k, fn] of Object.entries(COMPLEX_MAPS)) {
+            if (k !== 'mobius' && fn === node.complexMapFn) {
+              mapPreset = k;
+              break;
+            }
+          }
+          if (!mapPreset && node.complexMapFn._mobiusParams && typeof node.complexMapFn._mobiusParams === 'object') {
+            mapPreset = 'mobius';
+            const mp = node.complexMapFn._mobiusParams;
+            mobiusParams = {
+              a: { re: mp.a.re, im: mp.a.im },
+              b: { re: mp.b.re, im: mp.b.im },
+              c: { re: mp.c.re, im: mp.c.im },
+              d: { re: mp.d.re, im: mp.d.im },
+            };
+          }
+          if (!mapPreset) {
+            throw new ExcalidrawCodecError(
+              `Cannot serialize ComplexPlane "${nfc(node.id)}" with custom non-preset complexMapFn; use a COMPLEX_MAPS preset or COMPLEX_MAPS.mobius(a, b, c, d)`,
+            );
+          }
+        } else if (node.complexMapFn === null || node.complexMapFn === undefined) {
+          mapPreset = null;
+        }
+        atomicProps = {
+          ...atomicProps,
+          width: num(node.width, 720),
+          height: num(node.height, 480),
+          xRange: [...(node.xRange ?? [-4, 4, 1])],
+          yRange: [...(node.yRange ?? [-3, 3, 1])],
+          ...(mapPreset ? { complexMapFn: nfc(mapPreset) } : { complexMapFn: null }),
+          ...(mobiusParams ? { mobiusParams } : {}),
+          mapProgress: roundPx(num(node.mapProgress, 0), 6),
+          showPolarGrid: Boolean(node.showPolarGrid),
+          polarRadiusStep: num(node.polarRadiusStep, 1),
+          polarAngleStepDeg: num(node.polarAngleStepDeg, 45),
+          polarGridColor: nfc(node.polarGridColor ?? 'rgba(82, 82, 91, 0.35)'),
+          imaginarySymbol: nfc(node.imaginarySymbol ?? 'i'),
+          xLabel: nfc(node.xLabel ?? 'Re'),
+          yLabel: nfc(node.yLabel ?? 'Im'),
+          showGrid: node.showGrid !== false,
+          showBackgroundGrid: node.showBackgroundGrid !== false,
+          transformedGridColor: nfc(node.transformedGridColor ?? 'rgba(96, 165, 250, 0.45)'),
+          ...(node.transformedImagGridColor ? { transformedImagGridColor: nfc(node.transformedImagGridColor) } : {}),
+          gridSubdivisions: num(node.gridSubdivisions, 48),
+          axisColor: nfc(node.axisColor ?? PALETTE.inkMuted),
+          gridColor: nfc(node.gridColor ?? PALETTE.inkFaint),
+          labelColor: nfc(node.labelColor ?? PALETTE.ink),
+        };
+      } else if (className === 'MatrixNode') {
+        atomicProps = {
+          ...atomicProps,
+          rows: deepNormalizeStrings(node.rows ?? [[1, 0], [0, 1]]),
+          bracketType: nfc(node.bracketType ?? 'square'),
+          ...(node.augmentedCol !== null && node.augmentedCol !== undefined ? { augmentedCol: node.augmentedCol } : {}),
+          ...(Array.isArray(node.rowLabels) ? { rowLabels: deepNormalizeStrings(node.rowLabels) } : {}),
+          ...(Array.isArray(node.colLabels) ? { colLabels: deepNormalizeStrings(node.colLabels) } : {}),
+          ...(node.cellWidth !== null && node.cellWidth !== undefined ? { cellWidth: num(node.cellWidth, 48) } : {}),
+          cellHeight: num(node.cellHeight, 44),
+          hGap: num(node.hGap, 16),
+          vGap: num(node.vGap, 10),
+          paddingX: num(node.paddingX, 22),
+          paddingY: num(node.paddingY, 14),
+          fontSize: num(node.fontSize, 24),
+          color: nfc(node.color ?? PALETTE.ink),
+          bracketColor: nfc(node.bracketColor ?? PALETTE.inkMuted),
+          bracketWidth: num(node.bracketWidth, 2.2),
+          augmentedLineColor: nfc(node.augmentedLineColor ?? PALETTE.inkDim),
+          precision: num(node.precision, 2),
+          labelColor: nfc(node.labelColor ?? PALETTE.inkMuted),
+          labelFontSize: num(node.labelFontSize, Math.round(num(node.fontSize, 24) * 0.72)),
+          labelGap: num(node.labelGap, 18),
+        };
+      } else if (className === 'Viewport3D') {
+        const cam = node.camera3d;
+        const serializedCam = cam
+          ? {
+              phi: roundPx(num(cam.phi, (70 * Math.PI) / 180), 6),
+              theta: roundPx(num(cam.theta, (-45 * Math.PI) / 180), 6),
+              gamma: roundPx(num(cam.gamma, 0), 6),
+              distance: roundPx(num(cam.distance, 8), 6),
+              focalLength: roundPx(num(cam.focalLength, 12), 6),
+              nearClip: roundPx(num(cam.nearClip, 0.25), 6),
+              zoom: roundPx(num(cam.zoom, 1), 6),
+              scalePx: roundPx(num(cam.scalePx, 85), 6),
+              projection: nfc(cam.projection ?? 'perspective'),
+              target: Array.isArray(cam.target) ? cam.target.map((v) => roundPx(num(v, 0), 6)) : [0, 0, 0],
+              ambientRotationRate: roundPx(num(cam.ambientRotationRate, 0), 6),
+              ambientAxis: nfc(cam.ambientAxis ?? 'theta'),
+              ambientStartTime: roundPx(num(cam.ambientStartTime, 0), 6),
+              ...(cam.ambientEndTime !== null && cam.ambientEndTime !== undefined
+                ? { ambientEndTime: roundPx(num(cam.ambientEndTime, 0), 6) }
+                : {}),
+            }
+          : null;
+        const serializeObj3d = (obj) => {
+          if (!obj || typeof obj !== 'object') return null;
+          const oType = obj.constructor?.name || obj.type || '';
+          const common3d = {
+            visible: obj.visible !== false,
+            opacity: roundPx(num(obj.opacity, 1), 6),
+            layerBias: roundPx(num(obj.layerBias, 0), 6),
+          };
+          if (oType === 'ThreeDAxes') {
+            return {
+              type: 'ThreeDAxes',
+              xRange: [...(obj.xRange ?? [-3, 3, 1])],
+              yRange: [...(obj.yRange ?? [-3, 3, 1])],
+              zRange: [...(obj.zRange ?? [-2.5, 2.5, 1])],
+              xLength: num(obj.xLength, 6),
+              yLength: num(obj.yLength, 6),
+              zLength: num(obj.zLength, 5),
+              axisSubdivisions: num(obj.axisSubdivisions, 16),
+              showGridXY: obj.showGridXY !== false,
+              showTicks: obj.showTicks !== false,
+              tickSize: num(obj.tickSize, 0.12),
+              showArrows: obj.showArrows !== false,
+              showAxisLabels: obj.showAxisLabels !== false,
+              xLabel: nfc(obj.xLabel ?? 'x'),
+              yLabel: nfc(obj.yLabel ?? 'y'),
+              zLabel: nfc(obj.zLabel ?? 'z'),
+              axisColor: nfc(obj.axisColor ?? PALETTE.inkMuted),
+              gridColor: nfc(obj.gridColor ?? PALETTE.inkFaint),
+              labelColor: nfc(obj.labelColor ?? PALETTE.ink),
+              axisWidth: num(obj.axisWidth, 1.8),
+              gridWidth: num(obj.gridWidth, 1.0),
+              labelFontSize: num(obj.labelFontSize, 16),
+              ...common3d,
+            };
+          }
+          if (oType === 'Vector3D' || oType === 'Arrow3D') {
+            return {
+              type: oType,
+              start: [...(obj.start ?? [0, 0, 0])],
+              end: [...(obj.end ?? [1, 1, 1])],
+              shaftSubdivisions: num(obj.shaftSubdivisions, 20),
+              color: nfc(obj.color ?? PALETTE.accentAmber),
+              strokeWidth: num(obj.strokeWidth, 3),
+              headLength: num(obj.headLength, 0.28),
+              headRadius: num(obj.headRadius, 0.11),
+              headSegments: num(obj.headSegments, 8),
+              progress: roundPx(num(obj.progress, 1), 6),
+              ...(obj.label != null ? { label: nfc(obj.label) } : {}),
+              ...(obj.labelColor != null ? { labelColor: nfc(obj.labelColor) } : {}),
+              labelOffset: [...(obj.labelOffset ?? [0, -16])],
+              labelFontSize: num(obj.labelFontSize, 16),
+              ...common3d,
+            };
+          }
+          if (oType === 'Plane3D') {
+            return {
+              type: 'Plane3D',
+              point: [...(obj.point ?? [0, 0, 0])],
+              normal: [...(obj.normal ?? [0, 0, 1])],
+              uVec: [...(obj.uVec ?? [1, 0, 0])],
+              vVec: [...(obj.vVec ?? [0, 1, 0])],
+              uRange: [...(obj.uRange ?? [-2, 2])],
+              vRange: [...(obj.vRange ?? [-2, 2])],
+              uSegments: num(obj.uSegments, 8),
+              vSegments: num(obj.vSegments, 8),
+              fill: obj.fill != null ? nfc(obj.fill) : null,
+              stroke: obj.stroke != null ? nfc(obj.stroke) : null,
+              strokeWidth: num(obj.strokeWidth, 1),
+              showNormal: Boolean(obj.showNormal),
+              normalColor: nfc(obj.normalColor ?? PALETTE.accentAmber),
+              normalLength: num(obj.normalLength, 1.2),
+              ...common3d,
+            };
+          }
+          if (oType === 'TangentPlane3D') {
+            let surfPreset = (
+              typeof obj.preset === 'string'
+              && Object.hasOwn(SURFACE_PRESETS, obj.preset)
+              && (typeof obj.fn !== 'function' || SURFACE_PRESETS[obj.preset].fn === obj.fn)
+            )
+              ? obj.preset
+              : null;
+            if (!surfPreset && typeof obj.fn === 'function') {
+              for (const [k, spec] of Object.entries(SURFACE_PRESETS)) {
+                if (spec.fn === obj.fn) {
+                  surfPreset = k;
+                  break;
+                }
+              }
+            }
+            if (!surfPreset) {
+              throw new ExcalidrawCodecError(
+                `Cannot serialize TangentPlane3D inside Viewport3D "${nfc(node.id)}" with custom non-preset surface function; use a SURFACE_PRESETS preset`,
+              );
+            }
+            return {
+              type: 'TangentPlane3D',
+              preset: nfc(surfPreset),
+              u0: roundPx(num(obj.u0, 0), 6),
+              v0: roundPx(num(obj.v0, 0), 6),
+              size: roundPx(num(obj.size, 1.6), 6),
+              segments: num(obj.segments, 6),
+              eps: num(obj.eps, 1e-4),
+              showNormal: obj.showNormal !== false,
+              showContactDot: obj.showContactDot !== false,
+              fill: obj.fill != null ? nfc(obj.fill) : null,
+              stroke: obj.stroke != null ? nfc(obj.stroke) : null,
+              strokeWidth: num(obj.strokeWidth, 1.2),
+              normalColor: nfc(obj.normalColor ?? PALETTE.accentAmber),
+              normalLength: num(obj.normalLength, 1.25),
+              dotColor: nfc(obj.dotColor ?? PALETTE.inkPure),
+              dotRadius: num(obj.dotRadius, 4.5),
+              ...common3d,
+            };
+          }
+          if (oType === 'LinearTransform3D') {
+            return {
+              type: 'LinearTransform3D',
+              ...(Array.isArray(obj.matrices)
+                ? { matrices: deepNormalizeStrings(obj.matrices) }
+                : { matrix: deepNormalizeStrings(obj.matrix ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) }),
+              progress: roundPx(num(obj.progress, 1), 6),
+              interpolation: nfc(obj.interpolation ?? 'polar'),
+              allowSingular: Boolean(obj.allowSingular),
+              showBasisVectors: obj.showBasisVectors !== false,
+              showBasisLabels: obj.showBasisLabels !== false,
+              basisIColor: nfc(obj.basisIColor ?? PALETTE.accentAmber),
+              basisJColor: nfc(obj.basisJColor ?? PALETTE.accentSlate),
+              basisKColor: nfc(obj.basisKColor ?? PALETTE.ink),
+              showUnitCube: obj.showUnitCube !== false,
+              cubePositiveFill: nfc(obj.cubePositiveFill ?? 'rgba(234, 179, 8, 0.16)'),
+              cubePositiveStroke: nfc(obj.cubePositiveStroke ?? 'rgba(234, 179, 8, 0.78)'),
+              cubeNegativeFill: nfc(obj.cubeNegativeFill ?? 'rgba(96, 165, 250, 0.16)'),
+              cubeNegativeStroke: nfc(obj.cubeNegativeStroke ?? 'rgba(96, 165, 250, 0.78)'),
+              showReferenceCube: obj.showReferenceCube !== false,
+              referenceCubeColor: nfc(obj.referenceCubeColor ?? PALETTE.inkDim),
+              showGridLattice: obj.showGridLattice !== false,
+              latticeRange: [...(obj.latticeRange ?? [-1, 1])],
+              latticeSubdivisions: num(obj.latticeSubdivisions, 4),
+              latticeColor: nfc(obj.latticeColor ?? 'rgba(161, 161, 170, 0.28)'),
+              vectors: deepNormalizeStrings(obj.vectors ?? []),
+              ...common3d,
+            };
+          }
+          if (oType === 'ParametricSurface3D') {
+            let surfPreset = (
+              typeof obj.preset === 'string'
+              && Object.hasOwn(SURFACE_PRESETS, obj.preset)
+              && (typeof obj.fn !== 'function' || SURFACE_PRESETS[obj.preset].fn === obj.fn)
+            )
+              ? obj.preset
+              : null;
+            if (!surfPreset && typeof obj.fn === 'function') {
+              for (const [k, spec] of Object.entries(SURFACE_PRESETS)) {
+                if (spec.fn === obj.fn) {
+                  surfPreset = k;
+                  break;
+                }
+              }
+            }
+            if (!surfPreset) {
+              throw new ExcalidrawCodecError(
+                `Cannot serialize ParametricSurface3D inside Viewport3D "${nfc(node.id)}" with custom non-preset surface function; use a SURFACE_PRESETS preset`,
+              );
+            }
+            return {
+              type: 'ParametricSurface3D',
+              preset: nfc(surfPreset),
+              uRange: [...(obj.uRange ?? [-2, 2])],
+              vRange: [...(obj.vRange ?? [-2, 2])],
+              uSegments: num(obj.uSegments, 28),
+              vSegments: num(obj.vSegments, 28),
+              progress: roundPx(num(obj.progress, 1), 6),
+              shading: nfc(obj.shading ?? 'shaded'),
+              colorMode: nfc(obj.colorMode ?? 'height'),
+              color: nfc(obj.color ?? PALETTE.accentSlate),
+              lowColor: nfc(obj.lowColor ?? PALETTE.accentSlate),
+              midColor: nfc(obj.midColor ?? PALETTE.inkMuted),
+              highColor: nfc(obj.highColor ?? PALETTE.accentAmber),
+              fillOpacity: roundPx(num(obj.fillOpacity, 0.78), 4),
+              showWireframe: obj.showWireframe !== false,
+              wireframeColor: nfc(obj.wireframeColor ?? 'rgba(245, 245, 247, 0.22)'),
+              wireframeWidth: num(obj.wireframeWidth, 0.75),
+              ...common3d,
+            };
+          }
+          if (oType === 'ParametricCurve3D') {
+            return {
+              type: 'ParametricCurve3D',
+              ...(obj.preset
+                ? { preset: nfc(obj.preset) }
+                : { points: typeof obj.getSampledPoints === 'function' ? obj.getSampledPoints().map((p) => (p ? p.map((v) => roundPx(v, 5)) : null)) : [] }),
+              tRange: [...(obj.tRange ?? [0, 1])],
+              samples: num(obj.samples, 240),
+              progress: roundPx(num(obj.progress, 1), 6),
+              stroke: nfc(obj.stroke ?? PALETTE.accentAmber),
+              strokeWidth: num(obj.strokeWidth, 3),
+              depthFade: obj.depthFade !== false,
+              ...common3d,
+            };
+          }
+          if (oType === 'Polyhedron3D') {
+            return {
+              type: 'Polyhedron3D',
+              ...(obj.preset
+                ? { preset: nfc(obj.preset) }
+                : {
+                    vertices: Array.isArray(obj._baseVertices) ? obj._baseVertices.map((v) => [...v]) : [],
+                    faces: Array.isArray(obj._faces) ? obj._faces.map((f) => [...f]) : [],
+                  }),
+              radius: roundPx(num(obj.radius, 1.5), 6),
+              center: [...(obj.center ?? [0, 0, 0])],
+              rotation: [...(obj.rotation ?? [0, 0, 0])],
+              explode: roundPx(num(obj.explode, 0), 6),
+              fill: obj.fill != null ? nfc(obj.fill) : null,
+              ...(obj.pentagonFill != null ? { pentagonFill: nfc(obj.pentagonFill) } : {}),
+              stroke: obj.stroke != null ? nfc(obj.stroke) : null,
+              strokeWidth: num(obj.strokeWidth, 1.4),
+              fillOpacity: roundPx(num(obj.fillOpacity, 0.85), 4),
+              backfaceCull: obj.backfaceCull !== false,
+              showVertices: Boolean(obj.showVertices),
+              vertexColor: nfc(obj.vertexColor ?? PALETTE.accentAmber),
+              vertexRadius: num(obj.vertexRadius, 3.5),
+              ...common3d,
+            };
+          }
+          return null;
+        };
+        const serializedObjects3d = Array.isArray(node.objects3d)
+          ? node.objects3d.map(serializeObj3d).filter(Boolean)
+          : [];
+        atomicProps = {
+          ...atomicProps,
+          width: num(node.width, 920),
+          height: num(node.height, 640),
+          clipViewport: node.clipViewport !== false,
+          ...(node.backgroundColor != null ? { backgroundColor: nfc(node.backgroundColor) } : {}),
+          ...(node.borderColor != null ? { borderColor: nfc(node.borderColor) } : {}),
+          borderWidth: num(node.borderWidth, 0),
+          lightDir: Array.isArray(node.lightDir) ? node.lightDir.map((v) => roundPx(num(v, 0), 6)) : [0.45, -0.55, 0.72],
+          ambientLight: roundPx(num(node.ambientLight, 0.4), 4),
+          specularStrength: roundPx(num(node.specularStrength, 0.22), 4),
+          ...(serializedCam ? { camera3d: serializedCam } : {}),
+          objects3d: serializedObjects3d,
+        };
+      } else if (className === 'NumberLine' || className === 'UnitInterval') {
+        atomicProps = {
+          ...atomicProps,
+          xRange: [...(node.xRange ?? (className === 'UnitInterval' ? [0, 1, 0.2] : [-5, 5, 1]))],
+          length: num(node.length, className === 'UnitInterval' ? 600 : 760),
+          angle: roundPx(num(node.angle, 0), 6),
+          axisScale: nfc(node.axisScale ?? 'linear'),
+          logBase: num(node.logBase, 10),
+          includeTicks: node.includeTicks !== false,
+          includeNumbers: node.includeNumbers !== false,
+          includeTip: Boolean(node.includeTip),
+          decimalPlaces: node.decimalPlaces !== undefined ? node.decimalPlaces : (className === 'UnitInterval' ? 1 : 0),
+          labelDirection: nfc(node.labelDirection ?? 'below'),
+          labelBuff: num(node.labelBuff, 10),
+          tickSize: num(node.tickSize, 12),
+          longerTickMultiple: num(node.longerTickMultiple, 1.6),
+          numbersToExclude: [...(node.numbersToExclude ?? [])],
+          ...(Array.isArray(node.numbersToInclude) ? { numbersToInclude: [...node.numbersToInclude] } : {}),
+          numbersWithElongatedTicks: [...(node.numbersWithElongatedTicks ?? [0])],
+          color: nfc(node.color ?? PALETTE.inkMuted),
+          tickColor: nfc(node.tickColor ?? PALETTE.inkMuted),
+          labelColor: nfc(node.labelColor ?? PALETTE.ink),
+          strokeWidth: num(node.strokeWidth, 2),
+          tipLength: num(node.tipLength, 12),
+          tipWidth: num(node.tipWidth, 8),
+          fontSize: num(node.fontSize, 18),
+        };
+      } else if (className === 'MathGraph' || className === 'DiGraph') {
+        const serializedEdges = Array.isArray(node.edges)
+          ? node.edges.map((e) => ({
+              from: nfc(e.from),
+              to: nfc(e.to),
+              ...(e.weight !== undefined && e.weight !== 1 ? { weight: num(e.weight, 1) } : (node.showWeights ? { weight: num(e.weight, 1) } : {})),
+              ...(e.label != null ? { label: nfc(e.label) } : {}),
+            }))
+          : [];
+        const serializedPos = {};
+        if (node.positions && typeof node.positions === 'object') {
+          for (const [k, p] of Object.entries(node.positions)) {
+            if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+              serializedPos[nfc(k)] = { x: roundPx(p.x, 4), y: roundPx(p.y, 4) };
+            }
+          }
+        }
+        atomicProps = {
+          ...atomicProps,
+          vertices: deepNormalizeStrings(node.vertices ?? []),
+          edges: serializedEdges,
+          layout: nfc(node.layout ?? 'spring'),
+          seed: num(node.seed, 42),
+          width: num(node.width, 560),
+          height: num(node.height, 400),
+          vertexPositions: serializedPos,
+          showLabels: node.showLabels !== false,
+          showWeights: Boolean(node.showWeights),
+          ...(node.root != null ? { root: nfc(node.root) } : {}),
+          ...(node.partitions != null ? { partitions: deepNormalizeStrings(node.partitions) } : {}),
+          vertexRadius: num(node.vertexRadius, 22),
+          vertexFill: nfc(node.vertexFill ?? '#17171D'),
+          vertexStroke: nfc(node.vertexStroke ?? PALETTE.inkMuted),
+          vertexStrokeWidth: num(node.vertexStrokeWidth, 2),
+          edgeColor: nfc(node.edgeColor ?? PALETTE.inkMuted),
+          edgeWidth: num(node.edgeWidth, 2),
+          activeColor: nfc(node.activeColor ?? PALETTE.accentAmber),
+          visitedColor: nfc(node.visitedColor ?? PALETTE.accentSlate),
+          labelColor: nfc(node.labelColor ?? PALETTE.inkPure),
+          weightColor: nfc(node.weightColor ?? PALETTE.ink),
+          fontSize: num(node.fontSize, 16),
+          arrowSize: num(node.arrowSize, 11),
+          curveOffset: num(node.curveOffset, 22),
+        };
+      } else if (className === 'SampleSpace') {
+        atomicProps = {
+          ...atomicProps,
+          width: num(node.width, 420),
+          height: num(node.height, 420),
+          title: nfc(node.title ?? ''),
+          showTitle: Boolean(node.showTitle),
+          ...(Array.isArray(node.topLabels) ? { topLabels: deepNormalizeStrings(node.topLabels) } : {}),
+          ...(Array.isArray(node.leftLabels) ? { leftLabels: deepNormalizeStrings(node.leftLabels) } : {}),
+          showPercentages: Boolean(node.showPercentages),
+          percentPrecision: num(node.percentPrecision, 1),
+          divisionProgress: roundPx(num(node.divisionProgress, 1), 6),
+          fill: nfc(node.fill ?? '#121216'),
+          stroke: nfc(node.stroke ?? PALETTE.inkMuted),
+          strokeWidth: num(node.strokeWidth, 1.5),
+          strokeInner: nfc(node.strokeInner ?? '#3F3F46'),
+          innerStrokeWidth: num(node.innerStrokeWidth, 1.5),
+          labelColor: nfc(node.labelColor ?? PALETTE.inkPure),
+          mutedLabelColor: nfc(node.mutedLabelColor ?? PALETTE.inkMuted),
+          fontSize: num(node.fontSize, 18),
+          tree: deepNormalizeStrings(node.tree ?? null),
+        };
+      } else if (className === 'Angle') {
+        atomicProps = {
+          ...atomicProps,
+          vertex: { x: roundPx(num(node.vertex?.x, 0), 4), y: roundPx(num(node.vertex?.y, 0), 4) },
+          p1: { x: roundPx(num(node.p1?.x, 80), 4), y: roundPx(num(node.p1?.y, 0), 4) },
+          p2: { x: roundPx(num(node.p2?.x, 0), 4), y: roundPx(num(node.p2?.y, -80), 4) },
+          radius: num(node.radius, 42),
+          otherAngle: Boolean(node.otherAngle),
+          dot: Boolean(node.dot),
+          dotRadius: num(node.dotRadius, 3.5),
+          ...(node.label != null ? { label: nfc(node.label) } : {}),
+          labelRadius: num(node.labelRadius, num(node.radius, 42) + 22),
+          labelColor: nfc(node.labelColor ?? PALETTE.ink),
+          fontSize: num(node.fontSize, 18),
+          stroke: node.stroke != null ? nfc(node.stroke) : null,
+          strokeWidth: num(node.strokeWidth, 2),
+          ...(node.fill != null ? { fill: nfc(node.fill) } : {}),
+          fillOpacity: roundPx(num(node.fillOpacity, 0.2), 4),
+          samples: num(node.samples, 36),
+        };
+      } else if (className === 'RightAngle') {
+        atomicProps = {
+          ...atomicProps,
+          vertex: node.meta?.vertex ? { x: roundPx(num(node.meta.vertex.x, 0), 4), y: roundPx(num(node.meta.vertex.y, 0), 4) } : { x: 0, y: 0 },
+          p1: node.meta?.p1 ? { x: roundPx(num(node.meta.p1.x, 80), 4), y: roundPx(num(node.meta.p1.y, 0), 4) } : { x: 80, y: 0 },
+          p2: node.meta?.p2 ? { x: roundPx(num(node.meta.p2.x, 0), 4), y: roundPx(num(node.meta.p2.y, -80), 4) } : { x: 0, y: -80 },
+          length: num(node.meta?.length, 22),
+          stroke: node.stroke != null ? nfc(node.stroke) : PALETTE.accentAmber,
+          strokeWidth: num(node.strokeWidth, 2),
+          ...(node.fill != null ? { fill: nfc(node.fill) } : {}),
+        };
+      } else if (className === 'ArcBetweenPoints') {
+        atomicProps = {
+          ...atomicProps,
+          start: node.meta?.start ? { x: roundPx(num(node.meta.start.x, -80), 4), y: roundPx(num(node.meta.start.y, 0), 4) } : { x: -80, y: 0 },
+          end: node.meta?.end ? { x: roundPx(num(node.meta.end.x, 80), 4), y: roundPx(num(node.meta.end.y, 0), 4) } : { x: 80, y: 0 },
+          angle: roundPx(num(node.meta?.angle, Math.PI / 3), 6),
+          stroke: node.stroke != null ? nfc(node.stroke) : PALETTE.inkPure,
+          strokeWidth: num(node.strokeWidth, 2.2),
+          ...(node.fill != null ? { fill: nfc(node.fill) } : {}),
+        };
+      } else if (className === 'Sector') {
+        atomicProps = {
+          ...atomicProps,
+          outerRadius: num(node.meta?.outerRadius, 100),
+          innerRadius: num(node.meta?.innerRadius, 0),
+          startAngle: roundPx(num(node.meta?.startAngle, 0), 6),
+          angle: roundPx(num(node.meta?.angle, Math.PI / 2), 6),
+          fill: node.fill != null ? nfc(node.fill) : null,
+          fillOpacity: roundPx(num(node.fillOpacity, 0.55), 4),
+          stroke: node.stroke != null ? nfc(node.stroke) : null,
+          strokeWidth: num(node.strokeWidth, 2),
+        };
+      } else if (className === 'Annulus') {
+        atomicProps = {
+          ...atomicProps,
+          innerRadius: num(node.innerRadius ?? node.meta?.innerRadius, 50),
+          outerRadius: num(node.outerRadius ?? node.meta?.outerRadius, 100),
+          fill: node.fill != null ? nfc(node.fill) : null,
+          fillOpacity: roundPx(num(node.fillOpacity, 0.35), 4),
+          stroke: node.stroke != null ? nfc(node.stroke) : null,
+          strokeWidth: num(node.strokeWidth, 2),
+        };
+      } else if (className === 'RegularPolygon') {
+        atomicProps = {
+          ...atomicProps,
+          n: num(node.n ?? node.meta?.n, 6),
+          radius: num(node.radius ?? node.meta?.radius, 90),
+          startAngle: roundPx(num(node.startAngle ?? node.meta?.startAngle, -Math.PI / 2), 6),
+          stroke: node.stroke != null ? nfc(node.stroke) : PALETTE.inkPure,
+          strokeWidth: num(node.strokeWidth, 2.2),
+          ...(node.fill != null ? { fill: nfc(node.fill) } : {}),
+          fillOpacity: roundPx(num(node.fillOpacity, 1), 4),
+        };
+      } else if (className === 'StarPolygon') {
+        atomicProps = {
+          ...atomicProps,
+          n: num(node.n ?? node.meta?.n, 5),
+          outerRadius: num(node.outerRadius ?? node.meta?.outerRadius, 100),
+          innerRadius: num(node.innerRadius ?? node.meta?.innerRadius, 45),
+          startAngle: roundPx(num(node.startAngle ?? node.meta?.startAngle, -Math.PI / 2), 6),
+          stroke: node.stroke != null ? nfc(node.stroke) : PALETTE.accentAmber,
+          strokeWidth: num(node.strokeWidth, 2.2),
+          ...(node.fill != null ? { fill: nfc(node.fill) } : {}),
+          fillOpacity: roundPx(num(node.fillOpacity, 1), 4),
+        };
+      } else if (className === 'DashedLine') {
+        atomicProps = {
+          ...atomicProps,
+          start: node.meta?.start ? { x: roundPx(num(node.meta.start.x, -80), 4), y: roundPx(num(node.meta.start.y, 0), 4) } : { x: -80, y: 0 },
+          end: node.meta?.end ? { x: roundPx(num(node.meta.end.x, 80), 4), y: roundPx(num(node.meta.end.y, 0), 4) } : { x: 80, y: 0 },
+          dashLength: num(node.meta?.dashLength, 14),
+          dashedRatio: roundPx(num(node.meta?.dashedRatio, 0.5), 4),
+          stroke: node.stroke != null ? nfc(node.stroke) : PALETTE.inkMuted,
+          strokeWidth: num(node.strokeWidth, 2),
+        };
+      } else if (className === 'BraceBetweenPoints') {
+        atomicProps = {
+          ...atomicProps,
+          p1: { x: roundPx(num(node.p1?.x, -100), 4), y: roundPx(num(node.p1?.y, 0), 4) },
+          p2: { x: roundPx(num(node.p2?.x, 100), 4), y: roundPx(num(node.p2?.y, 0), 4) },
+          buff: num(node.buff, 10),
+          direction: node.direction === -1 ? -1 : 1,
+          sharpness: num(node.sharpness, 1.4),
+          depth: num(node.depth, 18),
+          ...(node.label != null ? { label: nfc(node.label) } : {}),
+          labelBuff: num(node.labelBuff, 14),
+          stroke: node.stroke != null ? nfc(node.stroke) : PALETTE.inkMuted,
+          strokeWidth: num(node.strokeWidth, 2),
+          labelColor: nfc(node.labelColor ?? PALETTE.ink),
+          fontSize: num(node.fontSize, 20),
+        };
+      } else if (className === 'LinearTransformGrid') {
+        atomicProps = {
+          ...atomicProps,
+          width: num(node.width, 760),
+          height: num(node.height, 560),
+          xRange: [...(node.xRange ?? [-4, 4, 1])],
+          yRange: [...(node.yRange ?? [-3, 3, 1])],
+          ...(Array.isArray(node.matrices)
+            ? { matrices: deepNormalizeStrings(node.matrices) }
+            : { matrix: [...(node.matrix ?? [1, 0, 0, 1])] }),
+          interpolation: nfc(node.interpolation ?? 'linear'),
+          allowSingular: Boolean(node.allowSingular),
+          progress: roundPx(num(node.progress, 1), 6),
+          showBackgroundGrid: node.showBackgroundGrid !== false,
+          showAxes: node.showAxes !== false,
+          showBasisVectors: node.showBasisVectors !== false,
+          showBasisLabels: node.showBasisLabels !== false,
+          clipGrid: node.clipGrid !== false,
+          showEigenvectors: Boolean(node.showEigenvectors),
+          showEigenlines: Boolean(node.showEigenlines),
+          eigenColor: nfc(node.eigenColor ?? PALETTE.ink),
+          eigenLineColor: nfc(node.eigenLineColor ?? 'rgba(161, 161, 170, 0.55)'),
+          showDeterminantArea: Boolean(node.showDeterminantArea),
+          showDeterminantLabel: Boolean(node.showDeterminantLabel),
+          detPositiveFill: nfc(node.detPositiveFill ?? 'rgba(234, 179, 8, 0.20)'),
+          detPositiveStroke: nfc(node.detPositiveStroke ?? PALETTE.accentAmber),
+          detNegativeFill: nfc(node.detNegativeFill ?? 'rgba(96, 165, 250, 0.20)'),
+          detNegativeStroke: nfc(node.detNegativeStroke ?? PALETTE.accentSlate),
+          vectors: deepNormalizeStrings(node.vectors ?? []),
+          regions: deepNormalizeStrings(node.regions ?? []),
+          backgroundGridColor: nfc(node.backgroundGridColor ?? 'rgba(39, 39, 42, 0.55)'),
+          transformedGridColor: nfc(node.transformedGridColor ?? 'rgba(96, 165, 250, 0.45)'),
+          axisColor: nfc(node.axisColor ?? PALETTE.inkMuted),
+          basisIColor: nfc(node.basisIColor ?? PALETTE.accentAmber),
+          basisJColor: nfc(node.basisJColor ?? PALETTE.accentSlate),
+          fontSize: num(node.fontSize, 18),
+        };
+      } else if (className === 'FourierEpicycles') {
+        let serPoints = Array.isArray(atomicProps.points) ? atomicProps.points : null;
+        if (!serPoints && typeof node.getTipPosition === 'function') {
+          const nPts = Math.max(64, Math.ceil(num(node.maxHarmonics, 32)));
+          serPoints = [];
+          for (let i = 0; i < nPts; i++) {
+            const tp = node.getTipPosition(i / nPts, node.maxHarmonics);
+            serPoints.push({ x: roundPx(tp.x, 4), y: roundPx(tp.y, 4) });
+          }
+        }
+        atomicProps = {
+          ...atomicProps,
+          points: serPoints ?? [{ x: 100, y: 0 }, { x: 0, y: 100 }, { x: -100, y: 0 }, { x: 0, y: -100 }],
+          maxHarmonics: num(node.maxHarmonics, 32),
+          numHarmonics: num(node.numHarmonics, 16),
+          progress: roundPx(num(node.progress, 0.85), 6),
+          showCircles: node.showCircles !== false,
+          showArms: node.showArms !== false,
+          showTrace: node.showTrace !== false,
+          traceSamples: num(node.traceSamples, 240),
+          circleColor: nfc(node.circleColor ?? 'rgba(96, 165, 250, 0.35)'),
+          armColor: nfc(node.armColor ?? PALETTE.inkMuted),
+          traceColor: nfc(node.traceColor ?? PALETTE.accentAmber),
+          tipColor: nfc(node.tipColor ?? PALETTE.accentAmber),
+          circleWidth: num(node.circleWidth, 1.1),
+          armWidth: num(node.armWidth, 1.5),
+          traceWidth: num(node.traceWidth, 2.6),
+          tipRadius: num(node.tipRadius, 4.5),
+        };
+      }
+      if (WAVE8_OFFCENTER_BOUNDS_TYPES.has(className)) {
+        const w8Lb = typeof node.getLocalBounds === 'function'
+          ? node.getLocalBounds()
+          : { x: 0, y: 0, width: 0, height: 0 };
+        const w8Mat = getNodeWorldMatrix(node);
+        const { sx: w8Sx, sy: w8Sy } = decomposeWorldMatrix(w8Mat, node);
+        const lbcX = roundPx((num(w8Lb.x, 0) + num(w8Lb.width, 0) * 0.5) * w8Sx, 6);
+        const lbcY = roundPx((num(w8Lb.y, 0) + num(w8Lb.height, 0) * 0.5) * w8Sy, 6);
+        if (Math.abs(lbcX) > 1e-6 || Math.abs(lbcY) > 1e-6) {
+          atomicProps._localBoundsCenter = { x: lbcX, y: lbcY };
+        }
       }
       cwOut.props = atomicProps;
       builtEl = {
@@ -2647,7 +3392,7 @@ export function generateSceneModule(blueprint, options = {}) {
   if (explicitImport) {
     const journeyImport = hasSpatialJourney ? ', CameraJourney' : '';
     lines.push(
-      `import { PALETTE, LAYOUT, Group, TextNode, MathExpr, VectorPath, HighlightBox, Underbrace, VectorArrow, CrossOut, Callout, ArchivalMedia, TimelineRuler, Molecule2D, VectorField2D, WaveOptics, Iso3D, DataSeries, GeoMap2D, SystemArchitecture, StickCharacterRig, InkStroke, TransformMatchingMath, CodeBlock, MorphShape, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash, EditorialCallout, LowerThird, CitationBadge, SourceWatermark, SvgIcon, SubtitleTrack, PhysicsWorld2D${journeyImport} } from ${JSON.stringify(explicitImport)};`
+      `import { PALETTE, LAYOUT, Group, TextNode, MathExpr, VectorPath, HighlightBox, Underbrace, VectorArrow, CrossOut, Callout, ArchivalMedia, TimelineRuler, LinearTransformGrid, ComplexPlane, COMPLEX_MAPS, MatrixNode, Camera3D, Viewport3D, moveCamera, ThreeDAxes, Vector3D, Arrow3D, Plane3D, TangentPlane3D, LinearTransform3D, SURFACE_PRESETS, ParametricSurface3D, ParametricCurve3D, Polyhedron3D, NumberLine, UnitInterval, Angle, RightAngle, ArcBetweenPoints, Sector, Annulus, RegularPolygon, StarPolygon, DashedLine, BraceBetweenPoints, MathGraph, DiGraph, FourierEpicycles, SampleSpace, Molecule2D, VectorField2D, WaveOptics, Iso3D, DataSeries, GeoMap2D, SystemArchitecture, StickCharacterRig, InkStroke, TransformMatchingMath, CodeBlock, MorphShape, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash, EditorialCallout, LowerThird, CitationBadge, SourceWatermark, SvgIcon, SubtitleTrack, PhysicsWorld2D${journeyImport} } from ${JSON.stringify(explicitImport)};`
     );
   } else {
     const paletteUrl = new URL('../core/palette.js', import.meta.url).href;
@@ -2658,6 +3403,17 @@ export function generateSceneModule(blueprint, options = {}) {
     const annUrl = new URL('../primitives/annotations.js', import.meta.url).href;
     const mediaUrl = new URL('../primitives/archival-media.js', import.meta.url).href;
     const rulerUrl = new URL('../primitives/timeline-ruler.js', import.meta.url).href;
+    const axesUrl = new URL('../primitives/axes.js', import.meta.url).href;
+    const complexUrl = new URL('../primitives/complex-plane.js', import.meta.url).href;
+    const matrixUrl = new URL('../primitives/matrix-node.js', import.meta.url).href;
+    const cam3dUrl = new URL('../primitives/camera-3d.js', import.meta.url).href;
+    const axes3dUrl = new URL('../primitives/three-d-axes.js', import.meta.url).href;
+    const surf3dUrl = new URL('../primitives/surfaces-3d.js', import.meta.url).href;
+    const numLineUrl = new URL('../primitives/number-line.js', import.meta.url).href;
+    const geomKitUrl = new URL('../primitives/geometry-kit.js', import.meta.url).href;
+    const graphUrl = new URL('../primitives/math-graph.js', import.meta.url).href;
+    const calcKitUrl = new URL('../primitives/calculus-kit.js', import.meta.url).href;
+    const sampleSpaceUrl = new URL('../primitives/sample-space.js', import.meta.url).href;
     const molUrl = new URL('../primitives/molecule-2d.js', import.meta.url).href;
     const vfUrl = new URL('../primitives/vector-field-2d.js', import.meta.url).href;
     const woUrl = new URL('../primitives/wave-optics.js', import.meta.url).href;
@@ -2683,6 +3439,17 @@ export function generateSceneModule(blueprint, options = {}) {
     lines.push(`import { HighlightBox, Underbrace, VectorArrow, CrossOut, Callout } from ${JSON.stringify(annUrl)};`);
     lines.push(`import { ArchivalMedia } from ${JSON.stringify(mediaUrl)};`);
     lines.push(`import { TimelineRuler } from ${JSON.stringify(rulerUrl)};`);
+    lines.push(`import { LinearTransformGrid } from ${JSON.stringify(axesUrl)};`);
+    lines.push(`import { ComplexPlane, COMPLEX_MAPS } from ${JSON.stringify(complexUrl)};`);
+    lines.push(`import { MatrixNode } from ${JSON.stringify(matrixUrl)};`);
+    lines.push(`import { Camera3D, Viewport3D, moveCamera } from ${JSON.stringify(cam3dUrl)};`);
+    lines.push(`import { ThreeDAxes, Vector3D, Arrow3D, Plane3D, TangentPlane3D, LinearTransform3D } from ${JSON.stringify(axes3dUrl)};`);
+    lines.push(`import { SURFACE_PRESETS, ParametricSurface3D, ParametricCurve3D, Polyhedron3D } from ${JSON.stringify(surf3dUrl)};`);
+    lines.push(`import { NumberLine, UnitInterval } from ${JSON.stringify(numLineUrl)};`);
+    lines.push(`import { Angle, RightAngle, ArcBetweenPoints, Sector, Annulus, RegularPolygon, StarPolygon, DashedLine, BraceBetweenPoints } from ${JSON.stringify(geomKitUrl)};`);
+    lines.push(`import { MathGraph, DiGraph } from ${JSON.stringify(graphUrl)};`);
+    lines.push(`import { FourierEpicycles } from ${JSON.stringify(calcKitUrl)};`);
+    lines.push(`import { SampleSpace } from ${JSON.stringify(sampleSpaceUrl)};`);
     lines.push(`import { Molecule2D } from ${JSON.stringify(molUrl)};`);
     lines.push(`import { VectorField2D } from ${JSON.stringify(vfUrl)};`);
     lines.push(`import { WaveOptics } from ${JSON.stringify(woUrl)};`);
@@ -2744,6 +3511,8 @@ export function generateSceneModule(blueprint, options = {}) {
 
   const frameVarByExId = new Map();
   const frameZoneByExId = new Map();
+  const nodeVarById = new Map();
+  const deferredBindings = [];
   // Emit frame Groups first so child nodes can attach if needed
   for (const node of blueprint.nodes) {
     if (node.nodeType !== 'Group') continue;
@@ -2980,8 +3749,130 @@ export function generateSceneModule(blueprint, options = {}) {
     } else if (node.nodeType === 'PhysicsWorld2D') {
       const atomicOpts = { ...(node.props ?? {}), ...common, autoBake: true };
       lines.push(`  const ${varName} = new PhysicsWorld2D(${JSON.stringify(atomicOpts)});`);
+    } else if (node.nodeType === 'LinearTransformGrid') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new LinearTransformGrid(${JSON.stringify(atomicOpts)});`);
+    } else if (node.nodeType === 'ComplexPlane') {
+      const rawCp = { ...(node.props ?? {}), ...common };
+      const mapSpec = rawCp.complexMapFn;
+      const mobiusParams = rawCp.mobiusParams;
+      delete rawCp.mobiusParams;
+      if (mapSpec === 'mobius') {
+        delete rawCp.complexMapFn;
+        const mp = mobiusParams && typeof mobiusParams === 'object'
+          ? mobiusParams
+          : { a: 1, b: 0, c: 0.35, d: 1 };
+        lines.push(
+          `  const ${varName} = new ComplexPlane({ ...${JSON.stringify(rawCp)}, complexMapFn: COMPLEX_MAPS.mobius(${JSON.stringify(mp.a)}, ${JSON.stringify(mp.b)}, ${JSON.stringify(mp.c)}, ${JSON.stringify(mp.d)}) });`,
+        );
+      } else {
+        if (mapSpec !== null && mapSpec !== undefined) {
+          if (typeof mapSpec !== 'string' || !Object.hasOwn(COMPLEX_MAPS, mapSpec)) {
+            throw new ExcalidrawCodecError(
+              `Unknown ComplexPlane map preset "${String(mapSpec)}"`,
+            );
+          }
+        }
+        lines.push(`  const ${varName} = new ComplexPlane(${JSON.stringify(rawCp)});`);
+      }
+    } else if (node.nodeType === 'MatrixNode') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new MatrixNode(${JSON.stringify(atomicOpts)});`);
+    } else if (node.nodeType === 'Viewport3D') {
+      const { camera3d, objects3d, ...restVp } = (node.props ?? {});
+      const vpBase = { ...restVp, ...common };
+      const camExpr = camera3d && typeof camera3d === 'object'
+        ? `new Camera3D(${JSON.stringify(camera3d)})`
+        : 'new Camera3D()';
+      const objExprs = [];
+      if (Array.isArray(objects3d)) {
+        for (const desc of objects3d) {
+          if (!desc || typeof desc !== 'object') continue;
+          const { type: dType, ...dProps } = desc;
+          if (dType === 'ThreeDAxes') {
+            objExprs.push(`new ThreeDAxes(${JSON.stringify(dProps)})`);
+          } else if (dType === 'Vector3D') {
+            objExprs.push(`new Vector3D(${JSON.stringify(dProps)})`);
+          } else if (dType === 'Arrow3D') {
+            objExprs.push(`new Arrow3D(${JSON.stringify(dProps)})`);
+          } else if (dType === 'Plane3D') {
+            objExprs.push(`new Plane3D(${JSON.stringify(dProps)})`);
+          } else if (dType === 'TangentPlane3D') {
+            const { preset: tpPreset, ...tpRest } = dProps;
+            if (typeof tpPreset !== 'string' || !Object.hasOwn(SURFACE_PRESETS, tpPreset)) {
+              throw new ExcalidrawCodecError(
+                `Unknown TangentPlane3D surface preset "${String(tpPreset)}"`,
+              );
+            }
+            objExprs.push(`new TangentPlane3D({ ...${JSON.stringify(tpRest)}, fn: SURFACE_PRESETS[${JSON.stringify(tpPreset)}].fn })`);
+          } else if (dType === 'LinearTransform3D') {
+            objExprs.push(`new LinearTransform3D(${JSON.stringify(dProps)})`);
+          } else if (dType === 'ParametricSurface3D') {
+            if (typeof dProps.preset !== 'string' || !Object.hasOwn(SURFACE_PRESETS, dProps.preset)) {
+              throw new ExcalidrawCodecError(
+                `Unknown ParametricSurface3D surface preset "${String(dProps.preset)}"`,
+              );
+            }
+            objExprs.push(`new ParametricSurface3D(${JSON.stringify(dProps)})`);
+          } else if (dType === 'ParametricCurve3D') {
+            objExprs.push(`new ParametricCurve3D(${JSON.stringify(dProps)})`);
+          } else if (dType === 'Polyhedron3D') {
+            objExprs.push(`new Polyhedron3D(${JSON.stringify(dProps)})`);
+          }
+        }
+      }
+      lines.push(`  const ${varName} = new Viewport3D({ ...${JSON.stringify(vpBase)}, camera3d: ${camExpr}, objects3d: [${objExprs.join(', ')}] });`);
+    } else if (node.nodeType === 'NumberLine' || node.nodeType === 'UnitInterval') {
+      const { axisScale, ...restNl } = (node.props ?? {});
+      const nlOpts = {
+        ...restNl,
+        ...(axisScale ? { scale: axisScale } : {}),
+        ...common,
+      };
+      lines.push(`  const ${varName} = new ${node.nodeType}(${JSON.stringify(nlOpts)});`);
+    } else if (node.nodeType === 'MathGraph' || node.nodeType === 'DiGraph') {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new ${node.nodeType}(${JSON.stringify(atomicOpts)});`);
+    } else if (node.nodeType === 'SampleSpace') {
+      const { tree, ...restSs } = (node.props ?? {});
+      const ssOpts = { ...restSs, ...common };
+      lines.push(`  const ${varName} = new SampleSpace(${JSON.stringify(ssOpts)});`);
+      if (tree && typeof tree === 'object') {
+        lines.push(`  ${varName}.tree = ${JSON.stringify(tree)};`);
+      }
+    } else if (
+      node.nodeType === 'Angle'
+      || node.nodeType === 'RightAngle'
+      || node.nodeType === 'ArcBetweenPoints'
+      || node.nodeType === 'Sector'
+      || node.nodeType === 'Annulus'
+      || node.nodeType === 'RegularPolygon'
+      || node.nodeType === 'StarPolygon'
+      || node.nodeType === 'DashedLine'
+      || node.nodeType === 'BraceBetweenPoints'
+      || node.nodeType === 'FourierEpicycles'
+    ) {
+      const atomicOpts = { ...(node.props ?? {}), ...common };
+      lines.push(`  const ${varName} = new ${node.nodeType}(${JSON.stringify(atomicOpts)});`);
     } else {
       lines.push(`  const ${varName} = new Group(${JSON.stringify(common)});`);
+    }
+
+    nodeVarById.set(nfc(node.id), varName);
+    if (cw?.moveCamera && node.nodeType === 'Viewport3D') {
+      deferredBindings.push({ kind: 'moveCamera', varName, spec: cw.moveCamera });
+    }
+    if (cw?.pinTo3D) {
+      deferredBindings.push({ kind: 'pinTo3D', varName, spec: cw.pinTo3D });
+    }
+    if (cw?.syncMatrixNodeId && (node.nodeType === 'MathGraph' || node.nodeType === 'DiGraph')) {
+      deferredBindings.push({ kind: 'syncMatrix', varName, matrixId: nfc(cw.syncMatrixNodeId) });
+    }
+    if (cw?.animateTraversal && (node.nodeType === 'MathGraph' || node.nodeType === 'DiGraph')) {
+      deferredBindings.push({ kind: 'animateTraversal', varName, spec: cw.animateTraversal });
+    }
+    if (cw?.animateProgress) {
+      deferredBindings.push({ kind: 'animateProgress', varName, spec: cw.animateProgress });
     }
 
     const parentGroupVar = node.frameId ? frameVarByExId.get(node.frameId) : null;
@@ -3022,6 +3913,61 @@ export function generateSceneModule(blueprint, options = {}) {
         ease: 'power2.inOut',
       };
       lines.push(`  timeline.to(${varName}, { opacity: 0 }, ${JSON.stringify(exitOpts)});`);
+    }
+  }
+
+  for (const bind of deferredBindings) {
+    if (bind.kind === 'moveCamera' && bind.spec?.targets) {
+      const { targets, ...mOpts } = bind.spec;
+      lines.push(`  moveCamera(timeline, ${bind.varName}, ${JSON.stringify(targets)}, ${JSON.stringify(mOpts)});`);
+    } else if (bind.kind === 'pinTo3D' && bind.spec?.viewportId) {
+      const vpVar = nodeVarById.get(nfc(bind.spec.viewportId));
+      if (vpVar) {
+        const pt = Array.isArray(bind.spec.point) ? bind.spec.point : [0, 0, 0];
+        const pinOpts = {};
+        if (Array.isArray(bind.spec.offset)) pinOpts.offset = bind.spec.offset;
+        if (bind.spec.scaleWithDepth !== undefined) pinOpts.scaleWithDepth = Boolean(bind.spec.scaleWithDepth);
+        lines.push(`  ${vpVar}.pinNodeTo3D(${bind.varName}, ${JSON.stringify(pt)}, ${JSON.stringify(pinOpts)});`);
+      }
+    } else if (bind.kind === 'syncMatrix') {
+      const matVar = nodeVarById.get(bind.matrixId);
+      if (matVar) {
+        lines.push(`  ${bind.varName}.bindAdjacencyMatrix(${matVar});`);
+      }
+    } else if (bind.kind === 'animateTraversal' && bind.spec?.algo) {
+      const { algo, start, target, ...tOpts } = bind.spec;
+      const algoNorm = String(algo).trim().toLowerCase();
+      let runExpr = null;
+      if (algoNorm === 'bfs') {
+        runExpr = `${bind.varName}.runBfs(${JSON.stringify(start)})`;
+      } else if (algoNorm === 'dfs') {
+        runExpr = `${bind.varName}.runDfs(${JSON.stringify(start)})`;
+      } else if (algoNorm === 'dijkstra') {
+        runExpr = target !== undefined
+          ? `${bind.varName}.runDijkstra(${JSON.stringify(start)}, ${JSON.stringify(target)})`
+          : `${bind.varName}.runDijkstra(${JSON.stringify(start)})`;
+      } else if (algoNorm === 'mst') {
+        runExpr = `${bind.varName}.runMst()`;
+      } else if (algoNorm === 'topo' || algoNorm === 'toposort' || algoNorm === 'topological') {
+        runExpr = `${bind.varName}.runTopoSort()`;
+      } else if (algoNorm === 'coloring' || algoNorm === 'greedycoloring' || algoNorm === 'greedy_coloring') {
+        runExpr = `${bind.varName}.runGreedyColoring()`;
+      } else {
+        throw new ExcalidrawCodecError(
+          `Unknown animateTraversal algorithm "${algo}" (expected one of bfs, dfs, dijkstra, mst, topo, greedyColoring)`,
+        );
+      }
+      lines.push(`  ${bind.varName}.animateTraversal(timeline, ${runExpr}, ${JSON.stringify(tOpts)});`);
+    } else if (bind.kind === 'animateProgress' && bind.spec) {
+      const propName = typeof bind.spec.prop === 'string' ? bind.spec.prop : 'progress';
+      const toVal = Number.isFinite(bind.spec.to) ? bind.spec.to : 1;
+      const tOpts = {
+        at: roundPx(num(bind.spec.at, 0), 6),
+        duration: roundPx(Math.max(0.05, num(bind.spec.duration, 1.2)), 6),
+        ease: nfc(bind.spec.ease ?? 'power2.inOut'),
+      };
+      if (bind.spec.from !== undefined) tOpts.from = { [propName]: bind.spec.from };
+      lines.push(`  timeline.to(${bind.varName}, { ${JSON.stringify(propName)}: ${fmtNum(toVal)} }, ${JSON.stringify(tOpts)});`);
     }
   }
 

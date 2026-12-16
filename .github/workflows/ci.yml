@@ -617,6 +617,7 @@ jobs:
             test/w8m2.linear-complex-matrix.test.js \
             test/w8m3.three-d-engine.test.js \
             test/w8m4.geometry-graphs-calculus.test.js \
+            test/w8m5.ecosystem-studio-director.test.js \
             test/studio.v3.test.js
 
   windows-desktop:

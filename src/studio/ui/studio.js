@@ -11,6 +11,8 @@
 import {
   Composition,
   Timeline,
+  ValueTracker,
+  Signal,
   createTimelineAudioBridge,
   WebAudioPlayer,
   mulMatrix,
@@ -78,8 +80,12 @@ const dom = {
   mathLayer: document.getElementById('fm-math-layer'),
   qaOverlay: document.getElementById('qa-overlay'),
   gizmoSvg: document.getElementById('stage-gizmo-overlay'),
+  orbitGizmo: document.getElementById('fm-orbit-gizmo'),
   gizmoSnapBtn: document.getElementById('gizmo-snap-btn'),
   gizmoReadout: document.getElementById('gizmo-readout'),
+  trackerSection: document.getElementById('tracker-section'),
+  trackerPanel: document.getElementById('fm-tracker-panel'),
+  trackerResetAllBtn: document.getElementById('tracker-reset-all-btn'),
   characterDirectorPanel: document.getElementById('character-director-panel'),
   spatialMinimapSection: document.getElementById('spatial-minimap-section'),
   spatialMinimapToggleBtn: document.getElementById('spatial-minimap-toggle-btn'),
@@ -163,6 +169,10 @@ const state = {
   characterPanel: null,
   characterOverrides: new Map(),
   previewCharacterSlot: null,
+  trackerOverrides: new Map(),
+  discoveredTrackers: [],
+  previewCamera3dOverrides: new Map(),
+  orbitPreDragSnap: null,
   dopeDragSnapshot: null,
   layoutSidecar: { version: 1, nodes: {}, waypoints: {} },
   spatialWorld: { zones: [], waypoints: [], overviewCamera: null },
@@ -253,6 +263,7 @@ function clearUndoHistory() {
   state.history.undoStack.length = 0;
   state.history.redoStack.length = 0;
   state.gizmoIkPreDragSnap = null;
+  state.orbitPreDragSnap = null;
   state.markerDragEditBefore = null;
   state.curvePrePreviewSnapshot = null;
   updateUndoRedoUi();
@@ -348,7 +359,7 @@ async function applyEditSnapshot(snapshot, kind = 'edit') {
       state.spatialWorld = extractClientSpatialWorld(stage, tl, nextSpatialWorld);
     }
     if (state.baseLayoutDefaults) {
-      applyLayoutToStage(stage, tl, state.baseLayoutDefaults);
+      applyLayoutToStage(stage, tl, state.baseLayoutDefaults, { isBaseReset: true });
     }
     applyLayoutToStage(stage, tl, state.layoutSidecar);
   }
@@ -618,9 +629,14 @@ function collectNodes(stage, camera, width, height, t) {
     return { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) };
   };
 
-  const visit = (node, layer, hostMat = null, hostParallax = null) => {
+  const visit = (node, layer, hostMat = null, hostParallax = null, alwaysRedrawParentId = null) => {
     if (!node || visited.has(node)) return;
     visited.add(node);
+    const typeName = nfc(node.constructor?.name || node.type || 'Node');
+    const isAr = typeName === 'AlwaysRedraw'
+      || (typeof node.rebuild === 'function' && (typeof node._builderFn === 'function' || typeof node.builderFn === 'function'));
+    const isVp3d = typeName === 'Viewport3D'
+      || (node.camera3d && typeof node.camera3d === 'object' && typeof node.camera3d.project === 'function');
     if (node.id !== 'stage_root' && node.id !== 'stage_hud') {
       let bounds = { x: 0, y: 0, width: 0, height: 0 };
       try {
@@ -630,10 +646,15 @@ function collectNodes(stage, camera, width, height, t) {
       }
       rows.push({
         id: nfc(node.id || 'node'),
-        type: nfc(node.constructor?.name || node.type || 'Node'),
+        type: typeName,
         layer,
         opacity: Number.isFinite(node.opacity) ? node.opacity : 1,
         visible: node.visible !== false,
+        isAlwaysRedraw: isAr,
+        childCount: Array.isArray(node.children) ? node.children.length : 0,
+        hasKeyFn: isAr && (typeof node._keyFn === 'function' || typeof node.keyFn === 'function'),
+        alwaysRedrawParentId,
+        isViewport3D: isVp3d,
         bounds: {
           x: Number.isFinite(bounds?.x) ? bounds.x : 0,
           y: Number.isFinite(bounds?.y) ? bounds.y : 0,
@@ -642,6 +663,7 @@ function collectNodes(stage, camera, width, height, t) {
         },
       });
     }
+    const nextArParentId = alwaysRedrawParentId ?? (isAr ? nfc(node.id || 'always_redraw') : null);
     if (node._planeNodes instanceof Map) {
       const planeMap = Array.isArray(node.planes) ? new Map(node.planes.map((p) => [p?.id, p])) : null;
       const mpmMat = typeof node.getWorldMatrix === 'function'
@@ -661,12 +683,12 @@ function collectNodes(stage, camera, width, height, t) {
         const px = (Number.isFinite(planeSpec?.x) ? planeSpec.x : 0) + dx;
         const py = (Number.isFinite(planeSpec?.y) ? planeSpec.y : 0) + dy;
         const nextHostMat = mulMatrix(baseHostMat, [1, 0, 0, 1, px, py]);
-        visit(pNode, layer, nextHostMat, effParallax);
+        visit(pNode, layer, nextHostMat, effParallax, nextArParentId);
       }
     }
     if (Array.isArray(node.children)) {
       for (const child of node.children) {
-        visit(child, layer, hostMat, hostParallax);
+        visit(child, layer, hostMat, hostParallax, nextArParentId);
       }
     }
   };
@@ -701,20 +723,42 @@ function renderInspector() {
     t,
   );
 
+  const selectedNodeId = state.gizmo?.selected?.kind === 'node' ? nfc(state.gizmo.selected.id) : null;
+  const formatBoundMeta = (item) => {
+    const b = item.bounds;
+    const base = `op:${safeNum(item.opacity, 2)} [${safeNum(b.x, 0)},${safeNum(b.y, 0)} ${safeNum(b.width, 0)}×${safeNum(b.height, 0)}]`;
+    if (item.isAlwaysRedraw) {
+      return `children:${item.childCount} · ${item.hasKeyFn ? 'key:cached' : 'key:frame'} · ${base}`;
+    }
+    if (item.alwaysRedrawParentId) {
+      return `ephemeral→${item.alwaysRedrawParentId} · ${base}`;
+    }
+    return base;
+  };
+  const renderRowTitle = (titleEl, item) => {
+    titleEl.textContent = `${item.id} (${item.type})`;
+    if (item.isAlwaysRedraw) {
+      const badge = document.createElement('span');
+      badge.className = 'fm-badge-reactive';
+      badge.textContent = 'REACTIVE';
+      titleEl.appendChild(badge);
+    }
+  };
+
   const existingRows = Array.from(dom.boundsInspector.children);
   const canReuse = existingRows.length === nodes.length
-    && existingRows.every((row, idx) => row.dataset.nodeId === nodes[idx].id);
+    && existingRows.every((row, idx) => (
+      row.dataset.nodeId === nodes[idx].id
+      && row.dataset.isReactive === String(Boolean(nodes[idx].isAlwaysRedraw))
+      && (row.dataset.arParent || '') === (nodes[idx].alwaysRedrawParentId || '')
+    ));
 
   if (canReuse) {
     for (let i = 0; i < nodes.length; i++) {
       const item = nodes[i];
       const row = existingRows[i];
-      const b = item.bounds;
-      const nextTitle = `${item.id} (${item.type})`;
-      const nextMeta = `op:${safeNum(item.opacity, 2)} [${safeNum(b.x, 0)},${safeNum(b.y, 0)} ${safeNum(b.width, 0)}×${safeNum(b.height, 0)}]`;
-      if (row.firstChild && row.firstChild.textContent !== nextTitle) {
-        row.firstChild.textContent = nextTitle;
-      }
+      row.classList.toggle('is-selected', selectedNodeId === item.id);
+      const nextMeta = formatBoundMeta(item);
       if (row.lastChild && row.lastChild.textContent !== nextMeta) {
         row.lastChild.textContent = nextMeta;
       }
@@ -725,19 +769,26 @@ function renderInspector() {
     for (const item of nodes) {
       const row = document.createElement('div');
       row.className = 'fm-bound-row';
+      if (item.isAlwaysRedraw) row.classList.add('is-reactive');
+      if (item.alwaysRedrawParentId) row.classList.add('is-reactive-child');
+      if (selectedNodeId === item.id) row.classList.add('is-selected');
       row.dataset.nodeId = item.id;
+      row.dataset.nodeType = item.type;
+      row.dataset.isReactive = String(Boolean(item.isAlwaysRedraw));
+      if (item.alwaysRedrawParentId) {
+        row.dataset.arParent = item.alwaysRedrawParentId;
+      }
       row.addEventListener('click', () => {
         state.gizmo?.selectNode(item.id);
       });
 
       const title = document.createElement('div');
       title.className = 'fm-bound-id';
-      title.textContent = `${item.id} (${item.type})`;
+      renderRowTitle(title, item);
 
       const meta = document.createElement('div');
       meta.className = 'fm-bound-meta';
-      const b = item.bounds;
-      meta.textContent = `op:${safeNum(item.opacity, 2)} [${safeNum(b.x, 0)},${safeNum(b.y, 0)} ${safeNum(b.width, 0)}×${safeNum(b.height, 0)}]`;
+      meta.textContent = formatBoundMeta(item);
 
       row.appendChild(title);
       row.appendChild(meta);
@@ -747,6 +798,7 @@ function renderInspector() {
   }
   state.dopeSheet?.updatePlayhead(frame, state.durationInFrames);
   updateMarkerActiveStates(t);
+  renderTrackerPanel();
 }
 
 function updateMarkerActiveStates(t) {
@@ -1142,6 +1194,494 @@ function applyProxyCanvasDimensions() {
   if (dom.canvas.height !== targetH) dom.canvas.height = targetH;
 }
 
+function isValueTrackerLike(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  if (obj instanceof ValueTracker || obj instanceof Signal) {
+    return typeof obj.value === 'number' && Number.isFinite(obj.value);
+  }
+  if (obj.children || typeof obj.render === 'function') return false;
+  return (
+    typeof obj.value === 'number'
+    && Number.isFinite(obj.value)
+    && (
+      typeof obj.getValue === 'function'
+      || typeof obj.setValue === 'function'
+      || typeof obj.get === 'function'
+      || typeof obj.set === 'function'
+    )
+  );
+}
+
+function readTrackerValue(tracker) {
+  if (!tracker) return 0;
+  if (typeof tracker.getValue === 'function') {
+    const v = tracker.getValue();
+    if (Number.isFinite(v)) return v;
+  }
+  if (typeof tracker.get === 'function') {
+    const v = tracker.get();
+    if (Number.isFinite(v)) return v;
+  }
+  return Number.isFinite(tracker.value) ? tracker.value : 0;
+}
+
+function writeTrackerValue(tracker, val) {
+  if (!tracker || !Number.isFinite(val)) return;
+  if (typeof tracker.setValue === 'function') {
+    tracker.setValue(val);
+  } else if (typeof tracker.set === 'function') {
+    tracker.set(val);
+  } else {
+    tracker.value = val;
+  }
+}
+
+function computeTrackerRange(tracker, timeline) {
+  const vals = [];
+  const initVal = Number.isFinite(tracker?._initialValue) ? tracker._initialValue : readTrackerValue(tracker);
+  if (Number.isFinite(initVal)) vals.push(initVal);
+  if (timeline && Array.isArray(timeline.tweens)) {
+    for (const tw of timeline.tweens) {
+      if (tw?.target !== tracker) continue;
+      if (Number.isFinite(tw.props?.value)) vals.push(tw.props.value);
+      if (Number.isFinite(tw.from?.value)) vals.push(tw.from.value);
+      if (Number.isFinite(tw._resolvedFrom?.value)) vals.push(tw._resolvedFrom.value);
+    }
+  }
+  const explicitMin = Number.isFinite(tracker?.min) ? tracker.min : (Number.isFinite(tracker?.meta?.min) ? tracker.meta.min : null);
+  const explicitMax = Number.isFinite(tracker?.max) ? tracker.max : (Number.isFinite(tracker?.meta?.max) ? tracker.meta.max : null);
+  const explicitStep = Number.isFinite(tracker?.step) && tracker.step > 0
+    ? tracker.step
+    : (Number.isFinite(tracker?.meta?.step) && tracker.meta.step > 0 ? tracker.meta.step : null);
+
+  let minV = vals.length > 0 ? Math.min(...vals) : 0;
+  let maxV = vals.length > 0 ? Math.max(...vals) : 1;
+  const absMag = Number.isFinite(initVal) ? Math.abs(initVal) : 0;
+  if (explicitMin !== null && explicitMax !== null && explicitMax > explicitMin) {
+    minV = explicitMin;
+    maxV = explicitMax;
+  } else if (explicitMin !== null && explicitMax === null) {
+    const dataMax = vals.length > 0 ? Math.max(...vals) : explicitMin;
+    const baseSpan = Math.max(2, dataMax - explicitMin, absMag * 0.5, Math.abs(explicitMin) * 0.25);
+    minV = explicitMin;
+    maxV = dataMax > explicitMin
+      ? Math.ceil((dataMax + baseSpan * 0.25) * 10) / 10
+      : Math.ceil((explicitMin + baseSpan) * 10) / 10;
+    if (maxV <= minV) {
+      maxV = minV + Math.max(1, Math.abs(minV) * 0.25);
+    }
+  } else if (explicitMax !== null && explicitMin === null) {
+    const dataMin = vals.length > 0 ? Math.min(...vals) : explicitMax;
+    const baseSpan = Math.max(2, explicitMax - dataMin, absMag * 0.5, Math.abs(explicitMax) * 0.25);
+    maxV = explicitMax;
+    if (dataMin < explicitMax) {
+      minV = dataMin >= 0 && dataMin <= 1 && explicitMax > 0
+        ? 0
+        : Math.floor((dataMin - baseSpan * 0.25) * 10) / 10;
+    } else {
+      minV = Math.floor((explicitMax - baseSpan) * 10) / 10;
+    }
+    if (minV >= maxV) {
+      minV = maxV - Math.max(1, Math.abs(maxV) * 0.25);
+    }
+  } else if (minV >= 0 && maxV <= 1) {
+    minV = 0;
+    maxV = 1;
+  } else {
+    const span = Math.max(2, maxV - minV, absMag * 0.5);
+    const pad = span * 0.25;
+    minV = Math.floor((minV - pad) * 10) / 10;
+    maxV = Math.ceil((maxV + pad) * 10) / 10;
+  }
+  if (!(maxV > minV)) {
+    maxV = minV + 1;
+  }
+  const span = Math.max(1e-3, maxV - minV);
+  const step = explicitStep ?? (span <= 2 ? 0.01 : span <= 20 ? 0.05 : 0.1);
+  return { min: minV, max: maxV, step };
+}
+
+function discoverValueTrackers(stage, timeline, compCtx, comp) {
+  const entries = [];
+  const seen = new Set();
+  const usedKeys = new Set();
+
+  const register = (rawName, candidate) => {
+    if (!isValueTrackerLike(candidate) || seen.has(candidate)) return;
+    seen.add(candidate);
+    const baseName = nfc(
+      rawName
+      || candidate.name
+      || candidate.id
+      || candidate.label
+      || `tracker_${entries.length + 1}`,
+    );
+    let key = baseName;
+    let suffix = 2;
+    while (usedKeys.has(key)) {
+      key = `${baseName}_${suffix++}`;
+    }
+    usedKeys.add(key);
+    const range = computeTrackerRange(candidate, timeline);
+    const initialVal = Number.isFinite(candidate._initialValue)
+      ? candidate._initialValue
+      : readTrackerValue(candidate);
+    entries.push({
+      key,
+      name: baseName,
+      tracker: candidate,
+      min: range.min,
+      max: range.max,
+      step: range.step,
+      initialValue: initialVal,
+      timelineValue: initialVal,
+    });
+  };
+
+  const registerCollection = (col, prefix = '') => {
+    if (!col) return;
+    if (col instanceof Map) {
+      for (const [k, v] of col.entries()) {
+        register(prefix ? `${prefix}.${k}` : String(k), v);
+      }
+    } else if (Array.isArray(col)) {
+      col.forEach((v, idx) => register(prefix ? `${prefix}_${idx}` : null, v));
+    } else if (typeof col === 'object') {
+      for (const [k, v] of Object.entries(col)) {
+        register(prefix ? `${prefix}.${k}` : k, v);
+      }
+    }
+  };
+
+  if (stage && typeof stage.getTrackers === 'function') {
+    registerCollection(stage.getTrackers());
+  }
+  registerCollection(compCtx?.setupResult?.trackers);
+  registerCollection(comp?.scene?.trackers);
+  registerCollection(comp?.trackers);
+  registerCollection(stage?.meta?.trackers);
+
+  const visitedNodes = new WeakSet();
+  const scanNode = (node) => {
+    if (!node || visitedNodes.has(node)) return;
+    visitedNodes.add(node);
+    const nId = nfc(node.id || '');
+    if (node.meta?.valueTracker) register(nId ? `${nId}.value` : null, node.meta.valueTracker);
+    if (node.meta?.trackers) registerCollection(node.meta.trackers, nId);
+    if (node.tracker) register(nId ? `${nId}.tracker` : null, node.tracker);
+    if (node.valueTracker) register(nId ? `${nId}.value` : null, node.valueTracker);
+    if (node._planeNodes instanceof Map) {
+      for (const pn of node._planeNodes.values()) scanNode(pn);
+    }
+    if (Array.isArray(node.children)) {
+      for (const ch of node.children) scanNode(ch);
+    }
+  };
+  if (stage?.root) scanNode(stage.root);
+  if (stage?.hud) scanNode(stage.hud);
+
+  if (timeline?._targets) {
+    for (const target of timeline._targets) {
+      register(null, target);
+    }
+  }
+  if (Array.isArray(timeline?.tweens)) {
+    for (const tw of timeline.tweens) {
+      if (tw?.target) register(tw.label ? `${tw.label}` : null, tw.target);
+    }
+  }
+
+  return entries;
+}
+
+const SIDECAR_CAMERA3D_UPDATER_ID = '__fm_sidecar_camera3d';
+const SIDECAR_CAMERA3D_SKIP_SET = new Set([SIDECAR_CAMERA3D_UPDATER_ID]);
+
+function runNodeUpdaters(stage, timeline, frame, t, { skipUpdaterIds = null, skipUpdaterForNodes = null, runCompEvaluate = false } = {}) {
+  if (!stage) return;
+  const updaterEntries = [];
+  const updaterVisited = new Set();
+  let treeVisitIdx = 0;
+  const collectUpdaters = (obj) => {
+    if (!obj || typeof obj !== 'object' || updaterVisited.has(obj)) return;
+    updaterVisited.add(obj);
+    const myTreeIdx = treeVisitIdx++;
+    if (!obj._updatersSuspended && Array.isArray(obj._updaters) && obj._updaters.length > 0) {
+      const skipOnThisNode = !skipUpdaterForNodes || skipUpdaterForNodes.has(obj);
+      for (const u of obj._updaters) {
+        if (skipOnThisNode && skipUpdaterIds && u.id && skipUpdaterIds.has(u.id)) continue;
+        updaterEntries.push({
+          node: obj,
+          ref: u,
+          fn: u.fn,
+          priority: u.priority,
+          regOrder: u.regOrder,
+          treeIdx: myTreeIdx,
+          localOrder: u.localOrder,
+        });
+      }
+    }
+    if (Array.isArray(obj.children)) {
+      for (const ch of obj.children) collectUpdaters(ch);
+    }
+  };
+  collectUpdaters(stage.root);
+  collectUpdaters(stage.hud);
+  if (timeline?._targets) {
+    for (const target of timeline._targets) collectUpdaters(target);
+  }
+  if (updaterEntries.length > 0) {
+    updaterEntries.sort((a, b) => {
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      const ra = a.regOrder ?? Infinity;
+      const rb = b.regOrder ?? Infinity;
+      if (ra !== rb) return ra - rb;
+      if (a.treeIdx !== b.treeIdx) return a.treeIdx - b.treeIdx;
+      return a.localOrder - b.localOrder;
+    });
+    for (const u of updaterEntries) {
+      if (u.node._updatersSuspended || !u.node._updaters?.includes(u.ref)) continue;
+      u.fn(u.node, t, frame, timeline);
+    }
+  }
+
+  // Re-evaluate AlwaysRedraw and any node with onTimelineEvaluate
+  const evalVisited = new Set();
+  const notifyEval = (obj) => {
+    if (!obj || typeof obj !== 'object' || evalVisited.has(obj)) return;
+    evalVisited.add(obj);
+    if (typeof obj.onTimelineEvaluate === 'function') {
+      obj.onTimelineEvaluate(t, timeline);
+    }
+    if (Array.isArray(obj.children)) {
+      for (const ch of obj.children) notifyEval(ch);
+    }
+  };
+  notifyEval(stage.root);
+  notifyEval(stage.hud);
+
+  if (runCompEvaluate && typeof state.comp?._evaluate === 'function') {
+    state.comp._evaluate(frame, state.compCtx);
+  }
+  invalidateTreeBounds(stage.root);
+  invalidateTreeBounds(stage.hud);
+}
+
+function applyTrackerOverridesAndReevaluate(frame, t) {
+  const stage = state.compCtx?.stage;
+  const tl = state.compCtx?.timeline;
+  if (!stage) return;
+
+  for (const entry of state.discoveredTrackers) {
+    entry.timelineValue = readTrackerValue(entry.tracker);
+  }
+  if (state.trackerOverrides.size === 0) return;
+
+  let anyApplied = false;
+  for (const entry of state.discoveredTrackers) {
+    if (state.trackerOverrides.has(entry.key)) {
+      const ovVal = state.trackerOverrides.get(entry.key);
+      if (Number.isFinite(ovVal)) {
+        writeTrackerValue(entry.tracker, ovVal);
+        anyApplied = true;
+      }
+    }
+  }
+  if (!anyApplied) return;
+
+  runNodeUpdaters(stage, tl, frame, t, { runCompEvaluate: true });
+}
+
+function renderTrackerPanel() {
+  if (!dom.trackerSection || !dom.trackerPanel) return;
+  const list = state.discoveredTrackers || [];
+  if (list.length === 0) {
+    dom.trackerSection.hidden = true;
+    dom.trackerPanel.textContent = '';
+    return;
+  }
+  dom.trackerSection.hidden = false;
+  if (dom.trackerResetAllBtn) {
+    dom.trackerResetAllBtn.disabled = state.trackerOverrides.size === 0;
+  }
+
+  const existing = Array.from(dom.trackerPanel.children);
+  const canReuse = existing.length === list.length
+    && existing.every((el, idx) => el.dataset.trackerKey === list[idx].key);
+
+  const activeEl = document.activeElement;
+  if (canReuse) {
+    for (let i = 0; i < list.length; i++) {
+      const entry = list[i];
+      const card = existing[i];
+      const isOv = state.trackerOverrides.has(entry.key);
+      const val = isOv ? state.trackerOverrides.get(entry.key) : readTrackerValue(entry.tracker);
+      card.classList.toggle('is-overridden', isOv);
+      card.dataset.overridden = String(isOv);
+      const valSpan = card.querySelector('.fm-tracker-value');
+      if (valSpan) {
+        valSpan.textContent = safeNum(val, 3);
+      }
+      const slider = card.querySelector('.fm-tracker-slider');
+      if (slider && slider !== activeEl) {
+        const nextMin = Math.min(entry.min, val);
+        const nextMax = Math.max(entry.max, val);
+        slider.min = String(nextMin);
+        slider.max = String(nextMax);
+        slider.value = String(val);
+      }
+      const numInp = card.querySelector('.fm-tracker-num');
+      if (numInp && numInp !== activeEl) {
+        numInp.value = safeNum(val, 3);
+      }
+      const resetBtn = card.querySelector('.fm-tracker-reset');
+      if (resetBtn) resetBtn.disabled = !isOv;
+    }
+    return;
+  }
+
+  dom.trackerPanel.textContent = '';
+  const frag = document.createDocumentFragment();
+  for (const entry of list) {
+    const isOv = state.trackerOverrides.has(entry.key);
+    const val = isOv ? state.trackerOverrides.get(entry.key) : readTrackerValue(entry.tracker);
+
+    const card = document.createElement('div');
+    card.className = 'fm-tracker-card';
+    if (isOv) card.classList.add('is-overridden');
+    card.dataset.trackerKey = entry.key;
+    card.dataset.trackerName = entry.name;
+    card.dataset.overridden = String(isOv);
+
+    const header = document.createElement('div');
+    header.className = 'fm-tracker-header';
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'fm-tracker-name';
+    nameSpan.textContent = entry.name;
+    const valSpan = document.createElement('span');
+    valSpan.className = 'fm-tracker-value';
+    valSpan.textContent = safeNum(val, 3);
+    header.appendChild(nameSpan);
+    header.appendChild(valSpan);
+
+    const controls = document.createElement('div');
+    controls.className = 'fm-tracker-controls';
+
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.className = 'fm-tracker-slider';
+    slider.min = String(Math.min(entry.min, val));
+    slider.max = String(Math.max(entry.max, val));
+    slider.step = String(entry.step);
+    slider.value = String(val);
+    slider.setAttribute('aria-label', `${entry.name} slider`);
+
+    const numInp = document.createElement('input');
+    numInp.type = 'number';
+    numInp.className = 'fm-tracker-num';
+    numInp.step = String(entry.step);
+    numInp.value = safeNum(val, 3);
+    numInp.setAttribute('aria-label', `${entry.name} value`);
+
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'fm-btn fm-btn-sm fm-tracker-reset';
+    resetBtn.textContent = 'Reset';
+    resetBtn.disabled = !isOv;
+
+    const applyLiveVal = (raw) => {
+      if (typeof raw === 'string' && raw.trim() === '') return;
+      const n = Number(raw);
+      if (!Number.isFinite(n)) return;
+      state.trackerOverrides.set(entry.key, n);
+      renderCurrentFrame();
+    };
+
+    slider.addEventListener('input', () => applyLiveVal(slider.value));
+    numInp.addEventListener('input', () => applyLiveVal(numInp.value));
+    numInp.addEventListener('change', () => applyLiveVal(numInp.value));
+    resetBtn.addEventListener('click', () => {
+      state.trackerOverrides.delete(entry.key);
+      renderCurrentFrame();
+      setStatus(`Restored tracker '${entry.name}' to timeline`);
+    });
+
+    controls.appendChild(slider);
+    controls.appendChild(numInp);
+    controls.appendChild(resetBtn);
+
+    card.appendChild(header);
+    card.appendChild(controls);
+    frag.appendChild(card);
+  }
+  dom.trackerPanel.appendChild(frag);
+}
+
+function applyCamera3dOverrides(stage, frame, t) {
+  if (!stage) return;
+  const sidecarNodes = state.layoutSidecar?.nodes && typeof state.layoutSidecar.nodes === 'object'
+    ? state.layoutSidecar.nodes
+    : {};
+  const hasPreview = state.previewCamera3dOverrides.size > 0;
+  const hasSidecar = Object.values(sidecarNodes).some((p) => p && typeof p.camera3d === 'object');
+  if (!hasPreview && !hasSidecar) return;
+
+  let anyChanged = false;
+  const previewNodes = new Set();
+  const visited = new WeakSet();
+  const walk = (node) => {
+    if (!node || visited.has(node)) return;
+    visited.add(node);
+    if (node.camera3d && typeof node.camera3d === 'object') {
+      const keys = [nfc(node.id), nfc(node.meta?.fremion?.nodeId)].filter(Boolean);
+      let camPatch = null;
+      for (const k of keys) {
+        if (state.previewCamera3dOverrides.has(k)) {
+          camPatch = state.previewCamera3dOverrides.get(k);
+          previewNodes.add(node);
+          break;
+        }
+      }
+      if (!camPatch) {
+        for (const k of keys) {
+          if (Object.hasOwn(sidecarNodes, k) && sidecarNodes[k]?.camera3d && typeof sidecarNodes[k].camera3d === 'object') {
+            camPatch = sidecarNodes[k].camera3d;
+            break;
+          }
+        }
+      }
+      if (camPatch && typeof camPatch === 'object') {
+        const nearClip = Number.isFinite(node.camera3d.nearClip) ? node.camera3d.nearClip : 0.25;
+        for (const prop of ['phi', 'theta', 'gamma', 'zoom', 'distance']) {
+          if (Number.isFinite(camPatch[prop])) {
+            if (prop === 'zoom' && camPatch[prop] <= 0) continue;
+            if (prop === 'distance' && camPatch[prop] <= nearClip) continue;
+            if (!Object.is(node.camera3d[prop], camPatch[prop])) {
+              node.camera3d[prop] = camPatch[prop];
+              anyChanged = true;
+            }
+          }
+        }
+      }
+    }
+    if (node._planeNodes instanceof Map) {
+      for (const pn of node._planeNodes.values()) walk(pn);
+    }
+    if (Array.isArray(node.children)) {
+      for (const ch of node.children) walk(ch);
+    }
+  };
+  walk(stage.root);
+  walk(stage.hud);
+
+  if (anyChanged || hasPreview) {
+    runNodeUpdaters(stage, state.compCtx?.timeline ?? null, frame, t, {
+      skipUpdaterIds: SIDECAR_CAMERA3D_SKIP_SET,
+      skipUpdaterForNodes: previewNodes.size > 0 ? previewNodes : null,
+    });
+  }
+}
+
 function renderCurrentFrame() {
   if (!state.comp || !state.compCtx) return;
   const maxFrame = Math.max(0, state.durationInFrames - 1);
@@ -1151,7 +1691,17 @@ function renderCurrentFrame() {
   const fps = state.fps > 0 ? state.fps : 60;
   const t = frame / fps;
 
+  // Restore every discovered ValueTracker to its baseline before timeline evaluation
+  // so non-tweened trackers cleanly revert on Reset instead of staying stuck at overridden values.
+  for (const entry of state.discoveredTrackers) {
+    if (Number.isFinite(entry.initialValue)) {
+      writeTrackerValue(entry.tracker, entry.initialValue);
+    }
+  }
+
   state.comp.evaluate(frame, state.compCtx);
+  applyTrackerOverridesAndReevaluate(frame, t);
+  applyCamera3dOverrides(state.compCtx.stage, frame, t);
   applyCharacterOverrides();
   applyProxyCanvasDimensions();
   canvasCtx.save();
@@ -1446,7 +1996,7 @@ function extractClientSpatialWorld(stage, timeline, metaSpatial) {
   };
 }
 
-function applyLayoutToStage(stage, timeline, layout) {
+function applyLayoutToStage(stage, timeline, layout, { isBaseReset = false, preserveMissingCamera3d = false } = {}) {
   if (!stage || !layout || typeof layout !== 'object') return;
   const nodesMap = layout.nodes && typeof layout.nodes === 'object' ? layout.nodes : {};
   const visited = new WeakSet();
@@ -1454,22 +2004,61 @@ function applyLayoutToStage(stage, timeline, layout) {
     if (!node || visited.has(node)) return;
     visited.add(node);
     const keys = [nfc(node.id), nfc(node.meta?.fremion?.nodeId)].filter(Boolean);
+    let matchedPatch = null;
     for (const k of keys) {
       if (Object.hasOwn(nodesMap, k)) {
-        const patch = nodesMap[k];
-        if (patch && typeof patch === 'object') {
-          for (const prop of ['x', 'y', 'scaleX', 'scaleY', 'rotation']) {
-            if (Number.isFinite(patch[prop])) {
-              node[prop] = patch[prop];
-              if (node._initialState && typeof node._initialState === 'object') {
-                node._initialState[prop] = patch[prop];
-              }
-            }
-          }
-          node.invalidateBounds?.();
-        }
+        matchedPatch = nodesMap[k];
         break;
       }
+    }
+    if (matchedPatch && typeof matchedPatch === 'object') {
+      for (const prop of ['x', 'y', 'scaleX', 'scaleY', 'rotation']) {
+        if (Number.isFinite(matchedPatch[prop])) {
+          node[prop] = matchedPatch[prop];
+          if (node._initialState && typeof node._initialState === 'object') {
+            node._initialState[prop] = matchedPatch[prop];
+          }
+        }
+      }
+      if (node.camera3d && typeof node.camera3d === 'object') {
+        if (matchedPatch.camera3d && typeof matchedPatch.camera3d === 'object') {
+          const nearClip = Number.isFinite(node.camera3d.nearClip) ? node.camera3d.nearClip : 0.25;
+          const camEntries = [];
+          for (const cProp of ['phi', 'theta', 'gamma', 'zoom', 'distance']) {
+            if (Number.isFinite(matchedPatch.camera3d[cProp])) {
+              const cVal = matchedPatch.camera3d[cProp];
+              if (cProp === 'zoom' && cVal <= 0) continue;
+              if (cProp === 'distance' && cVal <= nearClip) continue;
+              node.camera3d[cProp] = cVal;
+              if (node.camera3d._initialState && typeof node.camera3d._initialState === 'object') {
+                node.camera3d._initialState[cProp] = cVal;
+              }
+              if (node._initialCamera3d && typeof node._initialCamera3d === 'object') {
+                node._initialCamera3d[cProp] = cVal;
+              }
+              if (node._initialState && typeof node._initialState === 'object') {
+                node._initialState[cProp] = cVal;
+              }
+              camEntries.push([cProp, cVal]);
+            }
+          }
+          if (!isBaseReset && camEntries.length > 0 && typeof node.addUpdater === 'function') {
+            node.addUpdater((n) => {
+              if (!n?.camera3d) return;
+              for (let i = 0; i < camEntries.length; i++) {
+                n.camera3d[camEntries[i][0]] = camEntries[i][1];
+              }
+            }, { priority: -1e9, id: SIDECAR_CAMERA3D_UPDATER_ID });
+          } else if (isBaseReset || (!preserveMissingCamera3d && camEntries.length === 0)) {
+            node.removeUpdater?.(SIDECAR_CAMERA3D_UPDATER_ID);
+          }
+        } else if (isBaseReset || !preserveMissingCamera3d) {
+          node.removeUpdater?.(SIDECAR_CAMERA3D_UPDATER_ID);
+        }
+      }
+      node.invalidateBounds?.();
+    } else if (node.camera3d && (isBaseReset || !preserveMissingCamera3d)) {
+      node.removeUpdater?.(SIDECAR_CAMERA3D_UPDATER_ID);
     }
     if (node._planeNodes instanceof Map) {
       for (const pNode of node._planeNodes.values()) walk(pNode);
@@ -1605,8 +2194,15 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
 
   state.comp = comp;
   state.compCtx = compCtx;
+  if (!preserveFrame) {
+    state.gizmo?.clearSelection?.();
+  }
   state.characterOverrides.clear();
+  state.trackerOverrides.clear();
+  state.previewCamera3dOverrides.clear();
+  state.orbitPreDragSnap = null;
   state.previewCharacterSlot = null;
+  state.discoveredTrackers = discoverValueTrackers(compCtx.stage, timeline, compCtx, comp);
   state.spatialWorld = extractClientSpatialWorld(compCtx.stage, timeline, meta.spatialWorld);
   // Capture pristine pre-sidecar transforms so Undo back to empty sidecar restores exact initial coordinates
   const baseNodes = {};
@@ -1614,13 +2210,23 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
     if (!n || seen.has(n)) return;
     seen.add(n);
     if (n.id && n.id !== 'stage_root' && n.id !== 'stage_hud') {
-      baseNodes[nfc(n.id)] = {
+      const entry = {
         x: Number.isFinite(n.x) ? n.x : 0,
         y: Number.isFinite(n.y) ? n.y : 0,
         scaleX: Number.isFinite(n.scaleX) ? n.scaleX : 1,
         scaleY: Number.isFinite(n.scaleY) ? n.scaleY : 1,
         rotation: Number.isFinite(n.rotation) ? n.rotation : 0,
       };
+      if (n.camera3d && typeof n.camera3d === 'object') {
+        entry.camera3d = {
+          phi: Number.isFinite(n.camera3d.phi) ? n.camera3d.phi : 1.134,
+          theta: Number.isFinite(n.camera3d.theta) ? n.camera3d.theta : -0.7854,
+          gamma: Number.isFinite(n.camera3d.gamma) ? n.camera3d.gamma : 0,
+          zoom: Number.isFinite(n.camera3d.zoom) ? n.camera3d.zoom : 1,
+          distance: Number.isFinite(n.camera3d.distance) ? n.camera3d.distance : 12,
+        };
+      }
+      baseNodes[nfc(n.id)] = entry;
     }
     if (n._planeNodes instanceof Map) {
       for (const pn of n._planeNodes.values()) walkBase(pn, seen);
@@ -1918,6 +2524,7 @@ function initStudioControllers() {
       svg: dom.gizmoSvg,
       readoutEl: dom.gizmoReadout,
       snapBtn: dom.gizmoSnapBtn,
+      orbitOverlayEl: dom.orbitGizmo,
       getStageContext: () => ({
         stage: state.compCtx?.stage ?? null,
         camera: state.compCtx?.camera ?? null,
@@ -1927,11 +2534,106 @@ function initStudioControllers() {
         fps: state.fps,
         waypoints: state.spatialWorld?.waypoints ?? [],
       }),
+      getBaseCamera3d: (nodeId) => state.baseLayoutDefaults?.nodes?.[nfc(nodeId)]?.camera3d ?? null,
       onSelectTarget: (sel) => {
         if (sel?.kind === 'waypoint') {
           state.minimap?.setSelectedWaypoint(sel.id);
         } else if (sel?.kind === 'node') {
           state.characterPanel?.setSelectedRig(sel.id);
+          if (sel.routedFromChildId) {
+            setStatus(`Reactive child '${sel.routedFromChildId}' routed to AlwaysRedraw '${sel.id}'`);
+          }
+        }
+        renderInspector();
+      },
+      onPreviewCamera3D: ({ id, camera3d, cancelled }) => {
+        if (!id || !state.compCtx?.stage) return;
+        const nid = nfc(id);
+        if (cancelled) {
+          state.orbitPreDragSnap = null;
+          state.previewCamera3dOverrides.delete(nid);
+          if (state.baseLayoutDefaults) {
+            applyLayoutToStage(state.compCtx.stage, state.compCtx.timeline, state.baseLayoutDefaults, { isBaseReset: true });
+          }
+          applyLayoutToStage(state.compCtx.stage, state.compCtx.timeline, state.layoutSidecar);
+          renderCurrentFrame();
+          return;
+        }
+        if (!state.orbitPreDragSnap) {
+          state.orbitPreDragSnap = captureEditSnapshot();
+        }
+        if (camera3d && typeof camera3d === 'object') {
+          state.previewCamera3dOverrides.set(nid, { ...camera3d });
+        }
+        renderCurrentFrame();
+      },
+      onCommitCamera3D: async ({ id, camera3d, reset }) => {
+        if (!id || (!reset && !camera3d)) return;
+        const nid = nfc(id);
+        const beforeSnap = state.orbitPreDragSnap ?? captureEditSnapshot();
+        state.orbitPreDragSnap = null;
+        state.previewCamera3dOverrides.delete(nid);
+
+        const nextLayout = {
+          version: 1,
+          nodes: { ...(state.layoutSidecar?.nodes || {}) },
+          waypoints: { ...(state.layoutSidecar?.waypoints || {}) },
+        };
+        if (reset) {
+          if (nextLayout.nodes[nid] && typeof nextLayout.nodes[nid] === 'object') {
+            const { camera3d: _removed, ...restNode } = nextLayout.nodes[nid];
+            if (Object.keys(restNode).length > 0) {
+              nextLayout.nodes[nid] = restNode;
+            } else {
+              delete nextLayout.nodes[nid];
+            }
+          }
+        } else {
+          const cleanCam = {};
+          for (const prop of ['phi', 'theta', 'gamma', 'zoom', 'distance']) {
+            if (Number.isFinite(camera3d[prop])) {
+              cleanCam[prop] = camera3d[prop];
+            }
+          }
+          nextLayout.nodes[nid] = {
+            ...(nextLayout.nodes[nid] || {}),
+            camera3d: cleanCam,
+          };
+        }
+        try {
+          const res = await fetch('/api/sidecar', {
+            method: 'POST',
+            headers: buildCreatorHeaders(),
+            body: JSON.stringify({ layout: nextLayout }),
+          });
+          if (!res.ok) {
+            const errJson = await res.json().catch(() => ({}));
+            if (state.baseLayoutDefaults) {
+              applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, state.baseLayoutDefaults, { isBaseReset: true });
+            }
+            applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, state.layoutSidecar);
+            renderCurrentFrame();
+            setStatus(`3D orbit save failed: ${errJson.error || res.status}`, true);
+            return;
+          }
+          const data = await res.json();
+          state.lastLocalCommitVersion = data.version;
+          state.sceneVersion = data.version;
+          state.layoutSidecar = data.layout;
+          if (state.baseLayoutDefaults) {
+            applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, state.baseLayoutDefaults, { isBaseReset: true });
+          }
+          applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, data.layout);
+          pushUndoEntry(reset ? `Reset Orbit 3D ${nid}` : `Orbit 3D ${nid}`, beforeSnap, captureEditSnapshot(), 'layout');
+          renderCurrentFrame();
+          setStatus(`${reset ? 'Reset' : 'Saved'} 3D orbit (${nid})`);
+        } catch (err) {
+          if (state.baseLayoutDefaults) {
+            applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, state.baseLayoutDefaults, { isBaseReset: true });
+          }
+          applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, state.layoutSidecar);
+          renderCurrentFrame();
+          setStatus(`3D orbit commit error: ${err?.message || 'error'}`, true);
         }
       },
       onPreviewCharacterIk: ({ id, limb, localPt, worldPt, ikTargets, headLookAt, cancelled }) => {
@@ -2017,7 +2719,7 @@ function initStudioControllers() {
           nodes: kind === 'node' ? { [id]: patch } : {},
           waypoints: kind === 'waypoint' ? { [id]: patch } : {},
         };
-        applyLayoutToStage(state.compCtx.stage, state.compCtx.timeline, previewLayout);
+        applyLayoutToStage(state.compCtx.stage, state.compCtx.timeline, previewLayout, { preserveMissingCamera3d: true });
         renderCurrentFrame();
       },
       onCommitTransform: async ({ kind, id, patch }) => {
@@ -2473,6 +3175,13 @@ function bindEvents() {
     performRedo().catch((err) => setStatus(`Redo failed: ${err?.message || 'error'}`, true));
   });
 
+  dom.trackerResetAllBtn?.addEventListener('click', () => {
+    if (state.trackerOverrides.size === 0) return;
+    state.trackerOverrides.clear();
+    renderCurrentFrame();
+    setStatus('Restored all ValueTrackers to timeline');
+  });
+
   window.addEventListener('keydown', (ev) => {
     const target = ev.target;
     const tag = (target?.tagName || '').toLowerCase();
@@ -2819,6 +3528,9 @@ function bindEvents() {
 
     if (data.kind === 'layout' && data.layout) {
       state.layoutSidecar = data.layout;
+      if (state.baseLayoutDefaults) {
+        applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, state.baseLayoutDefaults, { isBaseReset: true });
+      }
       applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, data.layout);
       if (data.spatialWorld) {
         state.spatialWorld = extractClientSpatialWorld(

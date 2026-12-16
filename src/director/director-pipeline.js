@@ -117,7 +117,83 @@ export const DOMAIN_PRESETS = Object.freeze({
     includeWatermark: true,
     includeGeoMap: false,
   }),
+  'linear-algebra-3b1b': Object.freeze({
+    id: 'linear-algebra-3b1b',
+    aliases: Object.freeze(['linear-algebra-3b1b', 'linear-algebra', 'eigenvalues', 'eigenvectors', 'determinant', 'matrix-transform', '3b1b']),
+    ambientPreset: 'obsidian-drone',
+    iconPack: Object.freeze(['sigma', 'compass-tool', 'layers', 'sparkles']),
+    primaryEditorialNode: 'EditorialCallout',
+    secondaryEditorialNode: 'CitationBadge',
+    titleFontFamily: 'editorialSerif',
+    accentColor: PALETTE.accentAmber,
+    secondaryAccent: PALETTE.accentSlate,
+    defaultArchetype: 'manim_linear_transform',
+    includeSubtitles: true,
+    includeLowerThird: false,
+    includeWatermark: true,
+    includeGeoMap: false,
+  }),
+  'complex-analysis': Object.freeze({
+    id: 'complex-analysis',
+    aliases: Object.freeze(['complex-analysis', 'conformal', 'conformal-map', 'complex-plane', 'mobius', 'holomorphic']),
+    ambientPreset: 'obsidian-drone',
+    iconPack: Object.freeze(['sigma', 'integral', 'compass-tool', 'sparkles']),
+    primaryEditorialNode: 'EditorialCallout',
+    secondaryEditorialNode: 'CitationBadge',
+    titleFontFamily: 'editorialSerif',
+    accentColor: PALETTE.accentAmber,
+    secondaryAccent: PALETTE.accentSlate,
+    defaultArchetype: 'manim_complex_map',
+    includeSubtitles: true,
+    includeLowerThird: false,
+    includeWatermark: true,
+    includeGeoMap: false,
+  }),
+  'calculus-3d': Object.freeze({
+    id: 'calculus-3d',
+    aliases: Object.freeze(['calculus-3d', 'multivariable', 'surface-3d', 'tangent-plane', 'gradient-3d', 'polyhedron-3d']),
+    ambientPreset: 'obsidian-drone',
+    iconPack: Object.freeze(['integral', 'compass-tool', 'layers', 'atom']),
+    primaryEditorialNode: 'EditorialCallout',
+    secondaryEditorialNode: 'CitationBadge',
+    titleFontFamily: 'editorialSerif',
+    accentColor: PALETTE.accentAmber,
+    secondaryAccent: PALETTE.accentSlate,
+    defaultArchetype: 'manim_surface_3d',
+    includeSubtitles: true,
+    includeLowerThird: false,
+    includeWatermark: true,
+    includeGeoMap: false,
+  }),
+  'graph-probability': Object.freeze({
+    id: 'graph-probability',
+    aliases: Object.freeze(['graph-probability', 'graph-theory', 'probability', 'bayes', 'markov', 'discrete-math']),
+    ambientPreset: 'minimal-clarity',
+    iconPack: Object.freeze(['network', 'sigma', 'layers', 'compass-tool']),
+    primaryEditorialNode: 'EditorialCallout',
+    secondaryEditorialNode: 'CitationBadge',
+    titleFontFamily: 'editorialSerif',
+    accentColor: PALETTE.accentAmber,
+    secondaryAccent: PALETTE.accentSlate,
+    defaultArchetype: 'manim_graph_algo',
+    includeSubtitles: true,
+    includeLowerThird: false,
+    includeWatermark: true,
+    includeGeoMap: false,
+  }),
 });
+
+export const MANIM_SHOT_ARCHETYPES = Object.freeze([
+  'manim_linear_transform',
+  'manim_complex_map',
+  'manim_surface_3d',
+  'manim_polyhedron_3d',
+  'manim_graph_algo',
+  'manim_bayes_space',
+  'manim_fourier_taylor',
+]);
+
+const MANIM_SHOT_ARCHETYPE_SET = new Set(MANIM_SHOT_ARCHETYPES);
 
 export function resolveDomainPreset(domain = null, explicitPreset = null) {
   const candidate = String(explicitPreset ?? domain ?? '').trim().toLowerCase();
@@ -518,7 +594,10 @@ export function validateDirectorBrief(briefOrJson) {
       }
       normalizedBeat.allowStaticHold = b.allowStaticHold;
     }
-    const VALID_BEAT_KINDS = new Set(['physics', 'map', 'character', 'editorial', 'math', 'data', 'code', 'auto']);
+    const VALID_BEAT_KINDS = new Set([
+      'physics', 'map', 'character', 'editorial', 'math', 'data', 'code', 'auto',
+      ...MANIM_SHOT_ARCHETYPES,
+    ]);
     const VALID_GEO_PROJECTIONS = new Set(['equirectangular', 'mercator', 'naturalEarth', 'equalEarth', 'orthographic']);
     if (b.kind !== undefined && b.kind !== null) {
       if (typeof b.kind !== 'string' || !b.kind.trim()) {
@@ -535,6 +614,171 @@ export function validateDirectorBrief(briefOrJson) {
         );
       }
       normalizedBeat.kind = normKind;
+    }
+    if (b.archetype !== undefined && b.archetype !== null) {
+      if (typeof b.archetype !== 'string' || !b.archetype.trim()) {
+        throw new DirectorValidationError(
+          `Invalid DirectorBrief: beat "${beatId}" archetype must be a non-empty string`,
+          { field: `beats[${i}].archetype` },
+        );
+      }
+      const normArch = b.archetype.trim().toLowerCase().normalize('NFC');
+      if (!MANIM_SHOT_ARCHETYPE_SET.has(normArch)) {
+        throw new DirectorValidationError(
+          `Invalid DirectorBrief: beat "${beatId}" has unknown archetype "${normArch}" (expected one of ${MANIM_SHOT_ARCHETYPES.join(', ')})`,
+          { field: `beats[${i}].archetype` },
+        );
+      }
+      normalizedBeat.archetype = normArch;
+    }
+    if (isPlainObject(b.manim)) {
+      normalizedBeat.manim = deepNormalizeStrings(b.manim);
+    } else if (isPlainObject(b.params)) {
+      normalizedBeat.manim = deepNormalizeStrings(b.params);
+    }
+    if (normalizedBeat.manim) {
+      const m = normalizedBeat.manim;
+      const VALID_COMPLEX_MAPS = new Set(['square', 'cube', 'exp', 'reciprocal', 'joukowsky', 'mobius']);
+      const VALID_SURFACE_PRESETS = new Set(['saddle', 'paraboloid', 'torus', 'mobius', 'sphere', 'wave']);
+      const VALID_POLY_PRESETS = new Set(['tetrahedron', 'cube', 'hexahedron', 'octahedron', 'dodecahedron', 'icosahedron', 'truncatedIcosahedron']);
+      const VALID_GRAPH_ALGOS = new Set(['bfs', 'dfs', 'dijkstra', 'mst', 'topo', 'toposort', 'topological', 'coloring', 'greedycoloring', 'greedy_coloring']);
+      if (m.complexMap !== undefined && m.complexMap !== null) {
+        if (typeof m.complexMap !== 'string' || !VALID_COMPLEX_MAPS.has(m.complexMap)) {
+          throw new DirectorValidationError(
+            `Invalid DirectorBrief: beat "${beatId}" has unknown manim.complexMap "${String(m.complexMap)}" (expected one of ${[...VALID_COMPLEX_MAPS].join(', ')})`,
+            { field: `beats[${i}].manim.complexMap` },
+          );
+        }
+      }
+      if (m.surfacePreset !== undefined && m.surfacePreset !== null) {
+        if (typeof m.surfacePreset !== 'string' || !VALID_SURFACE_PRESETS.has(m.surfacePreset)) {
+          throw new DirectorValidationError(
+            `Invalid DirectorBrief: beat "${beatId}" has unknown manim.surfacePreset "${String(m.surfacePreset)}" (expected one of ${[...VALID_SURFACE_PRESETS].join(', ')})`,
+            { field: `beats[${i}].manim.surfacePreset` },
+          );
+        }
+      }
+      if (m.polyhedronPreset !== undefined && m.polyhedronPreset !== null) {
+        if (typeof m.polyhedronPreset !== 'string' || !VALID_POLY_PRESETS.has(m.polyhedronPreset)) {
+          throw new DirectorValidationError(
+            `Invalid DirectorBrief: beat "${beatId}" has unknown manim.polyhedronPreset "${String(m.polyhedronPreset)}" (expected one of ${[...VALID_POLY_PRESETS].join(', ')})`,
+            { field: `beats[${i}].manim.polyhedronPreset` },
+          );
+        }
+      }
+      if (m.algo !== undefined && m.algo !== null) {
+        if (typeof m.algo !== 'string' || !VALID_GRAPH_ALGOS.has(m.algo.trim().toLowerCase())) {
+          throw new DirectorValidationError(
+            `Invalid DirectorBrief: beat "${beatId}" has unknown manim.algo "${String(m.algo)}" (expected one of bfs, dfs, dijkstra, mst, topo, greedyColoring)`,
+            { field: `beats[${i}].manim.algo` },
+          );
+        }
+        const normAlgo = m.algo.trim().toLowerCase();
+        if (normAlgo === 'mst' && m.directed === true) {
+          throw new DirectorValidationError(
+            `Invalid DirectorBrief: beat "${beatId}" cannot combine manim.algo "mst" with directed=true`,
+            { field: `beats[${i}].manim.directed` },
+          );
+        }
+        if ((normAlgo === 'topo' || normAlgo === 'toposort' || normAlgo === 'topological') && m.directed === false) {
+          throw new DirectorValidationError(
+            `Invalid DirectorBrief: beat "${beatId}" cannot combine manim.algo "${m.algo}" with directed=false`,
+            { field: `beats[${i}].manim.directed` },
+          );
+        }
+      }
+      if (m.allowSingular !== undefined && typeof m.allowSingular !== 'boolean') {
+        throw new DirectorValidationError(
+          `Invalid DirectorBrief: beat "${beatId}" manim.allowSingular must be a boolean`,
+          { field: `beats[${i}].manim.allowSingular` },
+        );
+      }
+      const allowSingular = m.allowSingular === true;
+      if (m.matrix !== undefined && m.matrix !== null) {
+        m.matrix = normalizeDirectorMatrix2x2(m.matrix, `beats[${i}].manim.matrix`, beatId, allowSingular);
+      }
+      if (m.matrices !== undefined && m.matrices !== null) {
+        if (!Array.isArray(m.matrices) || m.matrices.length === 0) {
+          throw new DirectorValidationError(
+            `Invalid DirectorBrief: beat "${beatId}" manim.matrices must be a non-empty array of 2x2 matrices`,
+            { field: `beats[${i}].manim.matrices` },
+          );
+        }
+        m.matrices = m.matrices.map((mat, mIdx) => normalizeDirectorMatrix2x2(
+          mat,
+          `beats[${i}].manim.matrices[${mIdx}]`,
+          beatId,
+          allowSingular,
+        ));
+      }
+      if (m.start !== undefined && m.start !== null || m.target !== undefined && m.target !== null) {
+        const verts = Array.isArray(m.vertices) && m.vertices.length >= 2
+          ? m.vertices.map((v) => nfc(v))
+          : ['A', 'B', 'C', 'D', 'E'];
+        const vertSet = new Set(verts);
+        if (m.start !== undefined && m.start !== null) {
+          if (typeof m.start !== 'string' || !m.start.trim()) {
+            throw new DirectorValidationError(
+              `Invalid DirectorBrief: beat "${beatId}" manim.start must be a non-empty string`,
+              { field: `beats[${i}].manim.start` },
+            );
+          }
+          const normStart = m.start.trim().normalize('NFC');
+          if (!vertSet.has(normStart)) {
+            throw new DirectorValidationError(
+              `Invalid DirectorBrief: beat "${beatId}" manim.start "${normStart}" is not in vertices [${verts.join(', ')}]`,
+              { field: `beats[${i}].manim.start` },
+            );
+          }
+          m.start = normStart;
+        }
+        if (m.target !== undefined && m.target !== null) {
+          if (typeof m.target !== 'string' || !m.target.trim()) {
+            throw new DirectorValidationError(
+              `Invalid DirectorBrief: beat "${beatId}" manim.target must be a non-empty string`,
+              { field: `beats[${i}].manim.target` },
+            );
+          }
+          const normTarget = m.target.trim().normalize('NFC');
+          if (!vertSet.has(normTarget)) {
+            throw new DirectorValidationError(
+              `Invalid DirectorBrief: beat "${beatId}" manim.target "${normTarget}" is not in vertices [${verts.join(', ')}]`,
+              { field: `beats[${i}].manim.target` },
+            );
+          }
+          m.target = normTarget;
+        }
+      }
+      if (m.prior !== undefined && m.prior !== null) {
+        if (
+          !Array.isArray(m.prior)
+          || m.prior.length !== 2
+          || typeof m.prior[0] !== 'number' || !Number.isFinite(m.prior[0]) || m.prior[0] < 0
+          || typeof m.prior[1] !== 'number' || !Number.isFinite(m.prior[1]) || m.prior[1] < 0
+          || (m.prior[0] + m.prior[1]) <= 0
+        ) {
+          throw new DirectorValidationError(
+            `Invalid DirectorBrief: beat "${beatId}" manim.prior must be [p0, p1] of two finite numbers >= 0 with sum > 0`,
+            { field: `beats[${i}].manim.prior` },
+          );
+        }
+      }
+      if (m.maxHarmonics !== undefined && m.maxHarmonics !== null) {
+        if (typeof m.maxHarmonics !== 'number' || !Number.isInteger(m.maxHarmonics) || m.maxHarmonics < 1) {
+          throw new DirectorValidationError(
+            `Invalid DirectorBrief: beat "${beatId}" manim.maxHarmonics must be a positive integer >= 1`,
+            { field: `beats[${i}].manim.maxHarmonics` },
+          );
+        }
+      }
+      if (m.numHarmonics !== undefined && m.numHarmonics !== null) {
+        if (typeof m.numHarmonics !== 'number' || !Number.isInteger(m.numHarmonics) || m.numHarmonics < 1) {
+          throw new DirectorValidationError(
+            `Invalid DirectorBrief: beat "${beatId}" manim.numHarmonics must be a positive integer >= 1`,
+            { field: `beats[${i}].manim.numHarmonics` },
+          );
+        }
+      }
     }
     if (isPlainObject(b.sim)) {
       normalizedBeat.sim = deepNormalizeStrings(b.sim);
@@ -658,6 +902,793 @@ export function validateDirectorBrief(briefOrJson) {
 
 function makeSeed(id) {
   return deriveSeed(1337, id) & 0x7fffffff;
+}
+
+function resolveBeatManimArchetype(brief, beat, beatIndex) {
+  if (beat?.archetype && MANIM_SHOT_ARCHETYPE_SET.has(beat.archetype)) {
+    return beat.archetype;
+  }
+  if (beat?.kind && MANIM_SHOT_ARCHETYPE_SET.has(beat.kind)) {
+    return beat.kind;
+  }
+  const preset = brief?.domain ? resolveDomainPreset(brief.domain) : null;
+  if (!preset?.defaultArchetype) return null;
+  const combined = `${beat?.visualIntent ?? ''} ${beat?.narration ?? ''}`.toLowerCase();
+  if (preset.id === 'graph-probability') {
+    if (/bayes|xác suất|prob|sample|không gian mẫu|unit.?interval/i.test(combined)) {
+      return 'manim_bayes_space';
+    }
+    if (/graph|đồ thị|bfs|dfs|dijkstra|mst|topo|adjacency|ma trận kề/i.test(combined)) {
+      return 'manim_graph_algo';
+    }
+    return beatIndex % 2 === 1 ? 'manim_bayes_space' : 'manim_graph_algo';
+  }
+  if (preset.id === 'calculus-3d') {
+    if (/polyhedr|đa diện|euler|icosahedr|dodecahedr|tetrahedr|octahedr/i.test(combined)) {
+      return 'manim_polyhedron_3d';
+    }
+    return 'manim_surface_3d';
+  }
+  return preset.defaultArchetype;
+}
+
+function buildManimAtomicEl({ id, cx, cy, width, height, nodeType, timingBase, props, extraFremion = {}, strokeColor = PALETTE.ink }) {
+  return {
+    id,
+    type: 'rectangle',
+    x: Math.round(cx - width * 0.5),
+    y: Math.round(cy - height * 0.5),
+    width,
+    height,
+    angle: 0,
+    strokeColor,
+    backgroundColor: 'transparent',
+    fillStyle: 'solid',
+    strokeWidth: 1.5,
+    strokeStyle: 'solid',
+    roughness: 0,
+    roundness: null,
+    opacity: 100,
+    frameId: 'frame_shot_1',
+    boundElements: null,
+    seed: makeSeed(id),
+    version: 1,
+    isDeleted: false,
+    customData: {
+      fremion: {
+        ...timingBase,
+        nodeType,
+        nodeId: id,
+        ...extraFremion,
+        props,
+      },
+    },
+  };
+}
+
+function hexToRgba(hex, alpha) {
+  const s = typeof hex === 'string' ? hex.trim() : '';
+  const m = /^#([0-9a-f]{6})$/i.exec(s);
+  if (!m) return `rgba(161, 161, 170, ${alpha})`;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function normalizeDirectorMatrix2x2(raw, fieldPath, beatId, allowSingular = false) {
+  if (!Array.isArray(raw)) {
+    throw new DirectorValidationError(
+      `Invalid DirectorBrief: beat "${beatId}" ${fieldPath} must be a 2x2 array [[a,b],[c,d]] or 4-element flat array [a,b,c,d]`,
+      { field: fieldPath },
+    );
+  }
+  let a;
+  let b;
+  let c;
+  let d;
+  if (raw.length === 4 && !raw.some((el) => Array.isArray(el))) {
+    [a, b, c, d] = raw;
+  } else if (raw.length === 2 && Array.isArray(raw[0]) && Array.isArray(raw[1]) && raw[0].length === 2 && raw[1].length === 2) {
+    [[a, b], [c, d]] = raw;
+  } else {
+    throw new DirectorValidationError(
+      `Invalid DirectorBrief: beat "${beatId}" ${fieldPath} must be a 2x2 array [[a,b],[c,d]] or 4-element flat array [a,b,c,d]`,
+      { field: fieldPath },
+    );
+  }
+  if (
+    typeof a !== 'number' || !Number.isFinite(a)
+    || typeof b !== 'number' || !Number.isFinite(b)
+    || typeof c !== 'number' || !Number.isFinite(c)
+    || typeof d !== 'number' || !Number.isFinite(d)
+  ) {
+    throw new DirectorValidationError(
+      `Invalid DirectorBrief: beat "${beatId}" ${fieldPath} entries must all be finite numbers`,
+      { field: fieldPath },
+    );
+  }
+  const det = a * d - b * c;
+  if (!allowSingular && Math.abs(det) < 1e-9) {
+    throw new DirectorValidationError(
+      `Invalid DirectorBrief: beat "${beatId}" ${fieldPath} is singular (det=${det}); set manim.allowSingular=true to allow singular matrices`,
+      { field: fieldPath },
+    );
+  }
+  return [[a, b], [c, d]];
+}
+
+function buildManimMathEl({ id, cx, cy, width, height, latex, fontSize = 36, color = PALETTE.inkPure, timingBase, extraFremion = {} }) {
+  const cleanLatex = nfc(latex);
+  const mathText = `$$${cleanLatex}$$`;
+  return {
+    id,
+    type: 'text',
+    x: Math.round(cx - width * 0.5),
+    y: Math.round(cy - height * 0.5),
+    width,
+    height,
+    angle: 0,
+    strokeColor: color,
+    backgroundColor: 'transparent',
+    opacity: 100,
+    text: mathText,
+    originalText: mathText,
+    fontSize,
+    fontFamily: 3,
+    textAlign: 'center',
+    verticalAlign: 'middle',
+    containerId: null,
+    frameId: 'frame_shot_1',
+    boundElements: null,
+    seed: makeSeed(id),
+    version: 1,
+    isDeleted: false,
+    customData: {
+      fremion: {
+        ...timingBase,
+        nodeType: 'MathExpr',
+        nodeId: id,
+        latex: cleanLatex,
+        ...extraFremion,
+        props: { displayMode: true, fontSize, color },
+      },
+    },
+  };
+}
+
+function emitManimArchetypeBeatElements(elements, { brief, beat, beatIndex, W, timingBase, chapterTitleById }) {
+  const archetype = resolveBeatManimArchetype(brief, beat, beatIndex);
+  if (!archetype) return false;
+
+  const beatDur = beat.end - beat.start;
+  const enterAt = timingBase.enterAt;
+  const animDur = roundNum(Math.max(0.45, beatDur * 0.62), 4);
+  const params = isPlainObject(beat.manim) ? beat.manim : {};
+  const budget = Array.isArray(brief?.accentBudget)
+    ? brief.accentBudget
+    : [PALETTE.accentAmber, PALETTE.accentSlate];
+  const primaryAccent = budget.length > 0 ? budget[0] : PALETTE.inkPure;
+  const secondaryAccent = budget.length > 1 ? budget[1] : PALETTE.inkMuted;
+  const singleOrSecondaryAccent = budget.length >= 2 ? secondaryAccent : primaryAccent;
+
+  // 1. Compact beat tag at y = 200
+  const chapterLabel = beat.chapter
+    ? (chapterTitleById.get(beat.chapter) ?? beat.chapter)
+    : beat.id.toUpperCase();
+  const tagText = `${String(beatIndex + 1).padStart(2, '0')} · ${chapterLabel}`.normalize('NFC');
+  const tagW = 720;
+  const tagH = 30;
+  elements.push({
+    id: `${beat.id}_tag`,
+    type: 'text',
+    x: Math.round(W * 0.5 - tagW * 0.5),
+    y: Math.round(200 - tagH * 0.5),
+    width: tagW,
+    height: tagH,
+    angle: 0,
+    strokeColor: PALETTE.inkMuted,
+    backgroundColor: 'transparent',
+    opacity: 100,
+    text: tagText,
+    originalText: tagText,
+    fontSize: 18,
+    fontFamily: 3,
+    textAlign: 'center',
+    verticalAlign: 'middle',
+    containerId: null,
+    frameId: 'frame_shot_1',
+    boundElements: null,
+    seed: makeSeed(`${beat.id}_tag`),
+    version: 1,
+    isDeleted: false,
+    customData: {
+      fremion: {
+        ...timingBase,
+        nodeType: 'TextNode',
+        nodeId: `${beat.id}_tag`,
+      },
+    },
+  });
+
+  // 2. Archetype-specific STEM Manim primitives in y = 250..740
+  if (archetype === 'manim_linear_transform') {
+    const allowSingular = Boolean(params.allowSingular);
+    const hasCustomMatrix = params.matrix !== undefined && params.matrix !== null;
+    const hasCustomMatrices = Array.isArray(params.matrices) && params.matrices.length > 0;
+    const normSingleMatrix = hasCustomMatrix
+      ? normalizeDirectorMatrix2x2(params.matrix, 'manim.matrix', beat.id, allowSingular)
+      : null;
+    const matrices = hasCustomMatrices
+      ? params.matrices.map((m, mIdx) => normalizeDirectorMatrix2x2(m, `manim.matrices[${mIdx}]`, beat.id, allowSingular))
+      : (normSingleMatrix ? [normSingleMatrix] : [[[1, 0.5], [0, 1]], [[0.866, -0.5], [0.5, 0.866]]]);
+    const displayRows = normSingleMatrix
+      ? normSingleMatrix
+      : (hasCustomMatrices ? matrices[matrices.length - 1] : [[1, 0.5], [0, 1]]);
+    elements.push(buildManimAtomicEl({
+      id: `${beat.id}_ltg`,
+      cx: 620,
+      cy: 500,
+      width: 520,
+      height: 390,
+      nodeType: 'LinearTransformGrid',
+      timingBase,
+      extraFremion: {
+        sfx: beat.sfx,
+        animateProgress: { prop: 'progress', from: 0, to: 1, at: roundNum(enterAt + 0.08, 4), duration: animDur, ease: 'power2.inOut' },
+      },
+      props: {
+        width: 520,
+        height: 390,
+        xRange: [-3, 3, 1],
+        yRange: [-2.5, 2.5, 1],
+        matrices,
+        allowSingular,
+        interpolation: params.interpolation === 'linear' ? 'linear' : 'polar',
+        progress: 0,
+        showBackgroundGrid: true,
+        showAxes: true,
+        showBasisVectors: true,
+        showBasisLabels: true,
+        showEigenvectors: true,
+        showEigenlines: true,
+        showDeterminantArea: true,
+        showDeterminantLabel: true,
+        basisIColor: primaryAccent,
+        basisJColor: secondaryAccent,
+        detPositiveFill: hexToRgba(primaryAccent, 0.20),
+        detPositiveStroke: primaryAccent,
+        detNegativeFill: hexToRgba(secondaryAccent, 0.20),
+        detNegativeStroke: secondaryAccent,
+        transformedGridColor: hexToRgba(singleOrSecondaryAccent, 0.45),
+        fontSize: 16,
+      },
+    }));
+    elements.push(buildManimAtomicEl({
+      id: `${beat.id}_matrix`,
+      cx: 1320,
+      cy: 410,
+      width: 220,
+      height: 130,
+      nodeType: 'MatrixNode',
+      timingBase,
+      props: {
+        rows: displayRows,
+        bracketType: params.bracketType ?? 'square',
+        cellHeight: 46,
+        fontSize: 28,
+        color: PALETTE.inkPure,
+        bracketColor: primaryAccent,
+        precision: 2,
+      },
+    }));
+    elements.push(buildManimMathEl({
+      id: `${beat.id}_focal`,
+      cx: 1320,
+      cy: 585,
+      width: 460,
+      height: 90,
+      latex: beat.latex || '\\det(A) = ad - bc',
+      fontSize: 34,
+      color: PALETTE.inkPure,
+      timingBase,
+    }));
+  } else if (archetype === 'manim_complex_map') {
+    const validMaps = new Set(['square', 'cube', 'exp', 'reciprocal', 'joukowsky', 'mobius']);
+    const mapPreset = typeof params.complexMap === 'string' && validMaps.has(params.complexMap)
+      ? params.complexMap
+      : 'square';
+    const defaultLatexByMap = {
+      square: 'w = f(z) = z^2',
+      cube: 'w = f(z) = z^3',
+      exp: 'w = f(z) = e^{z}',
+      reciprocal: 'w = f(z) = \\frac{1}{z}',
+      joukowsky: 'w = z + \\frac{1}{z}',
+      mobius: 'w = \\frac{z}{0.35z + 1}',
+    };
+    elements.push(buildManimAtomicEl({
+      id: `${beat.id}_cplane`,
+      cx: 640,
+      cy: 500,
+      width: 540,
+      height: 390,
+      nodeType: 'ComplexPlane',
+      timingBase,
+      extraFremion: {
+        sfx: beat.sfx,
+        animateProgress: { prop: 'mapProgress', from: 0, to: 0.85, at: roundNum(enterAt + 0.08, 4), duration: animDur, ease: 'power2.inOut' },
+      },
+      props: {
+        width: 540,
+        height: 390,
+        xRange: [-3, 3, 1],
+        yRange: [-2, 2, 1],
+        complexMapFn: mapPreset,
+        mapProgress: 0,
+        showPolarGrid: true,
+        imaginarySymbol: 'i',
+        xLabel: 'Re',
+        yLabel: 'Im',
+        transformedGridColor: hexToRgba(singleOrSecondaryAccent, 0.48),
+        axisColor: PALETTE.inkMuted,
+        labelColor: PALETTE.ink,
+      },
+    }));
+    elements.push(buildManimMathEl({
+      id: `${beat.id}_focal`,
+      cx: 1360,
+      cy: 500,
+      width: 460,
+      height: 100,
+      latex: beat.latex || defaultLatexByMap[mapPreset],
+      fontSize: 38,
+      color: PALETTE.inkPure,
+      timingBase,
+    }));
+  } else if (archetype === 'manim_surface_3d') {
+    const validSurfaces = new Set(['saddle', 'paraboloid', 'torus', 'mobius', 'sphere', 'wave']);
+    const surfPreset = typeof params.surfacePreset === 'string' && validSurfaces.has(params.surfacePreset)
+      ? params.surfacePreset
+      : 'saddle';
+    const vpId = `${beat.id}_vp3d`;
+    elements.push(buildManimAtomicEl({
+      id: vpId,
+      cx: 650,
+      cy: 500,
+      width: 580,
+      height: 390,
+      nodeType: 'Viewport3D',
+      timingBase,
+      extraFremion: {
+        sfx: beat.sfx,
+        moveCamera: {
+          targets: { theta: -0.25, phi: 1.02 },
+          at: roundNum(enterAt + 0.08, 4),
+          duration: animDur,
+          ease: 'power2.inOut',
+        },
+      },
+      props: {
+        width: 580,
+        height: 390,
+        clipViewport: true,
+        camera3d: {
+          phi: 1.12,
+          theta: -0.78,
+          gamma: 0,
+          distance: 7.4,
+          focalLength: 11,
+          zoom: 1.0,
+          scalePx: 68,
+          projection: 'perspective',
+          target: [0, 0, 0],
+          ambientRotationRate: 0.18,
+        },
+        objects3d: [
+          {
+            type: 'ThreeDAxes',
+            xRange: [-2.5, 2.5, 1],
+            yRange: [-2.5, 2.5, 1],
+            zRange: [-2, 2, 1],
+            axisColor: PALETTE.inkMuted,
+            gridColor: PALETTE.inkFaint,
+            labelColor: PALETTE.ink,
+          },
+          {
+            type: 'ParametricSurface3D',
+            preset: surfPreset,
+            uSegments: 22,
+            vSegments: 22,
+            shading: 'shaded',
+            colorMode: 'height',
+            lowColor: secondaryAccent,
+            midColor: PALETTE.inkMuted,
+            highColor: primaryAccent,
+            fillOpacity: 0.78,
+          },
+          {
+            type: 'TangentPlane3D',
+            preset: surfPreset,
+            u0: 0.65,
+            v0: -0.45,
+            size: 1.35,
+            segments: 6,
+            showNormal: true,
+            normalLength: 1.75,
+            showContactDot: true,
+            fill: hexToRgba(primaryAccent, 0.22),
+            stroke: primaryAccent,
+            normalColor: primaryAccent,
+          },
+        ],
+      },
+    }));
+    elements.push(buildManimMathEl({
+      id: `${beat.id}_pin_katex`,
+      cx: 650,
+      cy: 340,
+      width: 140,
+      height: 44,
+      latex: '\\hat{n}',
+      fontSize: 22,
+      color: primaryAccent,
+      timingBase,
+      extraFremion: {
+        allowOverlap: true,
+        pinTo3D: { viewportId: vpId, point: [0.0, 0.0, 2.15], offset: [0, -16] },
+      },
+    }));
+    elements.push(buildManimMathEl({
+      id: `${beat.id}_focal`,
+      cx: 1380,
+      cy: 500,
+      width: 500,
+      height: 100,
+      latex: beat.latex || 'z = f(x,y), \\; dz = f_x\\,dx + f_y\\,dy',
+      fontSize: 30,
+      color: PALETTE.inkPure,
+      timingBase,
+    }));
+  } else if (archetype === 'manim_polyhedron_3d') {
+    const validPolys = new Set(['tetrahedron', 'cube', 'hexahedron', 'octahedron', 'dodecahedron', 'icosahedron', 'truncatedIcosahedron']);
+    const polyPreset = typeof params.polyhedronPreset === 'string' && validPolys.has(params.polyhedronPreset)
+      ? params.polyhedronPreset
+      : 'truncatedIcosahedron';
+    elements.push(buildManimAtomicEl({
+      id: `${beat.id}_poly_vp3d`,
+      cx: 660,
+      cy: 500,
+      width: 540,
+      height: 390,
+      nodeType: 'Viewport3D',
+      timingBase,
+      extraFremion: {
+        sfx: beat.sfx,
+        moveCamera: {
+          targets: { theta: 0.35, phi: 0.98 },
+          at: roundNum(enterAt + 0.08, 4),
+          duration: animDur,
+          ease: 'power2.inOut',
+        },
+      },
+      props: {
+        width: 540,
+        height: 390,
+        clipViewport: true,
+        camera3d: {
+          phi: 1.15,
+          theta: -0.65,
+          gamma: 0,
+          distance: 6.8,
+          focalLength: 11,
+          zoom: 1.0,
+          scalePx: 78,
+          projection: 'perspective',
+          target: [0, 0, 0],
+          ambientRotationRate: 0.32,
+        },
+        objects3d: [
+          {
+            type: 'Polyhedron3D',
+            preset: polyPreset,
+            radius: 1.65,
+            fill: secondaryAccent,
+            pentagonFill: primaryAccent,
+            stroke: PALETTE.inkPure,
+            strokeWidth: 1.4,
+            fillOpacity: 0.88,
+          },
+        ],
+      },
+    }));
+    elements.push(buildManimMathEl({
+      id: `${beat.id}_focal`,
+      cx: 1350,
+      cy: 500,
+      width: 440,
+      height: 100,
+      latex: beat.latex || 'V - E + F = 2',
+      fontSize: 40,
+      color: PALETTE.inkPure,
+      timingBase,
+    }));
+  } else if (archetype === 'manim_graph_algo') {
+    const verts = Array.isArray(params.vertices) && params.vertices.length >= 2
+      ? params.vertices.map((v) => nfc(v))
+      : ['A', 'B', 'C', 'D', 'E'];
+    const edges = Array.isArray(params.edges) && params.edges.length > 0
+      ? params.edges
+      : [
+          { from: 'A', to: 'B', weight: 2 },
+          { from: 'A', to: 'C', weight: 4 },
+          { from: 'B', to: 'D', weight: 3 },
+          { from: 'C', to: 'D', weight: 1 },
+          { from: 'D', to: 'E', weight: 2 },
+          { from: 'B', to: 'E', weight: 6 },
+        ];
+    const algoRaw = typeof params.algo === 'string' ? params.algo.trim() : 'dijkstra';
+    const algoNorm = algoRaw.toLowerCase();
+    const isUndirected = algoNorm === 'mst' || params.directed === false;
+    const vIdx = new Map(verts.map((v, i) => [v, i]));
+    const adjRows = Array.from({ length: verts.length }, () => Array(verts.length).fill(0));
+    for (const e of edges) {
+      const fr = Array.isArray(e) ? nfc(e[0]) : nfc(e.from);
+      const to = Array.isArray(e) ? nfc(e[1]) : nfc(e.to);
+      const rawWt = Array.isArray(e) ? e[2] : e.weight;
+      const wt = Number.isFinite(Number(rawWt)) ? Number(rawWt) : 1;
+      if (vIdx.has(fr) && vIdx.has(to)) {
+        adjRows[vIdx.get(fr)][vIdx.get(to)] = wt;
+        if (isUndirected) {
+          adjRows[vIdx.get(to)][vIdx.get(fr)] = wt;
+        }
+      }
+    }
+    const startVertex = typeof params.start === 'string' && params.start.trim() && vIdx.has(nfc(params.start.trim()))
+      ? nfc(params.start.trim())
+      : verts[0];
+    const targetVertex = typeof params.target === 'string' && params.target.trim() && vIdx.has(nfc(params.target.trim()))
+      ? nfc(params.target.trim())
+      : undefined;
+    const matrixId = `${beat.id}_adj_matrix`;
+    elements.push(buildManimAtomicEl({
+      id: `${beat.id}_graph`,
+      cx: 600,
+      cy: 500,
+      width: 460,
+      height: 360,
+      nodeType: isUndirected ? 'MathGraph' : 'DiGraph',
+      timingBase,
+      extraFremion: {
+        sfx: beat.sfx,
+        syncMatrixNodeId: matrixId,
+        animateTraversal: {
+          algo: algoRaw,
+          start: startVertex,
+          ...(targetVertex !== undefined ? { target: targetVertex } : {}),
+          at: roundNum(enterAt + 0.1, 4),
+          duration: animDur,
+        },
+      },
+      props: {
+        vertices: verts,
+        edges,
+        layout: params.layout ?? 'circular',
+        width: 460,
+        height: 360,
+        showLabels: true,
+        showWeights: true,
+        activeColor: primaryAccent,
+        visitedColor: secondaryAccent,
+        labelColor: PALETTE.inkPure,
+        weightColor: PALETTE.ink,
+      },
+    }));
+    elements.push(buildManimAtomicEl({
+      id: matrixId,
+      cx: 1330,
+      cy: 500,
+      width: 340,
+      height: 290,
+      nodeType: 'MatrixNode',
+      timingBase,
+      props: {
+        rows: adjRows,
+        bracketType: 'square',
+        rowLabels: verts,
+        colLabels: verts,
+        cellWidth: 42,
+        cellHeight: 38,
+        fontSize: 20,
+        color: PALETTE.inkPure,
+        bracketColor: primaryAccent,
+        precision: 0,
+      },
+    }));
+  } else if (archetype === 'manim_bayes_space') {
+    const rawPrior = Array.isArray(params.prior) && params.prior.length === 2 ? params.prior : [0.3, 0.7];
+    const p0 = typeof rawPrior[0] === 'number' && Number.isFinite(rawPrior[0]) && rawPrior[0] >= 0 ? rawPrior[0] : 0.3;
+    const p1 = typeof rawPrior[1] === 'number' && Number.isFinite(rawPrior[1]) && rawPrior[1] >= 0 ? rawPrior[1] : 0.7;
+    const pSum = p0 + p1;
+    const pH = pSum > 0 ? p0 / pSum : 0.3;
+    const pNotH = 1 - pH;
+    elements.push(buildManimAtomicEl({
+      id: `${beat.id}_sample_space`,
+      cx: 600,
+      cy: 515,
+      width: 310,
+      height: 310,
+      nodeType: 'SampleSpace',
+      timingBase,
+      extraFremion: { sfx: beat.sfx },
+      props: {
+        width: 310,
+        height: 310,
+        title: 'Không gian mẫu Bayes'.normalize('NFC'),
+        showTitle: true,
+        topLabels: ['P(H)', 'P(¬H)'],
+        showPercentages: true,
+        fill: '#121216',
+        stroke: PALETTE.inkMuted,
+        labelColor: PALETTE.inkPure,
+        fontSize: 16,
+        tree: {
+          id: 'root',
+          label: '',
+          color: null,
+          fillOpacity: 1,
+          textColor: null,
+          axis: 'x',
+          weights: [roundNum(pH, 4), roundNum(pNotH, 4)],
+          children: [
+            {
+              id: 'H',
+              label: 'H',
+              color: null,
+              fillOpacity: 1,
+              textColor: null,
+              axis: 'y',
+              weights: [0.85, 0.15],
+              children: [
+                { id: 'H_pos', label: 'H ∩ E', color: primaryAccent, fillOpacity: 0.28, textColor: PALETTE.inkPure, axis: null, weights: null, children: null },
+                { id: 'H_neg', label: 'H ∩ ¬E', color: '#18181F', fillOpacity: 0.85, textColor: PALETTE.ink, axis: null, weights: null, children: null },
+              ],
+            },
+            {
+              id: 'notH',
+              label: '¬H',
+              color: null,
+              fillOpacity: 1,
+              textColor: null,
+              axis: 'y',
+              weights: [0.2, 0.8],
+              children: [
+                { id: 'notH_pos', label: '¬H ∩ E', color: secondaryAccent, fillOpacity: 0.24, textColor: PALETTE.inkPure, axis: null, weights: null, children: null },
+                { id: 'notH_neg', label: '¬H ∩ ¬E', color: '#14141A', fillOpacity: 0.85, textColor: PALETTE.inkMuted, axis: null, weights: null, children: null },
+              ],
+            },
+          ],
+        },
+      },
+    }));
+    elements.push(buildManimMathEl({
+      id: `${beat.id}_focal`,
+      cx: 1320,
+      cy: 415,
+      width: 480,
+      height: 96,
+      latex: beat.latex || 'P(H\\mid E) = \\frac{P(E\\mid H)\\,P(H)}{P(E)}',
+      fontSize: 32,
+      color: PALETTE.inkPure,
+      timingBase,
+    }));
+    elements.push(buildManimAtomicEl({
+      id: `${beat.id}_unit_interval`,
+      cx: 1320,
+      cy: 585,
+      width: 420,
+      height: 60,
+      nodeType: 'UnitInterval',
+      timingBase,
+      props: {
+        length: 400,
+        xRange: [0, 1, 0.2],
+        decimalPlaces: 1,
+        includeTicks: true,
+        includeNumbers: true,
+        includeTip: false,
+        color: PALETTE.inkMuted,
+        labelColor: PALETTE.inkPure,
+        fontSize: 18,
+      },
+    }));
+  } else if (archetype === 'manim_fourier_taylor') {
+    const maxHarmonics = Number.isInteger(params.maxHarmonics) && params.maxHarmonics >= 1 ? params.maxHarmonics : 16;
+    const numHarmonics = Number.isInteger(params.numHarmonics) && params.numHarmonics >= 1 ? params.numHarmonics : Math.min(12, maxHarmonics);
+    const pts = [];
+    const nPts = Math.max(64, maxHarmonics);
+    for (let k = 0; k < nPts; k++) {
+      const a = (Math.PI * 2 * k) / nPts;
+      const r = 115 + 32 * Math.cos(3 * a);
+      pts.push({ x: roundNum(Math.cos(a) * r, 3), y: roundNum(Math.sin(a) * r, 3) });
+    }
+    elements.push(buildManimAtomicEl({
+      id: `${beat.id}_fourier`,
+      cx: 630,
+      cy: 500,
+      width: 340,
+      height: 340,
+      nodeType: 'FourierEpicycles',
+      timingBase,
+      extraFremion: {
+        sfx: beat.sfx,
+        animateProgress: { prop: 'progress', from: 0.2, to: 0.96, at: roundNum(enterAt + 0.08, 4), duration: animDur, ease: 'linear' },
+      },
+      props: {
+        points: pts,
+        maxHarmonics,
+        numHarmonics,
+        progress: 0.2,
+        showCircles: true,
+        showArms: true,
+        showTrace: true,
+        circleColor: hexToRgba(singleOrSecondaryAccent, 0.42),
+        armColor: PALETTE.inkMuted,
+        traceColor: primaryAccent,
+        tipColor: primaryAccent,
+      },
+    }));
+    elements.push(buildManimMathEl({
+      id: `${beat.id}_focal`,
+      cx: 1330,
+      cy: 500,
+      width: 480,
+      height: 100,
+      latex: beat.latex || 'f(t) = \\sum_{k=-N}^{N} c_k\\,e^{i k \\omega t}',
+      fontSize: 34,
+      color: PALETTE.inkPure,
+      timingBase,
+    }));
+  }
+
+  // 3. Beat narration subtitle cleanly above TimelineRuler (y = 842, well above 948)
+  const wrappedNarration = wrapTextLines(beat.narration, 56, 2);
+  const narLines = wrappedNarration.split('\n').length;
+  const narH = Math.max(40, Math.round(narLines * 26 * 1.32));
+  const narW = 1120;
+  elements.push({
+    id: `${beat.id}_narration`,
+    type: 'text',
+    x: Math.round(W * 0.5 - narW * 0.5),
+    y: Math.round(842 - narH * 0.5),
+    width: narW,
+    height: narH,
+    angle: 0,
+    strokeColor: PALETTE.ink,
+    backgroundColor: 'transparent',
+    opacity: 100,
+    text: wrappedNarration,
+    originalText: wrappedNarration,
+    fontSize: 26,
+    fontFamily: 1,
+    textAlign: 'center',
+    verticalAlign: 'middle',
+    containerId: null,
+    frameId: 'frame_shot_1',
+    boundElements: null,
+    seed: makeSeed(`${beat.id}_narration`),
+    version: 1,
+    isDeleted: false,
+    customData: {
+      fremion: {
+        ...timingBase,
+        nodeType: 'TextNode',
+        nodeId: `${beat.id}_narration`,
+      },
+    },
+  });
+
+  return true;
 }
 
 /**
@@ -789,6 +1820,11 @@ export function briefToExcalidraw(briefOrJson, options = {}) {
         // Both accents are non-amber while TimelineRuler uses #EAB308; use 1 per beat so frame total <= 2
         beatAccent = brief.accentBudget[i % brief.accentBudget.length];
       }
+    }
+
+    // Wave 8 AI Director v5: STEM Manim archetype beats emit domain-native primitives
+    if (emitManimArchetypeBeatElements(elements, { brief, beat, beatIndex: i, W, timingBase, chapterTitleById })) {
+      continue;
     }
 
     // 3a. Chapter / Beat indicator tag (centered at y = 248)

@@ -467,7 +467,7 @@ export const COMPLEX_MAPS = Object.freeze({
     if (Math.hypot(det.re, det.im) < 1e-12) {
       throw new RangeError('COMPLEX_MAPS.mobius requires non-degenerate ad - bc != 0');
     }
-    return function mobiusMap(z) {
+    const fn = function mobiusMap(z) {
       try {
         const w = normalizeComplex(z);
         const num = complexAdd(complexMul(sa, w), sb);
@@ -480,6 +480,13 @@ export const COMPLEX_MAPS = Object.freeze({
         return { re: NaN, im: NaN };
       }
     };
+    fn._mobiusParams = Object.freeze({
+      a: Object.freeze({ re: ca.re, im: ca.im }),
+      b: Object.freeze({ re: cb.re, im: cb.im }),
+      c: Object.freeze({ re: cc.re, im: cc.im }),
+      d: Object.freeze({ re: cd.re, im: cd.im }),
+    });
+    return fn;
   },
 });
 

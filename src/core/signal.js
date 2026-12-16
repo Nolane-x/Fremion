@@ -129,6 +129,25 @@ export class ValueTracker extends Signal {
     assertFiniteNumber(initialValue, 'ValueTracker initialValue');
     const safeOpts = opts && typeof opts === 'object' ? opts : {};
     super(initialValue, { name: safeOpts.name ?? 'valueTracker', ...safeOpts });
+    if (safeOpts.min !== undefined && safeOpts.min !== null) {
+      this.min = assertFiniteNumber(safeOpts.min, 'ValueTracker min');
+    }
+    if (safeOpts.max !== undefined && safeOpts.max !== null) {
+      this.max = assertFiniteNumber(safeOpts.max, 'ValueTracker max');
+    }
+    if (this.min !== undefined && this.max !== undefined && this.max <= this.min) {
+      throw new RangeError(`ValueTracker max (${this.max}) must be > min (${this.min})`);
+    }
+    if (safeOpts.step !== undefined && safeOpts.step !== null) {
+      const s = assertFiniteNumber(safeOpts.step, 'ValueTracker step');
+      if (s <= 0) {
+        throw new RangeError(`ValueTracker step must be > 0, got ${s}`);
+      }
+      this.step = s;
+    }
+    if (safeOpts.meta && typeof safeOpts.meta === 'object') {
+      this.meta = { ...safeOpts.meta };
+    }
   }
 
   get value() {

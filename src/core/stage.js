@@ -384,6 +384,46 @@ export class Stage {
     this._grainPixels = null;
     this._grainCanvas = null;
     this._layoutPasses = [];
+    this._trackers = new Map();
+  }
+
+  registerTracker(name, tracker) {
+    if (typeof name !== 'string' || !name.trim()) {
+      throw new TypeError('Stage.registerTracker requires a non-empty string name');
+    }
+    if (!tracker || typeof tracker !== 'object') {
+      throw new TypeError(`Stage.registerTracker("${name}") requires a numeric ValueTracker or Signal`);
+    }
+    const hasGetValue = typeof tracker.getValue === 'function';
+    const curVal = hasGetValue ? tracker.getValue() : tracker.value;
+    if (typeof curVal !== 'number' || !Number.isFinite(curVal)) {
+      throw new RangeError(`Stage.registerTracker("${name}") requires a finite numeric tracker value, got ${curVal}`);
+    }
+    let writableValue = false;
+    if (typeof tracker.setValue === 'function' || typeof tracker.set === 'function') {
+      writableValue = true;
+    } else {
+      let proto = tracker;
+      while (proto && proto !== Object.prototype) {
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (desc) {
+          writableValue = ('get' in desc || 'set' in desc)
+            ? typeof desc.set === 'function'
+            : desc.writable === true;
+          break;
+        }
+        proto = Object.getPrototypeOf(proto);
+      }
+    }
+    if (!writableValue) {
+      throw new TypeError(`Stage.registerTracker("${name}") requires a writable ValueTracker or Signal (read-only tracker rejected)`);
+    }
+    this._trackers.set(name.trim().normalize('NFC'), tracker);
+    return this;
+  }
+
+  getTrackers() {
+    return new Map(this._trackers);
   }
 
   allocateId(prefix = 'node') {

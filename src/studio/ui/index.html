@@ -54,6 +54,7 @@
           <div id="fm-math-layer"></div>
           <canvas id="qa-overlay" class="fm-qa-overlay" width="1920" height="1080" aria-hidden="true" hidden></canvas>
           <svg id="stage-gizmo-overlay" class="fm-stage-gizmo" viewBox="0 0 1920 1080" aria-label="Stage Gizmo Overlay"></svg>
+          <div id="fm-orbit-gizmo" class="fm-orbit-gizmo" aria-label="Viewport3D Orbital Gizmo" hidden></div>
         </div>
       </section>
 
@@ -71,6 +72,14 @@
             <button id="gizmo-snap-btn" type="button" class="fm-btn fm-btn-xs" aria-pressed="false">Snap 10px</button>
           </div>
           <div id="gizmo-readout" class="fm-gizmo-readout">Click a stage node or waypoint</div>
+        </div>
+
+        <div id="tracker-section" class="fm-panel-section" hidden>
+          <div class="fm-panel-heading-row">
+            <span class="fm-panel-heading">ValueTrackers</span>
+            <button id="tracker-reset-all-btn" type="button" class="fm-btn fm-btn-xs">Reset All</button>
+          </div>
+          <div id="fm-tracker-panel" class="fm-tracker-panel"></div>
         </div>
 
         <div id="character-director-section" class="fm-panel-section">

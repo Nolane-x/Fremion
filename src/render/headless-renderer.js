@@ -700,7 +700,7 @@ export async function startRenderHarnessServer({ sceneDef, rawSource, repoRoot =
   return { server, port: addr.port, baseUrl, close };
 }
 
-async function readAndValidateSidecarFile(filePath, kind, label = `${kind} sidecar`) {
+async function readAndValidateSidecarFile(filePath, kind, label = `${kind} sidecar`, opts = {}) {
   const rawBytes = await fs.readFile(filePath);
   const rawText = rawBytes.toString('utf8');
   let parsed;
@@ -710,7 +710,7 @@ async function readAndValidateSidecarFile(filePath, kind, label = `${kind} sidec
     throw new SyntaxError(`Malformed JSON in ${label} "${filePath}": ${err?.message || err}`);
   }
   const validated = kind === 'layout'
-    ? validateLayoutSidecar(parsed)
+    ? validateLayoutSidecar(parsed, opts)
     : validateTimingsSidecar(parsed);
   const sha256 = crypto.createHash('sha256').update(rawBytes).digest('hex');
   return { path: filePath, data: validated, sha256 };
@@ -729,6 +729,11 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
   }
   const options = opts ?? {};
   const absScenePath = path.resolve(scenePath);
+
+  const layoutValidationOpts = {
+    ...(options.stage ? { stage: options.stage } : {}),
+    ...(options.deferNearClip === true ? { deferNearClip: true } : {}),
+  };
 
   const resolveSingle = async (kind) => {
     const explicitOpt = options[kind];
@@ -749,7 +754,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
 
     if (explicitOpt !== undefined && explicitOpt !== null && typeof explicitOpt === 'object') {
       const validated = kind === 'layout'
-        ? validateLayoutSidecar(explicitOpt)
+        ? validateLayoutSidecar(explicitOpt, layoutValidationOpts)
         : validateTimingsSidecar(explicitOpt);
       const sha256 = crypto.createHash('sha256').update(JSON.stringify(validated)).digest('hex');
       return { path: null, data: validated, sha256, source: 'inline' };
@@ -782,7 +787,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
       if (!st.isFile()) {
         throw new Error(`${kind === 'layout' ? 'Layout' : 'Timings'} sidecar "${absExplicit}" is not a regular file`);
       }
-      const loaded = await readAndValidateSidecarFile(absExplicit, kind, `explicit ${kind} sidecar`);
+      const loaded = await readAndValidateSidecarFile(absExplicit, kind, `explicit ${kind} sidecar`, layoutValidationOpts);
       return { ...loaded, source: 'explicit' };
     }
 
@@ -795,7 +800,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
       }
       throw err;
     }
-    const loaded = await readAndValidateSidecarFile(autoPath, kind, `auto-discovered ${kind} sidecar`);
+    const loaded = await readAndValidateSidecarFile(autoPath, kind, `auto-discovered ${kind} sidecar`, layoutValidationOpts);
     return { ...loaded, source: 'auto' };
   };
 
@@ -834,7 +839,7 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
 
   let appliedLayout = null;
   if (rawLayout && typeof rawLayout === 'object') {
-    appliedLayout = validateLayoutSidecar(rawLayout);
+    appliedLayout = validateLayoutSidecar(rawLayout, { stage });
     applyLayoutSidecar(stage, timeline, appliedLayout);
   }
 
@@ -898,6 +903,43 @@ async function initializeHarnessInPage(cdp, { sceneDef, props, layoutSidecar = n
       if (activeLayout && ctx.stage) {
         const nfcStr = (v) => (v === undefined || v === null ? '' : String(v).normalize('NFC'));
         const nodesMap = activeLayout.nodes && typeof activeLayout.nodes === 'object' ? activeLayout.nodes : {};
+        const stageNodesById = new Map();
+        const collectNodes = (node, seen = new WeakSet()) => {
+          if (!node || seen.has(node)) return;
+          seen.add(node);
+          const id1 = nfcStr(node.id);
+          const id2 = nfcStr(node.meta?.fremion?.nodeId);
+          if (id1 && !stageNodesById.has(id1)) stageNodesById.set(id1, node);
+          if (id2 && !stageNodesById.has(id2)) stageNodesById.set(id2, node);
+          if (node._planeNodes instanceof Map) {
+            for (const pNode of node._planeNodes.values()) collectNodes(pNode, seen);
+          }
+          if (Array.isArray(node.children)) {
+            for (const ch of node.children) collectNodes(ch, seen);
+          }
+        };
+        collectNodes(ctx.stage.root);
+        collectNodes(ctx.stage.hud);
+        for (const [rawNodeId, rawPatch] of Object.entries(nodesMap)) {
+          if (!rawPatch || typeof rawPatch !== 'object' || !rawPatch.camera3d || typeof rawPatch.camera3d !== 'object') {
+            continue;
+          }
+          const nid = nfcStr(rawNodeId).trim();
+          const matchedNode = stageNodesById.get(nid) ?? null;
+          const nearClip = Number.isFinite(matchedNode?.camera3d?.nearClip) ? matchedNode.camera3d.nearClip : 0.25;
+          if (rawPatch.camera3d.zoom !== undefined) {
+            const zVal = rawPatch.camera3d.zoom;
+            if (typeof zVal !== 'number' || !Number.isFinite(zVal) || zVal <= 0) {
+              throw new RangeError(`Sidecar "${nid}".camera3d.zoom must be > 0, got ${zVal}`);
+            }
+          }
+          if (rawPatch.camera3d.distance !== undefined) {
+            const dVal = rawPatch.camera3d.distance;
+            if (typeof dVal !== 'number' || !Number.isFinite(dVal) || dVal <= nearClip) {
+              throw new RangeError(`Sidecar "${nid}".camera3d.distance (${dVal}) must be > nearClip (${nearClip})`);
+            }
+          }
+        }
         const walkAndApply = (node) => {
           if (!node) return;
           const candidates = [nfcStr(node.id), nfcStr(node.meta?.fremion?.nodeId)].filter(Boolean);
@@ -915,6 +957,49 @@ async function initializeHarnessInPage(cdp, { sceneDef, props, layoutSidecar = n
                 if (node._initialState && typeof node._initialState === 'object') {
                   node._initialState[prop] = patch[prop];
                 }
+              }
+            }
+            if (node.camera3d && typeof node.camera3d === 'object') {
+              if (patch.camera3d && typeof patch.camera3d === 'object') {
+                const nearClip = Number.isFinite(node.camera3d.nearClip) ? node.camera3d.nearClip : 0.25;
+                const camEntries = [];
+                for (const cProp of ['phi', 'theta', 'gamma', 'zoom', 'distance']) {
+                  if (patch.camera3d[cProp] !== undefined) {
+                    const cVal = patch.camera3d[cProp];
+                    if (typeof cVal !== 'number' || !Number.isFinite(cVal)) {
+                      throw new RangeError(`Sidecar "${node.id}".camera3d.${cProp} must be a finite number`);
+                    }
+                    if (cProp === 'zoom' && cVal <= 0) {
+                      throw new RangeError(`Sidecar "${node.id}".camera3d.zoom must be > 0, got ${cVal}`);
+                    }
+                    if (cProp === 'distance' && cVal <= nearClip) {
+                      throw new RangeError(`Sidecar "${node.id}".camera3d.distance (${cVal}) must be > nearClip (${nearClip})`);
+                    }
+                    node.camera3d[cProp] = cVal;
+                    if (node.camera3d._initialState && typeof node.camera3d._initialState === 'object') {
+                      node.camera3d._initialState[cProp] = cVal;
+                    }
+                    if (node._initialCamera3d && typeof node._initialCamera3d === 'object') {
+                      node._initialCamera3d[cProp] = cVal;
+                    }
+                    if (node._initialState && typeof node._initialState === 'object') {
+                      node._initialState[cProp] = cVal;
+                    }
+                    camEntries.push([cProp, cVal]);
+                  }
+                }
+                if (camEntries.length > 0 && typeof node.addUpdater === 'function') {
+                  node.addUpdater((n) => {
+                    if (!n?.camera3d) return;
+                    for (let i = 0; i < camEntries.length; i++) {
+                      n.camera3d[camEntries[i][0]] = camEntries[i][1];
+                    }
+                  }, { priority: -1e9, id: '__fm_sidecar_camera3d' });
+                } else if (typeof node.removeUpdater === 'function') {
+                  node.removeUpdater('__fm_sidecar_camera3d');
+                }
+              } else if (typeof node.removeUpdater === 'function') {
+                node.removeUpdater('__fm_sidecar_camera3d');
               }
             }
             if (typeof node.invalidateBounds === 'function') {
@@ -1556,6 +1641,7 @@ export async function captureSceneFrames(scenePath, opts = {}) {
         layoutPath: options.layoutPath,
         timings: options.timings,
         timingsPath: options.timingsPath,
+        deferNearClip: true,
       });
 
   const rawCdpTimeoutMs = options.cdpTimeoutMs !== undefined
@@ -2015,6 +2101,7 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
     layoutPath: params?.layoutPath ?? opts?.layoutPath,
     timings: params?.timings ?? opts?.timings,
     timingsPath: params?.timingsPath ?? opts?.timingsPath,
+    deferNearClip: true,
   });
 
   const hash = crypto.createHash('sha256');
@@ -2362,6 +2449,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     layoutPath: options.layoutPath,
     timings: options.timings,
     timingsPath: options.timingsPath,
+    deferNearClip: true,
   });
   const proxyDims = computeProxyDimensions(sceneDef.width, sceneDef.height, proxy);
   const outWidth = proxyDims.width;
