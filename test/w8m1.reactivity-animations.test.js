@@ -1157,10 +1157,77 @@ describe('W8-M1: VisualAuditor Chromatic Accounting & Real Headless Chrome CDP V
           const autoColoredPart = clippedDynMath.children[0]?.getPart('x^2');
           const ctorPartColorApplied = Boolean(autoColoredPart?.element?.style?.color);
 
+          // (e) Real Chrome CDP: TransformMatchingMath partStyles { scale, opacity, offsetX, offsetY } + pathArc + offsets
+          //     must smoothly hand off p = 0 -> 0.001 -> 0.5 -> 0.999 -> 1 with zero getLocalBounds() live-DOM mutation
+          const styledLayer = document.createElement('div');
+          styledLayer.style.cssText = 'position:fixed;left:0;top:0;width:1920px;height:1080px;';
+          document.body.appendChild(styledLayer);
+          const styledStage = new Stage({ mathLayer: styledLayer, grainOpacity: 0 });
+          const styledTm = new TransformMatchingMath({
+            id: 'tm_partstyles_chrome',
+            source: new MathExpr({
+              latex: 'x + y',
+              substringsToIsolate: ['x', 'y'],
+              partStyles: {
+                x: { color: PALETTE.accentAmber, scale: 1.5, opacity: 0.6, offsetX: 14, offsetY: -8 },
+                y: { color: PALETTE.accentSlate, scale: 1.25, opacity: 0.8, offsetX: 6, offsetY: 4 },
+              },
+              fontSize: 48,
+            }),
+            target: new MathExpr({
+              latex: 'x + z',
+              substringsToIsolate: ['x', 'z'],
+              partStyles: {
+                x: { color: '#14B8A6', scale: 1.1, opacity: 1.0, offsetX: -10, offsetY: 6 },
+                z: { color: '#F87171', scale: 1.35, opacity: 0.9, offsetX: -8, offsetY: 5 },
+              },
+              fontSize: 48,
+            }),
+            sourceOffset: { x: -40, y: 12 },
+            targetOffset: { x: 40, y: -12 },
+            pathArc: 0.6,
+            fontSize: 48,
+            progress: 0,
+          });
+          styledStage.add(styledTm);
+          const readStyledSnap = (p) => {
+            styledTm.progress = p;
+            styledStage.renderFrame(ctx, p, { frame: Math.round(p * 60) });
+            const srcX = styledTm._sourceExpr._partElements.get('iso_0');
+            const srcY = styledTm._sourceExpr._partElements.get('iso_1');
+            const dstX = styledTm._targetExpr._partElements.get('iso_0');
+            const dstZ = styledTm._targetExpr._partElements.get('iso_1');
+            const snapEl = (el) => {
+              const b = el.getBoundingClientRect();
+              const cs = getComputedStyle(el);
+              return {
+                cx: +(b.left + b.width * 0.5).toFixed(2),
+                cy: +(b.top + b.height * 0.5).toFixed(2),
+                w: +b.width.toFixed(2),
+                op: +parseFloat(cs.opacity).toFixed(3),
+                tr: el.style.transform,
+              };
+            };
+            const before = { srcX: snapEl(srcX), srcY: snapEl(srcY), dstX: snapEl(dstX), dstZ: snapEl(dstZ) };
+            styledTm.getLocalBounds();
+            const after = { srcX: snapEl(srcX), srcY: snapEl(srcY), dstX: snapEl(dstX), dstZ: snapEl(dstZ) };
+            return {
+              ...before,
+              lbMutated: JSON.stringify(before) !== JSON.stringify(after),
+            };
+          };
+          const styledP0 = readStyledSnap(0);
+          const styledP001 = readStyledSnap(0.001);
+          const styledP05 = readStyledSnap(0.5);
+          const styledP999 = readStyledSnap(0.999);
+          const styledP1 = readStyledSnap(1);
+          const styledP05Again = readStyledSnap(0.5);
+
           // Cleanup test DOM
           testLayer.remove();
           eqLayer.remove();
           clipLayer.remove();
+          styledLayer.remove();
 
           return {
             foreignStillPresent,
@@ -1184,6 +1251,12 @@ describe('W8-M1: VisualAuditor Chromatic Accounting & Real Headless Chrome CDP V
             maxClipChildren,
             minClipChildren,
             ctorPartColorApplied,
+            styledP0,
+            styledP001,
+            styledP05,
+            styledP999,
+            styledP1,
+            styledP05Again,
           };
         });
 
@@ -1219,6 +1292,27 @@ describe('W8-M1: VisualAuditor Chromatic Accounting & Real Headless Chrome CDP V
         assert.equal(result.maxClipChildren, 2, `Expected constant 2 children (foreign + wrapped MathExpr) across 30 clipped frames, got max ${result.maxClipChildren}`);
         assert.equal(result.minClipChildren, 2, `Expected constant 2 children across 30 clipped frames, got min ${result.minClipChildren}`);
         assert.equal(result.ctorPartColorApplied, true, 'MathExpr constructor partColors without substringsToIsolate must apply DOM color');
+
+        // (e) Real Chrome CDP: TransformMatchingMath partStyles continuity & zero getLocalBounds() live-DOM mutation
+        for (const [label, snap] of [
+          ['p=0', result.styledP0],
+          ['p=0.001', result.styledP001],
+          ['p=0.5', result.styledP05],
+          ['p=0.999', result.styledP999],
+          ['p=1', result.styledP1],
+        ]) {
+          assert.equal(snap.lbMutated, false, `getLocalBounds() must not mutate live DOM at ${label}`);
+        }
+        assert.ok(Math.abs(result.styledP0.srcX.cx - result.styledP001.srcX.cx) < 0.5, 'Smooth p=0 -> 0.001 cx handoff');
+        assert.ok(Math.abs(result.styledP0.srcX.cy - result.styledP001.srcX.cy) < 0.5, 'Smooth p=0 -> 0.001 cy handoff');
+        assert.ok(Math.abs(result.styledP0.srcX.w - result.styledP001.srcX.w) < 0.5, 'Smooth p=0 -> 0.001 width handoff');
+        assert.ok(Math.abs(result.styledP999.dstX.cx - result.styledP1.dstX.cx) < 0.5, 'Smooth p=0.999 -> 1 cx handoff');
+        assert.ok(Math.abs(result.styledP999.dstX.cy - result.styledP1.dstX.cy) < 0.5, 'Smooth p=0.999 -> 1 cy handoff');
+        assert.ok(Math.abs(result.styledP999.dstX.w - result.styledP1.dstX.w) < 0.5, 'Smooth p=0.999 -> 1 width handoff');
+        assert.equal(result.styledP05.dstX.op, 0.8, 'Midpoint matched opacity lerp(0.6, 1.0, 0.5) = 0.8');
+        assert.equal(result.styledP05.srcY.op, 0.4, 'Midpoint exit opacity 0.8 * 0.5 = 0.4');
+        assert.equal(result.styledP05.dstZ.op, 0.45, 'Midpoint enter opacity 0.9 * 0.5 = 0.45');
+        assert.deepEqual(result.styledP05Again, result.styledP05, 'Backward seek to p=0.5 must be bit-identical');
       });
     } finally {
       await studio.close();

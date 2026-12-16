@@ -13,6 +13,7 @@ import { Timeline } from '../src/core/timeline.js';
 import { PALETTE, LAYOUT } from '../src/core/palette.js';
 import { TextNode } from '../src/primitives/text-node.js';
 import { MathExpr } from '../src/primitives/math-expr.js';
+import { TransformMatchingMath, MathDerivation } from '../src/primitives/transform-matching-math.js';
 import { VectorPath } from '../src/primitives/vector-path.js';
 import { HighlightBox, CrossOut, Callout, Underbrace } from '../src/primitives/annotations.js';
 import { Axes } from '../src/primitives/axes.js';
@@ -1665,4 +1666,143 @@ test('HIGH-2: MultiPlaneMedia._planeNodes layout sidecar transform parity across
   assert.ok(Math.abs(hostedRec.screenBounds.x - 560) <= 2, `Expected hosted screenBounds.x ~560, got ${hostedRec.screenBounds.x}`);
   assert.ok(subMinX >= hostedRec.screenBounds.x && subMaxX <= hostedRec.screenBounds.x + hostedRec.screenBounds.width);
   assert.ok(Math.abs(subMinX - 599) <= 4, `Expected hosted auditSubBounds minX ~599, got ${subMinX}`);
+});
+
+test('VisualAuditor inspects active TransformMatchingMath/MathDerivation sub-expression accents and worst-case domMathColors contrast', () => {
+  // 1. Pass 1: TransformMatchingMath active sub-expression chromatic accents & domMathColors
+  const stage = new Stage({ grainOpacity: 0 });
+  const tl = new Timeline({ fps: 60, duration: 2.0 });
+  const tm = new TransformMatchingMath({
+    id: 'qa_tmath_colors',
+    source: new MathExpr({
+      latex: 'x + y',
+      color: PALETTE.inkPure,
+      partColors: { x: PALETTE.accentAmber },
+    }),
+    target: new MathExpr({
+      latex: 'y + z',
+      color: PALETTE.accentSlate,
+      partStyles: { z: { color: PALETTE.accentCoral } },
+    }),
+    progress: 0,
+    x: 0,
+    y: 0,
+  });
+  stage.add(tm);
+  tl.to(tm, { progress: 1 }, { at: 0, duration: 1.0, ease: 'linear' });
+  tl.registerRoot(stage.root);
+  tl.bake();
+
+  const geo = auditSceneGeometry(stage, tl, [0, 30, 60], { checkMomentum: false });
+  const f0 = geo.geometryPerFrame[0];
+  const f30 = geo.geometryPerFrame[1];
+  const f60 = geo.geometryPerFrame[2];
+
+  // Frame 0 (p = 0): only source active -> accentAmber, domMathColors = ['#FFFFFF']
+  assert.deepEqual(f0.accents, ['#eab308']);
+  assert.deepEqual(f0.nodes.find((n) => n.id === 'qa_tmath_colors').domMathColors, [PALETTE.inkPure]);
+
+  // Frame 30 (p = 0.5): both source & target active -> 3 chromatic accents (#eab308, #60a5fa, #f87171) + both fg colors
+  assert.equal(f30.accents.length, 3);
+  assert.ok(f30.accents.includes('#eab308'));
+  assert.ok(f30.accents.includes('#60a5fa'));
+  assert.ok(f30.accents.includes('#f87171'));
+  assert.deepEqual(f30.nodes.find((n) => n.id === 'qa_tmath_colors').domMathColors, [PALETTE.inkPure, PALETTE.accentSlate]);
+  assert.ok(geo.violations.some((v) => v.frame === 30 && v.rule === 'accent-budget'), 'Expected >2 accents mid-morph to trigger accent-budget');
+
+  // Frame 60 (p = 1): only target active -> accentSlate & accentCoral, domMathColors = ['#60A5FA']
+  assert.equal(f60.accents.length, 2);
+  assert.ok(f60.accents.includes('#60a5fa'));
+  assert.ok(f60.accents.includes('#f87171'));
+  assert.ok(!f60.accents.includes('#eab308'));
+  assert.deepEqual(f60.nodes.find((n) => n.id === 'qa_tmath_colors').domMathColors, [PALETTE.accentSlate]);
+
+  // 2. Pass 1: MathDerivation active transition accents & domMathColors
+  const dStage = new Stage({ grainOpacity: 0 });
+  const dTl = new Timeline({ fps: 60, duration: 2.0 });
+  const deriv = new MathDerivation({
+    id: 'qa_deriv_colors',
+    steps: [
+      new MathExpr({ latex: 'a', color: PALETTE.inkPure }),
+      new MathExpr({ latex: 'b', color: PALETTE.accentAmber }),
+      new MathExpr({ latex: 'c', color: PALETTE.accentSlate }),
+    ],
+    x: 0,
+    y: 0,
+  });
+  dStage.add(deriv);
+  dTl.to(deriv, { progress: 1 }, { at: 0, duration: 1.0, ease: 'linear' });
+  dTl.registerRoot(dStage.root);
+  dTl.bake();
+
+  const dGeo = auditSceneGeometry(dStage, dTl, [0, 15, 60], { checkMomentum: false });
+  assert.deepEqual(dGeo.geometryPerFrame[0].accents, []);
+  assert.deepEqual(dGeo.geometryPerFrame[0].nodes.find((n) => n.id === 'qa_deriv_colors').domMathColors, [PALETTE.inkPure]);
+  assert.deepEqual(dGeo.geometryPerFrame[1].accents, ['#eab308']);
+  assert.deepEqual(dGeo.geometryPerFrame[1].nodes.find((n) => n.id === 'qa_deriv_colors').domMathColors, [PALETTE.inkPure, PALETTE.accentAmber]);
+  assert.deepEqual(dGeo.geometryPerFrame[2].accents, ['#60a5fa']);
+  assert.deepEqual(dGeo.geometryPerFrame[2].nodes.find((n) => n.id === 'qa_deriv_colors').domMathColors, [PALETTE.accentSlate]);
+
+  // 3. Pass 2: auditCanvasPixels evaluates worst-case contrast across domMathColors
+  const darkBuf = new Uint8ClampedArray(120 * 120 * 4);
+  for (let i = 0; i < 120 * 120; i++) {
+    darkBuf[i * 4] = 6;
+    darkBuf[i * 4 + 1] = 6;
+    darkBuf[i * 4 + 2] = 8;
+    darkBuf[i * 4 + 3] = 255;
+  }
+  // node.color is bright #FFFFFF, but domMathColors includes unreadable dark target #1A1A1E -> MUST FAIL contrast
+  const worstFail = auditCanvasPixels(
+    { width: 120, height: 120, rgbaBuffer: darkBuf },
+    {
+      frame: 30,
+      nodes: [{
+        id: 'tmath_dark_target',
+        type: 'TransformMatchingMath',
+        visible: true,
+        opacity: 1,
+        color: PALETTE.inkPure,
+        domMathColors: [PALETTE.inkPure, '#1A1A1E'],
+        screenBounds: { x: 20, y: 20, width: 60, height: 30 },
+      }],
+    },
+  );
+  assert.equal(worstFail.passed, false);
+  assert.ok(worstFail.minContrast < 4.5, `Expected worst-case contrast < 4.5, got ${worstFail.minContrast}`);
+  assert.ok(worstFail.violations.some((v) => v.rule === 'contrast' && v.nodeIds.includes('tmath_dark_target')));
+
+  // Bright pair [#FFFFFF, #EAB308] on #060608 passes with minContrast >= 10
+  const bothPass = auditCanvasPixels(
+    { width: 120, height: 120, rgbaBuffer: darkBuf },
+    {
+      frame: 30,
+      nodes: [{
+        id: 'tmath_bright_pair',
+        type: 'TransformMatchingMath',
+        visible: true,
+        opacity: 1,
+        color: PALETTE.inkPure,
+        domMathColors: [PALETTE.inkPure, PALETTE.accentAmber],
+        screenBounds: { x: 20, y: 20, width: 60, height: 30 },
+      }],
+    },
+  );
+  assert.equal(bothPass.passed, true);
+  assert.ok(bothPass.minContrast >= 10 && bothPass.minContrast < 12, `Expected worst-case amber contrast ~10.8, got ${bothPass.minContrast}`);
+
+  // 4. Non-finite progress (NaN) falls back to source sub-expression rather than dropping accents/domMathColors
+  const nanStage = new Stage({ grainOpacity: 0 });
+  const nanTl = new Timeline({ fps: 60, duration: 1.0 });
+  const nanTm = new TransformMatchingMath({
+    id: 'qa_tmath_nan',
+    source: new MathExpr({ latex: 'x', color: PALETTE.accentAmber }),
+    target: new MathExpr({ latex: 'y', color: PALETTE.accentSlate }),
+  });
+  nanTm.addUpdater(() => { nanTm.progress = Number.NaN; });
+  nanStage.add(nanTm);
+  nanTl.registerRoot(nanStage.root);
+  nanTl.bake();
+  const nanGeo = auditSceneGeometry(nanStage, nanTl, [0], { checkMomentum: false });
+  assert.deepEqual(nanGeo.geometryPerFrame[0].accents, ['#eab308']);
+  assert.deepEqual(nanGeo.geometryPerFrame[0].nodes.find((n) => n.id === 'qa_tmath_nan').domMathColors, [PALETTE.accentAmber]);
 });

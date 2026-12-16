@@ -16,7 +16,7 @@ import { clamp, lerp, thereAndBack } from '../core/easing.js';
 import { MathExpr, instrumentLatex } from './math-expr.js';
 import { CircumscribeRing } from './manim-animations.js';
 
-const AUTO_GROUP_RE = /^(?:fm_g|auto_)\d+$/;
+const AUTO_GROUP_RE = /^(?:fm_g|auto_|iso_)\d+(?:_\d+)?$/;
 const NUMERIC_ALIAS_RE = /^\d+$/;
 const PART_IDX_ALIAS_RE = /^part_\d+$/;
 
@@ -1007,6 +1007,33 @@ function clearSpanInlineOverrides(elements) {
   }
 }
 
+function getPartStyleMotionProps(expr, partId) {
+  const res = { scale: 1, opacity: 1, offsetX: 0, offsetY: 0 };
+  if (!expr || !expr.partStyles || typeof expr.partStyles !== 'object') return res;
+  const targetEl = expr._partElements?.get?.(partId);
+  for (const [key, st] of Object.entries(expr.partStyles)) {
+    if (!st || typeof st !== 'object') continue;
+    const cids = typeof expr._resolveCanonicalIdsForKey === 'function'
+      ? expr._resolveCanonicalIdsForKey(key)
+      : [key];
+    const matches = cids.includes(partId)
+      || (targetEl && cids.some((cid) => expr._partElements?.get?.(cid) === targetEl));
+    if (!matches) continue;
+    if (typeof st.opacity === 'number' && Number.isFinite(st.opacity)) {
+      res.opacity = clamp(st.opacity, 0, 1);
+    }
+    const hasScale = typeof st.scale === 'number' && Number.isFinite(st.scale) && Math.abs(st.scale - 1) > 1e-6;
+    const hasOff = (typeof st.offsetX === 'number' && Math.abs(st.offsetX) > 1e-6)
+      || (typeof st.offsetY === 'number' && Math.abs(st.offsetY) > 1e-6);
+    if (hasScale || hasOff) {
+      res.offsetX = Number.isFinite(st.offsetX) ? st.offsetX : 0;
+      res.offsetY = Number.isFinite(st.offsetY) ? st.offsetY : 0;
+      res.scale = Number.isFinite(st.scale) ? st.scale : 1;
+    }
+  }
+  return res;
+}
+
 export class TransformMatchingMath extends Node {
   constructor(opts = {}) {
     const rawSource = opts.source ?? opts.from;
@@ -1035,6 +1062,7 @@ export class TransformMatchingMath extends Node {
     this.keyMap = opts.keyMap && typeof opts.keyMap === 'object' ? { ...opts.keyMap } : {};
 
     this.fontSize = opts.fontSize ?? (rawSource instanceof MathExpr ? rawSource.fontSize : 42);
+    this._hasExplicitColor = opts.color !== undefined;
     this.color = opts.color ?? (rawSource instanceof MathExpr ? rawSource.color : PALETTE.inkPure);
     this.displayMode = opts.displayMode ?? (rawSource instanceof MathExpr ? rawSource.displayMode : true);
     this.throwOnError = opts.throwOnError ?? (rawSource instanceof MathExpr ? rawSource.throwOnError : true);
@@ -1092,19 +1120,34 @@ export class TransformMatchingMath extends Node {
       const dm = input.displayMode ?? this.displayMode;
       const toe = input.throwOnError ?? this.throwOnError;
       const mac = { ...this.macros, ...(input.macros || {}) };
-      const shouldAuto = this.autoTokenize && input.getPartIds().length === 0 && !input.parts;
+      const subs = Array.isArray(input.substringsToIsolate) && input.substringsToIsolate.length > 0
+        ? [...input.substringsToIsolate]
+        : null;
+      const shouldAuto = this.autoTokenize && input.getPartIds().length === 0 && !input.parts && !subs;
       const latex = shouldAuto
         ? this._maybeAutoInstrument(input.latex, fallbackId, dm, toe, mac)
         : input.latex;
+      const exprColor = this._hasExplicitColor ? this.color : (input.color ?? this.color);
+      const exprPartColors = input.partColors && typeof input.partColors === 'object' && Object.keys(input.partColors).length > 0
+        ? { ...input.partColors }
+        : undefined;
+      const exprPartStyles = input.partStyles && typeof input.partStyles === 'object' && Object.keys(input.partStyles).length > 0
+        ? Object.fromEntries(
+            Object.entries(input.partStyles).map(([k, v]) => [k, v && typeof v === 'object' ? { ...v } : v]),
+          )
+        : undefined;
       return new MathExpr({
         id: input._explicitId ? input.id : fallbackId,
         latex,
         fontSize: this.fontSize,
-        color: this.color,
+        color: exprColor,
         displayMode: dm,
         throwOnError: toe,
         macros: mac,
         parts: input.parts,
+        ...(subs ? { substringsToIsolate: subs } : {}),
+        ...(exprPartColors ? { partColors: exprPartColors } : {}),
+        ...(exprPartStyles ? { partStyles: exprPartStyles } : {}),
         x: offsetX,
         y: offsetY,
         katex: this._katex ?? input._katex,
@@ -1134,14 +1177,18 @@ export class TransformMatchingMath extends Node {
   }
 
   _getMatchPlan() {
-    const key = [
-      this._sourceExpr.latex,
-      this._targetExpr.latex,
-      this.matchByText ? '1' : '0',
-      this.matchAutoGroupsById ? '1' : '0',
-      this.transformMismatches ? '1' : '0',
-      JSON.stringify(this.keyMap || {}),
-    ].join('|');
+    this._sourceExpr._ensurePrepared();
+    this._targetExpr._ensurePrepared();
+    const key = JSON.stringify([
+      this._sourceExpr._preparedLatex,
+      this._targetExpr._preparedLatex,
+      this._sourceExpr.macros || {},
+      this._targetExpr.macros || {},
+      Boolean(this.matchByText),
+      Boolean(this.matchAutoGroupsById),
+      Boolean(this.transformMismatches),
+      this.keyMap || {},
+    ]);
 
     if (this._matchCacheKey !== key || !this._matchResult) {
       this._matchResult = matchMathTokens(this._sourceExpr, this._targetExpr, {
@@ -1205,106 +1252,127 @@ export class TransformMatchingMath extends Node {
   }
 
   _computeBoundsUnstyled(p) {
-    if (p <= 1e-6) {
-      return offsetBounds(this._sourceExpr.getLocalBounds(), this._sourceExpr.x, this._sourceExpr.y);
+    const prevSrcSuspend = this._sourceExpr._suspendPartStyleTransforms;
+    const prevDstSuspend = this._targetExpr._suspendPartStyleTransforms;
+    this._sourceExpr._suspendPartStyleTransforms = true;
+    this._targetExpr._suspendPartStyleTransforms = true;
+    try {
+      if (p <= 1e-6) {
+        return offsetBounds(this._sourceExpr.getLocalBounds(), this._sourceExpr.x, this._sourceExpr.y);
+      }
+      if (p >= 1 - 1e-6) {
+        return offsetBounds(this._targetExpr.getLocalBounds(), this._targetExpr.x, this._targetExpr.y);
+      }
+
+      const plan = this._getMatchPlan();
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+
+      const include = (x, y, w, h) => {
+        if (!(w > 0 || h > 0)) return;
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x + w > maxX) maxX = x + w;
+        if (y + h > maxY) maxY = y + h;
+      };
+
+      const srcTexts = getExprTokenTextMap(this._sourceExpr, plan.matched.map((m) => m.srcId));
+      const dstTexts = getExprTokenTextMap(this._targetExpr, plan.matched.map((m) => m.dstId));
+
+      const matchedPairs = [];
+      for (const pair of plan.matched) {
+        const sp = this._sourceExpr.getPart(pair.srcId);
+        const dp = this._targetExpr.getPart(pair.dstId);
+        if (!sp || !dp) continue;
+        const sb = offsetBounds(sp.localBounds, this._sourceExpr.x, this._sourceExpr.y);
+        const db = offsetBounds(dp.localBounds, this._targetExpr.x, this._targetExpr.y);
+        const srcStyle = getPartStyleMotionProps(this._sourceExpr, pair.srcId);
+        const dstStyle = getPartStyleMotionProps(this._targetExpr, pair.dstId);
+        const srcCx = sb.x + sb.width * 0.5;
+        const srcCy = sb.y + sb.height * 0.5;
+        const dstCx = db.x + db.width * 0.5;
+        const dstCy = db.y + db.height * 0.5;
+        const srcEffCx = srcCx + srcStyle.offsetX;
+        const srcEffCy = srcCy + srcStyle.offsetY;
+        const dstEffCx = dstCx + dstStyle.offsetX;
+        const dstEffCy = dstCy + dstStyle.offsetY;
+        const curCenter = evalPathArcPoint(srcEffCx, srcEffCy, dstEffCx, dstEffCy, p, this.pathArc);
+        const curW = lerp(sb.width * srcStyle.scale, db.width * dstStyle.scale, p);
+        const curH = lerp(sb.height * srcStyle.scale, db.height * dstStyle.scale, p);
+        include(curCenter.x - curW * 0.5, curCenter.y - curH * 0.5, curW, curH);
+        matchedPairs.push({
+          pair,
+          sp,
+          dp,
+          sb,
+          db,
+          srcStyle,
+          dstStyle,
+          srcCx,
+          srcCy,
+          dstCx,
+          dstCy,
+          curCenter,
+          srcText: srcTexts.get(pair.srcId) ?? '',
+          dstText: dstTexts.get(pair.dstId) ?? '',
+        });
+      }
+
+      const exitItems = [];
+      const exitScale = lerp(1, this.fadeScale, p);
+      for (const ex of plan.exit) {
+        const sp = this._sourceExpr.getPart(ex.srcId);
+        if (!sp) continue;
+        const sb = offsetBounds(sp.localBounds, this._sourceExpr.x, this._sourceExpr.y);
+        const srcStyle = getPartStyleMotionProps(this._sourceExpr, ex.srcId);
+        const cx = sb.x + sb.width * 0.5 + srcStyle.offsetX;
+        const cy = sb.y + sb.height * 0.5 + srcStyle.offsetY;
+        const effScale = srcStyle.scale * exitScale;
+        const w = sb.width * effScale;
+        const h = sb.height * effScale;
+        include(cx - w * 0.5, cy - h * 0.5, w, h);
+        exitItems.push({ el: sp.element, srcStyle });
+      }
+
+      const enterItems = [];
+      const enterScale = lerp(this.fadeScale, 1, p);
+      for (const en of plan.enter) {
+        const dp = this._targetExpr.getPart(en.dstId);
+        if (!dp) continue;
+        const db = offsetBounds(dp.localBounds, this._targetExpr.x, this._targetExpr.y);
+        const dstStyle = getPartStyleMotionProps(this._targetExpr, en.dstId);
+        const cx = db.x + db.width * 0.5 + dstStyle.offsetX;
+        const cy = db.y + db.height * 0.5 + dstStyle.offsetY;
+        const effScale = dstStyle.scale * enterScale;
+        const w = db.width * effScale;
+        const h = db.height * effScale;
+        include(cx - w * 0.5, cy - h * 0.5, w, h);
+        enterItems.push({ el: dp.element, dstStyle });
+      }
+
+      if (!Number.isFinite(minX)) {
+        const sb = offsetBounds(this._sourceExpr.getLocalBounds(), this._sourceExpr.x, this._sourceExpr.y);
+        const db = offsetBounds(this._targetExpr.getLocalBounds(), this._targetExpr.x, this._targetExpr.y);
+        include(sb.x, sb.y, sb.width, sb.height);
+        include(db.x, db.y, db.width, db.height);
+      }
+
+      const bounds = Number.isFinite(minX)
+        ? {
+            x: normZero(minX),
+            y: normZero(minY),
+            width: normZero(Math.max(0, maxX - minX)),
+            height: normZero(Math.max(0, maxY - minY)),
+          }
+        : { x: 0, y: 0, width: 0, height: 0 };
+
+      return { bounds, matchedPairs, exitItems, enterItems, plan };
+    } finally {
+      this._sourceExpr._suspendPartStyleTransforms = prevSrcSuspend;
+      this._targetExpr._suspendPartStyleTransforms = prevDstSuspend;
     }
-    if (p >= 1 - 1e-6) {
-      return offsetBounds(this._targetExpr.getLocalBounds(), this._targetExpr.x, this._targetExpr.y);
-    }
-
-    const plan = this._getMatchPlan();
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-
-    const include = (x, y, w, h) => {
-      if (!(w > 0 || h > 0)) return;
-      if (x < minX) minX = x;
-      if (y < minY) minY = y;
-      if (x + w > maxX) maxX = x + w;
-      if (y + h > maxY) maxY = y + h;
-    };
-
-    const srcTexts = getExprTokenTextMap(this._sourceExpr, plan.matched.map((m) => m.srcId));
-    const dstTexts = getExprTokenTextMap(this._targetExpr, plan.matched.map((m) => m.dstId));
-
-    const matchedPairs = [];
-    for (const pair of plan.matched) {
-      const sp = this._sourceExpr.getPart(pair.srcId);
-      const dp = this._targetExpr.getPart(pair.dstId);
-      if (!sp || !dp) continue;
-      const sb = offsetBounds(sp.localBounds, this._sourceExpr.x, this._sourceExpr.y);
-      const db = offsetBounds(dp.localBounds, this._targetExpr.x, this._targetExpr.y);
-      const srcCx = sb.x + sb.width * 0.5;
-      const srcCy = sb.y + sb.height * 0.5;
-      const dstCx = db.x + db.width * 0.5;
-      const dstCy = db.y + db.height * 0.5;
-      const curCenter = evalPathArcPoint(srcCx, srcCy, dstCx, dstCy, p, this.pathArc);
-      const curW = lerp(sb.width, db.width, p);
-      const curH = lerp(sb.height, db.height, p);
-      include(curCenter.x - curW * 0.5, curCenter.y - curH * 0.5, curW, curH);
-      matchedPairs.push({
-        pair,
-        sp,
-        dp,
-        sb,
-        db,
-        srcCx,
-        srcCy,
-        dstCx,
-        dstCy,
-        curCenter,
-        srcText: srcTexts.get(pair.srcId) ?? '',
-        dstText: dstTexts.get(pair.dstId) ?? '',
-      });
-    }
-
-    const exitItems = [];
-    const exitScale = lerp(1, this.fadeScale, p);
-    for (const ex of plan.exit) {
-      const sp = this._sourceExpr.getPart(ex.srcId);
-      if (!sp) continue;
-      const sb = offsetBounds(sp.localBounds, this._sourceExpr.x, this._sourceExpr.y);
-      const cx = sb.x + sb.width * 0.5;
-      const cy = sb.y + sb.height * 0.5;
-      const w = sb.width * exitScale;
-      const h = sb.height * exitScale;
-      include(cx - w * 0.5, cy - h * 0.5, w, h);
-      exitItems.push({ el: sp.element });
-    }
-
-    const enterItems = [];
-    const enterScale = lerp(this.fadeScale, 1, p);
-    for (const en of plan.enter) {
-      const dp = this._targetExpr.getPart(en.dstId);
-      if (!dp) continue;
-      const db = offsetBounds(dp.localBounds, this._targetExpr.x, this._targetExpr.y);
-      const cx = db.x + db.width * 0.5;
-      const cy = db.y + db.height * 0.5;
-      const w = db.width * enterScale;
-      const h = db.height * enterScale;
-      include(cx - w * 0.5, cy - h * 0.5, w, h);
-      enterItems.push({ el: dp.element });
-    }
-
-    if (!Number.isFinite(minX)) {
-      const sb = offsetBounds(this._sourceExpr.getLocalBounds(), this._sourceExpr.x, this._sourceExpr.y);
-      const db = offsetBounds(this._targetExpr.getLocalBounds(), this._targetExpr.x, this._targetExpr.y);
-      include(sb.x, sb.y, sb.width, sb.height);
-      include(db.x, db.y, db.width, db.height);
-    }
-
-    const bounds = Number.isFinite(minX)
-      ? {
-          x: normZero(minX),
-          y: normZero(minY),
-          width: normZero(Math.max(0, maxX - minX)),
-          height: normZero(Math.max(0, maxY - minY)),
-        }
-      : { x: 0, y: 0, width: 0, height: 0 };
-
-    return { bounds, matchedPairs, exitItems, enterItems, plan };
   }
 
   _syncDomTransform(rawProgress = this.progress) {
@@ -1358,23 +1426,28 @@ export class TransformMatchingMath extends Node {
     for (const m of matchedPairs) {
       const srcEl = m.sp.element;
       const dstEl = m.dp.element;
-      const targetSx = m.sb.width > 1e-6 ? m.db.width / m.sb.width : 1;
-      const targetSy = m.sb.height > 1e-6 ? m.db.height / m.sb.height : 1;
-      const invSx = m.db.width > 1e-6 ? m.sb.width / m.db.width : 1;
-      const invSy = m.db.height > 1e-6 ? m.sb.height / m.db.height : 1;
+      const sSc = m.srcStyle?.scale ?? 1;
+      const dSc = m.dstStyle?.scale ?? 1;
+      const sOp = m.srcStyle?.opacity ?? 1;
+      const dOp = m.dstStyle?.opacity ?? 1;
+      const styleOpacity = lerp(sOp, dOp, p);
+      const targetSx = m.sb.width > 1e-6 ? (m.db.width * dSc) / m.sb.width : dSc;
+      const targetSy = m.sb.height > 1e-6 ? (m.db.height * dSc) / m.sb.height : dSc;
+      const invSx = m.db.width > 1e-6 ? (m.sb.width * sSc) / m.db.width : sSc;
+      const invSy = m.db.height > 1e-6 ? (m.sb.height * sSc) / m.db.height : sSc;
       const isIdentical = m.srcText === m.dstText;
-      const srcOpacity = isIdentical
+      const srcOpacity = (isIdentical
         ? (p < 0.5 ? 1 : 0)
-        : clamp(Math.cos(p * Math.PI * 0.5) * 1.15, 0, 1);
-      const dstOpacity = isIdentical
+        : clamp(Math.cos(p * Math.PI * 0.5) * 1.15, 0, 1)) * styleOpacity;
+      const dstOpacity = (isIdentical
         ? (p < 0.5 ? 0 : 1)
-        : clamp(Math.sin(p * Math.PI * 0.5) * 1.15, 0, 1);
+        : clamp(Math.sin(p * Math.PI * 0.5) * 1.15, 0, 1)) * styleOpacity;
 
       if (srcEl?.style) {
         const dx = m.curCenter.x - m.srcCx;
         const dy = m.curCenter.y - m.srcCy;
-        const sx = lerp(1, targetSx, p);
-        const sy = lerp(1, targetSy, p);
+        const sx = lerp(sSc, targetSx, p);
+        const sy = lerp(sSc, targetSy, p);
         srcEl.style.display = 'inline-block';
         srcEl.style.transformOrigin = 'center center';
         srcEl.style.transform = `translate(${dx.toFixed(4)}px, ${dy.toFixed(4)}px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
@@ -1383,8 +1456,8 @@ export class TransformMatchingMath extends Node {
       if (dstEl?.style) {
         const dx = m.curCenter.x - m.dstCx;
         const dy = m.curCenter.y - m.dstCy;
-        const sx = lerp(invSx, 1, p);
-        const sy = lerp(invSy, 1, p);
+        const sx = lerp(invSx, dSc, p);
+        const sy = lerp(invSy, dSc, p);
         dstEl.style.display = 'inline-block';
         dstEl.style.transformOrigin = 'center center';
         dstEl.style.transform = `translate(${dx.toFixed(4)}px, ${dy.toFixed(4)}px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
@@ -1397,10 +1470,18 @@ export class TransformMatchingMath extends Node {
     for (const item of exitItems) {
       const srcEl = item.el;
       if (srcEl?.style) {
+        const sSc = item.srcStyle?.scale ?? 1;
+        const sOp = item.srcStyle?.opacity ?? 1;
+        const sOx = item.srcStyle?.offsetX ?? 0;
+        const sOy = item.srcStyle?.offsetY ?? 0;
+        const effScale = sSc * exitScale;
+        const hasOff = Math.abs(sOx) > 1e-6 || Math.abs(sOy) > 1e-6;
         srcEl.style.display = 'inline-block';
         srcEl.style.transformOrigin = 'center center';
-        srcEl.style.transform = `scale(${exitScale.toFixed(4)})`;
-        srcEl.style.opacity = String(exitOpacity);
+        srcEl.style.transform = hasOff
+          ? `translate(${sOx.toFixed(4)}px, ${sOy.toFixed(4)}px) scale(${effScale.toFixed(4)})`
+          : `scale(${effScale.toFixed(4)})`;
+        srcEl.style.opacity = String(normZero(sOp * (1 - p)));
       }
     }
 
@@ -1409,10 +1490,18 @@ export class TransformMatchingMath extends Node {
     for (const item of enterItems) {
       const dstEl = item.el;
       if (dstEl?.style) {
+        const dSc = item.dstStyle?.scale ?? 1;
+        const dOp = item.dstStyle?.opacity ?? 1;
+        const dOx = item.dstStyle?.offsetX ?? 0;
+        const dOy = item.dstStyle?.offsetY ?? 0;
+        const effScale = dSc * enterScale;
+        const hasOff = Math.abs(dOx) > 1e-6 || Math.abs(dOy) > 1e-6;
         dstEl.style.display = 'inline-block';
         dstEl.style.transformOrigin = 'center center';
-        dstEl.style.transform = `scale(${enterScale.toFixed(4)})`;
-        dstEl.style.opacity = String(enterOpacity);
+        dstEl.style.transform = hasOff
+          ? `translate(${dOx.toFixed(4)}px, ${dOy.toFixed(4)}px) scale(${effScale.toFixed(4)})`
+          : `scale(${effScale.toFixed(4)})`;
+        dstEl.style.opacity = String(normZero(dOp * p));
       }
     }
 
@@ -1482,19 +1571,32 @@ export class TransformMatchingMath extends Node {
     const p = clamp(Number(this.progress ?? 0), 0, 1);
 
     if (typeof document !== 'undefined') {
-      this._ensureDomRendered();
+      if (!this._domElement) {
+        this._ensureDomRendered();
+      }
       const spans = [
         ...collectExprSpanElements(this._sourceExpr),
         ...collectExprSpanElements(this._targetExpr),
       ];
       const snap = snapshotSpanStyles(spans);
+      const prevSrcSuspend = this._sourceExpr._suspendPartStyleTransforms;
+      const prevDstSuspend = this._targetExpr._suspendPartStyleTransforms;
+      this._sourceExpr._suspendPartStyleTransforms = true;
+      this._targetExpr._suspendPartStyleTransforms = true;
       try {
-        clearSpanInlineOverrides(spans);
+        this._ensureDomRendered();
+        const latestSpans = [
+          ...collectExprSpanElements(this._sourceExpr),
+          ...collectExprSpanElements(this._targetExpr),
+        ];
+        clearSpanInlineOverrides(latestSpans);
         if (p <= 1e-6 || p >= 1 - 1e-6) {
           return this._computeBoundsUnstyled(p);
         }
         return this._computeBoundsUnstyled(p).bounds;
       } finally {
+        this._sourceExpr._suspendPartStyleTransforms = prevSrcSuspend;
+        this._targetExpr._suspendPartStyleTransforms = prevDstSuspend;
         restoreSpanStyles(snap);
       }
     }
@@ -1680,7 +1782,8 @@ export class MathDerivation extends Node {
     this.pathArc = pathArc;
 
     this.fontSize = opts.fontSize ?? 42;
-    this.color = opts.color ?? PALETTE.inkPure;
+    this._hasExplicitColor = opts.color !== undefined;
+    this.color = opts.color ?? (this.steps[0]?.expr instanceof MathExpr ? this.steps[0].expr.color : PALETTE.inkPure);
     this.displayMode = opts.displayMode ?? true;
     this.throwOnError = opts.throwOnError ?? true;
     this.macros = opts.macros ? { ...opts.macros } : {};
@@ -1721,7 +1824,7 @@ export class MathDerivation extends Node {
           source: s0.expr ?? s0.latex,
           target: s0.expr ?? s0.latex,
           fontSize: this.fontSize,
-          color: this.color,
+          ...(this._hasExplicitColor ? { color: this.color } : {}),
           displayMode: this.displayMode,
           throwOnError: this.throwOnError,
           macros: this.macros,
@@ -1748,7 +1851,7 @@ export class MathDerivation extends Node {
             keyMap: nxt.keyMap ?? cur.keyMap ?? {},
             pathArc: nxt.pathArc ?? cur.pathArc ?? this.pathArc,
             fontSize: this.fontSize,
-            color: this.color,
+            ...(this._hasExplicitColor ? { color: this.color } : {}),
             displayMode: this.displayMode,
             throwOnError: this.throwOnError,
             macros: this.macros,

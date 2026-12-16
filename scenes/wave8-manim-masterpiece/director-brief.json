@@ -1,0 +1,265 @@
+{
+  "id": "wave8-manim-masterpiece",
+  "title": "Vũ Trụ Toán Học Fremion · Wave 8 Manim Mastery",
+  "language": "vi",
+  "domain": "linear-algebra-3b1b",
+  "fps": 60,
+  "width": 1920,
+  "height": 1080,
+  "durationSec": 55,
+  "totalDurationSec": 55,
+  "hookParadox": "Làm thế nào đại số tuyến tính, giải tích phức, hình học 3D thuần Canvas2D, Fourier, Dijkstra, Bayes và Boolean 2D hội tụ hoàn toàn ngoại tuyến trong 80 mô-đun JavaScript ở 1080p60?",
+  "accentBudget": [
+    "#EAB308",
+    "#60A5FA"
+  ],
+  "chapters": [
+    {
+      "id": "ch_01",
+      "title": "I. Đại Số Tuyến Tính",
+      "startSec": 0
+    },
+    {
+      "id": "ch_02",
+      "title": "II. Giải Tích Phức",
+      "startSec": 11
+    },
+    {
+      "id": "ch_03",
+      "title": "III. Hình Học 3D",
+      "startSec": 22
+    },
+    {
+      "id": "ch_04",
+      "title": "IV. Fourier, Đồ Thị & Bayes",
+      "startSec": 34
+    },
+    {
+      "id": "ch_05",
+      "title": "V. Euclid, Boolean & Vĩ Thanh",
+      "startSec": 45
+    }
+  ],
+  "beats": [
+    {
+      "id": "beat_01",
+      "chapter": "ch_01",
+      "start": 0.5,
+      "end": 3.1,
+      "narration": "Đại số tuyến tính biến hình học không gian thành ngôn ngữ ma trận thuần khiết.",
+      "visualIntent": "Act 1 LinearTransformGrid v2 polar interpolation with eigenvectors and determinant area",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "push",
+      "sfx": ["whoosh"]
+    },
+    {
+      "id": "beat_02",
+      "chapter": "ch_01",
+      "start": 3.1,
+      "end": 5.8,
+      "narration": "Phân tích cực giữ trọn hướng quay, làm nổi bật véctơ riêng và định thức diện tích.",
+      "visualIntent": "TransformMatchingMath v2 morphing T(v)=Av to det(A)=ad-bc with indicatePart",
+      "camera": { "x": 0, "y": 0, "zoom": 1.01 },
+      "cameraMotion": "push",
+      "sfx": ["chime"]
+    },
+    {
+      "id": "beat_03",
+      "chapter": "ch_01",
+      "start": 5.8,
+      "end": 8.4,
+      "narration": "Từng tích vô hướng ma trận sáng lên khớp nhịp cùng thuật toán khử Gauss–Jordan.",
+      "visualIntent": "MatrixNode animateMatrixDotProduct and computeRrefSteps animateRowOperation",
+      "camera": { "x": 0, "y": 0, "zoom": 1.015 },
+      "cameraMotion": "pan",
+      "sfx": ["tick"]
+    },
+    {
+      "id": "beat_04",
+      "chapter": "ch_01",
+      "start": 8.4,
+      "end": 10.9,
+      "narration": "Mọi công thức KaTeX biến hình mượt mà theo từng phần tử trên nền Obsidian.",
+      "visualIntent": "circumscribePart highlight on eigenvector equation before smooth transition to Act 2",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "pan",
+      "sfx": ["chime"]
+    },
+    {
+      "id": "beat_05",
+      "chapter": "ch_02",
+      "start": 11.2,
+      "end": 13.8,
+      "narration": "Trên mặt phẳng phức, phép ánh xạ bình phương uốn cong lưới nhưng giữ nguyên góc vuông.",
+      "visualIntent": "Act 2 ComplexPlane animateComplexMap square conformal warp with golden unit circle",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "push",
+      "sfx": ["whoosh"]
+    },
+    {
+      "id": "beat_06",
+      "chapter": "ch_02",
+      "start": 13.8,
+      "end": 16.5,
+      "narration": "Đẳng thức Euler kết nối năm hằng số nền tảng của toán học trong một phương trình duy nhất.",
+      "visualIntent": "Euler identity MathExpr v2 with substringsToIsolate and circumscribePart",
+      "camera": { "x": 0, "y": 0, "zoom": 1.015 },
+      "cameraMotion": "push",
+      "sfx": ["chime"]
+    },
+    {
+      "id": "beat_07",
+      "chapter": "ch_02",
+      "start": 16.5,
+      "end": 19.2,
+      "narration": "Phép nghịch đảo một chia z tách nhánh an toàn quanh điểm cực mà không rách đường lưới.",
+      "visualIntent": "Pole-safe reciprocal complex map w = 1/z on ComplexPlane",
+      "camera": { "x": 0, "y": 0, "zoom": 1.01 },
+      "cameraMotion": "pan",
+      "sfx": ["whoosh"]
+    },
+    {
+      "id": "beat_08",
+      "chapter": "ch_02",
+      "start": 19.2,
+      "end": 21.8,
+      "narration": "Bộ theo dõi góc pha cập nhật tức thì véctơ đơn vị và tọa độ phức theo thời gian thực.",
+      "visualIntent": "AlwaysRedraw phasor vector and live KaTeX readout driven by ValueTracker theta_z",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "pan",
+      "sfx": ["tick"]
+    },
+    {
+      "id": "beat_09",
+      "chapter": "ch_03",
+      "start": 22.2,
+      "end": 25.0,
+      "narration": "Toàn bộ không gian ba chiều được dựng thuần trên Canvas2D mà không cần WebGL.",
+      "visualIntent": "Act 3 dual Viewport3D saddle surface + Lorenz attractor pure Canvas2D Painter sort",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "push",
+      "sfx": ["whoosh"]
+    },
+    {
+      "id": "beat_10",
+      "chapter": "ch_03",
+      "start": 25.0,
+      "end": 28.0,
+      "narration": "Mặt yên ngựa cùng tiếp diện và pháp tuyến trượt mượt trong quỹ đạo camera xoay liên tục.",
+      "visualIntent": "Gliding TangentPlane3D on saddle with subdivided normal, pinNodeTo3D KaTeX label, and moveCamera orbit",
+      "camera": { "x": 0, "y": 0, "zoom": 1.015 },
+      "cameraMotion": "push",
+      "sfx": ["tick"]
+    },
+    {
+      "id": "beat_11",
+      "chapter": "ch_03",
+      "start": 28.0,
+      "end": 31.0,
+      "narration": "Hệ phương trình Lorenz tích phân bậc bốn vẽ nên đôi cánh bướm hỗn loạn sâu ba chiều.",
+      "visualIntent": "ParametricCurve3D lorenzAttractor RK4 progress sweep with depthFade",
+      "camera": { "x": 0, "y": 0, "zoom": 1.01 },
+      "cameraMotion": "pan",
+      "sfx": ["whoosh"]
+    },
+    {
+      "id": "beat_12",
+      "chapter": "ch_03",
+      "start": 31.0,
+      "end": 33.8,
+      "narration": "Khối đa diện sáu mươi đỉnh nở nhẹ từng mặt, chứng minh bất biến Euler luôn bằng hai.",
+      "visualIntent": "Orbiting truncatedIcosahedron Polyhedron3D with explode animation and V - E + F = 2 KaTeX",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "pan",
+      "sfx": ["chime"]
+    },
+    {
+      "id": "beat_13",
+      "chapter": "ch_04",
+      "start": 34.2,
+      "end": 36.8,
+      "narration": "Các vòng tròn ngoại luân Fourier tổng hợp chính xác ngôi sao năm cánh bằng chuỗi điều hòa.",
+      "visualIntent": "Sub-act 4A FourierEpicycles tracing golden 5-point star via exact DFT",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "push",
+      "sfx": ["whoosh"]
+    },
+    {
+      "id": "beat_14",
+      "chapter": "ch_04",
+      "start": 36.8,
+      "end": 39.4,
+      "narration": "Đa thức Taylor bậc năm ôm sát đường sin khi cát tuyến tiến dần về tiếp tuyến tức thời.",
+      "visualIntent": "Axes with sin(x), TaylorApproximation order 1 to 5, and SecantSlopeGroup dx 1.4 to 0.04",
+      "camera": { "x": 0, "y": 0, "zoom": 1.01 },
+      "cameraMotion": "pan",
+      "sfx": ["tick"]
+    },
+    {
+      "id": "beat_15",
+      "chapter": "ch_04",
+      "start": 39.6,
+      "end": 42.2,
+      "narration": "Thuật toán Dijkstra tìm đường đi ngắn nhất và đồng bộ trực tiếp từng ô ma trận kề.",
+      "visualIntent": "Sub-act 4B DiGraph runDijkstra animateTraversal live-synced via bindAdjacencyMatrix to MatrixNode",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "push",
+      "sfx": ["tick"]
+    },
+    {
+      "id": "beat_16",
+      "chapter": "ch_04",
+      "start": 42.2,
+      "end": 44.8,
+      "narration": "Không gian mẫu Bayes trực quan hóa xác suất hậu nghiệm đúng sáu mươi tám phần trăm.",
+      "visualIntent": "3Blue1Brown SampleSpace animateWeights beside UnitInterval P(H|E)=0.68",
+      "camera": { "x": 0, "y": 0, "zoom": 1.01 },
+      "cameraMotion": "pan",
+      "sfx": ["chime"]
+    },
+    {
+      "id": "beat_17",
+      "chapter": "ch_05",
+      "start": 45.2,
+      "end": 47.8,
+      "narration": "Tam giác vuông ba bốn năm nội tiếp đường tròn chính xác cùng ký hiệu góc và kích thước.",
+      "visualIntent": "Sub-act 5A 3-4-5 right triangle with computeCircumcircle, RightAngle, Angle, BraceBetweenPoints",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "push",
+      "sfx": ["whoosh"]
+    },
+    {
+      "id": "beat_18",
+      "chapter": "ch_05",
+      "start": 47.8,
+      "end": 50.4,
+      "narration": "Phép hiệu, giao và cắt hai lỗ trên đa giác phẳng hoạt động hoàn toàn tất định từng điểm ảnh.",
+      "visualIntent": "booleanDifference, booleanIntersection, and Cutout(2 holes) planar-arrangement 2D booleans",
+      "camera": { "x": 0, "y": 0, "zoom": 1.01 },
+      "cameraMotion": "pan",
+      "sfx": ["pop"]
+    },
+    {
+      "id": "beat_19",
+      "chapter": "ch_05",
+      "start": 50.6,
+      "end": 52.6,
+      "narration": "Tám mươi mô-đun trình duyệt thuần JavaScript hợp nhất toán học Manim ở chuẩn 1080p60.",
+      "visualIntent": "Sub-act 5B Obsidian editorial finale card summarizing Fremion Wave 8",
+      "camera": { "x": 0, "y": 0, "zoom": 1.01 },
+      "cameraMotion": "push",
+      "sfx": ["chime"]
+    },
+    {
+      "id": "beat_20",
+      "chapter": "ch_05",
+      "start": 52.6,
+      "end": 54.5,
+      "narration": "Fremion Wave 8 — kiệt tác trực quan hóa toán học ngoại tuyến, chuẩn âm thanh phát sóng.",
+      "visualIntent": "Graceful Obsidian broadcast fade-out",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "hold",
+      "sfx": ["chime"]
+    }
+  ]
+}

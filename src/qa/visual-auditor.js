@@ -1041,7 +1041,42 @@ function collectNodeChromaticColors(node) {
     if (node.color && (node.fillOpacity ?? 1) > 0.001) add(node.color);
     if (node.strokeColor && (node.strokeWidth ?? 0) > 0) add(node.strokeColor);
   } else if (type === 'TransformMatchingMath' || type === 'MathDerivation') {
-    add(node.color);
+    const addMathExprColors = (expr) => {
+      if (!expr) return;
+      add(expr.color);
+      if (expr.partColors && typeof expr.partColors === 'object') {
+        for (const c of Object.values(expr.partColors)) {
+          add(c);
+        }
+      }
+      if (expr.partStyles && typeof expr.partStyles === 'object') {
+        for (const st of Object.values(expr.partStyles)) {
+          if (st && typeof st === 'object') {
+            add(st.color);
+            add(st.backgroundColor);
+          }
+        }
+      }
+    };
+    const collectTransitionColors = (tm, rawP = tm?.progress) => {
+      if (!tm || (!tm._sourceExpr && !tm._targetExpr)) return false;
+      const rawNum = Number(rawP ?? 0);
+      const p = Number.isFinite(rawNum) ? clamp(rawNum, 0, 1) : 0;
+      if (p < 1 - 1e-6 && tm._sourceExpr) addMathExprColors(tm._sourceExpr);
+      if (p > 1e-6 && tm._targetExpr) addMathExprColors(tm._targetExpr);
+      return true;
+    };
+    let collected = false;
+    if (type === 'TransformMatchingMath') {
+      collected = collectTransitionColors(node, node.progress);
+    } else if (typeof node.getStepProgress === 'function' && Array.isArray(node._transitions) && node._transitions.length > 0) {
+      const info = node.getStepProgress();
+      const activeTrans = node._transitions[info.transitionIndex] ?? node._transitions[0];
+      collected = collectTransitionColors(activeTrans, info.localProgress);
+    }
+    if (!collected) {
+      add(node.color);
+    }
   } else if (type === 'DecimalNumber') {
     add(node.color);
     if (node.prefixColor) add(node.prefixColor);
@@ -3264,6 +3299,28 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
               }
             }
           }
+          let domMathColors = null;
+          if (nodeType === 'TransformMatchingMath' || nodeType === 'MathDerivation') {
+            const colors = [];
+            const pushFg = (c) => {
+              if (typeof c === 'string' && c && !colors.includes(c)) colors.push(c);
+            };
+            const collectTransFg = (tm, rawP = tm?.progress) => {
+              if (!tm || (!tm._sourceExpr && !tm._targetExpr)) return;
+              const rawNum = Number(rawP ?? 0);
+              const p = Number.isFinite(rawNum) ? clamp(rawNum, 0, 1) : 0;
+              if (p < 1 - 1e-6 && tm._sourceExpr) pushFg(tm._sourceExpr.color ?? tm.color ?? PALETTE.inkPure);
+              if (p > 1e-6 && tm._targetExpr) pushFg(tm._targetExpr.color ?? tm.color ?? PALETTE.inkPure);
+            };
+            if (nodeType === 'TransformMatchingMath') {
+              collectTransFg(node, node.progress);
+            } else if (typeof node.getStepProgress === 'function' && Array.isArray(node._transitions) && node._transitions.length > 0) {
+              const info = node.getStepProgress();
+              const activeTrans = node._transitions[info.transitionIndex] ?? node._transitions[0];
+              collectTransFg(activeTrans, info.localProgress);
+            }
+            if (colors.length > 0) domMathColors = colors;
+          }
           activeNodes.push({
             node,
             id: node.id,
@@ -3280,6 +3337,7 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
             mpmHost,
             chromaticColors: collectNodeChromaticColors(node),
             color: node.color ?? node.stroke ?? node.axisColor ?? null,
+            ...(domMathColors ? { domMathColors } : {}),
             strokeColor: node.strokeColor ?? node.stroke ?? null,
             fill: node.fill ?? null,
             ...(nodeType === 'Angle' ? { hasLabel: Boolean(node.label) } : {}),
@@ -3709,6 +3767,7 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
         screenBounds: n.screenBounds,
         ...(n.auditSubBounds ? { auditSubBounds: n.auditSubBounds } : {}),
         color: n.color,
+        ...(Array.isArray(n.domMathColors) && n.domMathColors.length > 0 ? { domMathColors: n.domMathColors } : {}),
         strokeColor: n.strokeColor,
         fill: n.fill,
         ...(n.hasLabel !== undefined ? { hasLabel: n.hasLabel } : {}),
@@ -4140,15 +4199,25 @@ export function auditCanvasPixels(canvasOrRgba, geometryFrame = null, options = 
         });
         if (sampled) {
           const ringBgRgba = sampled.bgRgba;
-          const baseFg = parseColorToRgba(node.color ?? PALETTE.inkPure) ?? [255, 255, 255, 255];
-          const scaledFg = [baseFg[0], baseFg[1], baseFg[2], clamp(Math.round(baseFg[3] * opacity), 0, 255)];
           const bgOpaque = ringBgRgba[3] < 255 ? compositeOver(ringBgRgba, defaultBg) : ringBgRgba;
-          const alphaPremulColor = scaledFg[3] < 255 ? compositeOver(scaledFg, bgOpaque) : scaledFg;
-          measured = {
-            ratio: computeContrastRatio(alphaPremulColor, bgOpaque),
-            fgRgba: scaledFg,
-            bgRgba: ringBgRgba,
-          };
+          const candidateColors = Array.isArray(node.domMathColors) && node.domMathColors.length > 0
+            ? node.domMathColors
+            : [node.color ?? PALETTE.inkPure];
+          let worst = null;
+          for (const fgColor of candidateColors) {
+            const baseFg = parseColorToRgba(fgColor ?? PALETTE.inkPure) ?? [255, 255, 255, 255];
+            const scaledFg = [baseFg[0], baseFg[1], baseFg[2], clamp(Math.round(baseFg[3] * opacity), 0, 255)];
+            const alphaPremulColor = scaledFg[3] < 255 ? compositeOver(scaledFg, bgOpaque) : scaledFg;
+            const ratio = computeContrastRatio(alphaPremulColor, bgOpaque);
+            if (!worst || ratio < worst.ratio) {
+              worst = {
+                ratio,
+                fgRgba: scaledFg,
+                bgRgba: ringBgRgba,
+              };
+            }
+          }
+          measured = worst;
         }
       } else {
         measured = measureBoxContrast(parsed, b, {

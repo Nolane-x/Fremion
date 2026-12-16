@@ -465,3 +465,288 @@ test('TransformMatchingMath fades untagged KaTeX structural elements (.frac-line
     mock.restore();
   }
 });
+
+test('TransformMatchingMath preserves MathExpr substringsToIsolate, per-expression color, and synthetic iso_* text matching', () => {
+  const src = new MathExpr({
+    latex: 'T(\\vec{v}) = A\\vec{v}',
+    color: '#FFFFFF',
+    substringsToIsolate: ['A', '\\vec{v}', '='],
+  });
+  const dst = new MathExpr({
+    latex: '\\det(A) = ad - bc',
+    color: '#EAB308',
+    substringsToIsolate: ['A', '='],
+  });
+  const tm = new TransformMatchingMath({
+    source: src,
+    target: dst,
+    keyMap: { A: 'A', '=': '=' },
+  });
+  assert.equal(tm._sourceExpr.color, '#FFFFFF');
+  assert.equal(tm._targetExpr.color, '#EAB308');
+  assert.ok(tm._sourceExpr.getPartIds().length >= 3);
+  assert.ok(tm._targetExpr.getPartIds().length >= 2);
+  const plan = tm._getMatchPlan();
+  assert.equal(plan.matched.length, 2, 'Expected both A and = to match via keyMap');
+
+  // Without keyMap, synthetic iso_1 (\vec{v}) must NOT falsely match iso_1 (=) by positional ID
+  const tmNoKey = new TransformMatchingMath({ source: src, target: dst });
+  const noKeyPlan = tmNoKey._getMatchPlan();
+  assert.equal(noKeyPlan.matched.length, 1);
+  assert.equal(noKeyPlan.matched[0].srcId, 'iso_0');
+  assert.equal(noKeyPlan.matched[0].dstId, 'iso_0');
+});
+
+test('TransformMatchingMath forwards partColors (partColors-only & setColorByTex) and invalidates _getMatchPlan cache on part/macro mutations', () => {
+  // Finding #1: partColors-only MathExpr (no substringsToIsolate) retains colors + isolated parts
+  const srcPartColors = new MathExpr({
+    latex: 'x + y',
+    partColors: { x: '#EAB308' },
+  });
+  const dstSetColor = new MathExpr({ latex: 'y + x' });
+  dstSetColor.setColorByTex('x', '#60A5FA');
+
+  const tm = new TransformMatchingMath({
+    source: srcPartColors,
+    target: dstSetColor,
+    keyMap: { x: 'x' },
+  });
+  assert.deepEqual(tm._sourceExpr.partColors, { x: '#EAB308' });
+  assert.deepEqual(tm._targetExpr.partColors, { x: '#60A5FA' });
+  assert.ok(tm._sourceExpr.getPartIds().length >= 1, 'Expected partColors-only source to retain isolated parts');
+  assert.ok(tm._targetExpr.getPartIds().length >= 1, 'Expected setColorByTex target to retain isolated parts');
+  assert.equal(tm._getMatchPlan().matched.length, 1, 'Expected x to match across partColors-only & setColorByTex exprs');
+
+  // Shallow-clone isolation: mutating original input.partColors must not mutate internal expression
+  srcPartColors.partColors.x = '#F87171';
+  assert.equal(tm._sourceExpr.partColors.x, '#EAB308');
+
+  // Verify DOM applies forwarded partColors
+  const mock = createMockMathDom();
+  try {
+    const domTm = new TransformMatchingMath({
+      id: 'dom_part_colors',
+      source: new MathExpr({ latex: 'a + b', partColors: { a: '#EAB308' }, katex: mock.mockKatex }),
+      target: new MathExpr({ latex: 'b + a', partColors: { a: '#60A5FA' }, katex: mock.mockKatex }),
+      katex: mock.mockKatex,
+      progress: 0,
+    });
+    domTm.getDomElement();
+    const srcSpanA = domTm._sourceExpr._partElements.get('iso_0');
+    assert.ok(srcSpanA, 'Expected isolated span for partColors-only token');
+    assert.equal(srcSpanA.style.color, '#EAB308');
+  } finally {
+    mock.restore();
+  }
+
+  // Finding #2: _getMatchPlan() cache invalidates on partColors, partStyles, parts, and macros mutations
+  const cacheTm = new TransformMatchingMath({
+    source: new MathExpr({ latex: '\\foo + b', substringsToIsolate: ['\\foo'], macros: { '\\foo': 'x' } }),
+    target: new MathExpr({ latex: '\\foo + c', substringsToIsolate: ['\\foo'], macros: { '\\foo': 'x' } }),
+  });
+  const planInitial = cacheTm._getMatchPlan();
+  assert.equal(planInitial.matched.length, 1, 'Expected \\foo to match \\foo');
+
+  // Mutating macros invalidates cache and recomputes fresh srcPart metrics
+  cacheTm._sourceExpr.macros = { '\\foo': 'xxxxx' };
+  const planAfterMacro = cacheTm._getMatchPlan();
+  assert.notEqual(planAfterMacro, planInitial, 'Expected macro mutation to invalidate _getMatchPlan cache');
+  assert.ok(
+    planAfterMacro.matched[0].srcPart.localBounds.width > planInitial.matched[0].srcPart.localBounds.width,
+    'Expected recomputed srcPart width to reflect updated macro expansion',
+  );
+
+  // Mutating partColors on internal expr auto-isolates new part 'b' -> invalidates cache
+  cacheTm._sourceExpr.partColors = { b: '#EAB308' };
+  cacheTm._targetExpr.partStyles = { c: { color: '#60A5FA' } };
+  const planAfterPartColorStyle = cacheTm._getMatchPlan();
+  assert.ok(cacheTm._sourceExpr.getPartIds().length >= 2, 'Expected partColors mutation to prepare new isolated part');
+  assert.ok(cacheTm._targetExpr.getPartIds().length >= 2, 'Expected partStyles mutation to prepare new isolated part');
+  assert.notEqual(planAfterPartColorStyle, planAfterMacro);
+
+  // Mutating parts on internal expr adds explicit named part -> invalidates cache and matches by ID
+  const partsTm = new TransformMatchingMath({
+    source: new MathExpr({ latex: 'u + v', substringsToIsolate: ['u'] }),
+    target: new MathExpr({ latex: 'w + v', substringsToIsolate: ['w'] }),
+  });
+  assert.equal(partsTm._getMatchPlan().matched.length, 0);
+  partsTm._sourceExpr.parts = { shared_v: 'v' };
+  partsTm._targetExpr.parts = { shared_v: 'v' };
+  const planAfterParts = partsTm._getMatchPlan();
+  assert.equal(planAfterParts.matched.length, 1);
+  assert.equal(planAfterParts.matched[0].srcId, 'shared_v');
+  assert.equal(planAfterParts.matched[0].dstId, 'shared_v');
+
+  // Pipe delimiter in LaTeX must never cause _getMatchPlan() cache-key collision
+  const pipeTm = new TransformMatchingMath({
+    source: new MathExpr({ latex: '\\htmlData{part=p1}{x}|' }),
+    target: new MathExpr({ latex: '\\htmlData{part=p2}{y}' }),
+    autoTokenize: false,
+  });
+  const planPipe1 = pipeTm._getMatchPlan();
+  const keyPipe1 = pipeTm._matchCacheKey;
+  pipeTm._sourceExpr.latex = '\\htmlData{part=p1}{x}';
+  pipeTm._targetExpr.latex = '|\\htmlData{part=p2}{y}';
+  const planPipe2 = pipeTm._getMatchPlan();
+  assert.notEqual(pipeTm._matchCacheKey, keyPipe1, 'Expected JSON cache key to avoid "|" delimiter collision');
+  assert.notEqual(planPipe2, planPipe1);
+});
+
+test('TransformMatchingMath suspends partStyles transforms during unstyled measurement and composes scale/opacity/offset smoothly across p = 0 -> 0.5 -> 1', () => {
+  const mock = createMockMathDom();
+  try {
+    // Wrap createElement so part spans' getBoundingClientRect reflects applied CSS scale() too
+    const origCreateElement = globalThis.document.createElement.bind(globalThis.document);
+    globalThis.document.createElement = (tag) => {
+      const el = origCreateElement(tag);
+      const origRect = el.getBoundingClientRect.bind(el);
+      el.getBoundingClientRect = () => {
+        const base = origRect();
+        const cls = String(el.className || '');
+        if (cls.split(/\s+/).includes('fm-math-node')) return base;
+        const scMatch = String(el.style.transform || '').match(/scale\(\s*([-\d.]+)(?:\s*,\s*([-\d.]+))?\s*\)/);
+        if (!scMatch) return base;
+        const sx = Number(scMatch[1]);
+        const sy = scMatch[2] !== undefined ? Number(scMatch[2]) : sx;
+        return {
+          left: base.left,
+          top: base.top,
+          width: base.width * sx,
+          height: base.height * sy,
+        };
+      };
+      return el;
+    };
+
+    const parseTransform = (tr) => {
+      const tM = String(tr || '').match(/translate\(\s*([-\d.]+)px\s*,\s*([-\d.]+)px\s*\)/);
+      const sM = String(tr || '').match(/scale\(\s*([-\d.]+)(?:\s*,\s*([-\d.]+))?\s*\)/);
+      return {
+        dx: tM ? Number(tM[1]) : 0,
+        dy: tM ? Number(tM[2]) : 0,
+        sx: sM ? Number(sM[1]) : 1,
+        sy: sM ? Number(sM[2] ?? sM[1]) : 1,
+      };
+    };
+
+    const tm = new TransformMatchingMath({
+      id: 'styled_morph',
+      source: new MathExpr({
+        latex: 'x + y',
+        substringsToIsolate: ['x', 'y'],
+        partStyles: {
+          x: { color: '#EAB308', scale: 1.5, opacity: 0.6, offsetX: 10, offsetY: -4 },
+          y: { scale: 1.2, opacity: 0.8, offsetX: 4, offsetY: 2 },
+        },
+        katex: mock.mockKatex,
+      }),
+      target: new MathExpr({
+        latex: 'x + z',
+        substringsToIsolate: ['x', 'z'],
+        partStyles: {
+          x: { color: '#60A5FA', scale: 1.1, opacity: 1.0, offsetX: 2, offsetY: 4 },
+          z: { scale: 1.3, opacity: 0.9, offsetX: -6, offsetY: 3 },
+        },
+        katex: mock.mockKatex,
+      }),
+      katex: mock.mockKatex,
+      progress: 0,
+    });
+    const stage = new Stage({ mathLayer: mock.fakeLayer, grainOpacity: 0 });
+    stage.add(tm);
+
+    // p = 0: source part styles applied directly
+    tm.progress = 0;
+    tm.getDomElement();
+    const srcX = tm._sourceExpr._partElements.get('iso_0');
+    const srcY = tm._sourceExpr._partElements.get('iso_1');
+    const dstX = tm._targetExpr._partElements.get('iso_0');
+    const dstZ = tm._targetExpr._partElements.get('iso_1');
+    assert.equal(srcX.style.color, '#EAB308');
+    assert.deepEqual(parseTransform(srcX.style.transform), { dx: 10, dy: -4, sx: 1.5, sy: 1.5 });
+    assert.equal(Number(srcX.style.opacity), 0.6);
+
+    // Calling getLocalBounds() must not corrupt or mutate live DOM styles
+    const bAt0 = tm.getLocalBounds();
+    assert.ok(bAt0.width > 0 && bAt0.height > 0);
+    assert.deepEqual(parseTransform(srcX.style.transform), { dx: 10, dy: -4, sx: 1.5, sy: 1.5 });
+    assert.equal(Number(srcX.style.opacity), 0.6);
+
+    // p = 0.001: continuous handoff from p = 0 (zero scale/opacity/offset jump!)
+    tm.progress = 0.001;
+    tm.getDomElement();
+    const tr001 = parseTransform(srcX.style.transform);
+    assert.equal(srcX.style.color, '#EAB308', 'Color must remain applied while transforms are suspended');
+    assert.ok(Math.abs(tr001.sx - 1.5) < 0.01, `Expected smooth scale near 1.5 at p=0.001, got ${tr001.sx}`);
+    assert.ok(Math.abs(tr001.dx - 10) < 0.05, `Expected smooth dx near 10 at p=0.001, got ${tr001.dx}`);
+    assert.ok(Math.abs(tr001.dy - (-4)) < 0.05, `Expected smooth dy near -4 at p=0.001, got ${tr001.dy}`);
+    assert.ok(Math.abs(Number(srcX.style.opacity) - 0.6) < 0.01, `Expected smooth opacity near 0.6 at p=0.001, got ${srcX.style.opacity}`);
+    // Exiting part y starts from scale 1.2, offset (4, 2), opacity ~0.8
+    const trY001 = parseTransform(srcY.style.transform);
+    assert.ok(Math.abs(trY001.sx - 1.2) < 0.01, `Expected exit scale near 1.2 at p=0.001, got ${trY001.sx}`);
+    assert.ok(Math.abs(trY001.dx - 4) < 0.01 && Math.abs(trY001.dy - 2) < 0.01);
+    assert.ok(Math.abs(Number(srcY.style.opacity) - 0.8) < 0.01);
+
+    // p = 0.5: midpoint interpolation (scale = lerp(1.5, 1.1, 0.5) = 1.3, opacity = lerp(0.6, 1.0, 0.5) = 0.8)
+    tm.progress = 0.5;
+    tm.getDomElement();
+    const trMidDst = parseTransform(dstX.style.transform);
+    assert.ok(Math.abs(trMidDst.sx - 1.3) < 0.01, `Expected midpoint scale 1.3, got ${trMidDst.sx}`);
+    assert.ok(Math.abs(Number(dstX.style.opacity) - 0.8) < 0.01, `Expected midpoint opacity 0.8, got ${dstX.style.opacity}`);
+    // Calling getLocalBounds() mid-morph must NEVER clobber live mid-morph span transforms/opacities
+    const liveMidSnap = [srcX, srcY, dstX, dstZ].map((el) => ({
+      tr: el.style.transform,
+      op: el.style.opacity,
+    }));
+    // Unstyled measurement prevented double-scaling: width must be bounded by single-scaled part (~22 * 1.3 = 28.6), never 1.5^2
+    const bMid = tm.getLocalBounds();
+    assert.ok(bMid.width > 0 && bMid.width < 120, `Expected non-inflated mid bounds, got ${bMid.width}`);
+    assert.deepEqual(
+      [srcX, srcY, dstX, dstZ].map((el) => ({ tr: el.style.transform, op: el.style.opacity })),
+      liveMidSnap,
+      'getLocalBounds() at p = 0.5 must preserve all live mid-morph span transforms and opacities',
+    );
+
+    // p = 0.999 -> p = 1: continuous handoff to target partStyles
+    tm.progress = 0.999;
+    tm.getDomElement();
+    const tr999 = parseTransform(dstX.style.transform);
+    assert.ok(Math.abs(tr999.sx - 1.1) < 0.01, `Expected smooth scale near 1.1 at p=0.999, got ${tr999.sx}`);
+    assert.ok(Math.abs(tr999.dx - 2) < 0.05 && Math.abs(tr999.dy - 4) < 0.05);
+    assert.ok(Math.abs(Number(dstX.style.opacity) - 1.0) < 0.01);
+    const trZ999 = parseTransform(dstZ.style.transform);
+    assert.ok(Math.abs(trZ999.sx - 1.3) < 0.01);
+    assert.ok(Math.abs(trZ999.dx - (-6)) < 0.01 && Math.abs(trZ999.dy - 3) < 0.01);
+    assert.ok(Math.abs(Number(dstZ.style.opacity) - 0.9) < 0.01);
+
+    tm.progress = 1;
+    tm.getDomElement();
+    assert.deepEqual(parseTransform(dstX.style.transform), { dx: 2, dy: 4, sx: 1.1, sy: 1.1 });
+    assert.equal(Number(dstX.style.opacity), 1);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('MathDerivation preserves per-step MathExpr colors when opts.color is omitted and overrides when explicit', () => {
+  const step0 = new MathExpr({ latex: 'a + b', color: '#FFFFFF' });
+  const step1 = new MathExpr({ latex: 'b + a', color: '#EAB308' });
+  const step2 = new MathExpr({ latex: 'c', color: '#60A5FA' });
+
+  // Omitting opts.color preserves distinct per-step MathExpr colors
+  const deriv = new MathDerivation({ steps: [step0, step1, step2] });
+  assert.equal(deriv._transitions[0]._sourceExpr.color, '#FFFFFF');
+  assert.equal(deriv._transitions[0]._targetExpr.color, '#EAB308');
+  assert.equal(deriv._transitions[1]._sourceExpr.color, '#EAB308');
+  assert.equal(deriv._transitions[1]._targetExpr.color, '#60A5FA');
+
+  // Single-step MathDerivation also preserves MathExpr color when opts.color is omitted
+  const singleDeriv = new MathDerivation({ steps: [step1] });
+  assert.equal(singleDeriv._transitions[0]._sourceExpr.color, '#EAB308');
+  assert.equal(singleDeriv._transitions[0]._targetExpr.color, '#EAB308');
+
+  // Explicit opts.color overrides all step transitions
+  const overrideDeriv = new MathDerivation({ steps: [step0, step1], color: '#14B8A6' });
+  assert.equal(overrideDeriv._transitions[0]._sourceExpr.color, '#14B8A6');
+  assert.equal(overrideDeriv._transitions[0]._targetExpr.color, '#14B8A6');
+});

@@ -1551,6 +1551,7 @@ export class MathExpr extends Node {
     this._fontReadyAttached = false;
     this._styledPartEls = new Set();
     this._writeLeafEls = [];
+    this._suspendPartStyleTransforms = false;
 
     this._ensurePrepared();
     if (typeof document !== 'undefined') {
@@ -1987,6 +1988,7 @@ export class MathExpr extends Node {
     }
     this._styledPartEls.clear();
 
+    const suspendTransforms = Boolean(this._suspendPartStyleTransforms);
     const applyToIds = (cids, styleObj) => {
       for (const cid of cids) {
         const el = this._partElements.get(cid);
@@ -1997,19 +1999,21 @@ export class MathExpr extends Node {
         if (styleObj.fontWeight != null) el.style.fontWeight = String(styleObj.fontWeight);
         if (typeof styleObj.textShadow === 'string') el.style.textShadow = styleObj.textShadow;
         if (typeof styleObj.filter === 'string') el.style.filter = styleObj.filter;
-        if (typeof styleObj.opacity === 'number' && Number.isFinite(styleObj.opacity)) {
-          el.style.opacity = String(clamp(styleObj.opacity, 0, 1));
-        }
-        const hasScale = typeof styleObj.scale === 'number' && Number.isFinite(styleObj.scale) && Math.abs(styleObj.scale - 1) > 1e-6;
-        const hasOff = (typeof styleObj.offsetX === 'number' && Math.abs(styleObj.offsetX) > 1e-6)
-          || (typeof styleObj.offsetY === 'number' && Math.abs(styleObj.offsetY) > 1e-6);
-        if (hasScale || hasOff) {
-          const ox = Number.isFinite(styleObj.offsetX) ? styleObj.offsetX : 0;
-          const oy = Number.isFinite(styleObj.offsetY) ? styleObj.offsetY : 0;
-          const sc = Number.isFinite(styleObj.scale) ? styleObj.scale : 1;
-          el.style.display = 'inline-block';
-          el.style.transformOrigin = 'center center';
-          el.style.transform = `translate(${ox.toFixed(4)}px, ${oy.toFixed(4)}px) scale(${sc.toFixed(4)})`;
+        if (!suspendTransforms) {
+          if (typeof styleObj.opacity === 'number' && Number.isFinite(styleObj.opacity)) {
+            el.style.opacity = String(clamp(styleObj.opacity, 0, 1));
+          }
+          const hasScale = typeof styleObj.scale === 'number' && Number.isFinite(styleObj.scale) && Math.abs(styleObj.scale - 1) > 1e-6;
+          const hasOff = (typeof styleObj.offsetX === 'number' && Math.abs(styleObj.offsetX) > 1e-6)
+            || (typeof styleObj.offsetY === 'number' && Math.abs(styleObj.offsetY) > 1e-6);
+          if (hasScale || hasOff) {
+            const ox = Number.isFinite(styleObj.offsetX) ? styleObj.offsetX : 0;
+            const oy = Number.isFinite(styleObj.offsetY) ? styleObj.offsetY : 0;
+            const sc = Number.isFinite(styleObj.scale) ? styleObj.scale : 1;
+            el.style.display = 'inline-block';
+            el.style.transformOrigin = 'center center';
+            el.style.transform = `translate(${ox.toFixed(4)}px, ${oy.toFixed(4)}px) scale(${sc.toFixed(4)})`;
+          }
         }
       }
     };

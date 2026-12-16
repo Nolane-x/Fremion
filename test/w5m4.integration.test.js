@@ -370,7 +370,10 @@ test('ExcalidrawCodec Mode 2 round-trips all 6 Track 4B primitives within < 0.05
 // ---------------------------------------------------------------------------
 
 test('DOMAIN_PRESETS, scoreRetentionPacing, and opt-in vs v3 autoSlack behave deterministically', async () => {
-  assert.equal(Object.keys(DOMAIN_PRESETS).length, 5);
+  assert.ok(Object.keys(DOMAIN_PRESETS).length >= 5);
+  for (const key of ['stem', 'history', 'finance', 'cs', 'editorial']) {
+    assert.ok(key in DOMAIN_PRESETS, `Expected core domain preset "${key}"`);
+  }
   assert.equal(resolveDomainPreset('physics').id, 'stem');
   assert.equal(resolveDomainPreset('geography').id, 'history');
   assert.equal(resolveDomainPreset('macroeconomics').id, 'finance');

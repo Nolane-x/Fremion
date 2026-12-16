@@ -14,7 +14,7 @@ import { TextNode } from '../src/primitives/text-node.js';
 import { MathExpr } from '../src/primitives/math-expr.js';
 import { VectorPath } from '../src/primitives/vector-path.js';
 import { HighlightBox, VectorArrow } from '../src/primitives/annotations.js';
-import { GeoMap2D, SvgIcon, SubtitleTrack, CameraJourney } from '../src/index.js';
+import { GeoMap2D, SvgIcon, SubtitleTrack, CameraJourney, TransformMatchingMath } from '../src/index.js';
 import { applyLayoutSidecar } from '../src/studio/server.js';
 import {
   ExcalidrawCodecError,
@@ -1338,6 +1338,111 @@ test('LOW-3: W5-M4 SubtitleTrack.fps, SvgIcon parsed-paths fallback, and GeoMap2
     spComp.evaluate(150, spCtx);
     assert.ok(Math.abs(spCtx.camera.x - 980) < 1e-6);
     assert.ok(Math.abs(spCtx.camera.y - (-320)) < 1e-6);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ExcalidrawCodec preserves TransformMatchingMath per-expression isolation, distinct colors, partColors, and partStyles across full round-trip', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fremion-codec-tmath-'));
+  try {
+    const stage = new Stage({ grainOpacity: 0 });
+    const tl = new Timeline({ fps: 60, duration: 2 });
+    const tm = new TransformMatchingMath({
+      id: 'tmath_rich_rt',
+      source: new MathExpr({
+        latex: '\\RR: T(\\vec{v}) = A\\vec{v}',
+        color: PALETTE.inkPure,
+        macros: { '\\RR': '\\mathbb{R}' },
+        substringsToIsolate: ['A', '\\vec{v}', '='],
+        partColors: { A: PALETTE.accentSlate },
+        partStyles: { '=': { scale: 1.2, opacity: 0.85 } },
+      }),
+      target: new MathExpr({
+        latex: '\\RR: \\det(A) = ad - bc',
+        color: PALETTE.accentAmber,
+        macros: { '\\RR': '\\mathbb{R}' },
+        substringsToIsolate: ['A', '='],
+        partColors: { A: '#14B8A6' },
+        partStyles: { '=': { scale: 1.1, opacity: 0.9 } },
+      }),
+      macros: { '\\RR': '\\mathbb{R}' },
+      sourceOffset: { x: -16, y: 6 },
+      targetOffset: { x: 16, y: -6 },
+      keyMap: { A: 'A', '=': '=' },
+      x: 40,
+      y: -30,
+      fontSize: 32,
+    });
+    stage.add(tm);
+    tl.registerRoot(stage.root);
+    tl.bake();
+    tl.evaluate(0);
+
+    const excal = sceneToExcalidraw(stage, tl, { frame: 0 });
+    // Also verify NFD Vietnamese keys in customData.fremion.props normalize to strict NFC
+    const nfdKey = 'Đạo hàm'.normalize('NFD');
+    const nfcKey = 'Đạo hàm'.normalize('NFC');
+    const tmExEl = excal.elements.find((e) => e.customData?.fremion?.nodeId === 'tmath_rich_rt');
+    tmExEl.customData.fremion.props.sourcePartColors[nfdKey] = PALETTE.accentAmber;
+    tmExEl.customData.fremion.props.keyMap[nfdKey] = nfdKey;
+
+    const spec = excalidrawToSceneSpec(excal);
+    const tmSpec = spec.nodes.find((n) => n.id === 'tmath_rich_rt');
+    assert.ok(tmSpec, 'Expected TransformMatchingMath in decoded spec');
+    assert.deepEqual(tmSpec.props.sourceSubstringsToIsolate, ['A', '\\vec{v}', '=']);
+    assert.deepEqual(tmSpec.props.targetSubstringsToIsolate, ['A', '=']);
+    assert.equal(tmSpec.props.sourceColor, PALETTE.inkPure);
+    assert.equal(tmSpec.props.targetColor, PALETTE.accentAmber);
+    assert.equal(Object.hasOwn(tmSpec.props.sourcePartColors, nfcKey), true, 'Expected NFD partColors key normalized to NFC');
+    assert.equal(Object.hasOwn(tmSpec.props.sourcePartColors, nfdKey), false);
+    assert.equal(Object.hasOwn(tmSpec.props.keyMap, nfcKey), true, 'Expected NFD keyMap key normalized to NFC');
+    assert.equal(tmSpec.props.keyMap[nfcKey], nfcKey);
+    delete tmSpec.props.sourcePartColors[nfcKey];
+    delete tmSpec.props.keyMap[nfcKey];
+    assert.deepEqual(tmSpec.props.sourcePartColors, { A: PALETTE.accentSlate });
+    assert.deepEqual(tmSpec.props.targetPartColors, { A: '#14B8A6' });
+    assert.deepEqual(tmSpec.props.sourcePartStyles, { '=': { scale: 1.2, opacity: 0.85 } });
+    assert.deepEqual(tmSpec.props.targetPartStyles, { '=': { scale: 1.1, opacity: 0.9 } });
+    assert.deepEqual(tmSpec.props.macros, { '\\RR': '\\mathbb{R}' });
+    assert.deepEqual(tmSpec.props.sourceOffset, { x: -16, y: 6 });
+    assert.deepEqual(tmSpec.props.targetOffset, { x: 16, y: -6 });
+
+    const modSrc = generateSceneModule(spec, {
+      id: 'tmath_rich_rt_mod',
+      importFrom: pathToFileURL(path.resolve('src/index.js')).href,
+    });
+    const modPath = path.join(tmpDir, 'tmath-rich-rt.mjs');
+    await fs.writeFile(modPath, modSrc, 'utf8');
+    const rtMod = await import(`${pathToFileURL(modPath).href}?t=${Date.now()}`);
+    const comp = new Composition(rtMod.default ?? rtMod);
+    const rtTl = new Timeline({ fps: 60, duration: 2 });
+    const ctx = await comp.setup({}, { timeline: rtTl });
+    const findNode = (root, id) => {
+      if (!root) return null;
+      if (root.id === id) return root;
+      for (const ch of root.children || []) {
+        const hit = findNode(ch, id);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const rtTm = findNode(ctx.stage.root, 'tmath_rich_rt');
+    assert.ok(rtTm, 'Expected reconstructed TransformMatchingMath');
+    assert.equal(rtTm._sourceExpr.color, PALETTE.inkPure);
+    assert.equal(rtTm._targetExpr.color, PALETTE.accentAmber);
+    assert.deepEqual(rtTm._sourceExpr.substringsToIsolate, ['A', '\\vec{v}', '=']);
+    assert.deepEqual(rtTm._targetExpr.substringsToIsolate, ['A', '=']);
+    assert.deepEqual(rtTm._sourceExpr.partColors, { A: PALETTE.accentSlate });
+    assert.deepEqual(rtTm._targetExpr.partColors, { A: '#14B8A6' });
+    assert.deepEqual(rtTm._sourceExpr.partStyles, { '=': { scale: 1.2, opacity: 0.85 } });
+    assert.deepEqual(rtTm._targetExpr.partStyles, { '=': { scale: 1.1, opacity: 0.9 } });
+    assert.deepEqual(rtTm.macros, { '\\RR': '\\mathbb{R}' });
+    assert.equal(rtTm._sourceExpr.x, -16);
+    assert.equal(rtTm._sourceExpr.y, 6);
+    assert.equal(rtTm._targetExpr.x, 16);
+    assert.equal(rtTm._targetExpr.y, -6);
+    assert.equal(rtTm._getMatchPlan().matched.length, 2, 'Expected A and = to remain matched after round-trip');
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

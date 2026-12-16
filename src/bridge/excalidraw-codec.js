@@ -124,7 +124,7 @@ function deepNormalizeStrings(val) {
   if (val && typeof val === 'object') {
     const out = {};
     for (const [k, v] of Object.entries(val)) {
-      if (v !== undefined) out[k] = deepNormalizeStrings(v);
+      if (v !== undefined) out[String(k).normalize('NFC')] = deepNormalizeStrings(v);
     }
     return out;
   }
@@ -2188,27 +2188,55 @@ export function sceneToExcalidraw(stage, timeline = null, options = {}) {
           revealProgress: num(node.revealProgress, 1),
         };
       } else if (className === 'TransformMatchingMath') {
+        const srcExpr = node._sourceExpr;
+        const dstExpr = node._targetExpr;
+        const hasNonEmptyObj = (obj) => Boolean(obj && typeof obj === 'object' && Object.keys(obj).length > 0);
+        const srcSubs = Array.isArray(srcExpr?.substringsToIsolate) && srcExpr.substringsToIsolate.length > 0
+          ? srcExpr.substringsToIsolate.map((s) => nfc(s))
+          : null;
+        const dstSubs = Array.isArray(dstExpr?.substringsToIsolate) && dstExpr.substringsToIsolate.length > 0
+          ? dstExpr.substringsToIsolate.map((s) => nfc(s))
+          : null;
+        const baseColor = nfc(node.color ?? PALETTE.inkPure);
+        const srcColor = srcExpr?.color ? nfc(srcExpr.color) : null;
+        const dstColor = dstExpr?.color ? nfc(dstExpr.color) : null;
+        const hasDistinctColors = Boolean((srcColor && srcColor !== baseColor) || (dstColor && dstColor !== baseColor));
+        const mergedMacros = {
+          ...(hasNonEmptyObj(node.macros) ? node.macros : {}),
+          ...(hasNonEmptyObj(srcExpr?.macros) ? srcExpr.macros : {}),
+          ...(hasNonEmptyObj(dstExpr?.macros) ? dstExpr.macros : {}),
+        };
         atomicProps = {
           ...atomicProps,
-          source: nfc(node._sourceExpr?.latex ?? atomicProps.source ?? ''),
-          target: nfc(node._targetExpr?.latex ?? atomicProps.target ?? ''),
+          source: nfc(srcExpr?.latex ?? atomicProps.source ?? ''),
+          target: nfc(dstExpr?.latex ?? atomicProps.target ?? ''),
           progress: num(node.progress, 0),
           pathArc: num(node.pathArc, 0),
           transformMismatches: Boolean(node.transformMismatches),
           fadeScale: num(node.fadeScale, 0.82),
           matchByText: node.matchByText !== false,
           matchAutoGroupsById: Boolean(node.matchAutoGroupsById),
+          ...(node.autoTokenize === false ? { autoTokenize: false } : {}),
           keyMap: deepNormalizeStrings(node.keyMap ?? {}),
+          ...(hasNonEmptyObj(mergedMacros) ? { macros: deepNormalizeStrings(mergedMacros) } : {}),
           fontSize: num(node.fontSize, 42),
-          color: nfc(node.color ?? PALETTE.inkPure),
+          color: baseColor,
           displayMode: node.displayMode !== undefined ? Boolean(node.displayMode) : true,
           throwOnError: node.throwOnError !== undefined ? Boolean(node.throwOnError) : false,
-          ...(node._sourceExpr && (node._sourceExpr.x !== 0 || node._sourceExpr.y !== 0)
-            ? { sourceOffset: { x: num(node._sourceExpr.x, 0), y: num(node._sourceExpr.y, 0) } }
+          ...(srcExpr && (srcExpr.x !== 0 || srcExpr.y !== 0)
+            ? { sourceOffset: { x: num(srcExpr.x, 0), y: num(srcExpr.y, 0) } }
             : {}),
-          ...(node._targetExpr && (node._targetExpr.x !== 0 || node._targetExpr.y !== 0)
-            ? { targetOffset: { x: num(node._targetExpr.x, 0), y: num(node._targetExpr.y, 0) } }
+          ...(dstExpr && (dstExpr.x !== 0 || dstExpr.y !== 0)
+            ? { targetOffset: { x: num(dstExpr.x, 0), y: num(dstExpr.y, 0) } }
             : {}),
+          ...(srcSubs ? { sourceSubstringsToIsolate: srcSubs } : {}),
+          ...(dstSubs ? { targetSubstringsToIsolate: dstSubs } : {}),
+          ...(hasDistinctColors && srcColor ? { sourceColor: srcColor } : {}),
+          ...(hasDistinctColors && dstColor ? { targetColor: dstColor } : {}),
+          ...(hasNonEmptyObj(srcExpr?.partColors) ? { sourcePartColors: deepNormalizeStrings(srcExpr.partColors) } : {}),
+          ...(hasNonEmptyObj(dstExpr?.partColors) ? { targetPartColors: deepNormalizeStrings(dstExpr.partColors) } : {}),
+          ...(hasNonEmptyObj(srcExpr?.partStyles) ? { sourcePartStyles: deepNormalizeStrings(srcExpr.partStyles) } : {}),
+          ...(hasNonEmptyObj(dstExpr?.partStyles) ? { targetPartStyles: deepNormalizeStrings(dstExpr.partStyles) } : {}),
         };
       } else if (className === 'MorphShape') {
         const serializeMorphInput = (inp) => {
@@ -3702,13 +3730,76 @@ export function generateSceneModule(blueprint, options = {}) {
       const atomicOpts = { ...(node.props ?? {}), ...common };
       lines.push(`  const ${varName} = new CodeBlock(${JSON.stringify(atomicOpts)});`);
     } else if (node.nodeType === 'TransformMatchingMath') {
+      const rawProps = node.props ?? {};
+      const {
+        source: rawSourceProp,
+        target: rawTargetProp,
+        sourceSubstringsToIsolate,
+        targetSubstringsToIsolate,
+        sourceColor,
+        targetColor,
+        sourcePartColors,
+        targetPartColors,
+        sourcePartStyles,
+        targetPartStyles,
+        ...restProps
+      } = rawProps;
+      const baseColor = restProps.color ?? PALETTE.inkPure;
+      const hasDistinctColors = Boolean(
+        (sourceColor && sourceColor !== baseColor)
+        || (targetColor && targetColor !== baseColor)
+        || (sourceColor && targetColor && sourceColor !== targetColor)
+      );
+      const hasNonEmptyObj = (obj) => Boolean(obj && typeof obj === 'object' && Object.keys(obj).length > 0);
+      const hasRichSource = hasDistinctColors
+        || (Array.isArray(sourceSubstringsToIsolate) && sourceSubstringsToIsolate.length > 0)
+        || hasNonEmptyObj(sourcePartColors)
+        || hasNonEmptyObj(sourcePartStyles);
+      const hasRichTarget = hasDistinctColors
+        || (Array.isArray(targetSubstringsToIsolate) && targetSubstringsToIsolate.length > 0)
+        || hasNonEmptyObj(targetPartColors)
+        || hasNonEmptyObj(targetPartStyles);
+
       const atomicOpts = {
-        source: node.props?.source ?? '',
-        target: node.props?.target ?? '',
-        ...(node.props ?? {}),
+        ...restProps,
         ...common,
       };
-      lines.push(`  const ${varName} = new TransformMatchingMath({ ...${JSON.stringify(atomicOpts)}, renderGate });`);
+      if (hasDistinctColors) {
+        delete atomicOpts.color;
+      }
+
+      if (hasRichSource || hasRichTarget) {
+        const buildExprCode = (latexVal, exprColor, subs, pColors, pStyles) => {
+          const exprOpts = {
+            latex: nfc(latexVal ?? ''),
+            fontSize: num(restProps.fontSize, 42),
+            color: nfc(exprColor ?? baseColor),
+            displayMode: restProps.displayMode !== undefined ? Boolean(restProps.displayMode) : true,
+            throwOnError: restProps.throwOnError !== undefined ? Boolean(restProps.throwOnError) : false,
+            ...(hasNonEmptyObj(restProps.macros) ? { macros: deepNormalizeStrings(restProps.macros) } : {}),
+            ...(Array.isArray(subs) && subs.length > 0 ? { substringsToIsolate: subs.map((s) => nfc(s)) } : {}),
+            ...(hasNonEmptyObj(pColors) ? { partColors: deepNormalizeStrings(pColors) } : {}),
+            ...(hasNonEmptyObj(pStyles) ? { partStyles: deepNormalizeStrings(pStyles) } : {}),
+          };
+          return `new MathExpr({ ...${JSON.stringify(exprOpts)}, renderGate })`;
+        };
+        const srcExprCode = hasRichSource
+          ? buildExprCode(rawSourceProp, sourceColor, sourceSubstringsToIsolate, sourcePartColors, sourcePartStyles)
+          : JSON.stringify(nfc(rawSourceProp ?? ''));
+        const dstExprCode = hasRichTarget
+          ? buildExprCode(rawTargetProp, targetColor, targetSubstringsToIsolate, targetPartColors, targetPartStyles)
+          : JSON.stringify(nfc(rawTargetProp ?? ''));
+        lines.push(
+          `  const ${varName} = new TransformMatchingMath({ ...${JSON.stringify(atomicOpts)}, source: ${srcExprCode}, target: ${dstExprCode}, renderGate });`,
+        );
+      } else {
+        const plainOpts = {
+          source: rawSourceProp ?? '',
+          target: rawTargetProp ?? '',
+          ...atomicOpts,
+        };
+        lines.push(`  const ${varName} = new TransformMatchingMath({ ...${JSON.stringify(plainOpts)}, renderGate });`);
+      }
     } else if (node.nodeType === 'MorphShape') {
       const atomicOpts = { ...(node.props ?? {}), ...common };
       lines.push(`  const ${varName} = new MorphShape(${JSON.stringify(atomicOpts)});`);
