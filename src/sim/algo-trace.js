@@ -15,7 +15,7 @@
  * - Bundled typography & Obsidian Editorial monochrome ramp + <= 2 surgical accents.
  */
 
-import { Node, transformPoint } from '../core/node.js';
+import { Node, deepClone, transformPoint } from '../core/node.js';
 import { PALETTE, TYPOGRAPHY, LAYOUT } from '../core/palette.js';
 import { clamp, lerp } from '../core/easing.js';
 import { createPrng, deriveSeed } from '../core/prng.js';
@@ -2092,5 +2092,50 @@ export class AlgoTrace extends Node {
       ctx.textBaseline = 'middle';
       ctx.fillText(step.opLabel, halfW - 28, -halfH + 28);
     }
+  }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const baseOpts = this._opts && typeof this._opts === 'object' ? deepClone(this._opts) : {};
+    if (baseOpts) {
+      delete baseOpts.id;
+      delete baseOpts.stage;
+      delete baseOpts.fallbackId;
+    }
+    const cloned = new AlgoTrace({
+      ...baseOpts,
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      algorithm: this.algorithm,
+      fps: this.fps,
+      seed: this.seed,
+      width: this.width,
+      height: this.height,
+      framesPerStep: this.framesPerStep,
+      title: this.title,
+      accentColor: this.accentColor,
+      secondaryColor: this.secondaryColor,
+      fontFamily: this.fontFamily,
+      showTelemetry: this.showTelemetry,
+      ...(this._requestedDurationInFrames != null ? { durationInFrames: this._requestedDurationInFrames } : {}),
+      autoBake: this._trace !== null,
+    });
+    return this._finalizeCopy(cloned, safeOpts);
   }
 }

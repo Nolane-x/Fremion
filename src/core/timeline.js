@@ -6,7 +6,7 @@
 
 import { clamp, lerp, resolveEasing, describeEasing } from './easing.js';
 import { deriveSeed } from './prng.js';
-import { deepClone, Node, quantizeTime } from './node.js';
+import { deepClone, isPlainObject, Node, quantizeTime } from './node.js';
 import { LAYOUT } from './palette.js';
 import { DEFAULT_MAX_AUTO_PAN, computeSpatialPan } from '../audio/spatial.js';
 import { AmbientScore, validateAmbientScoreRecipe } from '../audio/ambient-score.js';
@@ -25,14 +25,26 @@ function hasScaleAccessor(target) {
   return false;
 }
 
+function cloneTweenPropValue(val) {
+  if (val === null || val === undefined || typeof val !== 'object') return val;
+  if (Array.isArray(val) || ArrayBuffer.isView(val) || isPlainObject(val) || isGradientVal(val) || val instanceof Date) {
+    const cloned = deepClone(val);
+    return cloned !== undefined ? cloned : val;
+  }
+  return val;
+}
+
 function normalizeTweenProps(target, props) {
   if (!props || typeof props !== 'object') return {};
-  const out = { ...props };
+  const out = {};
+  for (const [k, v] of Object.entries(props)) {
+    out[k] = cloneTweenPropValue(v);
+  }
   if (Object.hasOwn(out, 'scale') && hasScaleAccessor(target)) {
     const s = out.scale;
     delete out.scale;
-    if (!Object.hasOwn(out, 'scaleX')) out.scaleX = s;
-    if (!Object.hasOwn(out, 'scaleY')) out.scaleY = s;
+    if (!Object.hasOwn(out, 'scaleX')) out.scaleX = cloneTweenPropValue(s);
+    if (!Object.hasOwn(out, 'scaleY')) out.scaleY = cloneTweenPropValue(s);
   }
   return out;
 }
@@ -40,6 +52,9 @@ function normalizeTweenProps(target, props) {
 function parseCssColor(str) {
   if (typeof str !== 'string') return null;
   const s = str.trim();
+  if (s.toLowerCase() === 'transparent') {
+    return { r: 0, g: 0, b: 0, a: 0 };
+  }
   if (s.startsWith('#')) {
     const hex = s.slice(1);
     if (hex.length === 3 || hex.length === 4) {
@@ -84,6 +99,159 @@ function formatCssColor({ r, g, b, a }) {
   return `rgba(${ri}, ${gi}, ${bi}, ${alpha})`;
 }
 
+function isGradientVal(val) {
+  return Boolean(
+    val
+    && typeof val === 'object'
+    && !Array.isArray(val)
+    && (val.__fmGradient === 'linear' || val.__fmGradient === 'radial')
+    && Array.isArray(val.stops)
+    && val.stops.length >= 2,
+  );
+}
+
+function sampleGradientStops(stops, offset) {
+  if (!stops || stops.length === 0) return { r: 255, g: 255, b: 255, a: 1 };
+  const u = clamp(offset, 0, 1);
+  if (u <= stops[0].offset) {
+    return parseCssColor(stops[0].color) ?? { r: 255, g: 255, b: 255, a: 1 };
+  }
+  const last = stops[stops.length - 1];
+  if (u >= last.offset) {
+    return parseCssColor(last.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+  }
+  for (let i = 0; i < stops.length - 1; i++) {
+    const a = stops[i];
+    const b = stops[i + 1];
+    if (u >= a.offset && u <= b.offset) {
+      const span = b.offset - a.offset;
+      const frac = span > 1e-12 ? clamp((u - a.offset) / span, 0, 1) : 0;
+      const cA = parseCssColor(a.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+      const cB = parseCssColor(b.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+      return {
+        r: lerp(cA.r, cB.r, frac),
+        g: lerp(cA.g, cB.g, frac),
+        b: lerp(cA.b, cB.b, frac),
+        a: lerp(cA.a, cB.a, frac),
+      };
+    }
+  }
+  return parseCssColor(last.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+}
+
+function promoteSolidColorToGradient(solidColor, template) {
+  const stops = template.stops.map((s) => ({ offset: s.offset, color: solidColor }));
+  if (template.__fmGradient === 'linear') {
+    return {
+      __fmGradient: 'linear',
+      units: template.units ?? 'objectBoundingBox',
+      x0: template.x0,
+      y0: template.y0,
+      x1: template.x1,
+      y1: template.y1,
+      stops,
+    };
+  }
+  return {
+    __fmGradient: 'radial',
+    units: template.units ?? 'objectBoundingBox',
+    x0: template.x0,
+    y0: template.y0,
+    r0: template.r0,
+    x1: template.x1,
+    y1: template.y1,
+    r1: template.r1,
+    stops,
+  };
+}
+
+function interpolateGradient(startVal, endVal, rawP, eased) {
+  if (rawP <= 0 && Math.abs(eased) <= 1e-12) {
+    return typeof startVal === 'object' && startVal !== null ? deepClone(startVal) : startVal;
+  }
+  if (rawP >= 1 && Math.abs(eased - 1) <= 1e-12) {
+    return typeof endVal === 'object' && endVal !== null ? deepClone(endVal) : endVal;
+  }
+  const gA = isGradientVal(startVal);
+  const gB = isGradientVal(endVal);
+  const a = gA ? startVal : (typeof startVal === 'string' && parseCssColor(startVal) ? promoteSolidColorToGradient(startVal, endVal) : null);
+  const b = gB ? endVal : (typeof endVal === 'string' && parseCssColor(endVal) ? promoteSolidColorToGradient(endVal, startVal) : null);
+  if (!a || !b || a.__fmGradient !== b.__fmGradient || (a.units ?? 'objectBoundingBox') !== (b.units ?? 'objectBoundingBox')) {
+    const chosen = rawP >= 0.5 ? endVal : startVal;
+    return typeof chosen === 'object' && chosen !== null ? deepClone(chosen) : chosen;
+  }
+
+  let stops;
+  if (a.stops.length === b.stops.length) {
+    stops = a.stops.map((sA, idx) => {
+      const sB = b.stops[idx];
+      const pA = parseCssColor(sA.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+      const pB = parseCssColor(sB.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+      const rawOff = lerp(sA.offset, sB.offset, eased);
+      const off = Number.isFinite(rawOff) ? clamp(rawOff, 0, 1) : 0;
+      return {
+        offset: Object.is(off, -0) ? 0 : off,
+        color: formatCssColor({
+          r: lerp(pA.r, pB.r, eased),
+          g: lerp(pA.g, pB.g, eased),
+          b: lerp(pA.b, pB.b, eased),
+          a: lerp(pA.a, pB.a, eased),
+        }),
+        _idx: idx,
+      };
+    });
+    if (eased < 0 || eased > 1) {
+      stops.sort((u, v) => (u.offset - v.offset) || (u._idx - v._idx));
+    }
+    stops = stops.map(({ offset, color }) => ({ offset, color }));
+  } else {
+    const offsets = [];
+    for (const s of [...a.stops, ...b.stops]) {
+      if (!offsets.some((u) => Math.abs(u - s.offset) < 1e-9)) {
+        offsets.push(s.offset);
+      }
+    }
+    offsets.sort((u, v) => u - v);
+    stops = offsets.map((u) => {
+      const pA = sampleGradientStops(a.stops, u);
+      const pB = sampleGradientStops(b.stops, u);
+      return {
+        offset: Object.is(u, -0) ? 0 : clamp(u, 0, 1),
+        color: formatCssColor({
+          r: lerp(pA.r, pB.r, eased),
+          g: lerp(pA.g, pB.g, eased),
+          b: lerp(pA.b, pB.b, eased),
+          a: lerp(pA.a, pB.a, eased),
+        }),
+      };
+    });
+  }
+
+  const normZ = (n) => (Object.is(n, -0) ? 0 : n);
+  if (a.__fmGradient === 'linear') {
+    return {
+      __fmGradient: 'linear',
+      units: a.units ?? 'objectBoundingBox',
+      x0: normZ(lerp(a.x0, b.x0, eased)),
+      y0: normZ(lerp(a.y0, b.y0, eased)),
+      x1: normZ(lerp(a.x1, b.x1, eased)),
+      y1: normZ(lerp(a.y1, b.y1, eased)),
+      stops,
+    };
+  }
+  return {
+    __fmGradient: 'radial',
+    units: a.units ?? 'objectBoundingBox',
+    x0: normZ(lerp(a.x0, b.x0, eased)),
+    y0: normZ(lerp(a.y0, b.y0, eased)),
+    r0: normZ(Math.max(0, lerp(a.r0, b.r0, eased))),
+    x1: normZ(lerp(a.x1, b.x1, eased)),
+    y1: normZ(lerp(a.y1, b.y1, eased)),
+    r1: normZ(Math.max(1e-6, lerp(a.r1, b.r1, eased))),
+    stops,
+  };
+}
+
 function interpolateProp(startVal, endVal, rawP, eased) {
   if (typeof endVal === 'number' && typeof startVal === 'number') {
     return lerp(startVal, endVal, eased);
@@ -100,7 +268,11 @@ function interpolateProp(startVal, endVal, rawP, eased) {
       });
     }
   }
-  return rawP >= 0.5 ? endVal : startVal;
+  if (isGradientVal(startVal) || isGradientVal(endVal)) {
+    return interpolateGradient(startVal, endVal, rawP, eased);
+  }
+  const chosen = rawP >= 0.5 ? endVal : startVal;
+  return cloneTweenPropValue(chosen);
 }
 
 function isDomLike(val) {

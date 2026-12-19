@@ -10,7 +10,7 @@
  */
 
 import katexEsm from '../../assets/katex/katex.mjs';
-import { Node, invertMatrix, transformPoint } from '../core/node.js';
+import { Node, deepClone, invertMatrix, transformPoint } from '../core/node.js';
 import { PALETTE } from '../core/palette.js';
 import { clamp, lerp, thereAndBack } from '../core/easing.js';
 import { MathExpr, instrumentLatex } from './math-expr.js';
@@ -1136,7 +1136,7 @@ export class TransformMatchingMath extends Node {
             Object.entries(input.partStyles).map(([k, v]) => [k, v && typeof v === 'object' ? { ...v } : v]),
           )
         : undefined;
-      return new MathExpr({
+      const built = new MathExpr({
         id: input._explicitId ? input.id : fallbackId,
         latex,
         fontSize: this.fontSize,
@@ -1153,6 +1153,12 @@ export class TransformMatchingMath extends Node {
         katex: this._katex ?? input._katex,
         renderGate: this._renderGate,
       });
+      if (input._scopedHtmlIdOwner) {
+        built._scopedHtmlIdOwner = input._scopedHtmlIdOwner;
+        built._renderedSignature = '';
+        built._ensurePrepared();
+      }
+      return built;
     }
     const latex = this._maybeAutoInstrument(
       String(input),
@@ -1713,6 +1719,86 @@ export class TransformMatchingMath extends Node {
       this._targetExpr._ensureNodeMetrics();
     }
   }
+
+  _resyncInternalIds() {
+    if (this._sourceExpr) {
+      this._sourceExpr.id = `${this.id}_src`;
+      this._sourceExpr._explicitId = true;
+      this._sourceExpr._ensurePrepared();
+    }
+    if (this._targetExpr) {
+      this._targetExpr.id = `${this.id}_dst`;
+      this._targetExpr._explicitId = true;
+      this._targetExpr._ensurePrepared();
+    }
+    this._matchCacheKey = '';
+    this._matchResult = null;
+  }
+
+  _attachStage(stage) {
+    const prevId = this.id;
+    super._attachStage(stage);
+    if (this.id !== prevId) {
+      this._resyncInternalIds();
+    }
+  }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const clonePaint = (v) => (v && typeof v === 'object' ? deepClone(v) : v);
+    const nextId = safeOpts.id != null
+      ? String(safeOpts.id)
+      : (this.id === this._idPrefix ? `${this._idPrefix}_copy` : this._idPrefix);
+    const cloned = new TransformMatchingMath({
+      ...(safeOpts.id != null ? { id: safeOpts.id } : {}),
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      source: this._sourceExpr.copy({ id: `${nextId}_src` }),
+      target: this._targetExpr.copy({ id: `${nextId}_dst` }),
+      sourceOffset: { x: this._sourceExpr.x, y: this._sourceExpr.y },
+      targetOffset: { x: this._targetExpr.x, y: this._targetExpr.y },
+      progress: this.progress,
+      pathArc: this.pathArc,
+      transformMismatches: this.transformMismatches,
+      fadeScale: this.fadeScale,
+      matchByText: this.matchByText,
+      matchAutoGroupsById: this.matchAutoGroupsById,
+      autoTokenize: this.autoTokenize,
+      keyMap: deepClone(this.keyMap),
+      fontSize: this.fontSize,
+      ...(this._hasExplicitColor ? { color: clonePaint(this.color) } : {}),
+      displayMode: this.displayMode,
+      throwOnError: this.throwOnError,
+      macros: this.macros ? deepClone(this.macros) : {},
+      katex: this._katex,
+    });
+    this._finalizeCopy(cloned, safeOpts);
+    cloned._resyncInternalIds();
+    cloned._domElement = null;
+    cloned._sourceHost = null;
+    cloned._targetHost = null;
+    cloned._renderGate = null;
+    cloned._matchCacheKey = '';
+    cloned._matchResult = null;
+    cloned._lastStructuralMatches = [];
+    return cloned;
+  }
 }
 
 function normalizeDerivationStep(step, idx) {
@@ -2078,6 +2164,95 @@ export class MathDerivation extends Node {
     }
 
     return timeline;
+  }
+
+  _attachStage(stage) {
+    const prevId = this.id;
+    super._attachStage(stage);
+    if (this.id !== prevId && Array.isArray(this._transitions)) {
+      for (let k = 0; k < this._transitions.length; k++) {
+        const tr = this._transitions[k];
+        if (!tr) continue;
+        tr.id = `${this.id}_t${k}`;
+        tr._explicitId = true;
+        if (typeof tr._resyncInternalIds === 'function') {
+          tr._resyncInternalIds();
+        }
+      }
+    }
+  }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const clonePaint = (v) => (v && typeof v === 'object' ? deepClone(v) : v);
+    const nextId = safeOpts.id != null
+      ? String(safeOpts.id)
+      : (this.id === this._idPrefix ? `${this._idPrefix}_copy` : this._idPrefix);
+    const clonedSteps = this.steps.map((s, idx) => {
+      if (s.expr instanceof MathExpr) {
+        return s.expr.copy({ id: `${nextId}_s${idx}` });
+      }
+      return {
+        latex: s.latex,
+        ...(s.keyMap ? { keyMap: deepClone(s.keyMap) } : {}),
+        ...(s.pathArc !== undefined ? { pathArc: s.pathArc } : {}),
+        ...(s.pauseSec !== undefined ? { pauseSec: s.pauseSec } : {}),
+        ...(s.morphDurationSec !== undefined ? { morphDurationSec: s.morphDurationSec } : {}),
+        ...(s.label != null ? { label: s.label } : {}),
+      };
+    });
+    const cloned = new MathDerivation({
+      ...(safeOpts.id != null ? { id: safeOpts.id } : {}),
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      steps: clonedSteps,
+      pathArc: this.pathArc,
+      fontSize: this.fontSize,
+      ...(this._hasExplicitColor ? { color: clonePaint(this.color) } : {}),
+      displayMode: this.displayMode,
+      throwOnError: this.throwOnError,
+      macros: this.macros ? deepClone(this.macros) : {},
+      autoTokenize: this.autoTokenize,
+      transformMismatches: this.transformMismatches,
+      fadeScale: this.fadeScale,
+      matchByText: this.matchByText,
+      matchAutoGroupsById: this.matchAutoGroupsById,
+      katex: this._katex,
+      progress: this.progress,
+    });
+    this._finalizeCopy(cloned, safeOpts);
+    for (let k = 0; k < cloned._transitions.length; k++) {
+      const tr = cloned._transitions[k];
+      if (!tr) continue;
+      tr.id = `${cloned.id}_t${k}`;
+      tr._explicitId = true;
+      if (typeof tr._resyncInternalIds === 'function') {
+        tr._resyncInternalIds();
+      }
+    }
+    cloned.stepIndex = this.stepIndex;
+    cloned.progress = this.progress;
+    cloned._lastSyncedProgress = this._lastSyncedProgress;
+    cloned._lastSyncedStepIndex = this._lastSyncedStepIndex;
+    cloned._domElement = null;
+    cloned._renderGate = null;
+    return cloned;
   }
 }
 

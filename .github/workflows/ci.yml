@@ -553,7 +553,8 @@ jobs:
             test/sim.physics-world-2d.test.js \
             test/sim.sim-trace.test.js \
             test/w5m4.audio-editorial.test.js \
-            test/w7m1.ci-hygiene.test.js
+            test/w7m1.ci-hygiene.test.js \
+            test/w9m1.mobject-tree.test.js
 
   linux-integration:
     name: Linux Chrome + FFmpeg Integration (ubuntu-latest / Node 22)

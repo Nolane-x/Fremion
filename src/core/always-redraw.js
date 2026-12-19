@@ -11,7 +11,7 @@
  * - Optional `keyFn(t, frame, node)` memoization skips redundant rebuilds cleanly.
  */
 
-import { Node, transformPoint } from './node.js';
+import { Node, deepClone, transformPoint } from './node.js';
 
 function normZero(v) {
   return v === 0 ? 0 : v;
@@ -440,6 +440,42 @@ export class AlwaysRedraw extends Node {
       const tEval = Number.isFinite(t) ? t : 0;
       this.ensureBuilt(tEval, Math.round(tEval * fps));
     }
+  }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const cloned = new AlwaysRedraw(this._builderFn, {
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      keyFn: this._keyFn,
+      eager: false,
+    });
+    cloned._eager = this._eager;
+    cloned._hasBuiltOnce = false;
+    cloned._hasKey = false;
+    cloned._lastKey = undefined;
+    cloned._protectedChildren = null;
+    cloned._currentChild = null;
+    cloned._rebuildCount = 0;
+    cloned._lastTime = 0;
+    cloned._lastFrame = 0;
+    return this._finalizeCopy(cloned, { ...safeOpts, deep: false });
   }
 
   dispose() {

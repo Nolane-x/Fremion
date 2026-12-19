@@ -7,13 +7,14 @@
  * - Exact analytical cubic extrema getLocalBounds() + M2 Node affine conformance
  */
 
-import { Node, deepClone, transformPoint } from '../core/node.js';
+import { Node, deepClone, invertMatrix, transformPoint, reflectPoint2D } from '../core/node.js';
 import { PALETTE } from '../core/palette.js';
 import { clamp, lerp } from '../core/easing.js';
 import { alignContours } from './contour-morph.js';
 
 const KAPPA = 4 * (Math.SQRT2 - 1) / 3; // ~0.5522847498307936
 const EPS = 1e-12;
+const VALID_GRADIENT_UNITS = new Set(['objectBoundingBox', 'userSpaceOnUse']);
 
 function pt(p) {
   if (Array.isArray(p)) {
@@ -42,6 +43,9 @@ function lineSeg(a, b) {
 function parseCssColor(str) {
   if (typeof str !== 'string') return null;
   const s = str.trim();
+  if (s.toLowerCase() === 'transparent') {
+    return { r: 0, g: 0, b: 0, a: 0 };
+  }
   if (s.startsWith('#')) {
     const hex = s.slice(1);
     if (hex.length === 3 || hex.length === 4) {
@@ -85,9 +89,282 @@ function formatCssColor({ r, g, b, a }) {
   return `rgba(${ri}, ${gi}, ${bi}, ${Number(clamp(a, 0, 1).toFixed(4))})`;
 }
 
+function normZero(v) {
+  return Object.is(v, -0) || v === 0 ? 0 : v;
+}
+
+function assertGradFinite(val, label) {
+  if (typeof val !== 'number' || !Number.isFinite(val)) {
+    throw new RangeError(`${label} must be a finite number, got ${val}`);
+  }
+  return normZero(val);
+}
+
+function normalizeGradientStops(stops, fnName) {
+  if (!Array.isArray(stops)) {
+    throw new TypeError(`${fnName} requires a "stops" array`);
+  }
+  if (stops.length < 2) {
+    throw new RangeError(`${fnName} requires at least 2 stops, got ${stops.length}`);
+  }
+  const normalized = stops.map((raw, idx) => {
+    let offset;
+    let color;
+    if (Array.isArray(raw)) {
+      if (raw.length < 2) {
+        throw new TypeError(`${fnName} stops[${idx}] tuple must be [offset, color]`);
+      }
+      offset = raw[0];
+      color = raw[1];
+    } else if (raw && typeof raw === 'object') {
+      offset = raw.offset;
+      color = raw.color;
+    } else {
+      throw new TypeError(`${fnName} stops[${idx}] must be { offset, color } or [offset, color]`);
+    }
+    if (typeof offset !== 'number' || !Number.isFinite(offset) || offset < 0 || offset > 1) {
+      throw new RangeError(`${fnName} stops[${idx}].offset must be a finite number in [0, 1], got ${offset}`);
+    }
+    if (typeof color !== 'string' || !color.trim() || !parseCssColor(color)) {
+      throw new TypeError(`${fnName} stops[${idx}].color must be a valid CSS color string, got ${JSON.stringify(color)}`);
+    }
+    return { offset: normZero(offset), color: color.trim(), _idx: idx };
+  });
+
+  normalized.sort((a, b) => (a.offset - b.offset) || (a._idx - b._idx));
+  return normalized.map(({ offset, color }) => ({ offset, color }));
+}
+
+/**
+ * Pure browser-safe serializable Canvas2D linear gradient descriptor.
+ */
+export function linearGradient(opts = {}) {
+  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new TypeError('linearGradient requires an options object');
+  }
+  const units = opts.units ?? 'objectBoundingBox';
+  if (typeof units !== 'string' || !VALID_GRADIENT_UNITS.has(units)) {
+    throw new RangeError(`linearGradient units must be 'objectBoundingBox' or 'userSpaceOnUse', got "${units}"`);
+  }
+  const stops = normalizeGradientStops(opts.stops, 'linearGradient');
+
+  let x0;
+  let y0;
+  let x1;
+  let y1;
+  if (opts.angle !== undefined && opts.angle !== null) {
+    const ang = assertGradFinite(opts.angle, 'linearGradient.angle');
+    const rawC = Math.cos(ang);
+    const rawS = Math.sin(ang);
+    const c = Math.abs(rawC) < 1e-12 ? 0 : rawC;
+    const s = Math.abs(rawS) < 1e-12 ? 0 : rawS;
+    if (units === 'userSpaceOnUse') {
+      x0 = normZero(-c * 0.5);
+      y0 = normZero(-s * 0.5);
+      x1 = normZero(c * 0.5);
+      y1 = normZero(s * 0.5);
+    } else {
+      x0 = normZero(0.5 - 0.5 * c);
+      y0 = normZero(0.5 - 0.5 * s);
+      x1 = normZero(0.5 + 0.5 * c);
+      y1 = normZero(0.5 + 0.5 * s);
+    }
+  } else {
+    x0 = assertGradFinite(opts.x0 ?? 0, 'linearGradient.x0');
+    y0 = assertGradFinite(opts.y0 ?? 0, 'linearGradient.y0');
+    x1 = assertGradFinite(opts.x1 ?? (units === 'userSpaceOnUse' ? 100 : 1), 'linearGradient.x1');
+    y1 = assertGradFinite(opts.y1 ?? 0, 'linearGradient.y1');
+  }
+
+  return {
+    __fmGradient: 'linear',
+    units,
+    x0,
+    y0,
+    x1,
+    y1,
+    stops,
+  };
+}
+
+/**
+ * Pure browser-safe serializable Canvas2D radial gradient descriptor.
+ */
+export function radialGradient(opts = {}) {
+  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new TypeError('radialGradient requires an options object');
+  }
+  const units = opts.units ?? 'objectBoundingBox';
+  if (typeof units !== 'string' || !VALID_GRADIENT_UNITS.has(units)) {
+    throw new RangeError(`radialGradient units must be 'objectBoundingBox' or 'userSpaceOnUse', got "${units}"`);
+  }
+  const stops = normalizeGradientStops(opts.stops, 'radialGradient');
+
+  const defCenter = units === 'userSpaceOnUse' ? 0 : 0.5;
+  const defR1 = units === 'userSpaceOnUse' ? 100 : 0.5;
+  const x0 = assertGradFinite(opts.x0 ?? defCenter, 'radialGradient.x0');
+  const y0 = assertGradFinite(opts.y0 ?? defCenter, 'radialGradient.y0');
+  const r0 = assertGradFinite(opts.r0 ?? 0, 'radialGradient.r0');
+  const x1 = assertGradFinite(opts.x1 ?? x0, 'radialGradient.x1');
+  const y1 = assertGradFinite(opts.y1 ?? y0, 'radialGradient.y1');
+  const r1 = assertGradFinite(opts.r1 ?? defR1, 'radialGradient.r1');
+
+  if (r0 < 0) {
+    throw new RangeError(`radialGradient.r0 must be >= 0, got ${r0}`);
+  }
+  if (r1 <= 0) {
+    throw new RangeError(`radialGradient.r1 must be > 0, got ${r1}`);
+  }
+
+  return {
+    __fmGradient: 'radial',
+    units,
+    x0,
+    y0,
+    r0,
+    x1,
+    y1,
+    r1,
+    stops,
+  };
+}
+
+/**
+ * Type guard for Fremion serializable Canvas2D gradient descriptors.
+ */
+export function isGradientDescriptor(val) {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  const kind = val.__fmGradient;
+  if (kind !== 'linear' && kind !== 'radial') return false;
+  if (val.units !== undefined && !VALID_GRADIENT_UNITS.has(val.units)) return false;
+  if (
+    typeof val.x0 !== 'number' || !Number.isFinite(val.x0)
+    || typeof val.y0 !== 'number' || !Number.isFinite(val.y0)
+    || typeof val.x1 !== 'number' || !Number.isFinite(val.x1)
+    || typeof val.y1 !== 'number' || !Number.isFinite(val.y1)
+  ) {
+    return false;
+  }
+  if (kind === 'radial') {
+    if (
+      typeof val.r0 !== 'number' || !Number.isFinite(val.r0) || val.r0 < 0
+      || typeof val.r1 !== 'number' || !Number.isFinite(val.r1) || val.r1 <= 0
+    ) {
+      return false;
+    }
+  }
+  if (!Array.isArray(val.stops) || val.stops.length < 2) return false;
+  for (let i = 0; i < val.stops.length; i++) {
+    const s = val.stops[i];
+    if (!s || typeof s !== 'object' || Array.isArray(s)) return false;
+    if (typeof s.offset !== 'number' || !Number.isFinite(s.offset) || s.offset < 0 || s.offset > 1) return false;
+    if (typeof s.color !== 'string' || s.color.trim().length === 0) return false;
+  }
+  return true;
+}
+
+/**
+ * Resolve a CSS color string or gradient descriptor into a Canvas2D fillStyle/strokeStyle.
+ * Gracefully falls back to the first stop color when a minimal mock `ctx` lacks gradient factories.
+ */
+export function resolveCanvasPaint(ctx, paint, bounds = null) {
+  if (!isGradientDescriptor(paint)) return paint;
+  const fallback = paint.stops[0]?.color ?? '#FFFFFF';
+  if (!ctx || typeof ctx !== 'object') return fallback;
+
+  const isUserSpace = paint.units === 'userSpaceOnUse';
+  const bx = Number.isFinite(bounds?.x) ? bounds.x : 0;
+  const by = Number.isFinite(bounds?.y) ? bounds.y : 0;
+  const bw = Number.isFinite(bounds?.width) && bounds.width > 0 ? bounds.width : 1;
+  const bh = Number.isFinite(bounds?.height) && bounds.height > 0 ? bounds.height : 1;
+
+  let grad = null;
+  if (paint.__fmGradient === 'linear') {
+    if (typeof ctx.createLinearGradient !== 'function') return fallback;
+    const gx0 = isUserSpace ? paint.x0 : bx + paint.x0 * bw;
+    const gy0 = isUserSpace ? paint.y0 : by + paint.y0 * bh;
+    const gx1 = isUserSpace ? paint.x1 : bx + paint.x1 * bw;
+    const gy1 = isUserSpace ? paint.y1 : by + paint.y1 * bh;
+    grad = ctx.createLinearGradient(gx0, gy0, gx1, gy1);
+  } else {
+    if (typeof ctx.createRadialGradient !== 'function') return fallback;
+    const bSize = Math.max(bw, bh);
+    const gx0 = isUserSpace ? paint.x0 : bx + paint.x0 * bw;
+    const gy0 = isUserSpace ? paint.y0 : by + paint.y0 * bh;
+    const gr0 = Math.max(0, isUserSpace ? paint.r0 : paint.r0 * bSize);
+    const gx1 = isUserSpace ? paint.x1 : bx + paint.x1 * bw;
+    const gy1 = isUserSpace ? paint.y1 : by + paint.y1 * bh;
+    const gr1 = Math.max(1e-6, isUserSpace ? paint.r1 : paint.r1 * bSize);
+    grad = ctx.createRadialGradient(gx0, gy0, gr0, gx1, gy1, gr1);
+  }
+
+  if (grad && typeof grad.addColorStop === 'function') {
+    for (const s of paint.stops) {
+      grad.addColorStop(clamp(Number(s.offset) || 0, 0, 1), s.color);
+    }
+    return grad;
+  }
+  return fallback;
+}
+
+function sampleGradientStopsColor(stops, offset) {
+  if (!stops || stops.length === 0) return { r: 255, g: 255, b: 255, a: 1 };
+  const u = clamp(offset, 0, 1);
+  if (u <= stops[0].offset) {
+    return parseCssColor(stops[0].color) ?? { r: 255, g: 255, b: 255, a: 1 };
+  }
+  const last = stops[stops.length - 1];
+  if (u >= last.offset) {
+    return parseCssColor(last.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+  }
+  for (let i = 0; i < stops.length - 1; i++) {
+    const a = stops[i];
+    const b = stops[i + 1];
+    if (u >= a.offset && u <= b.offset) {
+      const span = b.offset - a.offset;
+      const frac = span > 1e-12 ? clamp((u - a.offset) / span, 0, 1) : 0;
+      const cA = parseCssColor(a.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+      const cB = parseCssColor(b.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+      return {
+        r: lerp(cA.r, cB.r, frac),
+        g: lerp(cA.g, cB.g, frac),
+        b: lerp(cA.b, cB.b, frac),
+        a: lerp(cA.a, cB.a, frac),
+      };
+    }
+  }
+  return parseCssColor(last.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+}
+
+function promoteSolidToGradient(solidColor, template) {
+  const stops = template.stops.map((s) => ({ offset: s.offset, color: solidColor }));
+  if (template.__fmGradient === 'linear') {
+    return {
+      __fmGradient: 'linear',
+      units: template.units,
+      x0: template.x0,
+      y0: template.y0,
+      x1: template.x1,
+      y1: template.y1,
+      stops,
+    };
+  }
+  return {
+    __fmGradient: 'radial',
+    units: template.units,
+    x0: template.x0,
+    y0: template.y0,
+    r0: template.r0,
+    x1: template.x1,
+    y1: template.y1,
+    r1: template.r1,
+    stops,
+  };
+}
+
 function interpColor(cA, cB, alpha) {
   if (cA == null && cB == null) return null;
-  if (cA == null || cB == null) return alpha >= 0.5 ? cB : cA;
+  if (cA == null || cB == null) return alpha >= 0.5 ? deepClone(cB) : deepClone(cA);
   if (typeof cA === 'string' && typeof cB === 'string') {
     const pA = parseCssColor(cA);
     const pB = parseCssColor(cB);
@@ -100,7 +377,82 @@ function interpColor(cA, cB, alpha) {
       });
     }
   }
-  return alpha >= 0.5 ? cB : cA;
+  const gA = isGradientDescriptor(cA);
+  const gB = isGradientDescriptor(cB);
+  if (gA || gB) {
+    let a = gA ? cA : (typeof cA === 'string' && parseCssColor(cA) ? promoteSolidToGradient(cA, cB) : null);
+    let b = gB ? cB : (typeof cB === 'string' && parseCssColor(cB) ? promoteSolidToGradient(cB, cA) : null);
+    if (a && b && a.__fmGradient === b.__fmGradient && a.units === b.units) {
+      let stops;
+      if (a.stops.length === b.stops.length) {
+        stops = a.stops.map((sA, idx) => {
+          const sB = b.stops[idx];
+          const pA = parseCssColor(sA.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+          const pB = parseCssColor(sB.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+          const rawOff = lerp(sA.offset, sB.offset, alpha);
+          const off = Number.isFinite(rawOff) ? clamp(rawOff, 0, 1) : 0;
+          return {
+            offset: normZero(off),
+            color: formatCssColor({
+              r: lerp(pA.r, pB.r, alpha),
+              g: lerp(pA.g, pB.g, alpha),
+              b: lerp(pA.b, pB.b, alpha),
+              a: lerp(pA.a, pB.a, alpha),
+            }),
+            _idx: idx,
+          };
+        });
+        if (alpha < 0 || alpha > 1) {
+          stops.sort((u, v) => (u.offset - v.offset) || (u._idx - v._idx));
+        }
+        stops = stops.map(({ offset, color }) => ({ offset, color }));
+      } else {
+        const offsets = [];
+        for (const s of [...a.stops, ...b.stops]) {
+          if (!offsets.some((u) => Math.abs(u - s.offset) < 1e-9)) {
+            offsets.push(s.offset);
+          }
+        }
+        offsets.sort((u, v) => u - v);
+        stops = offsets.map((u) => {
+          const pA = sampleGradientStopsColor(a.stops, u);
+          const pB = sampleGradientStopsColor(b.stops, u);
+          return {
+            offset: normZero(clamp(u, 0, 1)),
+            color: formatCssColor({
+              r: lerp(pA.r, pB.r, alpha),
+              g: lerp(pA.g, pB.g, alpha),
+              b: lerp(pA.b, pB.b, alpha),
+              a: lerp(pA.a, pB.a, alpha),
+            }),
+          };
+        });
+      }
+      if (a.__fmGradient === 'linear') {
+        return {
+          __fmGradient: 'linear',
+          units: a.units,
+          x0: normZero(lerp(a.x0, b.x0, alpha)),
+          y0: normZero(lerp(a.y0, b.y0, alpha)),
+          x1: normZero(lerp(a.x1, b.x1, alpha)),
+          y1: normZero(lerp(a.y1, b.y1, alpha)),
+          stops,
+        };
+      }
+      return {
+        __fmGradient: 'radial',
+        units: a.units,
+        x0: normZero(lerp(a.x0, b.x0, alpha)),
+        y0: normZero(lerp(a.y0, b.y0, alpha)),
+        r0: normZero(Math.max(0, lerp(a.r0, b.r0, alpha))),
+        x1: normZero(lerp(a.x1, b.x1, alpha)),
+        y1: normZero(lerp(a.y1, b.y1, alpha)),
+        r1: normZero(Math.max(1e-6, lerp(a.r1, b.r1, alpha))),
+        stops,
+      };
+    }
+  }
+  return alpha >= 0.5 ? deepClone(cB) : deepClone(cA);
 }
 
 /**
@@ -728,6 +1080,7 @@ function subdividePathToCount(vp, targetCount) {
     fill: vp.fill,
     fillRule: vp.fillRule,
     fillOpacity: vp.fillOpacity,
+    strokeOpacity: vp.strokeOpacity ?? 1,
     strokeWidth: vp.strokeWidth,
     lineCap: vp.lineCap,
     lineJoin: vp.lineJoin,
@@ -752,8 +1105,8 @@ export function alignPaths(pathA, pathB) {
 
   if (lenA === 0 && lenB === 0) {
     return [
-      new VectorPath({ stroke: vpA.stroke, fill: vpA.fill, strokeWidth: vpA.strokeWidth, segments: [] }),
-      new VectorPath({ stroke: vpB.stroke, fill: vpB.fill, strokeWidth: vpB.strokeWidth, segments: [] }),
+      new VectorPath({ stroke: vpA.stroke, fill: vpA.fill, fillOpacity: vpA.fillOpacity, strokeOpacity: vpA.strokeOpacity ?? 1, strokeWidth: vpA.strokeWidth, segments: [] }),
+      new VectorPath({ stroke: vpB.stroke, fill: vpB.fill, fillOpacity: vpB.fillOpacity, strokeOpacity: vpB.strokeOpacity ?? 1, strokeWidth: vpB.strokeWidth, segments: [] }),
     ];
   }
 
@@ -766,10 +1119,12 @@ export function alignPaths(pathA, pathB) {
       { x: c.x, y: c.y },
     ]);
     return [
-      new VectorPath({ stroke: vpA.stroke, fill: vpA.fill, strokeWidth: vpA.strokeWidth, segments: segs }),
+      new VectorPath({ stroke: vpA.stroke, fill: vpA.fill, fillOpacity: vpA.fillOpacity, strokeOpacity: vpA.strokeOpacity ?? 1, strokeWidth: vpA.strokeWidth, segments: segs }),
       new VectorPath({
         stroke: vpB.stroke,
         fill: vpB.fill,
+        fillOpacity: vpB.fillOpacity,
+        strokeOpacity: vpB.strokeOpacity ?? 1,
         strokeWidth: vpB.strokeWidth,
         segments: vpB.segments,
         subpathBreaks: vpB.subpathBreaks,
@@ -790,12 +1145,14 @@ export function alignPaths(pathA, pathB) {
       new VectorPath({
         stroke: vpA.stroke,
         fill: vpA.fill,
+        fillOpacity: vpA.fillOpacity,
+        strokeOpacity: vpA.strokeOpacity ?? 1,
         strokeWidth: vpA.strokeWidth,
         segments: vpA.segments,
         subpathBreaks: vpA.subpathBreaks,
         closedSubpaths: vpA.closedSubpaths,
       }),
-      new VectorPath({ stroke: vpB.stroke, fill: vpB.fill, strokeWidth: vpB.strokeWidth, segments: segs }),
+      new VectorPath({ stroke: vpB.stroke, fill: vpB.fill, fillOpacity: vpB.fillOpacity, strokeOpacity: vpB.strokeOpacity ?? 1, strokeWidth: vpB.strokeWidth, segments: segs }),
     ];
   }
 
@@ -807,6 +1164,7 @@ export function alignPaths(pathA, pathB) {
         fill: vpA.fill,
         fillRule: vpA.fillRule,
         fillOpacity: vpA.fillOpacity,
+        strokeOpacity: vpA.strokeOpacity ?? 1,
         strokeWidth: vpA.strokeWidth,
         lineCap: vpA.lineCap,
         lineJoin: vpA.lineJoin,
@@ -821,6 +1179,7 @@ export function alignPaths(pathA, pathB) {
         fill: vpB.fill,
         fillRule: vpB.fillRule,
         fillOpacity: vpB.fillOpacity,
+        strokeOpacity: vpB.strokeOpacity ?? 1,
         strokeWidth: vpB.strokeWidth,
         lineCap: vpB.lineCap,
         lineJoin: vpB.lineJoin,
@@ -858,6 +1217,7 @@ export function morph(pathA, pathB, alpha = 0.5, opts = {}) {
     stroke: opts.stroke !== undefined ? opts.stroke : interpColor(a.stroke, b.stroke, clamp(t, 0, 1)),
     fill: opts.fill !== undefined ? opts.fill : interpColor(a.fill, b.fill, clamp(t, 0, 1)),
     fillOpacity: lerp(a.fillOpacity, b.fillOpacity, clamp(t, 0, 1)),
+    strokeOpacity: lerp(a.strokeOpacity ?? 1, b.strokeOpacity ?? 1, clamp(t, 0, 1)),
     strokeWidth: lerp(a.strokeWidth, b.strokeWidth, t),
     lineCap: t >= 0.5 ? b.lineCap : a.lineCap,
     lineJoin: t >= 0.5 ? b.lineJoin : a.lineJoin,
@@ -895,10 +1255,11 @@ export class VectorPath extends Node {
     this.subpathBreaks = meta.subpathBreaks;
     this.closedSubpaths = meta.closedSubpaths;
 
-    this.stroke = opts.stroke !== undefined ? opts.stroke : PALETTE.inkPure;
-    this.fill = opts.fill ?? null;
+    this.stroke = opts.stroke !== undefined ? (isGradientDescriptor(opts.stroke) ? deepClone(opts.stroke) : opts.stroke) : PALETTE.inkPure;
+    this.fill = opts.fill !== undefined && opts.fill !== null ? (isGradientDescriptor(opts.fill) ? deepClone(opts.fill) : opts.fill) : null;
     this.fillRule = opts.fillRule ?? 'nonzero';
     this.fillOpacity = opts.fillOpacity ?? 1;
+    this.strokeOpacity = opts.strokeOpacity ?? 1;
     this.fillDuringDraw = Boolean(opts.fillDuringDraw ?? false);
     this.strokeWidth = opts.strokeWidth ?? 2;
     this.lineCap = opts.lineCap ?? 'round';
@@ -1151,6 +1512,7 @@ export class VectorPath extends Node {
       fill: this.fill,
       fillRule: this.fillRule,
       fillOpacity: this.fillOpacity,
+      strokeOpacity: this.strokeOpacity ?? 1,
       strokeWidth: this.strokeWidth,
       lineCap: this.lineCap,
       lineJoin: this.lineJoin,
@@ -1477,7 +1839,14 @@ export class VectorPath extends Node {
    */
   clone(opts = {}) {
     const safeOpts = opts && typeof opts === 'object' ? opts : {};
-    return new VectorPath({
+    const {
+      deep,
+      copyUpdaters,
+      cloneSignals,
+      id,
+      ...ctorOverrides
+    } = safeOpts;
+    const cloned = new VectorPath({
       x: this.x,
       y: this.y,
       scaleX: this.scaleX,
@@ -1496,10 +1865,11 @@ export class VectorPath extends Node {
       glowColor: this.glowColor,
       glowBlur: this.glowBlur,
       blendMode: this.blendMode,
-      stroke: this.stroke,
-      fill: this.fill,
+      stroke: this.stroke && typeof this.stroke === 'object' ? deepClone(this.stroke) : this.stroke,
+      fill: this.fill && typeof this.fill === 'object' ? deepClone(this.fill) : this.fill,
       fillRule: this.fillRule,
       fillOpacity: this.fillOpacity,
+      strokeOpacity: this.strokeOpacity,
       fillDuringDraw: this.fillDuringDraw,
       strokeWidth: this.strokeWidth,
       lineCap: this.lineCap,
@@ -1510,11 +1880,145 @@ export class VectorPath extends Node {
       drawEnd: this.drawEnd,
       drawProgress: this.drawProgress,
       byArcLength: this.byArcLength,
+      morphAlpha: this.morphAlpha,
       segments: this.segments.map(cloneSeg),
       subpathBreaks: [...this.subpathBreaks],
       closedSubpaths: [...this.closedSubpaths],
-      ...safeOpts,
+      ...ctorOverrides,
     });
+    if (this._morphAlignedA) cloned._morphAlignedA = deepClone(this._morphAlignedA);
+    if (this._morphAlignedB) cloned._morphAlignedB = deepClone(this._morphAlignedB);
+    return this._finalizeCopy(cloned, { deep, copyUpdaters, cloneSignals, id });
+  }
+
+  copy(opts = {}) {
+    return this.clone(opts);
+  }
+
+  /**
+   * Reflect this VectorPath's Bézier control points directly in local space while preserving positive scale.
+   */
+  reflect(pointOrLineA = { x: 0, y: 0 }, maybeB = undefined) {
+    if (this.segments.length === 0 || Math.abs(this.scaleX) < 1e-12 || Math.abs(this.scaleY) < 1e-12) {
+      return super.reflect(pointOrLineA, maybeB);
+    }
+    const reflectedPos = reflectPoint2D({ x: this.x, y: this.y }, pointOrLineA, maybeB);
+    const refOrigin = reflectPoint2D({ x: 0, y: 0 }, pointOrLineA, maybeB);
+    const refEx = reflectPoint2D({ x: 1, y: 0 }, pointOrLineA, maybeB);
+    const refEy = reflectPoint2D({ x: 0, y: 1 }, pointOrLineA, maybeB);
+    const f0 = refEx.x - refOrigin.x;
+    const f1 = refEx.y - refOrigin.y;
+    const f2 = refEy.x - refOrigin.x;
+    const f3 = refEy.y - refOrigin.y;
+    const detF = f0 * f3 - f1 * f2;
+    const oldMat = this.getLocalMatrix();
+
+    this.x = reflectedPos.x;
+    this.y = reflectedPos.y;
+    if (detF < 0) {
+      const twoTheta = Math.atan2(f1, f0);
+      this.rotation = normZero(twoTheta - this.rotation);
+    }
+    this.scaleX = normZero(Math.abs(this.scaleX));
+    this.scaleY = normZero(Math.abs(this.scaleY));
+
+    const newMat = this.getLocalMatrix();
+    const invNewMat = invertMatrix(newMat);
+    if (!invNewMat) {
+      return this;
+    }
+
+    const mapLocalPt = (p) => {
+      const parentPt = transformPoint(oldMat, p.x, p.y);
+      const refParent = reflectPoint2D(parentPt, pointOrLineA, maybeB);
+      const nextLocal = transformPoint(invNewMat, refParent.x, refParent.y);
+      return { x: normZero(nextLocal.x), y: normZero(nextLocal.y) };
+    };
+
+    this.segments = this.segments.map(([p0, c1, c2, p1]) => [
+      mapLocalPt(p0),
+      mapLocalPt(c1),
+      mapLocalPt(c2),
+      mapLocalPt(p1),
+    ]);
+    this._morphAlignedA = null;
+    this._morphAlignedB = null;
+
+    if (this.children.length > 0) {
+      const e1 = mapLocalPt({ x: 1, y: 0 });
+      const e2 = mapLocalPt({ x: 0, y: 1 });
+      const applyLinearToChild = (ch, La, Lb, Lc, Ld) => {
+        if (!ch || typeof ch !== 'object') return;
+        const nextPosX = normZero(La * ch.x + Lc * ch.y);
+        const nextPosY = normZero(Lb * ch.x + Ld * ch.y);
+
+        if (ch instanceof VectorPath && ch.segments.length > 0 && Math.abs(ch.scaleX) >= 1e-12 && Math.abs(ch.scaleY) >= 1e-12) {
+          const oldChMat = ch.getLocalMatrix();
+          const detL = La * Ld - Lb * Lc;
+          ch.x = nextPosX;
+          ch.y = nextPosY;
+          if (detL < 0) {
+            ch.rotation = normZero(-ch.rotation);
+          }
+          ch.scaleX = normZero(Math.abs(ch.scaleX));
+          ch.scaleY = normZero(Math.abs(ch.scaleY));
+          const newChMat = ch.getLocalMatrix();
+          const invNewChMat = invertMatrix(newChMat);
+          if (invNewChMat) {
+            const mapChildLocalPt = (q) => {
+              const pParent = transformPoint(oldChMat, q.x, q.y);
+              const refParentX = La * pParent.x + Lc * pParent.y;
+              const refParentY = Lb * pParent.x + Ld * pParent.y;
+              const qNext = transformPoint(invNewChMat, refParentX, refParentY);
+              return { x: normZero(qNext.x), y: normZero(qNext.y) };
+            };
+            ch.segments = ch.segments.map(([p0, c1, c2, p1]) => [
+              mapChildLocalPt(p0),
+              mapChildLocalPt(c1),
+              mapChildLocalPt(c2),
+              mapChildLocalPt(p1),
+            ]);
+            ch._morphAlignedA = null;
+            ch._morphAlignedB = null;
+            if (Array.isArray(ch.children) && ch.children.length > 0) {
+              const ce1 = mapChildLocalPt({ x: 1, y: 0 });
+              const ce2 = mapChildLocalPt({ x: 0, y: 1 });
+              for (const grand of ch.children) {
+                applyLinearToChild(grand, ce1.x, ce1.y, ce2.x, ce2.y);
+              }
+            }
+            return;
+          }
+        }
+
+        const cm = ch.getLocalMatrix();
+        const na = La * cm[0] + Lc * cm[1];
+        const nb = Lb * cm[0] + Ld * cm[1];
+        const nc = La * cm[2] + Lc * cm[3];
+        const nd = Lb * cm[2] + Ld * cm[3];
+        const sxMag = Math.hypot(na, nb);
+        const syMag = Math.hypot(nc, nd);
+        const det = na * nd - nb * nc;
+
+        ch.x = nextPosX;
+        ch.y = nextPosY;
+        if (sxMag > 1e-12) {
+          ch.rotation = normZero(Math.atan2(nb, na));
+          ch.scaleX = normZero(sxMag);
+          ch.scaleY = normZero(det < 0 ? -syMag : syMag);
+        } else if (syMag > 1e-12) {
+          ch.rotation = normZero(Math.atan2(-nc, nd));
+          ch.scaleX = 0;
+          ch.scaleY = normZero(syMag);
+        }
+      };
+
+      for (const ch of this.children) {
+        applyLinearToChild(ch, e1.x, e1.y, e2.x, e2.y);
+      }
+    }
+
+    return this;
   }
 
   /**
@@ -1534,10 +2038,15 @@ export class VectorPath extends Node {
     this.morphAlpha = 0;
 
     if (safeOpts.geometryOnly !== true) {
-      this.stroke = otherPath.stroke;
-      this.fill = otherPath.fill;
+      this.stroke = otherPath.stroke && typeof otherPath.stroke === 'object'
+        ? deepClone(otherPath.stroke)
+        : otherPath.stroke;
+      this.fill = otherPath.fill && typeof otherPath.fill === 'object'
+        ? deepClone(otherPath.fill)
+        : otherPath.fill;
       this.fillRule = otherPath.fillRule;
       this.fillOpacity = otherPath.fillOpacity;
+      this.strokeOpacity = otherPath.strokeOpacity ?? 1;
       this.fillDuringDraw = otherPath.fillDuringDraw;
       this.strokeWidth = otherPath.strokeWidth;
       this.lineCap = otherPath.lineCap;
@@ -1720,17 +2229,41 @@ export class VectorPath extends Node {
       ctx.closePath();
     }
 
+    const needsPaintBounds = isGradientDescriptor(this.fill) || isGradientDescriptor(this.stroke);
+    let paintBounds = null;
+    if (needsPaintBounds) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const seg of segments) {
+        const b = cubicBounds(seg);
+        if (b.minX < minX) minX = b.minX;
+        if (b.minY < minY) minY = b.minY;
+        if (b.maxX > maxX) maxX = b.maxX;
+        if (b.maxY > maxY) maxY = b.maxY;
+      }
+      paintBounds = Number.isFinite(minX)
+        ? { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) }
+        : { x: 0, y: 0, width: 0, height: 0 };
+    }
+
     const canFill = this.fill && this.fillOpacity > 0.001 && (isFull || !this.stroke || this.fillDuringDraw);
     if (canFill) {
       const prevAlpha = ctx.globalAlpha;
       ctx.globalAlpha = prevAlpha * clamp(this.fillOpacity, 0, 1);
-      ctx.fillStyle = this.fill;
+      ctx.fillStyle = resolveCanvasPaint(ctx, this.fill, paintBounds);
       ctx.fill(this.fillRule);
       ctx.globalAlpha = prevAlpha;
     }
 
-    if (this.stroke && this.strokeWidth > 0) {
-      ctx.strokeStyle = this.stroke;
+    const effStrokeOpacity = clamp(this.strokeOpacity ?? 1, 0, 1);
+    if (this.stroke && this.strokeWidth > 0 && effStrokeOpacity > 0.001) {
+      const prevAlpha = ctx.globalAlpha;
+      if (effStrokeOpacity < 1) {
+        ctx.globalAlpha = prevAlpha * effStrokeOpacity;
+      }
+      ctx.strokeStyle = resolveCanvasPaint(ctx, this.stroke, paintBounds);
       ctx.lineWidth = this.strokeWidth;
       ctx.lineCap = this.lineCap;
       ctx.lineJoin = this.lineJoin;
@@ -1739,6 +2272,9 @@ export class VectorPath extends Node {
         if ('lineDashOffset' in ctx) ctx.lineDashOffset = this.lineDashOffset;
       }
       ctx.stroke();
+      if (effStrokeOpacity < 1) {
+        ctx.globalAlpha = prevAlpha;
+      }
     }
 
     ctx.restore();

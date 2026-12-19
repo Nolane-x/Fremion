@@ -7,7 +7,7 @@
  *   & smooth fractional-order `TaylorApproximation`
  */
 
-import { Node, transformPoint } from '../core/node.js';
+import { Node, deepClone, transformPoint } from '../core/node.js';
 import { PALETTE, TYPOGRAPHY } from '../core/palette.js';
 import { clamp, lerp } from '../core/easing.js';
 import { VectorPath } from './vector-path.js';
@@ -363,6 +363,50 @@ export class FourierEpicycles extends Node {
     }
 
     ctx.restore();
+  }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const cloned = new FourierEpicycles({
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      points: [{ x: 0, y: 0 }],
+      maxHarmonics: 1,
+      numHarmonics: 1,
+      progress: this.progress,
+      showCircles: this.showCircles,
+      showArms: this.showArms,
+      showTrace: this.showTrace,
+      traceSamples: this.traceSamples,
+      circleColor: this.circleColor,
+      armColor: this.armColor,
+      traceColor: this.traceColor,
+      tipColor: this.tipColor,
+      circleWidth: this.circleWidth,
+      armWidth: this.armWidth,
+      traceWidth: this.traceWidth,
+      tipRadius: this.tipRadius,
+    });
+    cloned._harmonics = this._harmonics.map((h) => ({ ...h }));
+    cloned.maxHarmonics = this.maxHarmonics;
+    cloned.numHarmonics = this.numHarmonics;
+    return this._finalizeCopy(cloned, safeOpts);
   }
 }
 
@@ -800,6 +844,47 @@ export class SecantSlopeGroup extends Node {
 
     ctx.restore();
   }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const cloned = new SecantSlopeGroup({
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      axes: this._axes,
+      fn: this._fn,
+      x0: this.x0,
+      dx: this.dx,
+      lineLength: this.lineLength,
+      showDeltaTriangle: this.showDeltaTriangle,
+      showEndpoints: this.showEndpoints,
+      showSlopeLabel: this.showSlopeLabel,
+      secantColor: this.secantColor,
+      deltaColor: this.deltaColor,
+      strokeWidth: this.strokeWidth,
+      deltaStrokeWidth: this.deltaStrokeWidth,
+      endpointRadius: this.endpointRadius,
+      labelColor: this.labelColor,
+      fontSize: this.fontSize,
+      fontFamily: this.fontFamily,
+    });
+    return this._finalizeCopy(cloned, safeOpts);
+  }
 }
 
 /**
@@ -1109,5 +1194,41 @@ export class TaylorApproximation extends Node {
     }
     ctx.stroke();
     ctx.restore();
+  }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const cloned = new TaylorApproximation({
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      axes: this._axes,
+      center: this.center,
+      maxOrder: this.maxOrder,
+      order: this.order,
+      samples: this.samples,
+      derivatives: new Array(this.maxOrder + 1).fill(0),
+      stroke: this.stroke && typeof this.stroke === 'object' ? deepClone(this.stroke) : this.stroke,
+      strokeWidth: this.strokeWidth,
+      lineDash: [...this.lineDash],
+      clipToAxes: this.clipToAxes,
+    });
+    cloned._coeffs = this._coeffs.slice();
+    return this._finalizeCopy(cloned, safeOpts);
   }
 }

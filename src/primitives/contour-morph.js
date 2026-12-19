@@ -7,7 +7,7 @@
  * - `MorphShape` Node with Canvas2D rendering, exact `getLocalBounds()`, and `morphTo()`
  */
 
-import { Node } from '../core/node.js';
+import { Node, deepClone } from '../core/node.js';
 import { PALETTE } from '../core/palette.js';
 import { clamp, lerp } from '../core/easing.js';
 import { VectorPath, cubicPointAt, parseSvgPath } from './vector-path.js';
@@ -581,6 +581,7 @@ function extractStyle(pathLike) {
       fill: pathLike.fill,
       fillRule: pathLike.fillRule,
       fillOpacity: pathLike.fillOpacity,
+      strokeOpacity: pathLike.strokeOpacity ?? 1,
       strokeWidth: pathLike.strokeWidth,
       lineCap: pathLike.lineCap,
       lineJoin: pathLike.lineJoin,
@@ -591,6 +592,7 @@ function extractStyle(pathLike) {
     fill: null,
     fillRule: 'nonzero',
     fillOpacity: 1,
+    strokeOpacity: 1,
     strokeWidth: 2,
     lineCap: 'round',
     lineJoin: 'round',
@@ -725,6 +727,9 @@ export function morphPaths(pathA, pathB, t = 0.5, opts = {}) {
     fillOpacity: opts.fillOpacity !== undefined
       ? opts.fillOpacity
       : lerp(styleA.fillOpacity, styleB.fillOpacity, clampedAlpha),
+    strokeOpacity: opts.strokeOpacity !== undefined
+      ? opts.strokeOpacity
+      : lerp(styleA.strokeOpacity ?? 1, styleB.strokeOpacity ?? 1, clampedAlpha),
     strokeWidth: opts.strokeWidth !== undefined
       ? opts.strokeWidth
       : lerp(styleA.strokeWidth, styleB.strokeWidth, clampedAlpha),
@@ -753,6 +758,7 @@ export class MorphShape extends Node {
     this.fill = opts.fill !== undefined ? opts.fill : fromStyle.fill;
     this.fillRule = opts.fillRule ?? fromStyle.fillRule;
     this.fillOpacity = opts.fillOpacity ?? fromStyle.fillOpacity;
+    this.strokeOpacity = opts.strokeOpacity ?? fromStyle.strokeOpacity ?? 1;
     this.strokeWidth = opts.strokeWidth ?? fromStyle.strokeWidth;
     this.lineCap = opts.lineCap ?? fromStyle.lineCap;
     this.lineJoin = opts.lineJoin ?? fromStyle.lineJoin;
@@ -860,6 +866,7 @@ export class MorphShape extends Node {
         fill: this.fill,
         fillRule: this.fillRule,
         fillOpacity: this.fillOpacity,
+        strokeOpacity: this.strokeOpacity ?? 1,
         strokeWidth: this.strokeWidth,
         lineCap: this.lineCap,
         lineJoin: this.lineJoin,
@@ -887,6 +894,7 @@ export class MorphShape extends Node {
       fill,
       fillRule: this.fillRule,
       fillOpacity: this.fillOpacity,
+      strokeOpacity: this.strokeOpacity ?? 1,
       strokeWidth: this.strokeWidth,
       lineCap: this.lineCap,
       lineJoin: this.lineJoin,
@@ -895,6 +903,59 @@ export class MorphShape extends Node {
       subpathBreaks: geom.subpathBreaks,
       closedSubpaths: geom.closedSubpaths,
     });
+  }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const clonePaint = (v) => (v && typeof v === 'object' ? deepClone(v) : v);
+    const cloneInput = (inp) => {
+      if (inp instanceof VectorPath) return inp.copy();
+      if (inp && typeof inp === 'object') return deepClone(inp);
+      return inp;
+    };
+    const cloned = new MorphShape({
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      samples: this.samples,
+      samplesPerSegment: this.samplesPerSegment,
+      smooth: this.smooth,
+      normalizeWinding: this.normalizeWinding,
+      stroke: clonePaint(this.stroke),
+      fill: clonePaint(this.fill),
+      fillRule: this.fillRule,
+      fillOpacity: this.fillOpacity,
+      strokeOpacity: this.strokeOpacity,
+      strokeWidth: this.strokeWidth,
+      lineCap: this.lineCap,
+      lineJoin: this.lineJoin,
+      morphProgress: this.morphProgress,
+      drawProgress: this.drawProgress,
+    });
+    cloned.morphStage = this.morphStage;
+    cloned._hasExplicitTarget = this._hasExplicitTarget;
+    cloned._morphToUsed = this._morphToUsed;
+    cloned._stages = deepClone(this._stages);
+    cloned._initialFromInput = cloneInput(this._initialFromInput);
+    cloned._currentToInput = cloneInput(this._currentToInput);
+    cloned._explicitStrokeOpt = this._explicitStrokeOpt;
+    cloned._explicitFillOpt = this._explicitFillOpt;
+    return this._finalizeCopy(cloned, safeOpts);
   }
 
   getLocalBounds(opts = {}) {

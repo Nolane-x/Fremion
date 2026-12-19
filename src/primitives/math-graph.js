@@ -11,7 +11,7 @@
  * - Live `MatrixNode` sync: `toAdjacencyMatrix()`, `bindAdjacencyMatrix(matrixNode)`
  */
 
-import { Node, transformPoint } from '../core/node.js';
+import { Node, deepClone, transformPoint } from '../core/node.js';
 import { PALETTE, TYPOGRAPHY } from '../core/palette.js';
 import { clamp, lerp, resolveEasing } from '../core/easing.js';
 import { createPrng } from '../core/prng.js';
@@ -1602,6 +1602,73 @@ export class MathGraph extends Node {
 
     ctx.restore();
   }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const Ctor = this.constructor;
+    const cloned = new Ctor({
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      directed: this.directed,
+      vertices: [...this.vertices],
+      edges: this.edges.map((e) => ({
+        from: e.from,
+        to: e.to,
+        weight: e.weight,
+        ...(e.label != null ? { label: e.label } : {}),
+        ...(e.color != null ? { color: e.color } : {}),
+      })),
+      layout: this.layout,
+      vertexPositions: this.layout === 'custom' ? deepClone(this.positions) : undefined,
+      seed: this.seed,
+      width: this.width,
+      height: this.height,
+      root: this.root,
+      partitions: this.partitions ? deepClone(this.partitions) : null,
+      vertexRadius: this.vertexRadius,
+      vertexFill: this.vertexFill,
+      vertexStroke: this.vertexStroke,
+      vertexStrokeWidth: this.vertexStrokeWidth,
+      edgeColor: this.edgeColor,
+      edgeWidth: this.edgeWidth,
+      activeColor: this.activeColor,
+      visitedColor: this.visitedColor,
+      labelColor: this.labelColor,
+      weightColor: this.weightColor,
+      fontSize: this.fontSize,
+      fontFamily: this.fontFamily,
+      showLabels: this.showLabels,
+      showWeights: this.showWeights,
+      arrowSize: this.arrowSize,
+      curveOffset: this.curveOffset,
+    });
+    cloned.positions = deepClone(this.positions);
+    cloned.vertexStates = deepClone(this.vertexStates);
+    cloned.vertexColors = deepClone(this.vertexColors);
+    cloned.edgeStates = deepClone(this.edgeStates);
+    cloned.activeEdges = deepClone(this.activeEdges);
+    cloned.highlightedEdges = deepClone(this.highlightedEdges);
+    cloned.progress = this.progress;
+    cloned._scheduledPositions = null;
+    cloned._scheduledBasePositions = null;
+    return this._finalizeCopy(cloned, safeOpts);
+  }
 }
 
 export class DiGraph extends MathGraph {
@@ -1611,5 +1678,9 @@ export class DiGraph extends MathGraph {
       ...safeOpts,
       directed: true,
     });
+  }
+
+  copy(opts = {}) {
+    return super.copy(opts);
   }
 }

@@ -1,4 +1,4 @@
-# Fremion Architecture Decision Records (ADRs) — Wave 2 → Wave 8
+# Fremion Architecture Decision Records (ADRs) — Wave 2 → Wave 9
 
 **Status:** Authoritative Design Specifications (Milestone M1)  
 **Parent Research:** [`../RESEARCH_COMPARISON.md`](../RESEARCH_COMPARISON.md)  
@@ -48,6 +48,7 @@
 | [ADR-034](./034-geometry-booleans-graphs-calculus-probability.md) | `NumberLine`/`UnitInterval`, `GeometryKit` (Planar-Arrangement 2D Booleans), `MathGraph`/`DiGraph` (+ Live `MatrixNode` Sync), `CalculusKit` & 3Blue1Brown `SampleSpace` (`W8-M4`) | Wave 8 (M4) | `src/primitives/{number-line,geometry-kit,math-graph,calculus-kit,sample-space}.js`, `src/qa/visual-auditor.js`, `src/index.js`, `test/{w8m4.geometry-graphs-calculus,index.barrel}.test.js`, `.github/workflows/ci.yml` | Accepted |
 | [ADR-035](./035-wave8-ecosystem-studio-v6-director-v5.md) | Wave 8 Ecosystem Integration — `ExcalidrawCodec` Round-Trip, AI Director v5 STEM Manim Archetypes & Browser Studio v6 (`W8-M5`) | Wave 8 (M5) | `src/bridge/excalidraw-codec.js`, `src/director/director-pipeline.js`, `src/core/{composition,signal,stage}.js`, `src/qa/visual-auditor.js`, `src/render/headless-renderer.js`, `src/studio/{server.js,ui/{index.html,studio.css,studio.js,stage-gizmo.js}}`, `test/w8m5.ecosystem-studio-director.test.js`, `.github/workflows/ci.yml` | Accepted |
 | [ADR-036](./036-wave8-flagship-manim-masterpiece.md) | Wave 8 Flagship 3Blue1Brown-Caliber Manim Masterpiece (`W8-M6`) | Wave 8 (M6) | `scenes/wave8-manim-masterpiece/{director-brief.json,captions.vtt,scene.js,output.mp4}`, `src/primitives/{math-expr,transform-matching-math}.js`, `src/qa/visual-auditor.js`, `src/bridge/excalidraw-codec.js`, `test/{w8m6.flagship-manim,primitives.transform-matching-math,bridge.excalidraw-codec,qa.visual-auditor,w5m4.integration}.test.js`, `test/e2e/tier4/s17-wave8-manim.e2e.mjs`, `.github/workflows/ci.yml`, `docs/ROADMAP.md`, `README.md` | Accepted |
+| [ADR-037](./037-wave9-mobject-tree-copy-zindex-gradients.md) | General Mobject Tree, Deep Copy Isolation, Unified `zIndex` (`local` \| `global`), `setStyle` Inheritance + Canvas2D Gradients, 2D `reflect` & Fluent Vector-Direction Layout (`W9-M1`) | Wave 9 (M1) | `src/core/{node,layout,always-redraw,stage,timeline}.js`, `src/primitives/{vector-path,text-node,math-expr,camera-3d,manim-animations}.js`, `src/qa/visual-auditor.js`, `test/{w9m1.mobject-tree,index.barrel}.test.js`, `.github/workflows/ci.yml` | Accepted |
 
 ---
 

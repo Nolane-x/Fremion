@@ -8,7 +8,7 @@
  * - Supports both browser offscreen canvas drawImage and Node mock ctx.fillRect
  */
 
-import { Node } from '../core/node.js';
+import { Node, deepClone } from '../core/node.js';
 import { PALETTE, LAYOUT } from '../core/palette.js';
 import { clamp, lerp, resolveEasing } from '../core/easing.js';
 import { createPrng, deriveSeed } from '../core/prng.js';
@@ -2029,5 +2029,104 @@ export class VectorField2D extends Node {
       ctx.stroke();
       ctx.restore();
     }
+  }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const cloned = new VectorField2D({
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      isTimeDependent: this.isTimeDependent,
+      fn: this.fn,
+      potentialFn: this.potentialFn,
+      width: this.width,
+      height: this.height,
+      xRange: [...this.xRange],
+      yRange: [...this.yRange],
+      seed: this.seed,
+      showArrows: this.showArrows,
+      cols: this.cols,
+      rows: this.rows,
+      arrowScale: this.arrowScale,
+      maxMagnitudeRef: this.maxMagnitudeRef,
+      minArrowLength: this.minArrowLength,
+      maxArrowLength: this.maxArrowLength,
+      headSize: this.headSize,
+      arrowColor: this.arrowColor,
+      arrowWeakColor: this.arrowWeakColor,
+      arrowStrongColor: this.arrowStrongColor,
+      arrowStrokeWidth: this.arrowStrokeWidth,
+      showStreamlines: this.showStreamlines,
+      streamSeeds: this.streamSeeds ? deepClone(this.streamSeeds) : null,
+      streamGridCols: this.streamGridCols,
+      streamGridRows: this.streamGridRows,
+      seedLayout: this.seedLayout,
+      stepSize: this.stepSize,
+      maxSteps: this.maxSteps,
+      direction: this.direction,
+      normalizeSteps: this.normalizeSteps,
+      minMagnitude: this.minMagnitude,
+      maxMagnitude: this.maxMagnitude,
+      singularityRadius: this.singularityRadius,
+      singularities: deepClone(this.singularities),
+      streamColor: this.streamColor,
+      streamStrokeWidth: this.streamStrokeWidth,
+      streamProgress: this.streamProgress,
+      streamPhase: this.streamPhase,
+      streamDash: [...this.streamDash],
+      backdropMode: this.backdropMode,
+      backdropResolution: [...this.backdropResolution],
+      backdropOpacity: this.backdropOpacity,
+      backdropScale: this.backdropScale,
+      monochromeBackdrop: this.monochromeBackdrop,
+      positiveColor: this.positiveColor,
+      negativeColor: this.negativeColor,
+      fdEps: this.fdEps,
+      timeEval: this.timeEval,
+      clipToDomain: this.clipToDomain,
+      showBorder: this.showBorder,
+      borderColor: this.borderColor,
+      showLic: this.showLic,
+      licResolution: [...this.licResolution],
+      licKernelLength: this.licKernelLength,
+      licStepSize: this.licStepSize,
+      licContrast: this.licContrast,
+      licOpacity: this.licOpacity,
+      licSeed: this.licSeed,
+      showParticleRibbons: this.showParticleRibbons,
+      particleCount: this.particleCount,
+      ribbonLength: this.ribbonLength,
+      particleSpeed: this.particleSpeed,
+      particleLifetime: this.particleLifetime,
+      particleColor: this.particleColor,
+      particleStrokeWidth: this.particleStrokeWidth,
+      particleOpacity: this.particleOpacity,
+      particleSeed: this.particleSeed,
+      showEigenmodes: this.showEigenmodes,
+      jacobianMatrix: this.jacobianMatrix ? deepClone(this.jacobianMatrix) : null,
+      eigenOrigin: [...this.eigenOrigin],
+      eigenPosColor: this.eigenPosColor,
+      eigenNegColor: this.eigenNegColor,
+      eigenNeutralColor: this.eigenNeutralColor,
+      eigenStrokeWidth: this.eigenStrokeWidth,
+      showEigenLabels: this.showEigenLabels,
+    });
+    return this._finalizeCopy(cloned, safeOpts);
   }
 }

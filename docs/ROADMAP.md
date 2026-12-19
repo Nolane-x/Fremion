@@ -1,8 +1,8 @@
-# Fremion Studio — Multi-Phase Development Roadmap (Wave 1 → Wave 8)
+# Fremion Studio — Multi-Phase Development Roadmap (Wave 1 → Wave 9)
 
-**Document Status:** Wave 1 (`M1`–`M7`) through **Wave 8 (`W8-M1`–`W8-M6`)** Shipped & Verified
+**Document Status:** Wave 1 (`M1`–`M7`) through **Wave 8 (`W8-M1`–`W8-M6`)** Shipped & Verified; **Wave 9 (`W9-M1`)** Shipped & Verified
 **Governance:** Controlled Scope Progression (R5) — Zero Hollow Shells, Contract-Locked Core, Anti-Bloat Entry Gates
-**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`036`) for locked contracts covering Wave 2 → Wave 8; Wave 6 (`ADR-021`–`ADR-025`) specified in [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md).
+**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`037`) for locked contracts covering Wave 2 → Wave 9; Wave 6 (`ADR-021`–`ADR-025`) specified in [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md).
 
 ---
 
@@ -19,8 +19,9 @@ Fremion Studio scales across eight sequential **Waves**:
 - **Wave 7 (Completed — Cross-Platform Hardening, Realistic Cartography, Cinema Maps, Editorial/Studio v5/Director v4 & Flagship Atlas Showcase, `W7-M1`–`W7-M5`):** Hardens cross-OS CI (`ubuntu`/`windows`/`macos`), `.gitattributes` LF/binary asset integrity, Linux CI Chrome sandboxing & macOS/Linux browser discovery (`ADR-026`, `W7-M1`); ships the zero-dependency TopoJSON v1 decoder, Public Domain Natural Earth offline world (`110m`/`50m`) & high-detail Vietnam Sovereignty Atlas (`ADR-027`, `W7-M2`); upgrades `GeoMap2D` v2 with `naturalEarth`/`equalEarth`/3D `orthographic` globe projections, curved graticules, `evenodd` polygon holes, bounded LRU `Path2D` caching, zoomed Hoàng Sa & Trường Sa editorial inset panels, choropleth `featureStyles`, Pole-of-Inaccessibility collision-free labels, cartographic chrome, deterministic `flyTo()`/`rotateGlobe()`, and `VisualAuditor` chromatic accounting (`ADR-028`, `W7-M3`); delivers `TextNode` inline rich-text spans, non-rectangular `Node.clipShape` (Canvas2D + `#fm-math-layer` CSS `clip-path`), Browser/Desktop Studio v5 creator loop (Scene Switcher, In-App Render + Cancel, Full 4-Auditor QA, Undo/Redo `Ctrl+Z`/`Ctrl+Y`), AI Director v4 (`core/layout.js`, `SimWorld`, 60fps `StickActionLibrary`, `GeoMap2D` v2), and Excalidraw `SimWorld` round-trip (`ADR-029`, `W7-M4`); and culminates in the 45-second (`2,700`-frame @ `1080p60`) Flagship Bilingual Documentary Atlas Showcase `scenes/wave7-vietnam-world-atlas/` with rendered & full-audited `output.mp4`, CI-wired `test/w7m5.flagship-atlas.test.js`, and Tier 4 E2E `s16-wave7-atlas.e2e.mjs` (`ADR-030`, `W7-M5`).
 
 - **Wave 8 (Completed — Manim Mastery, Pure Canvas2D 3D Math, Geometry Booleans, Graphs, Calculus, Studio v6, Director v5 & Flagship Manim Masterpiece, `W8-M1`–`W8-M6`):** Ships Manim reactivity (`ValueTracker`, `AlwaysRedraw`, global-priority updaters), 10 rate functions, Manim animation library, and `MathExpr` / `TransformMatchingMath` v2 (`ADR-031`, `W8-M1`); adds `LinearTransformGrid` v2 (polar decomposition, eigenvectors, determinant area), `ComplexPlane` (pole-safe conformal maps), and `MatrixNode` (dot-product & RREF row ops) (`ADR-032`, `W8-M2`); builds a pure Canvas2D 3D math engine (`Camera3D`, `Viewport3D`, `ThreeDAxes`, `TangentPlane3D`, `ParametricSurface3D`, RK4 `ParametricCurve3D`, `Polyhedron3D`, `pinNodeTo3D`) with zero WebGL (`ADR-033`, `W8-M3`); adds `NumberLine`/`UnitInterval`, `GeometryKit` (snapped planar-arrangement 2D booleans & `Cutout`), `MathGraph`/`DiGraph` + live adjacency matrix sync, `CalculusKit` (`FourierEpicycles`, `TaylorApproximation`, `SecantSlopeGroup`), and 3Blue1Brown `SampleSpace` (`ADR-034`, `W8-M4`); integrates Wave 8 across `ExcalidrawCodec`, AI Director v5 (4 STEM Manim presets + 7 archetypes), and Browser Studio v6 (`#fm-tracker-panel`, `REACTIVE` badge, `#fm-orbit-gizmo`) (`ADR-035`, `W8-M5`); and culminates in the 55-second (`3,300`-frame @ `1080p60`) 5-Act Flagship Manim Masterpiece `scenes/wave8-manim-masterpiece/` with rendered & full-audited `output.mp4`, CI-wired `test/w8m6.flagship-manim.test.js`, and Tier 4 E2E `s17-wave8-manim.e2e.mjs` (`ADR-036`, `W8-M6`).
+- **Wave 9 (Active — General Mobject Ergonomics, Unified Layering & Gradient Core, `W9-M1`+):** Elevates the core `Node`/`Group`/`Stage` scene graph with general Mobject tree operations (`submobjects`, `getFamily`, `addToBack`, variadic `remove` with recursive `_stage` detachment, `clear`), deep copy isolation across subclasses (`Node`, `Group`, `VectorPath`, `MathExpr`, `TextNode`, `AlwaysRedraw`, `Viewport3D`), unified `Stage.zIndexMode: 'local' | 'global'` with stacking-context boundaries across Canvas2D & `#fm-math-layer`, `setStyle` inheritance, serializable Canvas2D gradients with `Timeline` & `VisualAuditor` parity, exact 2D `reflect` involution, and fluent vector-direction layout without adding barrel bloat (`ADR-037`, `W9-M1`, strictly `80` browser-safe barrel modules).
 
-**Dependency DAG:** `M1 -> M2 -> { M3, M4 } -> M5 -> M6 -> M7 -> Wave 2 -> Wave 3 -> Wave 4 -> Wave 5 -> Wave 6 -> Wave 7 -> Wave 8`.
+**Dependency DAG:** `M1 -> M2 -> { M3, M4 } -> M5 -> M6 -> M7 -> Wave 2 -> Wave 3 -> Wave 4 -> Wave 5 -> Wave 6 -> Wave 7 -> Wave 8 -> Wave 9`.
 
 ---
 
@@ -124,7 +125,15 @@ Full research, tooling probe, and R5 gate analysis are specified in [docs/WAVE6_
 
 ---
 
-## 9. R5 Anti-Bloat Entry Gates (Mandatory for All Wave 2 → Wave 8 Features)
+## 9. Wave 9 (Active) — General Mobject Ergonomics, Unified Layering & Gradient Core (`W9-M1`+)
+
+| Milestone | ADR | Status | Core Deliverables | Dependencies | Primary Exit Criteria |
+|---|---|---|---|---|---|
+| **`W9-M1`** | [ADR-037](adr/037-wave9-mobject-tree-copy-zindex-gradients.md) | **Completed** | **General Mobject Tree, Deep Copy Isolation, Unified `zIndex`, `setStyle` + Gradients, 2D `reflect` & Fluent Vector-Direction Layout:** `Node` tree ops (`submobjects`, `getFamily`, `addToBack`, variadic `remove` with recursive `_stage` detach, `clear`), geometric anchors (`getCenter`, `getEdgeCenter`, `getCorner`, `getCriticalPoint`), `setZIndex` & NaN-safe sorting, `setStyle` inheritance + convenience setters, exact 2D `reflect` (`reflectPoint2D`, `reflectNode`, `Node.reflect`, `VectorPath.reflect`), deep copy isolation (`Node`/`Group`/`VectorPath`/`MathExpr`/`TextNode`/`AlwaysRedraw`/`Viewport3D`, `copyUpdaters`, `cloneSignals`), fluent `Node`/`Group` layout methods with 2D vector directions & enhanced `arrangeInGrid` (`colAlignments`, `rowAlignments`, `flowOrder`), `Stage` `zIndexMode: 'local' \| 'global'` (Canvas2D + `#fm-math-layer` parity with stacking-context boundaries), serializable `linearGradient`/`radialGradient` + `resolveCanvasPaint` + `Timeline`/`manim-animations` interpolation + `VisualAuditor` gradient accent-budget accounting (`80` browser-safe barrel modules preserved). | `W8-M6` | `test/w9m1.mobject-tree.test.js` passes 100% pure-Node (CI-wired in `unit-matrix`); zero circular core ESM imports; zero regressions across Wave 1–8 suites (`80` barrel modules, `PRIVACY_HITS = 0`). |
+
+---
+
+## 10. R5 Anti-Bloat Entry Gates (Mandatory for All Wave 2 → Wave 9 Features)
 
 Before any Wave 2–8 module enters implementation, it must pass **all six** R5 architectural gates:
 

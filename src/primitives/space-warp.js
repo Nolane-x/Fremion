@@ -360,6 +360,49 @@ export class TracedPath extends Node {
 
     ctx.restore();
   }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const cloned = new TracedPath({
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      isTimeDependent: this.isTimeDependent,
+      samplePointFn: this.samplePointFn,
+      target: this.target,
+      timeline: this.timeline,
+      useWorldPosition: this.useWorldPosition,
+      startTime: this.startTime,
+      sampleFps: this.sampleFps,
+      maxPoints: this.maxPoints,
+      tailDuration: this.tailDuration,
+      fadeTail: this.fadeTail,
+      taper: this.taper,
+      minWidthRatio: this.minWidthRatio,
+      jumpThreshold: this.jumpThreshold,
+      stroke: this.stroke && typeof this.stroke === 'object' ? deepClone(this.stroke) : this.stroke,
+      strokeWidth: this.strokeWidth,
+      lineCap: this.lineCap,
+      lineJoin: this.lineJoin,
+      initialTime: this._lastTime,
+    });
+    return this._finalizeCopy(cloned, safeOpts);
+  }
 }
 
 export class GridWarp extends Node {

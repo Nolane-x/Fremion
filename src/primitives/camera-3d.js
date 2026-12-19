@@ -765,6 +765,10 @@ export class Camera3D {
     }
     return this;
   }
+
+  copy() {
+    return new Camera3D(this.snapshotState());
+  }
 }
 
 // ============================================================================
@@ -890,6 +894,79 @@ function restore3DObject(obj, entry) {
   for (const [k, v] of Object.entries(entry.data)) {
     obj[k] = typeof v === 'object' && v !== null ? deepClone(v) : v;
   }
+}
+
+function clone3DValue(val, seen) {
+  if (val === null || val === undefined) return val;
+  const t = typeof val;
+  if (t !== 'object') return val; // primitives & functions preserved
+  if (ArrayBuffer.isView(val) && !(val instanceof DataView)) {
+    return new val.constructor(val);
+  }
+  if (val instanceof Date) {
+    return new Date(val.getTime());
+  }
+  if (val instanceof RegExp) {
+    const out = new RegExp(val.source, val.flags);
+    out.lastIndex = val.lastIndex;
+    return out;
+  }
+  if (seen.has(val)) return seen.get(val);
+  if (val instanceof Map) {
+    const out = new Map();
+    seen.set(val, out);
+    for (const [k, v] of val.entries()) {
+      out.set(clone3DValue(k, seen), clone3DValue(v, seen));
+    }
+    return out;
+  }
+  if (val instanceof Set) {
+    const out = new Set();
+    seen.set(val, out);
+    for (const item of val.values()) {
+      out.add(clone3DValue(item, seen));
+    }
+    return out;
+  }
+  if (Array.isArray(val)) {
+    const out = new Array(val.length);
+    seen.set(val, out);
+    for (let i = 0; i < val.length; i++) {
+      out[i] = clone3DValue(val[i], seen);
+    }
+    return out;
+  }
+  const proto = Object.getPrototypeOf(val);
+  if (proto === Object.prototype || proto === null) {
+    const out = {};
+    seen.set(val, out);
+    for (const [k, v] of Object.entries(val)) {
+      out[k] = clone3DValue(v, seen);
+    }
+    return out;
+  }
+  return clone3DObject(val, seen);
+}
+
+function clone3DObject(obj, seen = new WeakMap()) {
+  if (!obj || typeof obj !== 'object') return obj;
+  if (seen.has(obj)) return seen.get(obj);
+  if (typeof obj.copy === 'function') {
+    const c = obj.copy();
+    seen.set(obj, c);
+    return c;
+  }
+  if (typeof obj.clone === 'function') {
+    const c = obj.clone();
+    seen.set(obj, c);
+    return c;
+  }
+  const copy = Object.create(Object.getPrototypeOf(obj));
+  seen.set(obj, copy);
+  for (const [k, v] of Object.entries(obj)) {
+    copy[k] = k === '_initialState' ? null : clone3DValue(v, seen);
+  }
+  return copy;
 }
 
 // ============================================================================
@@ -1308,6 +1385,46 @@ export class Viewport3D extends Node {
       });
     }
     return this;
+  }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const seen3d = new WeakMap();
+    const clonedObjects = this.objects3d.map((obj) => clone3DObject(obj, seen3d));
+    const cloned = new Viewport3D({
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      isTimeDependent: this.isTimeDependent,
+      width: this.width,
+      height: this.height,
+      clipViewport: this.clipViewport,
+      backgroundColor: this.backgroundColor,
+      borderColor: this.borderColor,
+      borderWidth: this.borderWidth,
+      lightDir: [...this.lightDir],
+      ambientLight: this.ambientLight,
+      specularStrength: this.specularStrength,
+      camera3d: this.camera3d.copy(),
+      objects3d: clonedObjects,
+    });
+    cloned._lastTime = this._lastTime;
+    return this._finalizeCopy(cloned, safeOpts);
   }
 
   /**

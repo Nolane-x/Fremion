@@ -6,7 +6,7 @@
  * - NFC-normalized strings & bundled offline typography (excludes legacy serif fallback)
  */
 
-import { Node } from '../core/node.js';
+import { Node, deepClone } from '../core/node.js';
 import { PALETTE, TYPOGRAPHY } from '../core/palette.js';
 import { Signal, Computed } from '../core/signal.js';
 import { clamp } from '../core/easing.js';
@@ -418,6 +418,58 @@ export class DecimalNumber extends Node {
     return { ...this._computeLayout().bounds };
   }
 
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const clonePaint = (v) => (v && typeof v === 'object' ? deepClone(v) : v);
+    const cloned = new DecimalNumber({
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      ...(this._hasExplicitTimeDependent ? { isTimeDependent: this.isTimeDependent } : {}),
+      value: this._valueSignal ? this._valueSignal : this._numericValue,
+      decimals: this.decimals,
+      prefix: this.prefix,
+      suffix: this.suffix,
+      unit: this.unit,
+      fontSize: this.fontSize,
+      fontFamily: this.fontFamily,
+      fontWeight: this.fontWeight,
+      fontStyle: this.fontStyle,
+      color: clonePaint(this.color),
+      prefixColor: clonePaint(this.prefixColor),
+      suffixColor: clonePaint(this.suffixColor),
+      unitColor: clonePaint(this.unitColor),
+      showSign: this.showSign,
+      grouping: this.grouping,
+      formatFn: this.formatFn,
+      align: this.align,
+      verticalAlign: this.verticalAlign,
+      padding: this.padding,
+      measureCtx: this._measureCtx,
+    });
+    this._finalizeCopy(cloned, safeOpts);
+    cloned._hasExplicitTimeDependent = this._hasExplicitTimeDependent;
+    cloned._numericValue = this._numericValue;
+    cloned._initialNumericValue = this._initialNumericValue;
+    cloned._digitAdvance = this._digitAdvance;
+    return cloned;
+  }
+
   draw(ctx) {
     const layout = this._computeLayout(ctx);
     ctx.save();
@@ -655,6 +707,62 @@ export class Variable extends Node {
     return { ...this._computeLayout().bounds };
   }
 
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const clonePaint = (v) => (v && typeof v === 'object' ? deepClone(v) : v);
+    const cloned = new Variable({
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      ...(this._hasExplicitTimeDependent ? { isTimeDependent: this.isTimeDependent } : {}),
+      name: this.name,
+      separator: this.separator,
+      value: this._valueSignal ? this._valueSignal : this._numericValue,
+      decimals: this.decimals,
+      prefix: this.prefix,
+      suffix: this.suffix,
+      unit: this.unit,
+      fontSize: this.fontSize,
+      fontFamily: this.fontFamily,
+      labelFontFamily: this.labelFontFamily,
+      fontWeight: this.fontWeight,
+      labelFontWeight: this.labelFontWeight,
+      fontStyle: this.fontStyle,
+      labelColor: clonePaint(this.labelColor),
+      separatorColor: clonePaint(this.separatorColor),
+      valueColor: clonePaint(this.valueColor),
+      unitColor: clonePaint(this.unitColor),
+      showSign: this.showSign,
+      grouping: this.grouping,
+      formatFn: this.formatFn,
+      align: this.align,
+      verticalAlign: this.verticalAlign,
+      padding: this.padding,
+      measureCtx: this._measureCtx,
+    });
+    this._finalizeCopy(cloned, safeOpts);
+    cloned._hasExplicitTimeDependent = this._hasExplicitTimeDependent;
+    cloned._numericValue = this._numericValue;
+    cloned._initialNumericValue = this._initialNumericValue;
+    cloned._digitAdvance = this._digitAdvance;
+    return cloned;
+  }
+
   draw(ctx) {
     const layout = this._computeLayout(ctx);
     ctx.save();
@@ -861,6 +969,57 @@ export class Odometer extends Node {
         height: totalH,
       },
     };
+  }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const clonePaint = (v) => (v && typeof v === 'object' ? deepClone(v) : v);
+    const cloned = new Odometer({
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      ...(this._hasExplicitTimeDependent ? { isTimeDependent: this.isTimeDependent } : {}),
+      value: this._valueSignal ? this._valueSignal : this._numericValue,
+      integerDigits: this.integerDigits,
+      decimals: this.decimals,
+      fontSize: this.fontSize,
+      fontFamily: this.fontFamily,
+      fontWeight: this.fontWeight,
+      fontStyle: this.fontStyle,
+      color: clonePaint(this.color),
+      signColor: clonePaint(this.signColor),
+      decimalColor: clonePaint(this.decimalColor),
+      slotHeight: this.slotHeight,
+      digitWidth: this.digitWidth,
+      gap: this.gap,
+      clipDigits: this.clipDigits,
+      showSign: this.showSign,
+      showLeadingZeros: this.showLeadingZeros,
+      prefix: this.prefix,
+      suffix: this.suffix,
+      padding: this.padding,
+      measureCtx: this._measureCtx,
+    });
+    this._finalizeCopy(cloned, safeOpts);
+    cloned._hasExplicitTimeDependent = this._hasExplicitTimeDependent;
+    cloned._numericValue = this._numericValue;
+    cloned._initialNumericValue = this._initialNumericValue;
+    return cloned;
   }
 
   getLocalBounds() {

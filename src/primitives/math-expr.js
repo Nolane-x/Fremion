@@ -13,6 +13,7 @@ import katexEsm from '../../assets/katex/katex.mjs';
 import { Node, deepClone, mulMatrix, transformPoint } from '../core/node.js';
 import { PALETTE, TYPOGRAPHY, LAYOUT } from '../core/palette.js';
 import { clamp } from '../core/easing.js';
+import { isGradientDescriptor } from './vector-path.js';
 
 const GRAPHEME_SEGMENTER = new Intl.Segmenter('vi', { granularity: 'grapheme' });
 
@@ -994,6 +995,108 @@ function collectExistingHtmlWrapperRanges(str) {
   return ranges;
 }
 
+function matchVerbatimFirstArgCmdEnd(str, idx) {
+  for (const cmd of ['\\href', '\\url', '\\htmlStyle']) {
+    if (str.startsWith(cmd, idx) && !/[a-zA-Z]/.test(str[idx + cmd.length] ?? '')) {
+      let j = idx + cmd.length;
+      while (j < str.length && /\s/.test(str[j])) j++;
+      if (j < str.length && str[j] === '{') {
+        const closeB = findMatchingBrace(str, j, { skipComments: false });
+        if (closeB !== -1) return closeB;
+      }
+    }
+  }
+  return -1;
+}
+
+function scopeHtmlIdsInLatex(str, prevOwnerId, nextOwnerId, { onlyOwned = false } = {}) {
+  if (typeof str !== 'string' || !str.includes('\\htmlId')) {
+    return { latex: str, changed: false };
+  }
+  const prevPrefix = prevOwnerId ? `fm_tok_${prevOwnerId}_` : null;
+  let out = '';
+  let changed = false;
+  let i = 0;
+  while (i < str.length) {
+    if (str[i] === '\\') {
+      const verbEnd = matchVerbSpan(str, i);
+      if (verbEnd !== -1) {
+        out += str.slice(i, verbEnd + 1);
+        i = verbEnd + 1;
+        continue;
+      }
+      const verbatimArgEnd = matchVerbatimFirstArgCmdEnd(str, i);
+      if (verbatimArgEnd !== -1) {
+        out += str.slice(i, verbatimArgEnd + 1);
+        i = verbatimArgEnd + 1;
+        continue;
+      }
+      if (str.startsWith('\\htmlId', i) && !/[a-zA-Z]/.test(str[i + 7] ?? '')) {
+        let j = i + 7;
+        while (j < str.length && /\s/.test(str[j])) j++;
+        if (str[j] === '{') {
+          const closeId = findMatchingBrace(str, j, { skipComments: false });
+          if (closeId !== -1) {
+            const rawId = str.slice(j + 1, closeId).trim();
+            if (rawId) {
+              const hasOwnedPrefix = Boolean(prevPrefix && rawId.startsWith(prevPrefix) && rawId.length > prevPrefix.length);
+              if (!onlyOwned || hasOwnedPrefix) {
+                const logicalId = hasOwnedPrefix ? rawId.slice(prevPrefix.length) : rawId;
+                const nextId = `fm_tok_${nextOwnerId}_${logicalId}`;
+                out += `${str.slice(i, j + 1)}${nextId}}`;
+                if (nextId !== rawId) changed = true;
+                i = closeId + 1;
+                continue;
+              }
+            }
+            out += str.slice(i, closeId + 1);
+            i = closeId + 1;
+            continue;
+          }
+        }
+      }
+      out += str.slice(i, Math.min(str.length, i + 2));
+      i += 2;
+      continue;
+    }
+    if (str[i] === '%') {
+      const start = i;
+      while (i < str.length && str[i] !== '\n') i++;
+      if (i < str.length && str[i] === '\n') i++;
+      out += str.slice(start, i);
+      continue;
+    }
+    out += str[i];
+    i++;
+  }
+  return { latex: out, changed };
+}
+
+function gradientDescriptorToCss(grad) {
+  const stopList = grad.stops
+    .map((s) => {
+      const pct = clamp(Number.isFinite(s.offset) ? s.offset : 0, 0, 1) * 100;
+      const pctStr = Number(pct.toFixed(2));
+      return `${s.color} ${pctStr}%`;
+    })
+    .join(', ');
+  if (grad.__fmGradient === 'radial') {
+    if (grad.units === 'userSpaceOnUse') {
+      return `radial-gradient(circle, ${stopList})`;
+    }
+    const cx = Number((clamp(Number.isFinite(grad.x1) ? grad.x1 : 0.5, 0, 1) * 100).toFixed(2));
+    const cy = Number((clamp(Number.isFinite(grad.y1) ? grad.y1 : 0.5, 0, 1) * 100).toFixed(2));
+    return `radial-gradient(circle at ${cx}% ${cy}%, ${stopList})`;
+  }
+  const dx = (Number.isFinite(grad.x1) ? grad.x1 : 1) - (Number.isFinite(grad.x0) ? grad.x0 : 0);
+  const dy = (Number.isFinite(grad.y1) ? grad.y1 : 0) - (Number.isFinite(grad.y0) ? grad.y0 : 0);
+  const deg = (Math.abs(dx) < 1e-12 && Math.abs(dy) < 1e-12)
+    ? 90
+    : ((Math.atan2(dy, dx) * 180) / Math.PI) + 90;
+  const normDeg = Number((((deg % 360) + 360) % 360).toFixed(4));
+  return `linear-gradient(${normDeg}deg, ${stopList})`;
+}
+
 /**
  * Normalize LaTeX to NFC and instrument `{{ ... }}` brace groups, `\htmlId`, `\htmlData`,
  * and `opts.parts` into unified queryable token selectors.
@@ -1024,20 +1127,6 @@ export function instrumentLatex(rawLatex, nodeId = 'math', opts = {}) {
     registerAlias(registry, canonicalId, target);
     registerAliasList(canonicalId, canonicalId);
   };
-
-  function matchVerbatimFirstArgCmdEnd(str, idx) {
-    for (const cmd of ['\\href', '\\url', '\\htmlStyle']) {
-      if (str.startsWith(cmd, idx) && !/[a-zA-Z]/.test(str[idx + cmd.length] ?? '')) {
-        let j = idx + cmd.length;
-        while (j < str.length && /\s/.test(str[j])) j++;
-        if (j < str.length && str[j] === '{') {
-          const closeB = findMatchingBrace(str, j, { skipComments: false });
-          if (closeB !== -1) return closeB;
-        }
-      }
-    }
-    return -1;
-  }
 
   function transformDoubleBraces(str) {
     let out = '';
@@ -1106,9 +1195,11 @@ export function instrumentLatex(rawLatex, nodeId = 'math', opts = {}) {
   let prepared = transformDoubleBraces(nfc);
 
   // Scan explicit \htmlId{id}{...} and \htmlData{attrs}{...} in left-to-right pre-order
-  const escapedNodeId = String(nodeId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const nodePrefixRe = new RegExp(`^fm_tok_${escapedNodeId}_(.+)$`);
-  const anyTokPrefixRe = /^fm_tok_[^_]+_(.+)$/;
+  const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const nodePrefixRe = new RegExp(`^fm_tok_${escapeRe(nodeId)}_(.+)$`);
+  const ownerPrefixRe = opts.scopedOwnerId && opts.scopedOwnerId !== nodeId
+    ? new RegExp(`^fm_tok_${escapeRe(opts.scopedOwnerId)}_(.+)$`)
+    : null;
 
   function scanExistingTags(str) {
     let i = 0;
@@ -1133,10 +1224,11 @@ export function instrumentLatex(rawLatex, nodeId = 'math', opts = {}) {
               const idVal = str.slice(j + 1, closeId).trim();
               const target = { type: 'id', attrVal: idVal, canonicalId: idVal };
               addCanonical(idVal, target);
-              const mNode = idVal.match(nodePrefixRe);
-              const mAny = idVal.match(anyTokPrefixRe);
-              if (mNode) registerAlias(registry, mNode[1], target);
-              else if (mAny) registerAlias(registry, mAny[1], target);
+              const mNode = idVal.match(nodePrefixRe) || (ownerPrefixRe ? idVal.match(ownerPrefixRe) : null);
+              if (mNode) {
+                registerAlias(registry, mNode[1], target);
+                registerAliasList(mNode[1], idVal);
+              }
               i = closeId + 1;
               continue;
             }
@@ -1495,7 +1587,9 @@ export class MathExpr extends Node {
     this.latex = String(opts.latex ?? '').normalize('NFC');
     this.displayMode = opts.displayMode ?? true;
     this.fontSize = opts.fontSize ?? 42;
-    this.color = opts.color ?? PALETTE.inkPure;
+    this.color = opts.color !== undefined && opts.color !== null
+      ? (isGradientDescriptor(opts.color) ? deepClone(opts.color) : opts.color)
+      : PALETTE.inkPure;
     this.revealProgress = opts.revealProgress ?? 1;
     this.revealMode = opts.revealMode ?? 'wipe'; // 'wipe' | 'tokens' | 'write'
     this.throwOnError = opts.throwOnError ?? true;
@@ -1550,14 +1644,19 @@ export class MathExpr extends Node {
     this._domSignature = '';
     this._fontReadyAttached = false;
     this._styledPartEls = new Set();
+    this._gradBorderEls = new Set();
+    this._gradSvgEls = new Map();
     this._writeLeafEls = [];
     this._suspendPartStyleTransforms = false;
+    this._scopedHtmlIdOwner = null;
 
     this._ensurePrepared();
-    if (typeof document !== 'undefined') {
-      this._ensureDomRendered();
-    } else {
-      this._ensureNodeMetrics();
+    if (!opts._deferDom) {
+      if (typeof document !== 'undefined') {
+        this._ensureDomRendered();
+      } else {
+        this._ensureNodeMetrics();
+      }
     }
 
     if (this._renderGate) {
@@ -1640,13 +1739,25 @@ export class MathExpr extends Node {
     ].join('|');
   }
 
+  _syncScopedHtmlIdOwner() {
+    if (this._scopedHtmlIdOwner && this.id !== this._scopedHtmlIdOwner) {
+      const res = scopeHtmlIdsInLatex(this.latex, this._scopedHtmlIdOwner, this.id, { onlyOwned: true });
+      this.latex = res.latex;
+      this._scopedHtmlIdOwner = this.id;
+      this._renderedSignature = '';
+      this._domSignature = '';
+    }
+  }
+
   _ensurePrepared() {
+    this._syncScopedHtmlIdOwner();
     const sig = this._getContentSignature();
     if (this._renderedSignature === sig) return sig;
 
     let info = instrumentLatex(this.latex, this.id, {
       parts: this.parts,
       substringsToIsolate: this.substringsToIsolate,
+      scopedOwnerId: this._scopedHtmlIdOwner,
     });
 
     // Auto-isolate any unregistered keys declared in partColors/partStyles (e.g. constructor options
@@ -1672,6 +1783,7 @@ export class MathExpr extends Node {
       info = instrumentLatex(this.latex, this.id, {
         parts: this.parts,
         substringsToIsolate: mergedIso,
+        scopedOwnerId: this._scopedHtmlIdOwner,
       });
     }
 
@@ -1977,6 +2089,7 @@ export class MathExpr extends Node {
     for (const el of this._styledPartEls) {
       if (!el?.style) continue;
       el.style.color = '';
+      el.style.webkitTextFillColor = '';
       el.style.backgroundColor = '';
       el.style.fontWeight = '';
       el.style.textShadow = '';
@@ -1994,7 +2107,10 @@ export class MathExpr extends Node {
         const el = this._partElements.get(cid);
         if (!el || !el.style) continue;
         this._styledPartEls.add(el);
-        if (typeof styleObj.color === 'string') el.style.color = styleObj.color;
+        if (typeof styleObj.color === 'string') {
+          el.style.color = styleObj.color;
+          el.style.webkitTextFillColor = styleObj.color;
+        }
         if (typeof styleObj.backgroundColor === 'string') el.style.backgroundColor = styleObj.backgroundColor;
         if (styleObj.fontWeight != null) el.style.fontWeight = String(styleObj.fontWeight);
         if (typeof styleObj.textShadow === 'string') el.style.textShadow = styleObj.textShadow;
@@ -2035,6 +2151,101 @@ export class MathExpr extends Node {
     }
   }
 
+  _clearGradientStructuralElements() {
+    if (this._gradBorderEls) {
+      for (const el of this._gradBorderEls) {
+        if (!el?.style) continue;
+        el.style.borderImage = '';
+        el.style.borderImageSlice = '';
+      }
+      this._gradBorderEls.clear();
+    }
+    if (this._gradSvgEls) {
+      for (const [svg, defsEl] of this._gradSvgEls.entries()) {
+        if (svg?.style) svg.style.fill = '';
+        if (defsEl && defsEl.parentNode === svg && typeof svg.removeChild === 'function') {
+          svg.removeChild(defsEl);
+        }
+      }
+      this._gradSvgEls.clear();
+    }
+  }
+
+  _syncGradientStructuralElements(grad, cssGrad) {
+    this._clearGradientStructuralElements();
+    if (!grad || !this._contentElement || typeof this._contentElement.querySelectorAll !== 'function') {
+      return;
+    }
+
+    // Paint KaTeX border-drawn rules (.frac-line, .overline-line, .underline-line, .hline, .rule)
+    // which otherwise inherit color: transparent from background-clip: text.
+    const ruleEls = this._contentElement.querySelectorAll('.frac-line, .overline-line, .underline-line, .hline, .rule');
+    for (const el of ruleEls) {
+      if (!el?.style) continue;
+      el.style.borderImage = `${cssGrad} 1`;
+      el.style.borderImageSlice = '1';
+      this._gradBorderEls.add(el);
+    }
+
+    // Paint KaTeX SVG glyphs (radicals \sqrt, stretchy accents, arrows) via scoped SVG gradient <defs>
+    const doc = this._contentElement.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    if (doc && typeof doc.createElementNS === 'function') {
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      const svgs = this._contentElement.querySelectorAll('svg');
+      const safeOwner = String(this.id || 'math').replace(/[^a-zA-Z0-9_-]/g, '_');
+      let svgIdx = 0;
+      for (const svg of svgs) {
+        if (!svg?.style || typeof svg.insertBefore !== 'function') continue;
+        const gradId = `fm_svggrad_${safeOwner}_${svgIdx++}`;
+        const defs = doc.createElementNS(SVG_NS, 'defs');
+        const gEl = doc.createElementNS(SVG_NS, grad.__fmGradient === 'radial' ? 'radialGradient' : 'linearGradient');
+        gEl.setAttribute('id', gradId);
+        gEl.setAttribute('gradientUnits', 'objectBoundingBox');
+        if (grad.__fmGradient === 'radial') {
+          const cx = clamp(Number.isFinite(grad.x1) ? grad.x1 : 0.5, 0, 1);
+          const cy = clamp(Number.isFinite(grad.y1) ? grad.y1 : 0.5, 0, 1);
+          const fx = clamp(Number.isFinite(grad.x0) ? grad.x0 : cx, 0, 1);
+          const fy = clamp(Number.isFinite(grad.y0) ? grad.y0 : cy, 0, 1);
+          const r = grad.units === 'userSpaceOnUse'
+            ? 0.5
+            : Math.max(0.01, Number.isFinite(grad.r1) ? grad.r1 : 0.5);
+          gEl.setAttribute('cx', String(cx));
+          gEl.setAttribute('cy', String(cy));
+          gEl.setAttribute('fx', String(fx));
+          gEl.setAttribute('fy', String(fy));
+          gEl.setAttribute('r', String(r));
+        } else {
+          const dx = (Number.isFinite(grad.x1) ? grad.x1 : 1) - (Number.isFinite(grad.x0) ? grad.x0 : 0);
+          const dy = (Number.isFinite(grad.y1) ? grad.y1 : 0) - (Number.isFinite(grad.y0) ? grad.y0 : 0);
+          if (grad.units === 'userSpaceOnUse') {
+            const len = Math.hypot(dx, dy);
+            const ux = len > 1e-12 ? dx / len : 1;
+            const uy = len > 1e-12 ? dy / len : 0;
+            gEl.setAttribute('x1', String(0.5 - 0.5 * ux));
+            gEl.setAttribute('y1', String(0.5 - 0.5 * uy));
+            gEl.setAttribute('x2', String(0.5 + 0.5 * ux));
+            gEl.setAttribute('y2', String(0.5 + 0.5 * uy));
+          } else {
+            gEl.setAttribute('x1', String(Number.isFinite(grad.x0) ? grad.x0 : 0));
+            gEl.setAttribute('y1', String(Number.isFinite(grad.y0) ? grad.y0 : 0));
+            gEl.setAttribute('x2', String(Number.isFinite(grad.x1) ? grad.x1 : 1));
+            gEl.setAttribute('y2', String(Number.isFinite(grad.y1) ? grad.y1 : 0));
+          }
+        }
+        for (const s of grad.stops) {
+          const stopEl = doc.createElementNS(SVG_NS, 'stop');
+          stopEl.setAttribute('offset', `${Number((clamp(Number.isFinite(s.offset) ? s.offset : 0, 0, 1) * 100).toFixed(2))}%`);
+          stopEl.setAttribute('stop-color', s.color);
+          gEl.appendChild(stopEl);
+        }
+        defs.appendChild(gEl);
+        svg.insertBefore(defs, svg.firstChild ?? null);
+        svg.style.fill = `url(#${gradId})`;
+        this._gradSvgEls.set(svg, defs);
+      }
+    }
+  }
+
   _syncDynamicDomStyles() {
     if (!this._domElement || !this._contentElement) return;
     if (this._domElement.dataset) {
@@ -2046,7 +2257,32 @@ export class MathExpr extends Node {
       this._domElement.style.fontSize = nextFontSize;
       this.invalidateBounds();
     }
-    this._domElement.style.color = this.color;
+    if (isGradientDescriptor(this.color)) {
+      const cssGrad = gradientDescriptorToCss(this.color);
+      this._domElement.style.backgroundImage = '';
+      this._domElement.style.backgroundClip = '';
+      this._domElement.style.webkitBackgroundClip = '';
+      this._domElement.style.webkitTextFillColor = '';
+      this._domElement.style.color = 'transparent';
+      this._contentElement.style.backgroundImage = cssGrad;
+      this._contentElement.style.backgroundClip = 'text';
+      this._contentElement.style.webkitBackgroundClip = 'text';
+      this._contentElement.style.webkitTextFillColor = 'transparent';
+      this._contentElement.style.color = 'transparent';
+      this._syncGradientStructuralElements(this.color, cssGrad);
+    } else {
+      this._clearGradientStructuralElements();
+      this._domElement.style.backgroundImage = '';
+      this._domElement.style.backgroundClip = '';
+      this._domElement.style.webkitBackgroundClip = '';
+      this._domElement.style.webkitTextFillColor = '';
+      this._domElement.style.color = typeof this.color === 'string' ? this.color : PALETTE.inkPure;
+      this._contentElement.style.backgroundImage = '';
+      this._contentElement.style.backgroundClip = '';
+      this._contentElement.style.webkitBackgroundClip = '';
+      this._contentElement.style.webkitTextFillColor = '';
+      this._contentElement.style.color = '';
+    }
 
     // Reset write-mode leaf styles cleanly before re-evaluating mode
     for (const leaf of this._writeLeafEls) {
@@ -2264,6 +2500,90 @@ export class MathExpr extends Node {
   getPartIds() {
     this._ensurePrepared();
     return [...this._orderedParts];
+  }
+
+  _attachStage(stage) {
+    const prevId = this.id;
+    super._attachStage(stage);
+    if (this.id !== prevId && this._scopedHtmlIdOwner) {
+      const res = scopeHtmlIdsInLatex(this.latex, this._scopedHtmlIdOwner, this.id, { onlyOwned: true });
+      this.latex = res.latex;
+      this._scopedHtmlIdOwner = this.id;
+      this._renderedSignature = '';
+      this._domSignature = '';
+      this._ensurePrepared();
+    }
+  }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const cloned = new MathExpr({
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      latex: this.latex,
+      displayMode: this.displayMode,
+      fontSize: this.fontSize,
+      color: this.color && typeof this.color === 'object' ? deepClone(this.color) : this.color,
+      revealProgress: this.revealProgress,
+      revealMode: this.revealMode,
+      throwOnError: this.throwOnError,
+      macros: this.macros ? deepClone(this.macros) : {},
+      parts: this.parts ? deepClone(this.parts) : null,
+      substringsToIsolate: Array.isArray(this.substringsToIsolate) ? [...this.substringsToIsolate] : null,
+      partColors: this.partColors ? deepClone(this.partColors) : {},
+      partStyles: this.partStyles ? deepClone(this.partStyles) : {},
+      katex: this._katex,
+      _deferDom: true,
+    });
+    this._finalizeCopy(cloned, safeOpts);
+
+    // Scope explicit \htmlId{<origId>} tags to fm_tok_${cloned.id}_${origId}
+    // so zero duplicate DOM id attributes exist in #fm-math-layer while preserving logical lookup
+    const prevOwner = this._scopedHtmlIdOwner ?? this.id;
+    const scoped = scopeHtmlIdsInLatex(cloned.latex, prevOwner, cloned.id);
+    if (scoped.changed) {
+      cloned.latex = scoped.latex;
+      cloned._scopedHtmlIdOwner = cloned.id;
+    }
+
+    // Guarantee ZERO DOM/cache aliasing with the original MathExpr
+    cloned._domElement = null;
+    cloned._contentElement = null;
+    cloned._partElements = new Map();
+    cloned._styledPartEls = new Set();
+    cloned._gradBorderEls = new Set();
+    cloned._gradSvgEls = new Map();
+    cloned._writeLeafEls = [];
+    cloned._fmClipWrappers = null;
+    cloned._domSignature = '';
+    cloned._renderedSignature = '';
+    cloned._fontReadyAttached = false;
+    cloned._localBounds = null;
+    cloned._partLocalBounds = new Map();
+    cloned._nodeMetrics = null;
+    cloned._renderGate = null;
+
+    cloned._ensurePrepared();
+    if (typeof document === 'undefined') {
+      cloned._ensureNodeMetrics();
+    }
+    return cloned;
   }
 
   draw(_ctx, _t, _stage) {

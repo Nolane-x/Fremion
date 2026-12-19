@@ -8,12 +8,6 @@
 import { Node, Group, mulMatrix, invertMatrix, transformPoint } from './node.js';
 import { LAYOUT } from './palette.js';
 
-const DIRECTIONS = new Set(['left', 'right', 'up', 'down']);
-const EDGES = new Set(['left', 'right', 'top', 'bottom', 'centerX', 'centerY']);
-const HORIZ_ALIGNS = new Set(['center', 'top', 'bottom', 'start', 'end']);
-const VERT_ALIGNS = new Set(['center', 'left', 'right', 'start', 'end']);
-const GRID_ALIGNS_X = new Set(['left', 'center', 'right', 'start', 'end']);
-const GRID_ALIGNS_Y = new Set(['top', 'center', 'bottom', 'start', 'end']);
 const STACK_DIRECTIONS = new Set(['row', 'column']);
 const STACK_ALIGNS = new Set(['center', 'start', 'end', 'stretch']);
 const STACK_JUSTIFIES = new Set(['center', 'start', 'end', 'space-between']);
@@ -64,17 +58,6 @@ export function getNodeLayoutBounds(node, opts = {}) {
   return node.getLocalBounds();
 }
 
-function getBoundsInParent(node, opts = {}) {
-  return transformRectBounds(getNodeLayoutBounds(node, opts), node.getLocalMatrix());
-}
-
-function getBoundsInWorld(node, opts = {}) {
-  if (opts?.analytical === true && typeof node.getAnalyticalBounds === 'function') {
-    return transformRectBounds(node.getAnalyticalBounds(), node.getWorldMatrix());
-  }
-  return node.getWorldBounds();
-}
-
 function getLinearMatrixAtOrigin(node) {
   const cos = Math.cos(node.rotation);
   const sin = Math.sin(node.rotation);
@@ -88,298 +71,36 @@ function getLinearMatrixAtOrigin(node) {
   ];
 }
 
-function applyDeltaToNode(node, dx, dy, space = 'parent') {
-  if (dx === 0 && dy === 0) return;
-  if (space === 'world' && node.parent) {
-    const pm = node.parent.getWorldMatrix();
-    const inv = invertMatrix([pm[0], pm[1], pm[2], pm[3], 0, 0]);
-    if (inv) {
-      node.x = normZero(node.x + inv[0] * dx + inv[2] * dy);
-      node.y = normZero(node.y + inv[1] * dx + inv[3] * dy);
-      return;
-    }
-  }
-  node.x = normZero(node.x + dx);
-  node.y = normZero(node.y + dy);
-}
-
 /**
- * Position `node` adjacent to `target` along `direction` ('left' | 'right' | 'up' | 'down').
+ * Position `node` adjacent to `target` along `direction` (string or 2D vector `[dx, dy]` / `{ x, y }`).
  */
 export function nextTo(node, target, direction = 'right', opts = {}) {
   assertNode(node, 'nextTo', 'node');
-  assertNode(target, 'nextTo', 'target');
-  if (!DIRECTIONS.has(direction)) {
-    throw new RangeError(`nextTo direction must be 'left', 'right', 'up', or 'down', got "${direction}"`);
-  }
-
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
-  const buff = safeOpts.buff ?? 24;
-  const align = safeOpts.align ?? 'center';
-  assertFiniteNumber(buff, 'nextTo', 'buff');
-
-  const isHorizontal = direction === 'left' || direction === 'right';
-  if (isHorizontal && !HORIZ_ALIGNS.has(align)) {
-    throw new RangeError(`nextTo align for "${direction}" must be 'center', 'top', 'bottom', 'start', or 'end', got "${align}"`);
-  }
-  if (!isHorizontal && !VERT_ALIGNS.has(align)) {
-    throw new RangeError(`nextTo align for "${direction}" must be 'center', 'left', 'right', 'start', or 'end', got "${align}"`);
-  }
-
-  const sameParent = node.parent === target.parent;
-  const nb = sameParent ? getBoundsInParent(node, safeOpts) : getBoundsInWorld(node, safeOpts);
-  const tb = sameParent ? getBoundsInParent(target, safeOpts) : getBoundsInWorld(target, safeOpts);
-
-  let dx = 0;
-  let dy = 0;
-
-  if (direction === 'right') {
-    dx = (tb.x + tb.width + buff) - nb.x;
-  } else if (direction === 'left') {
-    dx = (tb.x - buff) - (nb.x + nb.width);
-  } else if (direction === 'down') {
-    dy = (tb.y + tb.height + buff) - nb.y;
-  } else {
-    dy = (tb.y - buff) - (nb.y + nb.height);
-  }
-
-  if (isHorizontal) {
-    if (align === 'top' || align === 'start') {
-      dy = tb.y - nb.y;
-    } else if (align === 'bottom' || align === 'end') {
-      dy = (tb.y + tb.height) - (nb.y + nb.height);
-    } else {
-      dy = (tb.y + tb.height * 0.5) - (nb.y + nb.height * 0.5);
-    }
-  } else {
-    if (align === 'left' || align === 'start') {
-      dx = tb.x - nb.x;
-    } else if (align === 'right' || align === 'end') {
-      dx = (tb.x + tb.width) - (nb.x + nb.width);
-    } else {
-      dx = (tb.x + tb.width * 0.5) - (nb.x + nb.width * 0.5);
-    }
-  }
-
-  applyDeltaToNode(node, dx, dy, sameParent ? 'parent' : 'world');
-  return node;
+  return node.nextTo(target, direction, opts);
 }
 
 /**
- * Align `node`'s bounding edge/center to `target`'s edge/center
- * ('left' | 'right' | 'top' | 'bottom' | 'centerX' | 'centerY').
+ * Align `node`'s bounding edge/corner/center to `target`'s matching anchor
+ * (string or 2D vector `[dx, dy]` / `{ x, y }`).
  */
 export function alignTo(node, target, edge = 'left', opts = {}) {
   assertNode(node, 'alignTo', 'node');
-  assertNode(target, 'alignTo', 'target');
-  if (!EDGES.has(edge)) {
-    throw new RangeError(`alignTo edge must be 'left', 'right', 'top', 'bottom', 'centerX', or 'centerY', got "${edge}"`);
-  }
-
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
-  const sameParent = node.parent === target.parent;
-  const nb = sameParent ? getBoundsInParent(node, safeOpts) : getBoundsInWorld(node, safeOpts);
-  const tb = sameParent ? getBoundsInParent(target, safeOpts) : getBoundsInWorld(target, safeOpts);
-
-  let dx = 0;
-  let dy = 0;
-
-  if (edge === 'left') {
-    dx = tb.x - nb.x;
-  } else if (edge === 'right') {
-    dx = (tb.x + tb.width) - (nb.x + nb.width);
-  } else if (edge === 'top') {
-    dy = tb.y - nb.y;
-  } else if (edge === 'bottom') {
-    dy = (tb.y + tb.height) - (nb.y + nb.height);
-  } else if (edge === 'centerX') {
-    dx = (tb.x + tb.width * 0.5) - (nb.x + nb.width * 0.5);
-  } else if (edge === 'centerY') {
-    dy = (tb.y + tb.height * 0.5) - (nb.y + nb.height * 0.5);
-  }
-
-  applyDeltaToNode(node, dx, dy, sameParent ? 'parent' : 'world');
-  return node;
+  return node.alignTo(target, edge, opts);
 }
 
 /**
- * Arrange `nodes` linearly along `direction` with spacing `buff` and optional origin centering.
+ * Arrange `nodes` linearly along `direction` (string or 2D vector) with spacing `buff` and optional origin centering.
  */
 export function arrange(nodes, opts = {}) {
-  if (!Array.isArray(nodes)) {
-    throw new TypeError(`arrange expects an array of Nodes, got ${nodes === null ? 'null' : typeof nodes}`);
-  }
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
-  const direction = safeOpts.direction ?? 'right';
-  const buff = safeOpts.buff ?? 24;
-  const align = safeOpts.align ?? 'center';
-  const center = safeOpts.center ?? true;
-
-  if (!DIRECTIONS.has(direction)) {
-    throw new RangeError(`arrange direction must be 'left', 'right', 'up', or 'down', got "${direction}"`);
-  }
-  assertFiniteNumber(buff, 'arrange', 'buff');
-  const isHorizontal = direction === 'left' || direction === 'right';
-  if (isHorizontal && !HORIZ_ALIGNS.has(align)) {
-    throw new RangeError(`arrange align for "${direction}" must be 'center', 'top', 'bottom', 'start', or 'end', got "${align}"`);
-  }
-  if (!isHorizontal && !VERT_ALIGNS.has(align)) {
-    throw new RangeError(`arrange align for "${direction}" must be 'center', 'left', 'right', 'start', or 'end', got "${align}"`);
-  }
-
-  for (let i = 0; i < nodes.length; i++) {
-    assertNode(nodes[i], 'arrange', `nodes[${i}]`);
-  }
-  if (nodes.length === 0) return nodes;
-
-  for (let i = 1; i < nodes.length; i++) {
-    nextTo(nodes[i], nodes[i - 1], direction, { buff, align, analytical: safeOpts.analytical });
-  }
-
-  if (center) {
-    const firstParent = nodes[0].parent;
-    const allSameParent = nodes.every((n) => n.parent === firstParent);
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const n of nodes) {
-      const b = allSameParent ? getBoundsInParent(n, safeOpts) : getBoundsInWorld(n, safeOpts);
-      minX = Math.min(minX, b.x);
-      minY = Math.min(minY, b.y);
-      maxX = Math.max(maxX, b.x + b.width);
-      maxY = Math.max(maxY, b.y + b.height);
-    }
-    const cx = (minX + maxX) * 0.5;
-    const cy = (minY + maxY) * 0.5;
-    for (const n of nodes) {
-      applyDeltaToNode(n, -cx, -cy, allSameParent ? 'parent' : 'world');
-    }
-  }
-
-  return nodes;
+  return Group._arrangeNodes(nodes, opts);
 }
 
 /**
- * Arrange `nodes` into a deterministic 2D grid with per-column widths and per-row heights.
+ * Arrange `nodes` into a deterministic 2D grid with per-column widths, per-row heights,
+ * optional `colAlignments`, `rowAlignments`, and `flowOrder` ('row' | 'col').
  */
 export function arrangeInGrid(nodes, opts = {}) {
-  if (!Array.isArray(nodes)) {
-    throw new TypeError(`arrangeInGrid expects an array of Nodes, got ${nodes === null ? 'null' : typeof nodes}`);
-  }
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
-  const rawCols = safeOpts.cols === undefined ? 2 : safeOpts.cols;
-  const rawRows = safeOpts.rows === undefined ? null : safeOpts.rows;
-  const buffX = safeOpts.buffX ?? 28;
-  const buffY = safeOpts.buffY ?? 24;
-  const alignX = safeOpts.alignX ?? 'center';
-  const alignY = safeOpts.alignY ?? 'center';
-  const center = safeOpts.center ?? true;
-
-  if (rawCols !== null && (!Number.isInteger(rawCols) || rawCols < 1)) {
-    throw new RangeError(`arrangeInGrid cols must be null or an integer >= 1, got ${rawCols}`);
-  }
-  if (rawRows !== null && (!Number.isInteger(rawRows) || rawRows < 1)) {
-    throw new RangeError(`arrangeInGrid rows must be null or an integer >= 1, got ${rawRows}`);
-  }
-  assertFiniteNumber(buffX, 'arrangeInGrid', 'buffX');
-  assertFiniteNumber(buffY, 'arrangeInGrid', 'buffY');
-  if (!GRID_ALIGNS_X.has(alignX)) {
-    throw new RangeError(`arrangeInGrid alignX must be 'left', 'center', 'right', 'start', or 'end', got "${alignX}"`);
-  }
-  if (!GRID_ALIGNS_Y.has(alignY)) {
-    throw new RangeError(`arrangeInGrid alignY must be 'top', 'center', 'bottom', 'start', or 'end', got "${alignY}"`);
-  }
-
-  for (let i = 0; i < nodes.length; i++) {
-    assertNode(nodes[i], 'arrangeInGrid', `nodes[${i}]`);
-  }
-  if (nodes.length === 0) return nodes;
-
-  const numCols = rawCols !== null
-    ? rawCols
-    : rawRows !== null
-      ? Math.max(1, Math.ceil(nodes.length / rawRows))
-      : 2;
-  const numRows = Math.max(rawRows ?? 0, Math.ceil(nodes.length / numCols));
-
-  const firstParent = nodes[0].parent;
-  const allSameParent = nodes.every((n) => n.parent === firstParent);
-
-  const metrics = nodes.map((n) => {
-    const b = allSameParent ? getBoundsInParent(n, safeOpts) : getBoundsInWorld(n, safeOpts);
-    const pos = allSameParent ? { x: n.x, y: n.y } : n.getWorldPosition();
-    return {
-      node: n,
-      width: b.width,
-      height: b.height,
-      offsetX: b.x - pos.x,
-      offsetY: b.y - pos.y,
-    };
-  });
-
-  const colWidths = new Array(numCols).fill(0);
-  const rowHeights = new Array(numRows).fill(0);
-  for (let i = 0; i < metrics.length; i++) {
-    const r = Math.floor(i / numCols);
-    const c = i % numCols;
-    colWidths[c] = Math.max(colWidths[c], metrics[i].width);
-    rowHeights[r] = Math.max(rowHeights[r], metrics[i].height);
-  }
-
-  const colX = new Array(numCols).fill(0);
-  for (let c = 1; c < numCols; c++) {
-    colX[c] = colX[c - 1] + colWidths[c - 1] + buffX;
-  }
-  const rowY = new Array(numRows).fill(0);
-  for (let r = 1; r < numRows; r++) {
-    rowY[r] = rowY[r - 1] + rowHeights[r - 1] + buffY;
-  }
-
-  const totalW = colWidths.reduce((s, w) => s + w, 0) + Math.max(0, numCols - 1) * buffX;
-  const totalH = rowHeights.reduce((s, h) => s + h, 0) + Math.max(0, numRows - 1) * buffY;
-  const originX = center ? -totalW * 0.5 : 0;
-  const originY = center ? -totalH * 0.5 : 0;
-
-  for (let i = 0; i < metrics.length; i++) {
-    const m = metrics[i];
-    const r = Math.floor(i / numCols);
-    const c = i % numCols;
-    const cellX = originX + colX[c];
-    const cellY = originY + rowY[r];
-    const cw = colWidths[c];
-    const ch = rowHeights[r];
-
-    let targetLeft;
-    if (alignX === 'left' || alignX === 'start') {
-      targetLeft = cellX;
-    } else if (alignX === 'right' || alignX === 'end') {
-      targetLeft = cellX + cw - m.width;
-    } else {
-      targetLeft = cellX + (cw - m.width) * 0.5;
-    }
-
-    let targetTop;
-    if (alignY === 'top' || alignY === 'start') {
-      targetTop = cellY;
-    } else if (alignY === 'bottom' || alignY === 'end') {
-      targetTop = cellY + ch - m.height;
-    } else {
-      targetTop = cellY + (ch - m.height) * 0.5;
-    }
-
-    const desiredPosX = targetLeft - m.offsetX;
-    const desiredPosY = targetTop - m.offsetY;
-    if (allSameParent) {
-      m.node.x = normZero(desiredPosX);
-      m.node.y = normZero(desiredPosY);
-    } else {
-      const curPos = m.node.getWorldPosition();
-      applyDeltaToNode(m.node, desiredPosX - curPos.x, desiredPosY - curPos.y, 'world');
-    }
-  }
-
-  return nodes;
+  return Group._arrangeNodesInGrid(nodes, opts);
 }
 
 /**
@@ -631,13 +352,7 @@ export class Stack extends Group {
     this.relayout(this._stage);
   }
 
-  add(...nodes) {
-    super.add(...nodes);
-    this.relayout(this._stage);
-    return this;
-  }
-
-  remove(child) {
+  _restoreStretchBaseline(child) {
     if (child && this._stretchBaselines && this._stretchBaselines.has(child)) {
       const rec = this._stretchBaselines.get(child);
       if (rec.axis === 'y' && Math.abs(child.scaleY - rec.appliedScale) < 1e-12) {
@@ -647,7 +362,43 @@ export class Stack extends Group {
       }
       this._stretchBaselines.delete(child);
     }
-    super.remove(child);
+  }
+
+  add(...nodes) {
+    super.add(...nodes);
+    this.relayout(this._stage);
+    return this;
+  }
+
+  addToBack(...nodes) {
+    super.addToBack(...nodes);
+    this.relayout(this._stage);
+    return this;
+  }
+
+  _removeChildInternal(child, opts = {}) {
+    this._restoreStretchBaseline(child);
+    const removed = super._removeChildInternal(child, opts);
+    if (removed && opts?.relayout !== false) {
+      this.relayout(this._stage);
+    }
+    return removed;
+  }
+
+  remove(...nodes) {
+    for (const child of nodes) {
+      if (!child) continue;
+      this._removeChildInternal(child, { detachStage: true, relayout: false });
+    }
+    this.relayout(this._stage);
+    return this;
+  }
+
+  clear() {
+    for (const child of this.children) {
+      this._restoreStretchBaseline(child);
+    }
+    super.clear();
     this.relayout(this._stage);
     return this;
   }
@@ -802,6 +553,28 @@ export class Stack extends Group {
       height: this._layoutBounds.height,
     };
   }
+
+  copy(opts = {}) {
+    const cloned = super.copy(opts);
+    if (this._stretchBaselines && cloned.children.length === this.children.length) {
+      for (let i = 0; i < this.children.length; i++) {
+        const origChild = this.children[i];
+        const clonedChild = cloned.children[i];
+        if (!origChild || !clonedChild) continue;
+        if (this._stretchBaselines.has(origChild)) {
+          const rec = this._stretchBaselines.get(origChild);
+          if (rec.axis === 'y') {
+            clonedChild.scaleY = rec.origScale;
+          } else if (rec.axis === 'x') {
+            clonedChild.scaleX = rec.origScale;
+          }
+        }
+      }
+    }
+    cloned._stretchBaselines = new WeakMap();
+    cloned.relayout(cloned._stage);
+    return cloned;
+  }
 }
 
 export class FlexRow extends Stack {
@@ -818,137 +591,23 @@ export class FlexCol extends Stack {
   }
 }
 
-// --- Manim Spatial Ergonomics (W8-M1) ---
-
-const EDGE_ALIASES = {
-  left: 'left',
-  right: 'right',
-  top: 'top',
-  up: 'top',
-  bottom: 'bottom',
-  down: 'bottom',
-};
-
-const CORNER_ALIASES = {
-  topleft: ['top', 'left'],
-  'top-left': ['top', 'left'],
-  upleft: ['top', 'left'],
-  ul: ['top', 'left'],
-  topright: ['top', 'right'],
-  'top-right': ['top', 'right'],
-  upright: ['top', 'right'],
-  ur: ['top', 'right'],
-  bottomleft: ['bottom', 'left'],
-  'bottom-left': ['bottom', 'left'],
-  downleft: ['bottom', 'left'],
-  dl: ['bottom', 'left'],
-  bottomright: ['bottom', 'right'],
-  'bottom-right': ['bottom', 'right'],
-  downright: ['bottom', 'right'],
-  dr: ['bottom', 'right'],
-};
-
-function parsePoint2D(pt, fnName, argName = 'point') {
-  if (pt instanceof Node) {
-    return { x: pt.x, y: pt.y };
-  }
-  if (Array.isArray(pt) && pt.length >= 2) {
-    assertFiniteNumber(pt[0], fnName, `${argName}[0]`);
-    assertFiniteNumber(pt[1], fnName, `${argName}[1]`);
-    return { x: pt[0], y: pt[1] };
-  }
-  if (pt && typeof pt === 'object') {
-    assertFiniteNumber(pt.x, fnName, `${argName}.x`);
-    assertFiniteNumber(pt.y, fnName, `${argName}.y`);
-    return { x: pt.x, y: pt.y };
-  }
-  throw new TypeError(`${fnName} expects { x, y }, [x, y], or Node for "${argName}"`);
-}
-
-function applyScreenDeltaToNode(node, screenDx, screenDy, camera, width, height) {
-  if (Math.abs(screenDx) <= 1e-9 && Math.abs(screenDy) <= 1e-9) return;
-  const parallax = node.getEffectiveParallax();
-  const camMat = camera
-    ? camera.getTransformMatrix(width, height, 0, parallax)
-    : [1, 0, 0, 1, width * 0.5, height * 0.5];
-  const parentWorld = node.parent ? node.parent.getWorldMatrix() : [1, 0, 0, 1, 0, 0];
-  const parentToScreen = mulMatrix(camMat, parentWorld);
-  const inv = invertMatrix([parentToScreen[0], parentToScreen[1], parentToScreen[2], parentToScreen[3], 0, 0]);
-  if (inv) {
-    node.x = normZero(node.x + inv[0] * screenDx + inv[2] * screenDy);
-    node.y = normZero(node.y + inv[1] * screenDx + inv[3] * screenDy);
-  } else {
-    node.x = normZero(node.x + screenDx);
-    node.y = normZero(node.y + screenDy);
-  }
-}
+// --- Manim Spatial Ergonomics (W8-M1 + W9-M1 Vector Directions & Reflection) ---
 
 /**
- * Position `node` flush against a stage edge ('left' | 'right' | 'top' | 'bottom' | 'up' | 'down'),
+ * Position `node` flush against a stage edge (string or 2D vector `[dx, dy]` / `{ x, y }`),
  * respecting safe margins and TimelineRuler clearance by default.
  */
 export function toEdge(node, edge = 'top', opts = {}) {
   assertNode(node, 'toEdge', 'node');
-  const normEdge = typeof edge === 'string' ? EDGE_ALIASES[edge.toLowerCase()] : null;
-  if (!normEdge) {
-    throw new RangeError(`toEdge edge must be 'left', 'right', 'top', 'bottom', 'up', or 'down', got "${edge}"`);
-  }
-
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
-  const buff = safeOpts.buff ?? 0;
-  const width = safeOpts.width ?? LAYOUT.width;
-  const height = safeOpts.height ?? LAYOUT.height;
-  const safeX = safeOpts.safeX ?? LAYOUT.safeX;
-  const safeY = safeOpts.safeY ?? LAYOUT.safeY;
-  const rulerHeight = safeOpts.rulerHeight ?? LAYOUT.rulerHeight;
-  const hasTimelineRuler = safeOpts.hasTimelineRuler ?? true;
-  const respectSafeArea = safeOpts.respectSafeArea ?? true;
-  const camera = safeOpts.camera ?? null;
-
-  assertFiniteNumber(buff, 'toEdge', 'buff');
-  assertFiniteNumber(width, 'toEdge', 'width');
-  assertFiniteNumber(height, 'toEdge', 'height');
-  assertFiniteNumber(safeX, 'toEdge', 'safeX');
-  assertFiniteNumber(safeY, 'toEdge', 'safeY');
-  assertFiniteNumber(rulerHeight, 'toEdge', 'rulerHeight');
-
-  const bottomReserve = hasTimelineRuler ? Math.max(safeY, rulerHeight) : safeY;
-  const minX = (respectSafeArea ? safeX : 0) + buff;
-  const maxX = width - (respectSafeArea ? safeX : 0) - buff;
-  const minY = (respectSafeArea ? safeY : 0) + buff;
-  const maxY = height - (respectSafeArea ? bottomReserve : 0) - buff;
-
-  const sb = node.getScreenBounds(camera, width, height, 0);
-  let screenDx = 0;
-  let screenDy = 0;
-  if (normEdge === 'left') {
-    screenDx = minX - sb.x;
-  } else if (normEdge === 'right') {
-    screenDx = maxX - (sb.x + sb.width);
-  } else if (normEdge === 'top') {
-    screenDy = minY - sb.y;
-  } else if (normEdge === 'bottom') {
-    screenDy = maxY - (sb.y + sb.height);
-  }
-
-  applyScreenDeltaToNode(node, screenDx, screenDy, camera, width, height);
-  return node;
+  return node.toEdge(edge, opts);
 }
 
 /**
- * Position `node` into a stage corner ('topLeft' | 'topRight' | 'bottomLeft' | 'bottomRight' | 'UL' | 'UR' | 'DL' | 'DR').
+ * Position `node` into a stage corner (string or 2D vector `[-1, -1]`, `[1, -1]`, `[-1, 1]`, `[1, 1]`).
  */
 export function toCorner(node, corner = 'topLeft', opts = {}) {
   assertNode(node, 'toCorner', 'node');
-  const pair = typeof corner === 'string' ? CORNER_ALIASES[corner.toLowerCase()] : null;
-  if (!pair) {
-    throw new RangeError(
-      `toCorner corner must be 'topLeft'/'UL', 'topRight'/'UR', 'bottomLeft'/'DL', or 'bottomRight'/'DR', got "${corner}"`
-    );
-  }
-  toEdge(node, pair[0], opts);
-  toEdge(node, pair[1], opts);
-  return node;
+  return node.toCorner(corner, opts);
 }
 
 /**
@@ -956,40 +615,7 @@ export function toCorner(node, corner = 'topLeft', opts = {}) {
  */
 export function moveTo(node, target, opts = {}) {
   assertNode(node, 'moveTo', 'node');
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
-  const alignedEdge = safeOpts.alignedEdge ?? 'center';
-  const validAligned = new Set(['center', 'left', 'right', 'top', 'bottom', 'up', 'down']);
-  if (!validAligned.has(alignedEdge)) {
-    throw new RangeError(`moveTo alignedEdge invalid: "${alignedEdge}"`);
-  }
-
-  let targetX;
-  let targetY;
-  let space = 'parent';
-
-  if (target instanceof Node) {
-    const sameParent = node.parent === target.parent;
-    space = sameParent ? 'parent' : 'world';
-    const tb = sameParent ? getBoundsInParent(target, safeOpts) : getBoundsInWorld(target, safeOpts);
-    targetX = tb.x + tb.width * 0.5;
-    targetY = tb.y + tb.height * 0.5;
-  } else {
-    const pt = parsePoint2D(target, 'moveTo', 'target');
-    targetX = pt.x;
-    targetY = pt.y;
-    space = safeOpts.space === 'world' ? 'world' : 'parent';
-  }
-
-  const nb = space === 'world' ? getBoundsInWorld(node, safeOpts) : getBoundsInParent(node, safeOpts);
-  let anchorX = nb.x + nb.width * 0.5;
-  let anchorY = nb.y + nb.height * 0.5;
-  if (alignedEdge === 'left') anchorX = nb.x;
-  else if (alignedEdge === 'right') anchorX = nb.x + nb.width;
-  else if (alignedEdge === 'top' || alignedEdge === 'up') anchorY = nb.y;
-  else if (alignedEdge === 'bottom' || alignedEdge === 'down') anchorY = nb.y + nb.height;
-
-  applyDeltaToNode(node, targetX - anchorX, targetY - anchorY, space);
-  return node;
+  return node.moveTo(target, opts);
 }
 
 /**
@@ -997,35 +623,7 @@ export function moveTo(node, target, opts = {}) {
  */
 export function shift(node, dxOrVec = 0, dyArg = 0) {
   assertNode(node, 'shift', 'node');
-  let dx;
-  let dy;
-  if (dxOrVec && typeof dxOrVec === 'object') {
-    const pt = parsePoint2D(dxOrVec, 'shift', 'delta');
-    dx = pt.x;
-    dy = pt.y;
-  } else {
-    dx = dxOrVec;
-    dy = dyArg;
-    assertFiniteNumber(dx, 'shift', 'dx');
-    assertFiniteNumber(dy, 'shift', 'dy');
-  }
-  node.x = normZero(node.x + dx);
-  node.y = normZero(node.y + dy);
-  return node;
-}
-
-function resolvePivotInNodeParent(node, point, fnName) {
-  if (point instanceof Node && point.parent !== node.parent) {
-    const wp = point.getWorldPosition();
-    if (node.parent && typeof node.parent.getWorldMatrix === 'function') {
-      const inv = invertMatrix(node.parent.getWorldMatrix());
-      if (inv) {
-        return transformPoint(inv, wp.x, wp.y);
-      }
-    }
-    return { x: wp.x, y: wp.y };
-  }
-  return parsePoint2D(point, fnName, 'point');
+  return node.shift(dxOrVec, dyArg);
 }
 
 /**
@@ -1036,48 +634,21 @@ function resolvePivotInNodeParent(node, point, fnName) {
  */
 export function scaleAboutPoint(node, factor, point = { x: 0, y: 0 }) {
   assertNode(node, 'scaleAboutPoint', 'node');
-  let fx;
-  let fy;
-  if (typeof factor === 'number') {
-    assertFiniteNumber(factor, 'scaleAboutPoint', 'factor');
-    fx = factor;
-    fy = factor;
-  } else if (Array.isArray(factor) && factor.length >= 2) {
-    assertFiniteNumber(factor[0], 'scaleAboutPoint', 'factor[0]');
-    assertFiniteNumber(factor[1], 'scaleAboutPoint', 'factor[1]');
-    fx = factor[0];
-    fy = factor[1];
-  } else if (factor && typeof factor === 'object') {
-    assertFiniteNumber(factor.x, 'scaleAboutPoint', 'factor.x');
-    assertFiniteNumber(factor.y, 'scaleAboutPoint', 'factor.y');
-    fx = factor.x;
-    fy = factor.y;
-  } else {
-    throw new TypeError(`scaleAboutPoint factor must be a finite number or { x, y }, got ${typeof factor}`);
-  }
-
-  const p = resolvePivotInNodeParent(node, point, 'scaleAboutPoint');
-  node.scaleX = normZero(node.scaleX * fx);
-  node.scaleY = normZero(node.scaleY * fy);
-  node.x = normZero(p.x + (node.x - p.x) * fx);
-  node.y = normZero(p.y + (node.y - p.y) * fy);
-  return node;
+  return node.scaleAboutPoint(factor, point);
 }
 
 /**
  * Rotate `node` by `angleRad` radians around `point` (`{ x, y }`, `[x, y]`, or `Node`).
- * When `point` is a `Node` in a different parent, its world position is converted into `node.parent`'s local space.
  */
 export function rotateAboutPoint(node, angleRad, point = { x: 0, y: 0 }) {
   assertNode(node, 'rotateAboutPoint', 'node');
-  assertFiniteNumber(angleRad, 'rotateAboutPoint', 'angleRad');
-  const p = resolvePivotInNodeParent(node, point, 'rotateAboutPoint');
-  const cos = Math.cos(angleRad);
-  const sin = Math.sin(angleRad);
-  const vx = node.x - p.x;
-  const vy = node.y - p.y;
-  node.x = normZero(p.x + vx * cos - vy * sin);
-  node.y = normZero(p.y + vx * sin + vy * cos);
-  node.rotation = normZero(node.rotation + angleRad);
-  return node;
+  return node.rotateAboutPoint(angleRad, point);
+}
+
+/**
+ * Reflect `node` across axis `'x' | 'y'`, a line through `(pointOrLineA, maybeB)`, or a center point `pointOrLineA`.
+ */
+export function reflectNode(node, pointOrLineA = { x: 0, y: 0 }, maybeB = undefined) {
+  assertNode(node, 'reflectNode', 'node');
+  return node.reflect(pointOrLineA, maybeB);
 }

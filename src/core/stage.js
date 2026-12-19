@@ -7,9 +7,63 @@
  */
 
 import { PALETTE, LAYOUT } from './palette.js';
-import { Group, mulMatrix, invertMatrix, transformPoint, normalizeClipRect, normalizeClipShape, quantizeFrame } from './node.js';
+import { Node, Group, mulMatrix, invertMatrix, transformPoint, normalizeClipRect, normalizeClipShape, quantizeFrame, quantizeTime } from './node.js';
 import { Camera } from './camera.js';
 import { createPrng, deriveSeed } from './prng.js';
+
+const VALID_Z_INDEX_MODES = new Set(['local', 'global']);
+
+function safeZIndex(node) {
+  const z = node?.zIndex;
+  return typeof z === 'number' && Number.isFinite(z) ? z : 0;
+}
+
+function isStackingContextNode(node) {
+  if (!node || typeof node !== 'object') return false;
+  const type = node.type || node.constructor?.name || '';
+  if (type === 'ShutterMotionBlur' || type === 'ZoomedLens') return true;
+  if (node.render !== Node.prototype.render) return true;
+  if ((node.opacity ?? 1) < 1 - 1e-6) return true;
+  if (node.clipRect != null || node.clipShape != null) return true;
+  if (node.blendMode && node.blendMode !== 'source-over') return true;
+  if ((node.glowBlur ?? 0) > 0) return true;
+  return false;
+}
+
+function getRelativeMatrix(node, stopParent) {
+  const chain = [];
+  let curr = node;
+  while (curr && curr !== stopParent) {
+    chain.push(curr);
+    curr = curr.parent;
+  }
+  let mat = [1, 0, 0, 1, 0, 0];
+  for (let i = chain.length - 1; i >= 0; i--) {
+    mat = mulMatrix(mat, chain[i].getLocalMatrix());
+  }
+  return mat;
+}
+
+function applyAncestorTransform(ctx, node, stopParent) {
+  if (!node || !node.parent || node.parent === stopParent) return;
+  if (typeof ctx.transform === 'function') {
+    const pm = getRelativeMatrix(node.parent, stopParent);
+    ctx.transform(pm[0], pm[1], pm[2], pm[3], pm[4], pm[5]);
+    return;
+  }
+  const chain = [];
+  let curr = node.parent;
+  while (curr && curr !== stopParent) {
+    chain.push(curr);
+    curr = curr.parent;
+  }
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const a = chain[i];
+    ctx.translate(a.x, a.y);
+    if (a.rotation !== 0) ctx.rotate(a.rotation);
+    if (a.scaleX !== 1 || a.scaleY !== 1) ctx.scale(a.scaleX, a.scaleY);
+  }
+}
 
 function polygonSignedArea(poly) {
   let area = 0;
@@ -371,6 +425,8 @@ export class Stage {
       throw new RangeError(`Stage grainPhase must be a finite number, got ${rawGrainPhase}`);
     }
     this.grainPhase = rawGrainPhase;
+    this._zIndexMode = 'local';
+    this.zIndexMode = opts.zIndexMode ?? 'local';
     this.mathLayer = opts.mathLayer ?? null;
 
     this._idCounters = new Map();
@@ -385,6 +441,17 @@ export class Stage {
     this._grainCanvas = null;
     this._layoutPasses = [];
     this._trackers = new Map();
+  }
+
+  get zIndexMode() {
+    return this._zIndexMode;
+  }
+
+  set zIndexMode(mode) {
+    if (typeof mode !== 'string' || !VALID_Z_INDEX_MODES.has(mode)) {
+      throw new RangeError(`Stage zIndexMode must be 'local' or 'global', got "${mode}"`);
+    }
+    this._zIndexMode = mode;
   }
 
   registerTracker(name, tracker) {
@@ -654,7 +721,111 @@ export class Stage {
     return null;
   }
 
-  _syncMathLayer(t, frameOpt = null) {
+  _collectGlobalEntries(t, frameArg) {
+    const entries = [];
+    let treeOrder = 0;
+
+    const collectFromNode = (node, layerPass, parallax, stopParent) => {
+      if (!node || !node.visible || (node.opacity ?? 1) <= 0.001) return;
+
+      const type = node.type || node.constructor?.name || '';
+      if (type === 'AlwaysRedraw' && !node._hasBuiltOnce && typeof node.ensureBuilt === 'function') {
+        const tEval = Number.isFinite(t) ? t : 0;
+        node.ensureBuilt(tEval, frameArg);
+      }
+
+      const hasChildren = Array.isArray(node.children) && node.children.length > 0;
+      if (!hasChildren || isStackingContextNode(node)) {
+        entries.push({
+          node,
+          kind: 'subtree',
+          layerPass,
+          parallax,
+          zIndex: safeZIndex(node),
+          treeOrder: treeOrder++,
+          stopParent,
+        });
+        return;
+      }
+
+      const hasOwnDom = Boolean(typeof node.getDomElement === 'function' ? node.getDomElement() : node._domElement);
+      const hasOwnDraw = node.draw !== Node.prototype.draw && type !== 'AlwaysRedraw';
+      if (hasOwnDraw || hasOwnDom) {
+        entries.push({
+          node,
+          kind: 'self',
+          layerPass,
+          parallax,
+          zIndex: safeZIndex(node),
+          treeOrder: treeOrder++,
+          stopParent,
+        });
+      }
+
+      for (const child of node.children) {
+        collectFromNode(child, layerPass, parallax, stopParent);
+      }
+    };
+
+    for (const node of this.root.children) {
+      if (!node || node.overlay === true) continue;
+      collectFromNode(node, 0, node.parallax ?? 1, this.root);
+    }
+    for (const node of this.root.children) {
+      if (!node || node.overlay !== true) continue;
+      collectFromNode(node, 1, node.parallax ?? 1, this.root);
+    }
+    for (const node of this.hud.children) {
+      if (!node || node.overlay === true) continue;
+      collectFromNode(node, 2, 0, this.hud);
+    }
+    for (const node of this.hud.children) {
+      if (!node || node.overlay !== true) continue;
+      collectFromNode(node, 3, 0, this.hud);
+    }
+
+    entries.sort((a, b) => {
+      if (a.layerPass !== b.layerPass) return a.layerPass - b.layerPass;
+      if (a.layerPass === 0 && a.parallax !== b.parallax) return a.parallax - b.parallax;
+      if (a.zIndex !== b.zIndex) return a.zIndex - b.zIndex;
+      return a.treeOrder - b.treeOrder;
+    });
+
+    return entries;
+  }
+
+  _renderGlobalEntry(ctx, entry, W, H, t) {
+    const { node, kind, parallax, stopParent } = entry;
+    if (!node || !node.visible || (node.opacity ?? 1) <= 0.001) return;
+
+    ctx.save();
+    this.camera.applyTransform(ctx, W, H, t, parallax);
+    if (kind === 'subtree') {
+      applyAncestorTransform(ctx, node, stopParent);
+      node.render(ctx, t, this);
+    } else {
+      if (typeof ctx.transform === 'function') {
+        const rm = getRelativeMatrix(node, stopParent);
+        ctx.transform(rm[0], rm[1], rm[2], rm[3], rm[4], rm[5]);
+      } else {
+        applyAncestorTransform(ctx, node, stopParent);
+        ctx.translate(node.x, node.y);
+        if (node.rotation !== 0) ctx.rotate(node.rotation);
+        if (node.scaleX !== 1 || node.scaleY !== 1) ctx.scale(node.scaleX, node.scaleY);
+      }
+      ctx.globalAlpha *= Math.max(0, Math.min(1, node.opacity ?? 1));
+      const compFps = this.fps ?? LAYOUT.fps;
+      const effFpsStep = node.getEffectiveFpsStep();
+      const effFpsPhase = node.getEffectiveFpsPhase();
+      const tEff = (typeof t === 'number' && Number.isFinite(t))
+        ? quantizeTime(t, compFps, effFpsStep, effFpsPhase)
+        : t;
+      node.draw(ctx, tEff, this);
+    }
+    ctx.restore();
+  }
+
+  _syncMathLayer(t, frameOpt = null, globalEntries = null) {
     const layer = this._resolveMathLayer();
     if (!layer) return;
 
@@ -808,42 +979,121 @@ export class Stage {
             nextClips.push({ kind: 'shape', cs: normalizeClipShape(node.clipShape), worldMat: wm });
           }
         }
-        const sortedChildren = node.children.slice().sort((a, b) => a.zIndex - b.zIndex);
+        const sortedChildren = node.children.slice().sort((a, b) => safeZIndex(a) - safeZIndex(b));
         for (const child of sortedChildren) {
           visit(child, effectiveOpacity, effectiveVisible, effectiveParallax, nextClips);
         }
       }
     };
 
-    const worldNodes = this.root.children
-      .filter((n) => !n.overlay)
-      .sort((a, b) => {
-        const dp = (a.parallax ?? 1) - (b.parallax ?? 1);
-        return dp !== 0 ? dp : (a.zIndex - b.zIndex);
-      });
-    for (const node of worldNodes) {
-      visit(node, 1, true, node.parallax ?? 1);
-    }
+    const syncSingleVisibleNode = (node, effectiveParallax) => {
+      const el = typeof node.getDomElement === 'function' ? node.getDomElement() : node._domElement;
+      if (!el) return;
+      const wasConnected = Boolean(el.isConnected);
+      visitedEls.add(el);
+      this._managedMathEls.add(el);
+      if (el.style) {
+        el.style.position = 'absolute';
+        el.style.left = '0px';
+        el.style.top = '0px';
+        el.style.transformOrigin = '0 0';
+        if (!wasConnected && el.parentNode !== layer && typeof layer.appendChild === 'function') {
+          layer.appendChild(el);
+          if (el.isConnected && typeof node._syncDomTransform === 'function') {
+            node._syncDomTransform();
+          }
+        }
+        const camMat = this.camera.getTransformMatrix(W, H, t, effectiveParallax);
+        const m = mulMatrix(camMat, node.getWorldMatrix());
+        const transformStr = `matrix(${m[0]}, ${m[1]}, ${m[2]}, ${m[3]}, ${m[4]}, ${m[5]}) translate(-50%, -50%)`;
+        unwrapClipWrappers(el);
+        if (el.parentNode !== layer && typeof layer.appendChild === 'function') {
+          layer.appendChild(el);
+        }
+        el.style.transform = transformStr;
+        el.style.opacity = String(Math.max(0, Math.min(1, node.opacity ?? 1)));
+        el.style.visibility = 'visible';
+        el.style.zIndex = String(zOrder++);
+        el.style.clipPath = '';
+      } else if (el.parentNode !== layer && typeof layer.appendChild === 'function') {
+        layer.appendChild(el);
+      }
+    };
 
-    const worldOverlayNodes = this.root.children
-      .filter((n) => n.overlay === true)
-      .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
-    for (const node of worldOverlayNodes) {
-      visit(node, 1, true, node.parallax ?? 1);
-    }
+    const hideUnvisitedInTree = (node) => {
+      if (!node || typeof node !== 'object') return;
+      const el = typeof node.getDomElement === 'function' ? node.getDomElement() : node._domElement;
+      if (el && !visitedEls.has(el)) {
+        visitedEls.add(el);
+        this._managedMathEls.add(el);
+        if (el.style) {
+          unwrapClipWrappers(el);
+          if (el.parentNode !== layer && typeof layer.appendChild === 'function') {
+            layer.appendChild(el);
+          }
+          el.style.position = 'absolute';
+          el.style.left = '0px';
+          el.style.top = '0px';
+          el.style.transformOrigin = '0 0';
+          el.style.visibility = 'hidden';
+          el.style.opacity = '0';
+          el.style.transform = '';
+          el.style.clipPath = '';
+          el.style.zIndex = '';
+        }
+      }
+      if (Array.isArray(node.children)) {
+        for (const ch of node.children) {
+          hideUnvisitedInTree(ch);
+        }
+      }
+    };
 
-    const hudNodes = this.hud.children
-      .filter((n) => !n.overlay)
-      .sort((a, b) => a.zIndex - b.zIndex);
-    for (const node of hudNodes) {
-      visit(node, 1, true, 0);
-    }
+    if (this.zIndexMode === 'global') {
+      const frameArg = Number.isInteger(frameOpt)
+        ? frameOpt
+        : Math.round((Number.isFinite(t) ? t : 0) * this.fps);
+      const entries = globalEntries ?? this._collectGlobalEntries(t, frameArg);
+      for (const entry of entries) {
+        if (entry.kind === 'subtree') {
+          visit(entry.node, 1, true, entry.parallax, []);
+        } else {
+          syncSingleVisibleNode(entry.node, entry.parallax);
+        }
+      }
+      hideUnvisitedInTree(this.root);
+      hideUnvisitedInTree(this.hud);
+    } else {
+      const worldNodes = this.root.children
+        .filter((n) => !n.overlay)
+        .sort((a, b) => {
+          const dp = (a.parallax ?? 1) - (b.parallax ?? 1);
+          return dp !== 0 ? dp : (safeZIndex(a) - safeZIndex(b));
+        });
+      for (const node of worldNodes) {
+        visit(node, 1, true, node.parallax ?? 1);
+      }
 
-    const hudOverlayNodes = this.hud.children
-      .filter((n) => n.overlay === true)
-      .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
-    for (const node of hudOverlayNodes) {
-      visit(node, 1, true, 0);
+      const worldOverlayNodes = this.root.children
+        .filter((n) => n.overlay === true)
+        .sort((a, b) => safeZIndex(a) - safeZIndex(b));
+      for (const node of worldOverlayNodes) {
+        visit(node, 1, true, node.parallax ?? 1);
+      }
+
+      const hudNodes = this.hud.children
+        .filter((n) => !n.overlay)
+        .sort((a, b) => safeZIndex(a) - safeZIndex(b));
+      for (const node of hudNodes) {
+        visit(node, 1, true, 0);
+      }
+
+      const hudOverlayNodes = this.hud.children
+        .filter((n) => n.overlay === true)
+        .sort((a, b) => safeZIndex(a) - safeZIndex(b));
+      for (const node of hudOverlayNodes) {
+        visit(node, 1, true, 0);
+      }
     }
 
     // Prune detached/unvisited Fremion-managed math elements (e.g. replaced by AlwaysRedraw)
@@ -907,64 +1157,106 @@ export class Stage {
     notifyBeforeRender(this.root);
     if (this.hud) notifyBeforeRender(this.hud);
 
-    // 3. World-space nodes (non-overlay) sorted by (parallax, zIndex)
-    const worldNodes = this.root.children
-      .filter((n) => !n.overlay)
-      .sort((a, b) => {
-        const dp = (a.parallax ?? 1) - (b.parallax ?? 1);
-        return dp !== 0 ? dp : (a.zIndex - b.zIndex);
-      });
-    for (const node of worldNodes) {
-      if (!node.visible || node.opacity <= 0.001) continue;
-      ctx.save();
-      this.camera.applyTransform(ctx, W, H, t, node.parallax ?? 1);
-      node.render(ctx, t, this);
-      ctx.restore();
-    }
+    let globalEntries = null;
+    if (this.zIndexMode === 'global') {
+      globalEntries = this._collectGlobalEntries(t, frameArg);
 
-    // 3.5. World-space overlay pass (e.g. ImpactFrameFX) sorted by zIndex — covers all world nodes before HUD
-    const worldOverlayNodes = this.root.children
-      .filter((n) => n.overlay === true)
-      .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
-    for (const node of worldOverlayNodes) {
-      if (!node.visible || node.opacity <= 0.001) continue;
-      ctx.save();
-      this.camera.applyTransform(ctx, W, H, t, node.parallax ?? 1);
-      node.render(ctx, t, this);
-      ctx.restore();
-    }
+      // 3. World-space nodes (non-overlay) globally sorted by (parallax, zIndex, treeOrder)
+      for (const entry of globalEntries) {
+        if (entry.layerPass === 0) {
+          this._renderGlobalEntry(ctx, entry, W, H, t);
+        }
+      }
 
-    // 4. Subtle cinematic vignette (pre-HUD so TimelineRuler stays crisp)
-    if (this.vignette > 0) {
-      const vig = ctx.createRadialGradient(W * 0.5, H * 0.5, H * 0.35, W * 0.5, H * 0.5, W * 0.72);
-      vig.addColorStop(0, 'rgba(0,0,0,0)');
-      vig.addColorStop(1, `rgba(0,0,0,${this.vignette})`);
-      ctx.fillStyle = vig;
-      ctx.fillRect(0, 0, W, H);
-    }
+      // 3.5. World-space overlay pass globally sorted by (zIndex, treeOrder)
+      for (const entry of globalEntries) {
+        if (entry.layerPass === 1) {
+          this._renderGlobalEntry(ctx, entry, W, H, t);
+        }
+      }
 
-    // 5. Screen-locked HUD layer (non-overlay, e.g. TimelineRuler) unified with Camera parallax=0 transform
-    const hudNodes = this.hud.children
-      .filter((n) => !n.overlay)
-      .sort((a, b) => a.zIndex - b.zIndex);
-    for (const node of hudNodes) {
-      if (!node.visible || node.opacity <= 0.001) continue;
-      ctx.save();
-      this.camera.applyTransform(ctx, W, H, t, 0);
-      node.render(ctx, t, this);
-      ctx.restore();
-    }
+      // 4. Subtle cinematic vignette (pre-HUD so TimelineRuler stays crisp)
+      if (this.vignette > 0) {
+        const vig = ctx.createRadialGradient(W * 0.5, H * 0.5, H * 0.35, W * 0.5, H * 0.5, W * 0.72);
+        vig.addColorStop(0, 'rgba(0,0,0,0)');
+        vig.addColorStop(1, `rgba(0,0,0,${this.vignette})`);
+        ctx.fillStyle = vig;
+        ctx.fillRect(0, 0, W, H);
+      }
 
-    // 5.5. HUD overlay pass (hud.children where overlay === true) sorted by zIndex
-    const hudOverlayNodes = this.hud.children
-      .filter((n) => n.overlay === true)
-      .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
-    for (const node of hudOverlayNodes) {
-      if (!node.visible || node.opacity <= 0.001) continue;
-      ctx.save();
-      this.camera.applyTransform(ctx, W, H, t, 0);
-      node.render(ctx, t, this);
-      ctx.restore();
+      // 5. Screen-locked HUD layer globally sorted by (zIndex, treeOrder)
+      for (const entry of globalEntries) {
+        if (entry.layerPass === 2) {
+          this._renderGlobalEntry(ctx, entry, W, H, t);
+        }
+      }
+
+      // 5.5. HUD overlay pass globally sorted by (zIndex, treeOrder)
+      for (const entry of globalEntries) {
+        if (entry.layerPass === 3) {
+          this._renderGlobalEntry(ctx, entry, W, H, t);
+        }
+      }
+    } else {
+      // 3. World-space nodes (non-overlay) sorted by (parallax, zIndex)
+      const worldNodes = this.root.children
+        .filter((n) => !n.overlay)
+        .sort((a, b) => {
+          const dp = (a.parallax ?? 1) - (b.parallax ?? 1);
+          return dp !== 0 ? dp : (safeZIndex(a) - safeZIndex(b));
+        });
+      for (const node of worldNodes) {
+        if (!node.visible || node.opacity <= 0.001) continue;
+        ctx.save();
+        this.camera.applyTransform(ctx, W, H, t, node.parallax ?? 1);
+        node.render(ctx, t, this);
+        ctx.restore();
+      }
+
+      // 3.5. World-space overlay pass (e.g. ImpactFrameFX) sorted by zIndex — covers all world nodes before HUD
+      const worldOverlayNodes = this.root.children
+        .filter((n) => n.overlay === true)
+        .sort((a, b) => safeZIndex(a) - safeZIndex(b));
+      for (const node of worldOverlayNodes) {
+        if (!node.visible || node.opacity <= 0.001) continue;
+        ctx.save();
+        this.camera.applyTransform(ctx, W, H, t, node.parallax ?? 1);
+        node.render(ctx, t, this);
+        ctx.restore();
+      }
+
+      // 4. Subtle cinematic vignette (pre-HUD so TimelineRuler stays crisp)
+      if (this.vignette > 0) {
+        const vig = ctx.createRadialGradient(W * 0.5, H * 0.5, H * 0.35, W * 0.5, H * 0.5, W * 0.72);
+        vig.addColorStop(0, 'rgba(0,0,0,0)');
+        vig.addColorStop(1, `rgba(0,0,0,${this.vignette})`);
+        ctx.fillStyle = vig;
+        ctx.fillRect(0, 0, W, H);
+      }
+
+      // 5. Screen-locked HUD layer (non-overlay, e.g. TimelineRuler) unified with Camera parallax=0 transform
+      const hudNodes = this.hud.children
+        .filter((n) => !n.overlay)
+        .sort((a, b) => safeZIndex(a) - safeZIndex(b));
+      for (const node of hudNodes) {
+        if (!node.visible || node.opacity <= 0.001) continue;
+        ctx.save();
+        this.camera.applyTransform(ctx, W, H, t, 0);
+        node.render(ctx, t, this);
+        ctx.restore();
+      }
+
+      // 5.5. HUD overlay pass (hud.children where overlay === true) sorted by zIndex
+      const hudOverlayNodes = this.hud.children
+        .filter((n) => n.overlay === true)
+        .sort((a, b) => safeZIndex(a) - safeZIndex(b));
+      for (const node of hudOverlayNodes) {
+        if (!node.visible || node.opacity <= 0.001) continue;
+        ctx.save();
+        this.camera.applyTransform(ctx, W, H, t, 0);
+        node.render(ctx, t, this);
+        ctx.restore();
+      }
     }
 
     // 6. Deterministic seeded film grain + optional Studio composition grid
@@ -977,7 +1269,7 @@ export class Stage {
     ctx.restore();
 
     // Synchronize dual-layer DOM math overlay
-    this._syncMathLayer(t, frameArg);
+    this._syncMathLayer(t, frameArg, globalEntries);
   }
 
   _drawCompositionGrid(ctx, W, H) {

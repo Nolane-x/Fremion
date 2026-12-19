@@ -449,6 +449,20 @@ function normalizeChromaticColor(color) {
 function collectNodeChromaticColors(node) {
   const colors = new Set();
   const add = (c) => {
+    if (
+      c
+      && typeof c === 'object'
+      && !Array.isArray(c)
+      && (c.__fmGradient === 'linear' || c.__fmGradient === 'radial')
+      && Array.isArray(c.stops)
+    ) {
+      for (const stop of c.stops) {
+        if (stop && typeof stop === 'object') {
+          add(stop.color);
+        }
+      }
+      return;
+    }
     const norm = normalizeChromaticColor(c);
     if (norm) colors.add(norm);
   };
@@ -456,8 +470,8 @@ function collectNodeChromaticColors(node) {
   const type = node.type || node.constructor?.name || 'Node';
 
   if (type === 'TextNode') {
-    add(node.color);
-    if ((node.strokeWidth ?? 0) > 0) add(node.strokeColor);
+    if ((node.fillOpacity ?? 1) > 0) add(node.fill ?? node.color);
+    if ((node.strokeWidth ?? 0) > 0 && (node.strokeOpacity ?? 1) > 0) add(node.strokeColor ?? node.stroke);
     const resolvedSpans = typeof node.getResolvedSpans === 'function'
       ? node.getResolvedSpans()
       : (Array.isArray(node.spans) ? node.spans : null);
@@ -492,7 +506,7 @@ function collectNodeChromaticColors(node) {
   ) {
     add(node.color);
   } else if (type === 'VectorPath') {
-    if ((node.strokeWidth ?? 1) > 0) add(node.stroke);
+    if ((node.strokeWidth ?? 1) > 0 && (node.strokeOpacity ?? 1) > 0) add(node.stroke);
     if (node.fill && (node.fillOpacity ?? 1) > 0) add(node.fill);
   } else if (type === 'HighlightBox') {
     add(node.color ?? node.strokeColor);
@@ -1385,7 +1399,7 @@ function collectNodeChromaticColors(node) {
     if ((node.borderWidth ?? 0) > 0) add(node.borderColor);
   } else {
     for (const key of ['color', 'strokeColor', 'stroke', 'fill', 'accentColor', 'dotColor', 'lineColor']) {
-      if (typeof node[key] === 'string') add(node[key]);
+      if (node[key] != null) add(node[key]);
     }
   }
 
@@ -4853,8 +4867,8 @@ const { Camera } = CameraMod;
 const { CHOREO_EFFECT, all, chain, sequence, waitFor, waitUntil, runChoreography, animationGroup, laggedStart, laggedStartMap, succession } = ChoreographyMod;
 const { Composition, RenderGate, Sequence, Series, TransitionSeries, resolveSceneMetadata } = CompositionMod;
 const { resolveEasing, clamp, lerp, cubicBezier, spring, springEasing, describeEasing, evaluateCubicHermite, evaluateCatmullRom, thereAndBack, thereAndBackWithPause, rushInto, rushFrom, runningStart, doubleSmooth, wiggleRate, lingering, notQuiteThere, squishRateFunc } = EasingMod;
-const { nextTo, alignTo, arrange, arrangeInGrid, fitIntoSafeArea, fitText, toEdge, toCorner, moveTo, shift, scaleAboutPoint, rotateAboutPoint, Stack, FlexRow, FlexCol } = LayoutMod;
-const { Node, Group, normalizeClipShape, quantizeFrame, quantizeTime } = NodeMod;
+const { nextTo, alignTo, arrange, arrangeInGrid, fitIntoSafeArea, fitText, toEdge, toCorner, moveTo, shift, scaleAboutPoint, rotateAboutPoint, reflectNode, Stack, FlexRow, FlexCol } = LayoutMod;
+const { Node, Group, reflectPoint2D, normalizeClipShape, quantizeFrame, quantizeTime } = NodeMod;
 const { PALETTE, TYPOGRAPHY, LAYOUT } = PaletteMod;
 const { createPrng, deriveSeed } = PrngMod;
 const { Signal, Computed, ValueTracker, signal, computed, valueTracker } = SignalMod;
@@ -4872,7 +4886,7 @@ const { Particles } = ParticlesMod;
 const { Table } = TableMod;
 const { TextNode, parseRichTextSpans, resolveFontFamily } = TextNodeMod;
 const { TimelineRuler } = TimelineRulerMod;
-const { VectorPath } = VectorPathMod;
+const { VectorPath, linearGradient, radialGradient, isGradientDescriptor, resolveCanvasPaint } = VectorPathMod;
 const { VectorField2D, integrateStreamlineRK4, sampleScalarOperator, computeLinearEigenmodes } = VectorField2DMod;
 const { WaveOptics, computeFraunhoferIntensity, computePhasorVectors } = WaveOpticsMod;
 const { DataSeries, DATA_SERIES_MODES, computeOhlcStats, evaluateCompounding } = DataSeriesMod;

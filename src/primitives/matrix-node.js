@@ -9,7 +9,7 @@
  *   (composable across chained sequential RREF steps with zero mutation drift across random seeks)
  */
 
-import { Node, transformPoint } from '../core/node.js';
+import { Node, deepClone, transformPoint } from '../core/node.js';
 import { PALETTE, TYPOGRAPHY } from '../core/palette.js';
 import { clamp, lerp } from '../core/easing.js';
 import { resolveFontFamily } from './text-node.js';
@@ -1007,6 +1007,60 @@ export class MatrixNode extends Node {
     }
 
     ctx.restore();
+  }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const cloned = new MatrixNode({
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      rows: deepClone(this.rows),
+      bracketType: this.bracketType,
+      augmentedCol: this.augmentedCol,
+      cellWidth: this.cellWidth,
+      cellHeight: this.cellHeight,
+      hGap: this.hGap,
+      vGap: this.vGap,
+      paddingX: this.paddingX,
+      paddingY: this.paddingY,
+      fontSize: this.fontSize,
+      fontFamily: this.fontFamily,
+      color: this.color && typeof this.color === 'object' ? deepClone(this.color) : this.color,
+      bracketColor: this.bracketColor,
+      bracketWidth: this.bracketWidth,
+      augmentedLineColor: this.augmentedLineColor,
+      precision: this.precision,
+      formatter: this.formatter,
+      rowLabels: this.rowLabels ? [...this.rowLabels] : null,
+      colLabels: this.colLabels ? [...this.colLabels] : null,
+      labelColor: this.labelColor,
+      labelFontSize: this.labelFontSize,
+      labelGap: this.labelGap,
+      cellHighlights: deepClone(this.cellHighlights),
+      rowHighlights: deepClone(this.rowHighlights),
+      colHighlights: deepClone(this.colHighlights),
+      rowYOffsets: [...this.rowYOffsets],
+      rowXOffsets: [...this.rowXOffsets],
+      cellOpacities: this.cellOpacities ? deepClone(this.cellOpacities) : null,
+    });
+    cloned._minAutoCellWidth = this._minAutoCellWidth;
+    return this._finalizeCopy(cloned, safeOpts);
   }
 }
 

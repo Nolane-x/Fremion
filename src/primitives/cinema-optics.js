@@ -1229,6 +1229,39 @@ export class ShowPassingFlash extends Node {
     sub.draw(ctx);
     ctx.restore();
   }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const cloned = new ShowPassingFlash({
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      targetPath: this._targetPath ? this._targetPath.copy() : null,
+      progress: this.progress,
+      flashWidth: this.flashWidth,
+      color: this.color && typeof this.color === 'object' ? deepClone(this.color) : this.color,
+      strokeWidth: this.strokeWidth,
+      byArcLength: this.byArcLength,
+      lineCap: this.lineCap,
+      lineJoin: this.lineJoin,
+    });
+    return this._finalizeCopy(cloned, safeOpts);
+  }
 }
 
 export function showPassingFlash(timeline, targetPath, opts = {}) {

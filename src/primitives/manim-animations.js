@@ -21,7 +21,7 @@
 import { Node, deepClone, invertMatrix, transformPoint } from '../core/node.js';
 import { PALETTE } from '../core/palette.js';
 import { clamp, lerp, thereAndBack, wiggleRate } from '../core/easing.js';
-import { VectorPath, alignPaths, cubicLength, cubicBounds, splitCubicAt } from './vector-path.js';
+import { VectorPath, alignPaths, cubicLength, cubicBounds, splitCubicAt, isGradientDescriptor } from './vector-path.js';
 import { alignContours } from './contour-morph.js';
 
 export {
@@ -97,6 +97,9 @@ function hasEarlierOpForTarget(timeline, target, startTime) {
 function parseCssColor(str) {
   if (typeof str !== 'string') return null;
   const s = str.trim();
+  if (s.toLowerCase() === 'transparent') {
+    return { r: 0, g: 0, b: 0, a: 0 };
+  }
   if (s.startsWith('#')) {
     const hex = s.slice(1);
     if (hex.length === 3 || hex.length === 4) {
@@ -140,9 +143,135 @@ function formatCssColor({ r, g, b, a }) {
   return `rgba(${ri}, ${gi}, ${bi}, ${Number(clamp(a, 0, 1).toFixed(4))})`;
 }
 
+function sampleStopsAt(stops, offset) {
+  if (!stops || stops.length === 0) return { r: 255, g: 255, b: 255, a: 1 };
+  const u = clamp(offset, 0, 1);
+  if (u <= stops[0].offset) return parseCssColor(stops[0].color) ?? { r: 255, g: 255, b: 255, a: 1 };
+  const last = stops[stops.length - 1];
+  if (u >= last.offset) return parseCssColor(last.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+  for (let i = 0; i < stops.length - 1; i++) {
+    const a = stops[i];
+    const b = stops[i + 1];
+    if (u >= a.offset && u <= b.offset) {
+      const span = b.offset - a.offset;
+      const frac = span > 1e-12 ? clamp((u - a.offset) / span, 0, 1) : 0;
+      const pA = parseCssColor(a.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+      const pB = parseCssColor(b.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+      return {
+        r: lerp(pA.r, pB.r, frac),
+        g: lerp(pA.g, pB.g, frac),
+        b: lerp(pA.b, pB.b, frac),
+        a: lerp(pA.a, pB.a, frac),
+      };
+    }
+  }
+  return parseCssColor(last.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+}
+
+function promoteSolidForBlend(solidColor, template) {
+  const stops = template.stops.map((s) => ({ offset: s.offset, color: solidColor }));
+  if (template.__fmGradient === 'linear') {
+    return {
+      __fmGradient: 'linear',
+      units: template.units ?? 'objectBoundingBox',
+      x0: template.x0,
+      y0: template.y0,
+      x1: template.x1,
+      y1: template.y1,
+      stops,
+    };
+  }
+  return {
+    __fmGradient: 'radial',
+    units: template.units ?? 'objectBoundingBox',
+    x0: template.x0,
+    y0: template.y0,
+    r0: template.r0,
+    x1: template.x1,
+    y1: template.y1,
+    r1: template.r1,
+    stops,
+  };
+}
+
 function blendColor(cA, cB, alpha) {
-  if (alpha <= 1e-6) return cA;
-  if (alpha >= 1 - 1e-6) return cB;
+  if (alpha <= 1e-6) return typeof cA === 'object' && cA !== null ? deepClone(cA) : cA;
+  if (alpha >= 1 - 1e-6) return typeof cB === 'object' && cB !== null ? deepClone(cB) : cB;
+  const gA = isGradientDescriptor(cA);
+  const gB = isGradientDescriptor(cB);
+  if (gA || gB) {
+    const a = gA ? cA : (typeof cA === 'string' && parseCssColor(cA) ? promoteSolidForBlend(cA, cB) : null);
+    const b = gB ? cB : (typeof cB === 'string' && parseCssColor(cB) ? promoteSolidForBlend(cB, cA) : null);
+    if (a && b && a.__fmGradient === b.__fmGradient && (a.units ?? 'objectBoundingBox') === (b.units ?? 'objectBoundingBox')) {
+      let stops;
+      if (a.stops.length === b.stops.length) {
+        stops = a.stops.map((sA, idx) => {
+          const sB = b.stops[idx];
+          const pA = parseCssColor(sA.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+          const pB = parseCssColor(sB.color) ?? { r: 255, g: 255, b: 255, a: 1 };
+          const rawOff = lerp(sA.offset, sB.offset, alpha);
+          const off = Number.isFinite(rawOff) ? clamp(rawOff, 0, 1) : 0;
+          return {
+            offset: normZero(off),
+            color: formatCssColor({
+              r: lerp(pA.r, pB.r, alpha),
+              g: lerp(pA.g, pB.g, alpha),
+              b: lerp(pA.b, pB.b, alpha),
+              a: lerp(pA.a, pB.a, alpha),
+            }),
+            _idx: idx,
+          };
+        });
+        if (alpha < 0 || alpha > 1) {
+          stops.sort((u, v) => (u.offset - v.offset) || (u._idx - v._idx));
+        }
+        stops = stops.map(({ offset, color }) => ({ offset, color }));
+      } else {
+        const offsets = [];
+        for (const s of [...a.stops, ...b.stops]) {
+          if (!offsets.some((u) => Math.abs(u - s.offset) < 1e-9)) offsets.push(s.offset);
+        }
+        offsets.sort((u, v) => u - v);
+        stops = offsets.map((u) => {
+          const pA = sampleStopsAt(a.stops, u);
+          const pB = sampleStopsAt(b.stops, u);
+          return {
+            offset: normZero(clamp(u, 0, 1)),
+            color: formatCssColor({
+              r: lerp(pA.r, pB.r, alpha),
+              g: lerp(pA.g, pB.g, alpha),
+              b: lerp(pA.b, pB.b, alpha),
+              a: lerp(pA.a, pB.a, alpha),
+            }),
+          };
+        });
+      }
+      if (a.__fmGradient === 'linear') {
+        return {
+          __fmGradient: 'linear',
+          units: a.units ?? 'objectBoundingBox',
+          x0: normZero(lerp(a.x0, b.x0, alpha)),
+          y0: normZero(lerp(a.y0, b.y0, alpha)),
+          x1: normZero(lerp(a.x1, b.x1, alpha)),
+          y1: normZero(lerp(a.y1, b.y1, alpha)),
+          stops,
+        };
+      }
+      return {
+        __fmGradient: 'radial',
+        units: a.units ?? 'objectBoundingBox',
+        x0: normZero(lerp(a.x0, b.x0, alpha)),
+        y0: normZero(lerp(a.y0, b.y0, alpha)),
+        r0: normZero(Math.max(0, lerp(a.r0, b.r0, alpha))),
+        x1: normZero(lerp(a.x1, b.x1, alpha)),
+        y1: normZero(lerp(a.y1, b.y1, alpha)),
+        r1: normZero(Math.max(1e-6, lerp(a.r1, b.r1, alpha))),
+        stops,
+      };
+    }
+    const chosen = alpha >= 0.5 ? cB : cA;
+    return typeof chosen === 'object' && chosen !== null ? deepClone(chosen) : chosen;
+  }
   const pA = parseCssColor(cA);
   const pB = parseCssColor(cB);
   if (pA && pB) {
@@ -638,11 +767,16 @@ export function indicate(timeline, node, opts = {}) {
       node.scaleX *= mul;
       node.scaleY *= mul;
       if (color) {
-        if (typeof node.color === 'string') {
+        const hasColor = typeof node.color === 'string' || isGradientDescriptor(node.color);
+        const hasStroke = typeof node.stroke === 'string' || isGradientDescriptor(node.stroke);
+        const hasFill = typeof node.fill === 'string' || isGradientDescriptor(node.fill);
+        if (hasColor) {
           node.color = blendColor(node.color, color, env);
-        } else if (typeof node.stroke === 'string') {
+        }
+        if (hasStroke) {
           node.stroke = blendColor(node.stroke, color, env);
-        } else if (typeof node.fill === 'string') {
+        }
+        if (hasFill && (hasColor || !hasStroke)) {
           node.fill = blendColor(node.fill, color, env);
         }
       }
@@ -1650,6 +1784,7 @@ export function replacementTransform(timeline, sourceNode, targetNode, opts = {}
           : (alignedB.fill ?? alignedA.fill);
         sourceNode.strokeWidth = lerp(alignedA.strokeWidth, alignedB.strokeWidth, u);
         sourceNode.fillOpacity = lerp(alignedA.fillOpacity, alignedB.fillOpacity, u);
+        sourceNode.strokeOpacity = lerp(alignedA.strokeOpacity ?? 1, alignedB.strokeOpacity ?? 1, u);
       },
       {
         at: start,
@@ -1678,8 +1813,12 @@ export function transformFromCopy(timeline, sourceNode, targetNode, opts = {}) {
   let copy;
   if (typeof sourceNode.clone === 'function') {
     copy = sourceNode.clone({ opacity: 0, visible: false });
+  } else if (typeof sourceNode.copy === 'function') {
+    copy = sourceNode.copy();
+    copy.opacity = 0;
+    copy.visible = false;
   } else {
-    throw new TypeError(`transformFromCopy requires sourceNode to implement clone() (e.g. VectorPath), got ${sourceNode.type}`);
+    throw new TypeError(`transformFromCopy requires sourceNode to implement clone() or copy(), got ${sourceNode.type}`);
   }
   copy.meta = { ...(copy.meta || {}), allowOverlap: true };
   if (!safeOpts.stage && !safeOpts.parent && sourceNode.parent && sourceNode.parent === targetNode.parent && typeof sourceNode.parent.add === 'function') {
@@ -1755,6 +1894,7 @@ export function transformFromCopy(timeline, sourceNode, targetNode, opts = {}) {
           : (alignedB.fill ?? alignedA.fill);
         copy.strokeWidth = lerp(alignedA.strokeWidth, alignedB.strokeWidth, u);
         copy.fillOpacity = lerp(alignedA.fillOpacity, alignedB.fillOpacity, u);
+        copy.strokeOpacity = lerp(alignedA.strokeOpacity ?? 1, alignedB.strokeOpacity ?? 1, u);
       }
     },
     {
@@ -1881,6 +2021,7 @@ function extractSubpaths(vp) {
       fill: vp.fill,
       strokeWidth: vp.strokeWidth,
       fillOpacity: vp.fillOpacity,
+      strokeOpacity: vp.strokeOpacity ?? 1,
     });
 
     // Normalized 8-point shape descriptor for topology/shape similarity
@@ -2023,6 +2164,7 @@ export function transformMatchingShapes(timeline, sourcePath, targetPath, opts =
       const srcFill = sourcePath.fill;
       const srcStrokeW = sourcePath.strokeWidth;
       const srcFillOp = sourcePath.fillOpacity;
+      const srcStrokeOp = sourcePath.strokeOpacity ?? 1;
 
       const dstX = targetPath.x;
       const dstY = targetPath.y;
@@ -2033,6 +2175,7 @@ export function transformMatchingShapes(timeline, sourcePath, targetPath, opts =
       const dstFill = targetPath.fill;
       const dstStrokeW = targetPath.strokeWidth;
       const dstFillOp = targetPath.fillOpacity;
+      const dstStrokeOp = targetPath.strokeOpacity ?? 1;
 
       sourcePath.x = lerp(srcX, dstX, u);
       sourcePath.y = lerp(srcY, dstY, u);
@@ -2104,6 +2247,7 @@ export function transformMatchingShapes(timeline, sourcePath, targetPath, opts =
         : (dstFill ?? srcFill);
       sourcePath.strokeWidth = lerp(srcStrokeW, dstStrokeW, u);
       sourcePath.fillOpacity = lerp(srcFillOp, dstFillOp, u);
+      sourcePath.strokeOpacity = lerp(srcStrokeOp, dstStrokeOp, u);
     },
     {
       at: start,

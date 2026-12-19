@@ -7,9 +7,10 @@
  * - Exact Canvas2D `measureText` in browser + deterministic Node fallback
  */
 
-import { Node } from '../core/node.js';
+import { Node, deepClone } from '../core/node.js';
 import { PALETTE, TYPOGRAPHY } from '../core/palette.js';
 import { clamp } from '../core/easing.js';
+import { isGradientDescriptor, resolveCanvasPaint } from './vector-path.js';
 
 const GRAPHEME_SEGMENTER = new Intl.Segmenter('vi', { granularity: 'grapheme' });
 const WORD_SEGMENTER = typeof Intl.Segmenter === 'function'
@@ -339,8 +340,15 @@ export class TextNode extends Node {
     this.fontFamily = resolveFontFamily(safeOpts.fontFamily ?? 'sans');
     this.fontWeight = safeOpts.fontWeight ?? 400;
     this.fontStyle = safeOpts.fontStyle ?? 'normal';
-    this.color = safeOpts.color ?? PALETTE.inkPure;
-    this.strokeColor = safeOpts.strokeColor ?? null;
+    this.color = safeOpts.color !== undefined && safeOpts.color !== null
+      ? (isGradientDescriptor(safeOpts.color) ? deepClone(safeOpts.color) : safeOpts.color)
+      : PALETTE.inkPure;
+    this.fill = safeOpts.fill !== undefined && safeOpts.fill !== null
+      ? (isGradientDescriptor(safeOpts.fill) ? deepClone(safeOpts.fill) : safeOpts.fill)
+      : null;
+    this.strokeColor = safeOpts.strokeColor !== undefined && safeOpts.strokeColor !== null
+      ? (isGradientDescriptor(safeOpts.strokeColor) ? deepClone(safeOpts.strokeColor) : safeOpts.strokeColor)
+      : null;
     this.strokeWidth = safeOpts.strokeWidth ?? 0;
 
     this.align = safeOpts.align ?? 'center';
@@ -377,9 +385,10 @@ export class TextNode extends Node {
       : parseRichTextSpans(this.text);
     const baseItalic = this.fontStyle === 'italic' || this.fontStyle === 'oblique';
     const baseFamily = resolveFontFamily(this.fontFamily);
+    const basePaint = this.fill ?? this.color;
     return rawSpans.map((sp) => ({
       text: normalizeNfc(sp.text ?? ''),
-      color: sp.color ?? this.color,
+      color: sp.color ?? basePaint,
       weight: sp.weight ?? this.fontWeight,
       italic: sp.italic !== undefined ? Boolean(sp.italic) : baseItalic,
       underline: Boolean(sp.underline ?? false),
@@ -530,6 +539,8 @@ export class TextNode extends Node {
     }
     this.fontFamily = resolveFontFamily(this.fontFamily);
     const spansKey = Array.isArray(this.spans) ? JSON.stringify(this.spans) : '';
+    const colorKey = typeof this.color === 'object' && this.color !== null ? JSON.stringify(this.color) : this.color;
+    const fillKey = typeof this.fill === 'object' && this.fill !== null ? JSON.stringify(this.fill) : (this.fill ?? '');
     return {
       normalizedText,
       sig: [
@@ -540,7 +551,8 @@ export class TextNode extends Node {
         this.fontFamily,
         this.fontWeight,
         this.fontStyle,
-        this.color,
+        colorKey,
+        fillKey,
         this.align,
         this.verticalAlign,
         this.lineHeight,
@@ -1031,6 +1043,59 @@ export class TextNode extends Node {
     return this;
   }
 
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const cloned = new TextNode({
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      text: this.text,
+      richText: this.richText,
+      spans: Array.isArray(this.spans) ? deepClone(this.spans) : null,
+      fontSize: this.fontSize,
+      fontFamily: this.fontFamily,
+      fontWeight: this.fontWeight,
+      fontStyle: this.fontStyle,
+      color: this.color && typeof this.color === 'object' ? deepClone(this.color) : this.color,
+      fill: this.fill && typeof this.fill === 'object' ? deepClone(this.fill) : this.fill,
+      strokeColor: this.strokeColor && typeof this.strokeColor === 'object' ? deepClone(this.strokeColor) : this.strokeColor,
+      strokeWidth: this.strokeWidth,
+      align: this.align,
+      verticalAlign: this.verticalAlign,
+      lineHeight: this.lineHeight,
+      tracking: this.tracking,
+      letterSpacing: this.letterSpacing,
+      maxWidth: this.maxWidth,
+      uppercase: this.uppercase,
+      padding: this.padding,
+      wordReveal: this.wordReveal,
+      charReveal: this.charReveal,
+      revealProgress: this.revealProgress,
+      revealMode: this.revealMode,
+    });
+    if (this.fillOpacity !== undefined) cloned.fillOpacity = this.fillOpacity;
+    if (this.strokeOpacity !== undefined) cloned.strokeOpacity = this.strokeOpacity;
+    if (this.stroke !== undefined) {
+      cloned.stroke = this.stroke && typeof this.stroke === 'object' ? deepClone(this.stroke) : this.stroke;
+    }
+    return this._finalizeCopy(cloned, safeOpts);
+  }
+
   getLocalBounds() {
     const b = this._ensureLayout().bounds;
     return { x: b.x, y: b.y, width: b.width, height: b.height };
@@ -1086,16 +1151,22 @@ export class TextNode extends Node {
     if (layout.isRich) {
       const drawRunTextAt = (str, x, y, style) => {
         if (!str) return;
-        ctx.globalAlpha = baseAlpha;
-        if (this.strokeColor && this.strokeWidth > 0 && typeof ctx.strokeText === 'function') {
-          ctx.strokeStyle = this.strokeColor;
+        const strokePaint = this.strokeColor ?? this.stroke;
+        const effStrokeAlpha = clamp(this.strokeOpacity ?? 1, 0, 1);
+        if (strokePaint && this.strokeWidth > 0 && effStrokeAlpha > 0.001 && typeof ctx.strokeText === 'function') {
+          ctx.globalAlpha = baseAlpha * effStrokeAlpha;
+          ctx.strokeStyle = resolveCanvasPaint(ctx, strokePaint, layout.bounds);
           ctx.lineWidth = this.strokeWidth;
           ctx.strokeText(str, x, y);
         }
-        if (style.color && typeof ctx.fillText === 'function') {
-          ctx.fillStyle = style.color;
+        const runFill = style.color ?? this.fill ?? this.color;
+        const effFillAlpha = clamp(this.fillOpacity ?? 1, 0, 1);
+        if (runFill && effFillAlpha > 0.001 && typeof ctx.fillText === 'function') {
+          ctx.globalAlpha = baseAlpha * effFillAlpha;
+          ctx.fillStyle = resolveCanvasPaint(ctx, runFill, layout.bounds);
           ctx.fillText(str, x, y);
         }
+        ctx.globalAlpha = baseAlpha;
       };
 
       const padBgX = Math.max(3, this.fontSize * 0.12);
@@ -1177,8 +1248,8 @@ export class TextNode extends Node {
 
           if (run.style.underline && typeof ctx.beginPath === 'function' && typeof ctx.stroke === 'function') {
             ctx.save();
-            ctx.globalAlpha = baseAlpha;
-            ctx.strokeStyle = run.style.color || this.color;
+            ctx.globalAlpha = baseAlpha * clamp(this.fillOpacity ?? 1, 0, 1);
+            ctx.strokeStyle = resolveCanvasPaint(ctx, run.style.color ?? this.fill ?? this.color, layout.bounds);
             ctx.lineWidth = Math.max(1.5, this.fontSize * 0.06);
             const uy = line.baselineY + Math.max(2, this.fontSize * 0.12);
             ctx.beginPath();
@@ -1197,16 +1268,22 @@ export class TextNode extends Node {
     ctx.font = this._getFontString();
     const drawTextAt = (str, x, y) => {
       if (!str) return;
-      ctx.globalAlpha = baseAlpha;
-      if (this.strokeColor && this.strokeWidth > 0 && typeof ctx.strokeText === 'function') {
-        ctx.strokeStyle = this.strokeColor;
+      const strokePaint = this.strokeColor ?? this.stroke;
+      const effStrokeAlpha = clamp(this.strokeOpacity ?? 1, 0, 1);
+      if (strokePaint && this.strokeWidth > 0 && effStrokeAlpha > 0.001 && typeof ctx.strokeText === 'function') {
+        ctx.globalAlpha = baseAlpha * effStrokeAlpha;
+        ctx.strokeStyle = resolveCanvasPaint(ctx, strokePaint, layout.bounds);
         ctx.lineWidth = this.strokeWidth;
         ctx.strokeText(str, x, y);
       }
-      if (this.color && typeof ctx.fillText === 'function') {
-        ctx.fillStyle = this.color;
+      const fillPaint = this.fill ?? this.color;
+      const effFillAlpha = clamp(this.fillOpacity ?? 1, 0, 1);
+      if (fillPaint && effFillAlpha > 0.001 && typeof ctx.fillText === 'function') {
+        ctx.globalAlpha = baseAlpha * effFillAlpha;
+        ctx.fillStyle = resolveCanvasPaint(ctx, fillPaint, layout.bounds);
         ctx.fillText(str, x, y);
       }
+      ctx.globalAlpha = baseAlpha;
     };
 
     for (const line of layout.lines) {

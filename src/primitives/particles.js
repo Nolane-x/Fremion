@@ -7,7 +7,7 @@
  * - Handles count = 0 and count = 5000+ cleanly
  */
 
-import { Node } from '../core/node.js';
+import { Node, deepClone } from '../core/node.js';
 import { PALETTE, LAYOUT } from '../core/palette.js';
 import { createPrng, deriveSeed } from '../core/prng.js';
 
@@ -185,5 +185,46 @@ export class Particles extends Node {
     }
 
     ctx.restore();
+  }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const cloned = new Particles({
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      overlay: this.overlay,
+      fpsStep: this.fpsStep,
+      fpsPhase: this.fpsPhase,
+      glowColor: this.glowColor,
+      glowBlur: this.glowBlur,
+      blendMode: this.blendMode,
+      clipRect: this.clipRect ? deepClone(this.clipRect) : null,
+      clipShape: this.clipShape ? deepClone(this.clipShape) : null,
+      meta: this.meta ? deepClone(this.meta) : {},
+      seed: this.seed,
+      count: this.count,
+      mode: this.mode,
+      width: this.width,
+      height: this.height,
+      margin: this.margin,
+      color: this.color && typeof this.color === 'object' ? deepClone(this.color) : this.color,
+      minRadius: this.minRadius,
+      maxRadius: this.maxRadius,
+      speed: this.speed,
+      spread: this.spread,
+      angle: this.angle,
+      gravity: this.gravity,
+      drag: this.drag,
+      burstAt: this.burstAt,
+      duration: this.duration,
+    });
+    return this._finalizeCopy(cloned, safeOpts);
   }
 }
