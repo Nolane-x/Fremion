@@ -816,6 +816,8 @@ export class SystemArchitecture extends Node {
       return super.render(ctx, t, stage);
     }
     if (!this.visible || this.opacity <= 0.001) return;
+    const activeFilter = typeof stage?._activeNodeFilter === 'function' ? stage._activeNodeFilter : null;
+    if (activeFilter && !activeFilter(this)) return;
 
     ctx.save();
     ctx.globalAlpha *= Math.max(0, Math.min(1, this.opacity));

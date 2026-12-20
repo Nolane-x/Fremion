@@ -1616,7 +1616,7 @@ export async function startStudioServer(scenePath, opts = {}) {
     const durationSec = tl ? Math.max(1 / s.sceneDef.fps, tl.getDuration()) : (s.sceneDef.durationInFrames / s.sceneDef.fps);
     const durationInFrames = Math.max(1, Math.round(durationSec * s.sceneDef.fps));
     const nodes = s.compCtx
-      ? serializeStageNodes(s.compCtx.stage, s.compCtx.camera, s.sceneDef.width, s.sceneDef.height, 0)
+      ? serializeStageNodes(s.compCtx.stage, s.compCtx.stage?.camera ?? s.compCtx.camera, s.sceneDef.width, s.sceneDef.height, 0)
       : [];
     const spatialWorld = extractSpatialContext(s.compCtx?.stage, tl, s.sceneDef);
 

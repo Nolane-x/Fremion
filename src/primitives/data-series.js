@@ -1027,6 +1027,8 @@ export class DataSeries extends Node {
    */
   render(ctx, t, stage) {
     if (!this.visible || this.opacity <= 0.001) return;
+    const activeFilter = typeof stage?._activeNodeFilter === 'function' ? stage._activeNodeFilter : null;
+    if (activeFilter && !activeFilter(this)) return;
     this._syncFormulaLayoutIfResized();
 
     ctx.save();

@@ -15,6 +15,7 @@ export * from './core/palette.js';
 export * from './core/easing.js';
 export * from './core/signal.js';
 export * from './core/camera.js';
+export * from './core/multi-camera.js';
 export * from './core/node.js';
 export * from './core/composition.js';
 export * from './core/timeline.js';

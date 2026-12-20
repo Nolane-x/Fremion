@@ -718,7 +718,7 @@ function renderInspector() {
 
   const nodes = collectNodes(
     state.compCtx.stage,
-    state.compCtx.camera,
+    state.compCtx.stage?.camera ?? state.compCtx.camera,
     state.width,
     state.height,
     t,
@@ -1400,11 +1400,36 @@ const SIDECAR_CAMERA3D_SKIP_SET = new Set([SIDECAR_CAMERA3D_UPDATER_ID]);
 
 function runNodeUpdaters(stage, timeline, frame, t, { skipUpdaterIds = null, skipUpdaterForNodes = null, runCompEvaluate = false } = {}) {
   if (!stage) return;
+
+  const allCameras = [];
+  const cameraSet = new Set();
+  const addCam = (cam) => {
+    if (!cam || typeof cam !== 'object' || cameraSet.has(cam)) return;
+    cameraSet.add(cam);
+    allCameras.push(cam);
+    if (cam.isMultiCamera === true && typeof cam.getViewports === 'function') {
+      for (const vp of cam.getViewports()) {
+        if (vp && vp.camera) addCam(vp.camera);
+      }
+    }
+  };
+  if (stage.camera) addCam(stage.camera);
+  if (timeline?._cameras) {
+    for (const c of timeline._cameras) addCam(c);
+  }
+  if (timeline?._targets) {
+    for (const target of timeline._targets) {
+      if (target && typeof target === 'object' && (target.isMultiCamera === true || typeof target.getTransformMatrix === 'function')) {
+        addCam(target);
+      }
+    }
+  }
+
   const updaterEntries = [];
   const updaterVisited = new Set();
   let treeVisitIdx = 0;
   const collectUpdaters = (obj) => {
-    if (!obj || typeof obj !== 'object' || updaterVisited.has(obj)) return;
+    if (!obj || typeof obj !== 'object' || updaterVisited.has(obj) || cameraSet.has(obj)) return;
     updaterVisited.add(obj);
     const myTreeIdx = treeVisitIdx++;
     if (!(obj._updatersSuspended || obj._animUpdatersSuspended) && Array.isArray(obj._updaters) && obj._updaters.length > 0) {
@@ -1467,6 +1492,40 @@ function runNodeUpdaters(stage, timeline, frame, t, { skipUpdaterIds = null, ski
   };
   notifyEval(stage.root);
   notifyEval(stage.hud);
+
+  // Run reactive Camera updaters AFTER node updaters & onTimelineEvaluate (parity with Timeline)
+  const camUpdaterEntries = [];
+  for (let camIdx = 0; camIdx < allCameras.length; camIdx++) {
+    const cam = allCameras[camIdx];
+    if (!cam || cam._updatersSuspended || cam._animUpdatersSuspended) continue;
+    if (!Array.isArray(cam._updaters) || cam._updaters.length === 0) continue;
+    for (const u of cam._updaters) {
+      camUpdaterEntries.push({
+        cam,
+        ref: u,
+        fn: u.fn,
+        priority: u.priority ?? 100,
+        regOrder: u.regOrder,
+        camIdx,
+        localOrder: u.localOrder ?? 0,
+      });
+    }
+  }
+  if (camUpdaterEntries.length > 0) {
+    camUpdaterEntries.sort((a, b) => {
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      const ra = a.regOrder ?? Infinity;
+      const rb = b.regOrder ?? Infinity;
+      if (ra !== rb) return ra - rb;
+      if (a.camIdx !== b.camIdx) return a.camIdx - b.camIdx;
+      return a.localOrder - b.localOrder;
+    });
+    const camFrame = Math.round(t * (timeline?.fps ?? 60));
+    for (const entry of camUpdaterEntries) {
+      if (entry.cam._updatersSuspended || entry.cam._animUpdatersSuspended || !entry.cam._updaters?.includes(entry.ref)) continue;
+      entry.fn(entry.cam, t, camFrame, timeline);
+    }
+  }
 
   if (runCompEvaluate && typeof state.comp?._evaluate === 'function') {
     state.comp._evaluate(frame, state.compCtx);
@@ -2533,7 +2592,7 @@ function initStudioControllers() {
       orbitOverlayEl: dom.orbitGizmo,
       getStageContext: () => ({
         stage: state.compCtx?.stage ?? null,
-        camera: state.compCtx?.camera ?? null,
+        camera: state.compCtx?.stage?.camera ?? state.compCtx?.camera ?? null,
         width: state.width,
         height: state.height,
         currentFrame: state.currentFrame,
@@ -3093,7 +3152,7 @@ function initStudioControllers() {
       getSpatialData: () => ({
         zones: state.spatialWorld?.zones ?? [],
         waypoints: state.spatialWorld?.waypoints ?? [],
-        camera: state.compCtx?.camera ?? null,
+        camera: state.compCtx?.stage?.camera ?? state.compCtx?.camera ?? null,
         width: state.width,
         height: state.height,
         fps: state.fps,

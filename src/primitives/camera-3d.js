@@ -22,9 +22,43 @@ const VALID_CAMERA_MOVE_KEYS = new Set([
   'zoom',
   'distance',
   'focalLength',
+  'focalDistance',
   'scalePx',
   'target',
+  'frameCenter',
 ]);
+const ANGULAR_MOVE_KEYS = new Set(['phi', 'theta', 'gamma']);
+
+function shortestAngleDeltaLocal(start, end) {
+  const twoPi = Math.PI * 2;
+  let d = ((end - start + Math.PI) % twoPi + twoPi) % twoPi - Math.PI;
+  if (d === -Math.PI && end > start) d = Math.PI;
+  return normZero(d);
+}
+
+function computeGammaForUp(phi, theta, upRef) {
+  const sinPhi = Math.sin(phi);
+  const cosPhi = Math.cos(phi);
+  const sinTh = Math.sin(theta);
+  const cosTh = Math.cos(theta);
+  const camDir = [sinPhi * cosTh, sinPhi * sinTh, cosPhi];
+  const dotUpDir = upRef[0] * camDir[0] + upRef[1] * camDir[1] + upRef[2] * camDir[2];
+  const projUp = [
+    upRef[0] - camDir[0] * dotUpDir,
+    upRef[1] - camDir[1] * dotUpDir,
+    upRef[2] - camDir[2] * dotUpDir,
+  ];
+  const projLen = Math.hypot(projUp[0], projUp[1], projUp[2]);
+  if (projLen > 1e-9) {
+    const upDesired = [projUp[0] / projLen, projUp[1] / projLen, projUp[2] / projLen];
+    const right0 = [-sinTh, cosTh, 0];
+    const up0 = [-cosPhi * cosTh, -cosPhi * sinTh, sinPhi];
+    const sinG = -(upDesired[0] * right0[0] + upDesired[1] * right0[1] + upDesired[2] * right0[2]);
+    const cosG = upDesired[0] * up0[0] + upDesired[1] * up0[1] + upDesired[2] * up0[2];
+    return normZero(Math.atan2(sinG, cosG));
+  }
+  return 0;
+}
 
 function normZero(v) {
   return Object.is(v, -0) || v === 0 ? 0 : v;
@@ -440,7 +474,13 @@ export class Camera3D {
     this.theta = o.theta !== undefined ? assertFiniteNumber(o.theta, 'Camera3D.theta') : (-45 * Math.PI) / 180;
     this.gamma = o.gamma !== undefined ? assertFiniteNumber(o.gamma, 'Camera3D.gamma') : 0;
     this.distance = o.distance !== undefined ? assertPositiveFinite(o.distance, 'Camera3D.distance') : 8;
-    this.focalLength = o.focalLength !== undefined ? assertPositiveFinite(o.focalLength, 'Camera3D.focalLength') : 12;
+    const validatedFocalLength = o.focalLength !== undefined
+      ? assertPositiveFinite(o.focalLength, 'Camera3D.focalLength')
+      : null;
+    const validatedFocalDistance = o.focalDistance !== undefined
+      ? assertPositiveFinite(o.focalDistance, 'Camera3D.focalDistance')
+      : null;
+    this.focalLength = validatedFocalDistance ?? validatedFocalLength ?? 12;
     this.nearClip = o.nearClip !== undefined ? assertPositiveFinite(o.nearClip, 'Camera3D.nearClip') : 0.25;
     if (this.distance <= this.nearClip) {
       throw new RangeError(`Camera3D.distance (${this.distance}) must be > nearClip (${this.nearClip})`);
@@ -454,7 +494,13 @@ export class Camera3D {
     }
     this.projection = proj;
 
-    this.target = o.target !== undefined ? normalizeVec3(o.target, 'Camera3D.target') : [0, 0, 0];
+    const validatedFrameCenter = o.frameCenter !== undefined
+      ? normalizeVec3(o.frameCenter, 'Camera3D.frameCenter')
+      : null;
+    const validatedTarget = o.target !== undefined
+      ? normalizeVec3(o.target, 'Camera3D.target')
+      : null;
+    this.target = validatedTarget ?? validatedFrameCenter ?? [0, 0, 0];
 
     this.ambientRotationRate = o.ambientRotationRate !== undefined
       ? assertFiniteNumber(o.ambientRotationRate, 'Camera3D.ambientRotationRate')
@@ -477,7 +523,51 @@ export class Camera3D {
       this.ambientEndTime = null;
     }
 
+    this.illusionRotationRate = o.illusionRotationRate !== undefined
+      ? assertFiniteNumber(o.illusionRotationRate, 'Camera3D.illusionRotationRate')
+      : 0;
+    this.illusionOriginPhi = o.illusionOriginPhi !== undefined && o.illusionOriginPhi !== null
+      ? assertFiniteNumber(o.illusionOriginPhi, 'Camera3D.illusionOriginPhi')
+      : null;
+    this.illusionOriginTheta = o.illusionOriginTheta !== undefined && o.illusionOriginTheta !== null
+      ? assertFiniteNumber(o.illusionOriginTheta, 'Camera3D.illusionOriginTheta')
+      : null;
+    this.illusionAmplitudePhi = o.illusionAmplitudePhi !== undefined
+      ? assertFiniteNumber(o.illusionAmplitudePhi, 'Camera3D.illusionAmplitudePhi')
+      : 0.2;
+    this.illusionAmplitudeTheta = o.illusionAmplitudeTheta !== undefined
+      ? assertFiniteNumber(o.illusionAmplitudeTheta, 'Camera3D.illusionAmplitudeTheta')
+      : 0.2;
+    this.illusionStartTime = o.illusionStartTime !== undefined
+      ? assertFiniteNumber(o.illusionStartTime, 'Camera3D.illusionStartTime')
+      : 0;
+    if (o.illusionEndTime !== undefined && o.illusionEndTime !== null) {
+      const endT = assertFiniteNumber(o.illusionEndTime, 'Camera3D.illusionEndTime');
+      if (endT < this.illusionStartTime) {
+        throw new RangeError(`Camera3D.illusionEndTime (${endT}) must be >= illusionStartTime (${this.illusionStartTime})`);
+      }
+      this.illusionEndTime = endT;
+    } else {
+      this.illusionEndTime = null;
+    }
+
     this._initialState = null;
+  }
+
+  get focalDistance() {
+    return this.focalLength;
+  }
+
+  set focalDistance(v) {
+    this.focalLength = assertPositiveFinite(v, 'Camera3D.focalDistance');
+  }
+
+  get frameCenter() {
+    return [this.target[0], this.target[1], this.target[2]];
+  }
+
+  set frameCenter(v) {
+    this.target = normalizeVec3(v, 'Camera3D.frameCenter');
   }
 
   get targetX() {
@@ -545,11 +635,182 @@ export class Camera3D {
     return this;
   }
 
+  setCameraOrientation(opts = {}) {
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('Camera3D.setCameraOrientation requires an options object');
+    }
+    const nextPhi = opts.phi !== undefined ? assertFiniteNumber(opts.phi, 'setCameraOrientation.phi') : this.phi;
+    const nextTheta = opts.theta !== undefined ? assertFiniteNumber(opts.theta, 'setCameraOrientation.theta') : this.theta;
+    const nextGamma = opts.gamma !== undefined ? assertFiniteNumber(opts.gamma, 'setCameraOrientation.gamma') : this.gamma;
+    const nextZoom = opts.zoom !== undefined ? assertPositiveFinite(opts.zoom, 'setCameraOrientation.zoom') : this.zoom;
+    const nextDistance = opts.distance !== undefined
+      ? assertPositiveFinite(opts.distance, 'setCameraOrientation.distance')
+      : this.distance;
+    if (nextDistance <= this.nearClip) {
+      throw new RangeError(`setCameraOrientation.distance (${nextDistance}) must be > nearClip (${this.nearClip})`);
+    }
+    const validatedFocalLength = opts.focalLength !== undefined
+      ? assertPositiveFinite(opts.focalLength, 'setCameraOrientation.focalLength')
+      : null;
+    const validatedFocalDistance = opts.focalDistance !== undefined
+      ? assertPositiveFinite(opts.focalDistance, 'setCameraOrientation.focalDistance')
+      : null;
+    const nextFocalLength = validatedFocalDistance ?? validatedFocalLength ?? this.focalLength;
+    const validatedFrameCenter = opts.frameCenter !== undefined
+      ? normalizeVec3(opts.frameCenter, 'setCameraOrientation.frameCenter')
+      : null;
+    const validatedTarget = opts.target !== undefined
+      ? normalizeVec3(opts.target, 'setCameraOrientation.target')
+      : null;
+    const nextTarget = validatedTarget ?? validatedFrameCenter ?? this.target;
+
+    this.phi = nextPhi;
+    this.theta = nextTheta;
+    this.gamma = nextGamma;
+    this.zoom = nextZoom;
+    this.distance = nextDistance;
+    this.focalLength = nextFocalLength;
+    this.target = [nextTarget[0], nextTarget[1], nextTarget[2]];
+    return this;
+  }
+
+  lookAt(target, opts = {}) {
+    const tVec = normalizeVec3(target, 'Camera3D.lookAt.target');
+    if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('Camera3D.lookAt options must be a plain object');
+    }
+    const o = opts && typeof opts === 'object' ? opts : {};
+
+    const hasEye = o.eye !== undefined && o.eye !== null;
+    const hasExplicitGamma = o.gamma !== undefined && o.gamma !== null;
+    const hasExplicitUp = o.up !== undefined && o.up !== null;
+    const explicitGamma = hasExplicitGamma ? assertFiniteNumber(o.gamma, 'Camera3D.lookAt.gamma') : null;
+    const explicitUp = hasExplicitUp ? vec3Normalize(o.up) : null;
+
+    if (!hasEye) {
+      this.target = tVec;
+      if (hasExplicitGamma) {
+        this.gamma = explicitGamma;
+      } else if (hasExplicitUp) {
+        this.gamma = computeGammaForUp(this.phi, this.theta, explicitUp);
+      }
+      return this;
+    }
+
+    const eye = normalizeVec3(o.eye, 'Camera3D.lookAt.eye');
+    const diff = vec3Sub(eye, tVec);
+    const dist = vec3Length(diff);
+    if (!Number.isFinite(dist) || dist <= 1e-9) {
+      throw new RangeError('Camera3D.lookAt requires eye and target to be distinct points');
+    }
+    if (dist <= this.nearClip) {
+      throw new RangeError(`Camera3D.lookAt distance (${dist}) must be > nearClip (${this.nearClip})`);
+    }
+
+    const ux = diff[0] / dist;
+    const uy = diff[1] / dist;
+    const uz = diff[2] / dist;
+    const phi = normZero(Math.acos(clamp(uz, -1, 1)));
+    const horiz = Math.hypot(ux, uy);
+    const theta = horiz > 1e-12 ? normZero(Math.atan2(uy, ux)) : this.theta;
+
+    const nextGamma = hasExplicitGamma
+      ? explicitGamma
+      : computeGammaForUp(phi, theta, explicitUp ?? [0, 0, 1]);
+
+    this.target = tVec;
+    this.distance = normZero(dist);
+    this.phi = phi;
+    this.theta = theta;
+    this.gamma = nextGamma;
+    return this;
+  }
+
+  beginAmbientCameraRotation(opts = {}) {
+    if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('Camera3D.beginAmbientCameraRotation requires an options object');
+    }
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const rate = o.rate !== undefined ? assertFiniteNumber(o.rate, 'beginAmbientCameraRotation.rate') : 0.2;
+    const about = o.about !== undefined ? o.about : 'theta';
+    if (typeof about !== 'string' || !VALID_AMBIENT_AXES.has(about)) {
+      throw new RangeError(`beginAmbientCameraRotation.about must be 'theta', 'phi', or 'gamma', got ${String(about)}`);
+    }
+    const at = o.at !== undefined ? assertFiniteNumber(o.at, 'beginAmbientCameraRotation.at') : 0;
+    if (at < 0) {
+      throw new RangeError(`beginAmbientCameraRotation.at must be >= 0, got ${at}`);
+    }
+    return this.setAmbientRotation({ rate, axis: about, startTime: at, endTime: null });
+  }
+
+  stopAmbientCameraRotation(at = null) {
+    if (at !== null && at !== undefined) {
+      const stopT = assertFiniteNumber(at, 'stopAmbientCameraRotation.at');
+      if (stopT < 0) {
+        throw new RangeError(`stopAmbientCameraRotation.at must be >= 0, got ${stopT}`);
+      }
+      return this.stopAmbientRotation(stopT);
+    }
+    return this.stopAmbientRotation(null);
+  }
+
+  begin3DillusionCameraRotation(opts = {}) {
+    if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('Camera3D.begin3DillusionCameraRotation requires an options object');
+    }
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const rate = o.rate !== undefined ? assertFiniteNumber(o.rate, 'begin3DillusionCameraRotation.rate') : 2;
+    const originPhi = o.originPhi !== undefined && o.originPhi !== null
+      ? assertFiniteNumber(o.originPhi, 'begin3DillusionCameraRotation.originPhi')
+      : null;
+    const originTheta = o.originTheta !== undefined && o.originTheta !== null
+      ? assertFiniteNumber(o.originTheta, 'begin3DillusionCameraRotation.originTheta')
+      : null;
+    const amplitudePhi = o.amplitudePhi !== undefined
+      ? assertFiniteNumber(o.amplitudePhi, 'begin3DillusionCameraRotation.amplitudePhi')
+      : 0.2;
+    const amplitudeTheta = o.amplitudeTheta !== undefined
+      ? assertFiniteNumber(o.amplitudeTheta, 'begin3DillusionCameraRotation.amplitudeTheta')
+      : 0.2;
+    const at = o.at !== undefined ? assertFiniteNumber(o.at, 'begin3DillusionCameraRotation.at') : 0;
+    if (at < 0) {
+      throw new RangeError(`begin3DillusionCameraRotation.at must be >= 0, got ${at}`);
+    }
+
+    this.illusionRotationRate = rate;
+    this.illusionOriginPhi = originPhi;
+    this.illusionOriginTheta = originTheta;
+    this.illusionAmplitudePhi = amplitudePhi;
+    this.illusionAmplitudeTheta = amplitudeTheta;
+    this.illusionStartTime = at;
+    this.illusionEndTime = null;
+    return this;
+  }
+
+  stop3DillusionCameraRotation(at = null) {
+    if (at === null || at === undefined) {
+      this.illusionRotationRate = 0;
+      this.illusionEndTime = null;
+    } else {
+      const stopT = assertFiniteNumber(at, 'stop3DillusionCameraRotation.at');
+      if (stopT < 0) {
+        throw new RangeError(`stop3DillusionCameraRotation.at must be >= 0, got ${stopT}`);
+      }
+      this.illusionEndTime = Math.max(this.illusionStartTime, stopT);
+    }
+    return this;
+  }
+
   getEffectiveAngles(t = 0) {
     const time = assertFiniteNumber(t, 'Camera3D.getEffectiveAngles.t');
     let phi = this.phi;
     let theta = this.theta;
     let gamma = this.gamma;
+
+    if (this.illusionRotationRate !== 0) {
+      if (this.illusionOriginPhi !== null) phi = this.illusionOriginPhi;
+      if (this.illusionOriginTheta !== null) theta = this.illusionOriginTheta;
+    }
 
     if (this.ambientRotationRate !== 0) {
       const tClamped = this.ambientEndTime !== null ? Math.min(time, this.ambientEndTime) : time;
@@ -558,6 +819,14 @@ export class Camera3D {
       if (this.ambientAxis === 'theta') theta += delta;
       else if (this.ambientAxis === 'phi') phi += delta;
       else if (this.ambientAxis === 'gamma') gamma += delta;
+    }
+
+    if (this.illusionRotationRate !== 0 && time >= this.illusionStartTime) {
+      const tClamped = this.illusionEndTime !== null ? Math.min(time, this.illusionEndTime) : time;
+      const dtIllusion = Math.max(0, tClamped - this.illusionStartTime);
+      const phase = this.illusionRotationRate * dtIllusion;
+      theta += this.illusionAmplitudeTheta * Math.sin(phase);
+      phi += this.illusionAmplitudePhi * (Math.cos(phase) - 1);
     }
 
     return {
@@ -709,6 +978,13 @@ export class Camera3D {
       ambientAxis: this.ambientAxis,
       ambientStartTime: this.ambientStartTime,
       ambientEndTime: this.ambientEndTime,
+      illusionRotationRate: this.illusionRotationRate,
+      illusionOriginPhi: this.illusionOriginPhi,
+      illusionOriginTheta: this.illusionOriginTheta,
+      illusionAmplitudePhi: this.illusionAmplitudePhi,
+      illusionAmplitudeTheta: this.illusionAmplitudeTheta,
+      illusionStartTime: this.illusionStartTime,
+      illusionEndTime: this.illusionEndTime,
     };
   }
 
@@ -730,6 +1006,13 @@ export class Camera3D {
     this.ambientAxis = snap.ambientAxis;
     this.ambientStartTime = snap.ambientStartTime;
     this.ambientEndTime = snap.ambientEndTime;
+    this.illusionRotationRate = snap.illusionRotationRate ?? 0;
+    this.illusionOriginPhi = snap.illusionOriginPhi ?? null;
+    this.illusionOriginTheta = snap.illusionOriginTheta ?? null;
+    this.illusionAmplitudePhi = snap.illusionAmplitudePhi ?? 0.2;
+    this.illusionAmplitudeTheta = snap.illusionAmplitudeTheta ?? 0.2;
+    this.illusionStartTime = snap.illusionStartTime ?? 0;
+    this.illusionEndTime = snap.illusionEndTime ?? null;
     return this;
   }
 
@@ -751,6 +1034,13 @@ export class Camera3D {
       ambientAxis: this.ambientAxis,
       ambientStartTime: this.ambientStartTime,
       ambientEndTime: this.ambientEndTime,
+      illusionRotationRate: this.illusionRotationRate,
+      illusionOriginPhi: this.illusionOriginPhi,
+      illusionOriginTheta: this.illusionOriginTheta,
+      illusionAmplitudePhi: this.illusionAmplitudePhi,
+      illusionAmplitudeTheta: this.illusionAmplitudeTheta,
+      illusionStartTime: this.illusionStartTime,
+      illusionEndTime: this.illusionEndTime,
     };
   }
 
@@ -796,8 +1086,8 @@ export function moveCamera(timeline, cameraOrViewport, targets, opts = {}) {
     if (!VALID_CAMERA_MOVE_KEYS.has(key)) {
       throw new RangeError(`moveCamera unknown target property "${key}"`);
     }
-    if (key === 'target') {
-      const tv = normalizeVec3(val, 'moveCamera.target');
+    if (key === 'target' || key === 'frameCenter') {
+      const tv = normalizeVec3(val, `moveCamera.${key}`);
       tweenProps.targetX = tv[0];
       tweenProps.targetY = tv[1];
       tweenProps.targetZ = tv[2];
@@ -807,6 +1097,8 @@ export function moveCamera(timeline, cameraOrViewport, targets, opts = {}) {
         throw new RangeError(`moveCamera.distance (${distVal}) must be > nearClip (${cam.nearClip})`);
       }
       tweenProps.distance = distVal;
+    } else if (key === 'focalDistance') {
+      tweenProps.focalLength = assertPositiveFinite(val, 'moveCamera.focalDistance');
     } else if (key === 'zoom' || key === 'focalLength' || key === 'scalePx') {
       tweenProps[key] = assertPositiveFinite(val, `moveCamera.${key}`);
     } else {
@@ -819,6 +1111,13 @@ export function moveCamera(timeline, cameraOrViewport, targets, opts = {}) {
   }
 
   const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  let shortestArc = false;
+  if (safeOpts.shortestArc !== undefined) {
+    if (typeof safeOpts.shortestArc !== 'boolean') {
+      throw new TypeError(`moveCamera.shortestArc must be a boolean, got ${typeof safeOpts.shortestArc}`);
+    }
+    shortestArc = safeOpts.shortestArc;
+  }
   let sfxOpt = safeOpts.sfx;
   if (sfxOpt && (safeOpts.sfxVolume !== undefined || safeOpts.sfxSeed !== undefined || safeOpts.pan !== undefined)) {
     const sfxObj = typeof sfxOpt === 'string' ? { preset: sfxOpt } : { ...sfxOpt };
@@ -847,12 +1146,21 @@ export function moveCamera(timeline, cameraOrViewport, targets, opts = {}) {
     if (Math.abs(eased) <= 1e-15) return;
     for (let i = 0; i < entries.length; i++) {
       const [k, endVal] = entries[i];
+      const startVal = tweenTarget[k];
       if (eased === 1) {
-        tweenTarget[k] = endVal;
+        if (shortestArc && ANGULAR_MOVE_KEYS.has(k)) {
+          tweenTarget[k] = normZero(startVal + shortestAngleDeltaLocal(startVal, endVal));
+        } else {
+          tweenTarget[k] = endVal;
+        }
         continue;
       }
-      const startVal = tweenTarget[k];
-      let nextVal = lerp(startVal, endVal, eased);
+      let nextVal;
+      if (shortestArc && ANGULAR_MOVE_KEYS.has(k)) {
+        nextVal = startVal + shortestAngleDeltaLocal(startVal, endVal) * eased;
+      } else {
+        nextVal = lerp(startVal, endVal, eased);
+      }
       if (k === 'distance') {
         const minDist = Math.max(cam.nearClip + 1e-6, Math.min(startVal, endVal, cam.nearClip + 1e-3));
         nextVal = Math.max(minDist, nextVal);
@@ -1011,15 +1319,24 @@ export class Viewport3D extends Node {
         gamma: o.gamma,
         distance: o.distance,
         focalLength: o.focalLength,
+        focalDistance: o.focalDistance,
         nearClip: o.nearClip,
         zoom: o.zoom,
         scalePx: o.scalePx,
         projection: o.projection,
         target: o.target,
+        frameCenter: o.frameCenter,
         ambientRotationRate: o.ambientRotationRate,
         ambientAxis: o.ambientAxis,
         ambientStartTime: o.ambientStartTime,
         ambientEndTime: o.ambientEndTime,
+        illusionRotationRate: o.illusionRotationRate,
+        illusionOriginPhi: o.illusionOriginPhi,
+        illusionOriginTheta: o.illusionOriginTheta,
+        illusionAmplitudePhi: o.illusionAmplitudePhi,
+        illusionAmplitudeTheta: o.illusionAmplitudeTheta,
+        illusionStartTime: o.illusionStartTime,
+        illusionEndTime: o.illusionEndTime,
       });
     }
 
@@ -1055,6 +1372,9 @@ export class Viewport3D extends Node {
   get focalLength() { return this.camera3d.focalLength; }
   set focalLength(v) { this.camera3d.focalLength = assertPositiveFinite(v, 'Viewport3D.focalLength'); }
 
+  get focalDistance() { return this.camera3d.focalLength; }
+  set focalDistance(v) { this.camera3d.focalLength = assertPositiveFinite(v, 'Viewport3D.focalDistance'); }
+
   get scalePx() { return this.camera3d.scalePx; }
   set scalePx(v) { this.camera3d.scalePx = assertPositiveFinite(v, 'Viewport3D.scalePx'); }
 
@@ -1067,8 +1387,86 @@ export class Viewport3D extends Node {
   get targetZ() { return this.camera3d.target[2]; }
   set targetZ(v) { this.camera3d.target[2] = assertFiniteNumber(v, 'Viewport3D.targetZ'); }
 
+  get frameCenter() { return this.camera3d.frameCenter; }
+  set frameCenter(v) { this.camera3d.frameCenter = v; }
+
   get ambientRotationRate() { return this.camera3d.ambientRotationRate; }
   set ambientRotationRate(v) { this.camera3d.ambientRotationRate = assertFiniteNumber(v, 'Viewport3D.ambientRotationRate'); }
+
+  get illusionRotationRate() { return this.camera3d.illusionRotationRate; }
+  set illusionRotationRate(v) { this.camera3d.illusionRotationRate = assertFiniteNumber(v, 'Viewport3D.illusionRotationRate'); }
+
+  get illusionAmplitudePhi() { return this.camera3d.illusionAmplitudePhi; }
+  set illusionAmplitudePhi(v) { this.camera3d.illusionAmplitudePhi = assertFiniteNumber(v, 'Viewport3D.illusionAmplitudePhi'); }
+
+  get illusionAmplitudeTheta() { return this.camera3d.illusionAmplitudeTheta; }
+  set illusionAmplitudeTheta(v) { this.camera3d.illusionAmplitudeTheta = assertFiniteNumber(v, 'Viewport3D.illusionAmplitudeTheta'); }
+
+  get illusionOriginPhi() { return this.camera3d.illusionOriginPhi; }
+  set illusionOriginPhi(v) {
+    this.camera3d.illusionOriginPhi = v === null || v === undefined
+      ? null
+      : assertFiniteNumber(v, 'Viewport3D.illusionOriginPhi');
+  }
+
+  get illusionOriginTheta() { return this.camera3d.illusionOriginTheta; }
+  set illusionOriginTheta(v) {
+    this.camera3d.illusionOriginTheta = v === null || v === undefined
+      ? null
+      : assertFiniteNumber(v, 'Viewport3D.illusionOriginTheta');
+  }
+
+  get illusionStartTime() { return this.camera3d.illusionStartTime; }
+  set illusionStartTime(v) {
+    const nextStart = assertFiniteNumber(v, 'Viewport3D.illusionStartTime');
+    if (this.camera3d.illusionEndTime !== null && this.camera3d.illusionEndTime < nextStart) {
+      throw new RangeError(`Viewport3D.illusionStartTime (${nextStart}) must be <= illusionEndTime (${this.camera3d.illusionEndTime})`);
+    }
+    this.camera3d.illusionStartTime = nextStart;
+  }
+
+  get illusionEndTime() { return this.camera3d.illusionEndTime; }
+  set illusionEndTime(v) {
+    if (v === null || v === undefined) {
+      this.camera3d.illusionEndTime = null;
+      return;
+    }
+    const nextEnd = assertFiniteNumber(v, 'Viewport3D.illusionEndTime');
+    if (nextEnd < this.camera3d.illusionStartTime) {
+      throw new RangeError(`Viewport3D.illusionEndTime (${nextEnd}) must be >= illusionStartTime (${this.camera3d.illusionStartTime})`);
+    }
+    this.camera3d.illusionEndTime = nextEnd;
+  }
+
+  setCameraOrientation(opts = {}) {
+    this.camera3d.setCameraOrientation(opts);
+    return this;
+  }
+
+  lookAt(target, opts = {}) {
+    this.camera3d.lookAt(target, opts);
+    return this;
+  }
+
+  beginAmbientCameraRotation(opts = {}) {
+    this.camera3d.beginAmbientCameraRotation(opts);
+    return this;
+  }
+
+  stopAmbientCameraRotation(at = null) {
+    this.camera3d.stopAmbientCameraRotation(at);
+    return this;
+  }
+
+  begin3DillusionCameraRotation(opts = {}) {
+    this.camera3d.begin3DillusionCameraRotation(opts);
+    return this;
+  }
+
+  stop3DillusionCameraRotation(at = null) {
+    this.camera3d.stop3DillusionCameraRotation(at);
+    return this;
+  }
 
   add3D(...objs) {
     for (const obj of objs) {
@@ -1327,6 +1725,9 @@ export class Viewport3D extends Node {
       snap.targetY = this.targetY;
       snap.targetZ = this.targetZ;
       snap.ambientRotationRate = this.ambientRotationRate;
+      snap.illusionRotationRate = this.illusionRotationRate;
+      snap.illusionAmplitudePhi = this.illusionAmplitudePhi;
+      snap.illusionAmplitudeTheta = this.illusionAmplitudeTheta;
     }
     return snap;
   }

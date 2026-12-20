@@ -813,6 +813,27 @@ function classifyStructuralElement(el) {
   return 'other';
 }
 
+function withClearedAncestorTransforms(el, fn) {
+  const saved = [];
+  let cur = el;
+  while (cur && cur.nodeType === 1) {
+    if (cur.id === 'fm-math-layer') break;
+    if (typeof document !== 'undefined' && (cur === document.body || cur === document.documentElement)) break;
+    if (cur.style && (cur === el || (cur.style.transform && cur.style.transform !== 'none'))) {
+      saved.push([cur, cur.style.transform]);
+      cur.style.transform = 'none';
+    }
+    cur = cur.parentNode;
+  }
+  try {
+    return fn();
+  } finally {
+    for (let i = saved.length - 1; i >= 0; i--) {
+      saved[i][0].style.transform = saved[i][1];
+    }
+  }
+}
+
 function measureStructuralElementBox(expr, el) {
   const rootEl = expr?._domElement;
   if (!rootEl || !el || !rootEl.isConnected || rootEl.offsetWidth <= 0 || rootEl.offsetHeight <= 0) {
@@ -821,9 +842,7 @@ function measureStructuralElementBox(expr, el) {
   if (typeof rootEl.getBoundingClientRect !== 'function' || typeof el.getBoundingClientRect !== 'function') {
     return null;
   }
-  const prevTransform = rootEl.style.transform;
-  try {
-    rootEl.style.transform = 'none';
+  return withClearedAncestorTransforms(rootEl, () => {
     const elRect = rootEl.getBoundingClientRect();
     const partRect = el.getBoundingClientRect();
     if (elRect.width <= 0 || elRect.height <= 0 || (partRect.width <= 0 && partRect.height <= 0)) {
@@ -839,9 +858,7 @@ function measureStructuralElementBox(expr, el) {
       width: normZero(Math.max(1, partRect.width / scaleX)),
       height: normZero(Math.max(1, partRect.height / scaleY)),
     };
-  } finally {
-    rootEl.style.transform = prevTransform;
-  }
+  });
 }
 
 export function matchStructuralElements(srcExpr, dstExpr) {
@@ -1262,6 +1279,19 @@ export class TransformMatchingMath extends Node {
     const prevDstSuspend = this._targetExpr._suspendPartStyleTransforms;
     this._sourceExpr._suspendPartStyleTransforms = true;
     this._targetExpr._suspendPartStyleTransforms = true;
+    const savedAncestors = [];
+    if (this._domElement && this._domElement.isConnected) {
+      let cur = this._domElement;
+      while (cur && cur.nodeType === 1) {
+        if (cur.id === 'fm-math-layer') break;
+        if (typeof document !== 'undefined' && (cur === document.body || cur === document.documentElement)) break;
+        if (cur.style && cur.style.transform && cur.style.transform !== 'none') {
+          savedAncestors.push([cur, cur.style.transform]);
+          cur.style.transform = 'none';
+        }
+        cur = cur.parentNode;
+      }
+    }
     try {
       if (p <= 1e-6) {
         return offsetBounds(this._sourceExpr.getLocalBounds(), this._sourceExpr.x, this._sourceExpr.y);
@@ -1376,6 +1406,9 @@ export class TransformMatchingMath extends Node {
 
       return { bounds, matchedPairs, exitItems, enterItems, plan };
     } finally {
+      for (let i = savedAncestors.length - 1; i >= 0; i--) {
+        savedAncestors[i][0].style.transform = savedAncestors[i][1];
+      }
       this._sourceExpr._suspendPartStyleTransforms = prevSrcSuspend;
       this._targetExpr._suspendPartStyleTransforms = prevDstSuspend;
     }

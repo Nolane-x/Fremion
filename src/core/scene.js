@@ -168,6 +168,8 @@ export class Scene {
     if (!safeCtx.timeline) {
       timeline.registerRoot(stage.root);
       timeline.registerRoot(stage.hud);
+    }
+    if (typeof timeline.registerCamera === 'function') {
       timeline.registerCamera(stage.camera);
     }
 
@@ -203,6 +205,25 @@ export class Scene {
 
   /** Overridable teardown hook (called after construct()). */
   teardown() {}
+
+  setCamera(camera) {
+    const prevCam = this.camera;
+    this.stage.setCamera(camera);
+    this.camera = this.stage.camera;
+    if (this.timeline) {
+      if (prevCam && prevCam !== this.camera) {
+        if (typeof this.timeline.unregisterCamera === 'function') {
+          this.timeline.unregisterCamera(prevCam);
+        } else if (this.timeline._cameras instanceof Set) {
+          this.timeline._cameras.delete(prevCam);
+        }
+      }
+      if (typeof this.timeline.registerCamera === 'function') {
+        this.timeline.registerCamera(this.camera);
+      }
+    }
+    return this;
+  }
 
   add(...mobjects) {
     const nodes = flattenMobjectArgs(mobjects, 'add');

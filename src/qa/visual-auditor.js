@@ -14,6 +14,7 @@
 
 import { PALETTE, LAYOUT } from '../core/palette.js';
 import { mulMatrix, transformPoint } from '../core/node.js';
+import { isMultiCamera } from '../core/multi-camera.js';
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -1588,20 +1589,50 @@ function isCompletelyOffscreen(bounds, W, H) {
   );
 }
 
-function captureCameraMomentumState(camera) {
+function captureCameraMomentumState(camera, stageWidth = LAYOUT.width, stageHeight = LAYOUT.height) {
   if (!camera) {
-    return { x: 0, y: 0, zoom: 1, rotation: 0, shakeTrauma: 0, driftActive: false };
+    return { x: 0, y: 0, zoom: 1, rotation: 0, shakeTrauma: 0, driftActive: false, viewports: null };
   }
-  const driftAmp = Number(camera.driftAmp ?? 0);
-  const driftSpeed = Number(camera.driftSpeed ?? 0);
-  return {
-    x: Number.isFinite(camera.x) ? Number(camera.x) : 0,
-    y: Number.isFinite(camera.y) ? Number(camera.y) : 0,
-    zoom: Number.isFinite(camera.zoom) ? Number(camera.zoom) : 1,
-    rotation: Number.isFinite(camera.rotation) ? Number(camera.rotation) : 0,
-    shakeTrauma: Number.isFinite(camera.shakeTrauma) ? Number(camera.shakeTrauma) : 0,
-    driftActive: driftAmp > 0.5 && driftSpeed > 0,
+  const singleState = (c) => {
+    const src = typeof c?.getEffectivePose === 'function' ? c.getEffectivePose() : c;
+    const driftAmp = Number(src?.driftAmp ?? 0);
+    const driftSpeed = Number(src?.driftSpeed ?? 0);
+    return {
+      x: Number.isFinite(src?.x) ? Number(src.x) : 0,
+      y: Number.isFinite(src?.y) ? Number(src.y) : 0,
+      zoom: Number.isFinite(src?.zoom) ? Number(src.zoom) : 1,
+      rotation: Number.isFinite(src?.rotation) ? Number(src.rotation) : 0,
+      shakeTrauma: Number.isFinite(src?.shakeTrauma) ? Number(src.shakeTrauma) : 0,
+      driftActive: driftAmp > 0.5 && driftSpeed > 0,
+    };
   };
+  if (isMultiCamera(camera)) {
+    const active = singleState(camera.getActiveCamera?.() ?? camera);
+    const viewports = camera.getOrderedViewports()
+      .filter((vp) => vp && vp.visible !== false)
+      .map((vp) => {
+        const rect = typeof vp.resolveRect === 'function'
+          ? vp.resolveRect(stageWidth, stageHeight)
+          : {
+              x: Number.isFinite(vp.x) ? Number(vp.x) : 0,
+              y: Number.isFinite(vp.y) ? Number(vp.y) : 0,
+              width: Number.isFinite(vp.width) ? Number(vp.width) : stageWidth,
+              height: Number.isFinite(vp.height) ? Number(vp.height) : stageHeight,
+            };
+        return {
+          id: vp.id,
+          ...singleState(vp.camera),
+          rect: {
+            x: Number.isFinite(rect?.x) ? Number(rect.x) : 0,
+            y: Number.isFinite(rect?.y) ? Number(rect.y) : 0,
+            width: Number.isFinite(rect?.width) ? Number(rect.width) : 0,
+            height: Number.isFinite(rect?.height) ? Number(rect.height) : 0,
+          },
+        };
+      });
+    return { ...active, viewports };
+  }
+  return { ...singleState(camera), viewports: null };
 }
 
 function syncPreRenderTree(rootNode, t, stage) {
@@ -1647,10 +1678,26 @@ function captureForegroundSignatures(stage, brief, tSample) {
       const rate = Number(cam3d?.ambientRotationRate ?? 0);
       const startT = Number(cam3d?.ambientStartTime ?? 0);
       const endT = cam3d?.ambientEndTime;
-      isContinuous = Number.isFinite(rate)
+      const ambientActive = Number.isFinite(rate)
         && Math.abs(rate) > 1e-9
         && tSample >= startT - 1e-6
         && (endT === null || endT === undefined || tSample <= Number(endT) + 1e-6);
+
+      const illRate = Number(cam3d?.illusionRotationRate ?? 0);
+      const illStartT = Number(cam3d?.illusionStartTime ?? 0);
+      const illEndT = cam3d?.illusionEndTime;
+      const illAmpPhi = Number(cam3d?.illusionAmplitudePhi ?? 0);
+      const illAmpTheta = Number(cam3d?.illusionAmplitudeTheta ?? 0);
+      const illusionActive = Number.isFinite(illRate)
+        && Math.abs(illRate) > 1e-9
+        && tSample >= illStartT - 1e-6
+        && (illEndT === null || illEndT === undefined || tSample <= Number(illEndT) + 1e-6)
+        && (
+          (Number.isFinite(illAmpPhi) && Math.abs(illAmpPhi) > 1e-9)
+          || (Number.isFinite(illAmpTheta) && Math.abs(illAmpTheta) > 1e-9)
+        );
+
+      isContinuous = ambientActive || illusionActive;
     }
     if (isContinuous) {
       hasContinuousMomentum = true;
@@ -1774,7 +1821,7 @@ function captureForegroundSignatures(stage, brief, tSample) {
 
   return {
     t: tSample,
-    cam: captureCameraMomentumState(stage.camera),
+    cam: captureCameraMomentumState(stage.camera, stage?.width ?? LAYOUT.width, stage?.height ?? LAYOUT.height),
     nodes,
     idsKey,
     continuousActive: hasContinuousMomentum,
@@ -1951,7 +1998,7 @@ export function auditVisualMomentum(stage, timeline, options = {}) {
     const prev = samples[k - 1];
     const curr = samples[k];
 
-    const cameraMoved = (
+    let cameraMoved = (
       Math.abs(curr.cam.x - prev.cam.x) >= minCameraDeltaPx
       || Math.abs(curr.cam.y - prev.cam.y) >= minCameraDeltaPx
       || Math.abs(curr.cam.zoom - prev.cam.zoom) >= minZoomDelta
@@ -1960,6 +2007,37 @@ export function auditVisualMomentum(stage, timeline, options = {}) {
       || prev.cam.shakeTrauma > 0.01
       || curr.cam.driftActive
     );
+    if (!cameraMoved && (curr.cam.viewports || prev.cam.viewports)) {
+      const aVps = prev.cam.viewports || [];
+      const bVps = curr.cam.viewports || [];
+      if (aVps.length !== bVps.length) {
+        cameraMoved = true;
+      } else {
+        for (let vi = 0; vi < bVps.length; vi++) {
+          const av = aVps[vi];
+          const bv = bVps[vi];
+          if (
+            av.id !== bv.id
+            || Math.abs(bv.x - av.x) >= minCameraDeltaPx
+            || Math.abs(bv.y - av.y) >= minCameraDeltaPx
+            || Math.abs(bv.zoom - av.zoom) >= minZoomDelta
+            || Math.abs(bv.rotation - av.rotation) >= minRotDelta
+            || bv.shakeTrauma > 0.01
+            || av.shakeTrauma > 0.01
+            || bv.driftActive
+            || (av.rect && bv.rect && (
+              Math.abs(bv.rect.x - av.rect.x) >= minCameraDeltaPx
+              || Math.abs(bv.rect.y - av.rect.y) >= minCameraDeltaPx
+              || Math.abs(bv.rect.width - av.rect.width) >= minCameraDeltaPx
+              || Math.abs(bv.rect.height - av.rect.height) >= minCameraDeltaPx
+            ))
+          ) {
+            cameraMoved = true;
+            break;
+          }
+        }
+      }
+    }
 
     let propsChanged = prev.idsKey !== curr.idsKey;
     if (!propsChanged) {
@@ -3185,242 +3263,413 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
 
     const activeNodes = [];
     let hasVisibleRuler = Boolean(opts.hasTimelineRuler);
-    const visitedGeoNodes = new WeakSet();
+    const multiCam = isMultiCamera(stage.camera);
 
-    const computeGeoScreenBounds = (node, hostMat, hostParallax, hostClipBounds = null) => {
-      let bounds;
-      if (!hostMat) {
-        bounds = typeof node.getScreenBounds === 'function'
-          ? node.getScreenBounds(stage.camera, W, H, t)
-          : { x: 0, y: 0, width: 0, height: 0 };
-      } else {
-        const effParallax = hostParallax ?? (typeof node.getEffectiveParallax === 'function' ? node.getEffectiveParallax() : 1);
-        const camMat = stage.camera
-          ? stage.camera.getTransformMatrix(W, H, t, effParallax)
-          : [1, 0, 0, 1, W * 0.5, H * 0.5];
-        const worldMat = typeof node.getWorldMatrix === 'function'
-          ? mulMatrix(hostMat, node.getWorldMatrix())
-          : hostMat;
-        const screenMat = mulMatrix(camMat, worldMat);
-        const lb = typeof node.getLocalBounds === 'function'
-          ? node.getLocalBounds(t, stage)
-          : { x: 0, y: 0, width: 0, height: 0 };
-        const lx = lb?.x ?? 0;
-        const ly = lb?.y ?? 0;
-        const lw = lb?.width ?? 0;
-        const lh = lb?.height ?? 0;
-        const p1 = transformPoint(screenMat, lx, ly);
-        const p2 = transformPoint(screenMat, lx + lw, ly);
-        const p3 = transformPoint(screenMat, lx + lw, ly + lh);
-        const p4 = transformPoint(screenMat, lx, ly + lh);
-        const minX = Math.min(p1.x, p2.x, p3.x, p4.x);
-        const minY = Math.min(p1.y, p2.y, p3.y, p4.y);
-        const maxX = Math.max(p1.x, p2.x, p3.x, p4.x);
-        const maxY = Math.max(p1.y, p2.y, p3.y, p4.y);
-        bounds = { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) };
-      }
-      if (bounds && hostClipBounds) {
-        const x0 = Math.max(bounds.x, hostClipBounds.x);
-        const y0 = Math.max(bounds.y, hostClipBounds.y);
-        const x1 = Math.min(bounds.x + bounds.width, hostClipBounds.x + hostClipBounds.width);
-        const y1 = Math.min(bounds.y + bounds.height, hostClipBounds.y + hostClipBounds.height);
-        bounds = { x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) };
-      }
-      return bounds;
+    const clipBoundsToRect = (bounds, clipRect) => {
+      if (!bounds || !clipRect) return bounds;
+      const x0 = Math.max(bounds.x, clipRect.x);
+      const y0 = Math.max(bounds.y, clipRect.y);
+      const x1 = Math.min(bounds.x + bounds.width, clipRect.x + clipRect.width);
+      const y1 = Math.min(bounds.y + bounds.height, clipRect.y + clipRect.height);
+      return { x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) };
     };
 
-    const visit = (
-      node,
-      parentVisible,
-      parentOpacity,
-      isHud,
-      parentSpatialZone = null,
-      parentAllowOffscreen = true,
-      hostMat = null,
-      hostParallax = null,
-      mpmHost = null,
-      hostClipBounds = null,
-    ) => {
-      if (!node || visitedGeoNodes.has(node)) return;
-      visitedGeoNodes.add(node);
-      const effectiveVisible = parentVisible && node.visible !== false;
-      const effectiveOpacity = parentOpacity * clamp(node.opacity ?? 1, 0, 1);
-      const nodeType = node.type || node.constructor?.name || 'Node';
-      const isBackdrop = Boolean(node.meta?.isBackdrop);
-      const isContainerOnly = CONTAINER_ONLY_TYPES.has(nodeType) || node.id === 'stage_root' || node.id === 'stage_hud';
-      const resolvedSpatialZone = node.meta?.spatialZone != null ? node.meta.spatialZone : parentSpatialZone;
-      const resolvedAllowOffscreen = node.meta?.allowOffscreen === false ? false : parentAllowOffscreen;
+    const runGeoPass = (pass) => {
+      const visitedGeoNodes = new WeakSet();
+      const passCam = pass.camera;
+      const passRect = pass.rect;
+      const passW = passRect.width;
+      const passH = passRect.height;
+      const passOffX = passRect.x;
+      const passOffY = passRect.y;
+      const filterFn = pass.filterFn;
 
-      if (nodeType === 'TimelineRuler' && effectiveVisible && effectiveOpacity > 0.15) {
-        hasVisibleRuler = true;
-      }
+      const computeGeoScreenBounds = (node, hostMat, hostParallax, hostClipBounds = null) => {
+        let bounds;
+        if (!hostMat) {
+          bounds = typeof node.getScreenBounds === 'function'
+            ? node.getScreenBounds(passCam, passW, passH, t)
+            : { x: 0, y: 0, width: 0, height: 0 };
+        } else {
+          const effParallax = hostParallax ?? (typeof node.getEffectiveParallax === 'function' ? node.getEffectiveParallax() : 1);
+          const camMat = passCam
+            ? passCam.getTransformMatrix(passW, passH, t, effParallax)
+            : [1, 0, 0, 1, passW * 0.5, passH * 0.5];
+          const worldMat = typeof node.getWorldMatrix === 'function'
+            ? mulMatrix(hostMat, node.getWorldMatrix())
+            : hostMat;
+          const screenMat = mulMatrix(camMat, worldMat);
+          const lb = typeof node.getLocalBounds === 'function'
+            ? node.getLocalBounds(t, stage)
+            : { x: 0, y: 0, width: 0, height: 0 };
+          const lx = lb?.x ?? 0;
+          const ly = lb?.y ?? 0;
+          const lw = lb?.width ?? 0;
+          const lh = lb?.height ?? 0;
+          const p1 = transformPoint(screenMat, lx, ly);
+          const p2 = transformPoint(screenMat, lx + lw, ly);
+          const p3 = transformPoint(screenMat, lx + lw, ly + lh);
+          const p4 = transformPoint(screenMat, lx, ly + lh);
+          const minX = Math.min(p1.x, p2.x, p3.x, p4.x);
+          const minY = Math.min(p1.y, p2.y, p3.y, p4.y);
+          const maxX = Math.max(p1.x, p2.x, p3.x, p4.x);
+          const maxY = Math.max(p1.y, p2.y, p3.y, p4.y);
+          bounds = { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) };
+        }
+        if (bounds && (passOffX !== 0 || passOffY !== 0)) {
+          bounds = {
+            x: bounds.x + passOffX,
+            y: bounds.y + passOffY,
+            width: bounds.width,
+            height: bounds.height,
+          };
+        }
+        if (bounds && hostClipBounds) {
+          bounds = clipBoundsToRect(bounds, hostClipBounds);
+        }
+        return bounds;
+      };
 
-      let nodeScreenBounds = null;
-      if (!isContainerOnly && !isBackdrop && effectiveVisible && effectiveOpacity > 0.15) {
-        const screenBounds = computeGeoScreenBounds(node, hostMat, hostParallax, hostClipBounds);
-        nodeScreenBounds = screenBounds;
+      const visit = (
+        node,
+        parentVisible,
+        parentOpacity,
+        isHud,
+        parentSpatialZone = null,
+        parentAllowOffscreen = true,
+        hostMat = null,
+        hostParallax = null,
+        mpmHost = null,
+        hostClipBounds = null,
+      ) => {
+        if (!node || visitedGeoNodes.has(node)) return;
+        visitedGeoNodes.add(node);
+        const isRootContainer = node.id === 'stage_root' || node.id === 'stage_hud';
+        if (filterFn && !isRootContainer && !filterFn(node)) return;
+        const effectiveVisible = parentVisible && node.visible !== false;
+        const effectiveOpacity = parentOpacity * clamp(node.opacity ?? 1, 0, 1);
+        const nodeType = node.type || node.constructor?.name || 'Node';
+        const isBackdrop = Boolean(node.meta?.isBackdrop);
+        const isContainerOnly = CONTAINER_ONLY_TYPES.has(nodeType) || isRootContainer;
+        const resolvedSpatialZone = node.meta?.spatialZone != null ? node.meta.spatialZone : parentSpatialZone;
+        const resolvedAllowOffscreen = node.meta?.allowOffscreen === false ? false : parentAllowOffscreen;
 
-        const spatialOffscreenEligible = (resolvedSpatialZone != null && resolvedAllowOffscreen !== false)
-          || opts.spatialWorld === true
-          || panInfo.active;
-        if (!(spatialOffscreenEligible && isCompletelyOffscreen(screenBounds, W, H))) {
-          const entryMeta = node.meta ? { ...node.meta } : {};
-          if (resolvedSpatialZone != null && entryMeta.spatialZone == null) {
-            entryMeta.spatialZone = resolvedSpatialZone;
-          }
-          if (resolvedAllowOffscreen === false && entryMeta.allowOffscreen === undefined) {
-            entryMeta.allowOffscreen = false;
-          }
-          let auditSubBounds = null;
-          let rawAuditSubBounds = null;
-          if (typeof node.getAuditSubBounds === 'function') {
-            const rawSubs = node.getAuditSubBounds(frame, opts);
-            if (Array.isArray(rawSubs) && rawSubs.length > 0) {
-              rawAuditSubBounds = rawSubs;
-              const effectiveParallax = hostParallax ?? (typeof node.getEffectiveParallax === 'function'
-                ? node.getEffectiveParallax()
-                : 1);
-              const camMat = stage.camera
-                ? stage.camera.getTransformMatrix(W, H, t, effectiveParallax)
-                : [1, 0, 0, 1, W * 0.5, H * 0.5];
-              const subScreenMat = hostMat ? mulMatrix(camMat, hostMat) : camMat;
-              const mapped = [];
-              for (const sb of rawSubs) {
-                if (!isValidSubBoundBox(sb)) {
-                  continue;
+        if (nodeType === 'TimelineRuler' && effectiveVisible && effectiveOpacity > 0.15) {
+          hasVisibleRuler = true;
+        }
+
+        let nodeScreenBounds = null;
+        if (!isContainerOnly && !isBackdrop && effectiveVisible && effectiveOpacity > 0.15) {
+          const screenBounds = computeGeoScreenBounds(node, hostMat, hostParallax, hostClipBounds);
+          nodeScreenBounds = screenBounds;
+
+          const localBoundsForCull = {
+            x: screenBounds.x - passOffX,
+            y: screenBounds.y - passOffY,
+            width: screenBounds.width,
+            height: screenBounds.height,
+          };
+          const completelyOutsidePass = isCompletelyOffscreen(localBoundsForCull, passW, passH);
+          const spatialOffscreenEligible = (resolvedSpatialZone != null && resolvedAllowOffscreen !== false)
+            || opts.spatialWorld === true
+            || panInfo.active;
+
+          const buildEntry = () => {
+            const entryMeta = node.meta ? { ...node.meta } : {};
+            if (resolvedSpatialZone != null && entryMeta.spatialZone == null) {
+              entryMeta.spatialZone = resolvedSpatialZone;
+            }
+            if (resolvedAllowOffscreen === false && entryMeta.allowOffscreen === undefined) {
+              entryMeta.allowOffscreen = false;
+            }
+            let auditSubBounds = null;
+            let rawAuditSubBounds = null;
+            if (typeof node.getAuditSubBounds === 'function') {
+              const rawSubs = node.getAuditSubBounds(frame, opts);
+              if (Array.isArray(rawSubs) && rawSubs.length > 0) {
+                rawAuditSubBounds = rawSubs;
+                const effectiveParallax = hostParallax ?? (typeof node.getEffectiveParallax === 'function'
+                  ? node.getEffectiveParallax()
+                  : 1);
+                const camMat = passCam
+                  ? passCam.getTransformMatrix(passW, passH, t, effectiveParallax)
+                  : [1, 0, 0, 1, passW * 0.5, passH * 0.5];
+                const subScreenMat = hostMat ? mulMatrix(camMat, hostMat) : camMat;
+                const mapped = [];
+                for (const sb of rawSubs) {
+                  if (!isValidSubBoundBox(sb)) {
+                    continue;
+                  }
+                  let mappedSb = mapWorldSubBoundToScreen(
+                    { ...sb, id: sb.id ?? `${node.id}_sub` },
+                    subScreenMat,
+                  );
+                  if (passOffX !== 0 || passOffY !== 0) {
+                    mappedSb = {
+                      ...mappedSb,
+                      x: mappedSb.x + passOffX,
+                      y: mappedSb.y + passOffY,
+                    };
+                  }
+                  if (hostClipBounds) {
+                    const clipped = clipBoundsToRect(mappedSb, hostClipBounds);
+                    mappedSb = { ...mappedSb, ...clipped };
+                  }
+                  mapped.push(mappedSb);
                 }
-                let mappedSb = mapWorldSubBoundToScreen(
-                  { ...sb, id: sb.id ?? `${node.id}_sub` },
-                  subScreenMat,
-                );
-                if (hostClipBounds) {
-                  const x0 = Math.max(mappedSb.x, hostClipBounds.x);
-                  const y0 = Math.max(mappedSb.y, hostClipBounds.y);
-                  const x1 = Math.min(mappedSb.x + mappedSb.width, hostClipBounds.x + hostClipBounds.width);
-                  const y1 = Math.min(mappedSb.y + mappedSb.height, hostClipBounds.y + hostClipBounds.height);
-                  mappedSb = {
-                    ...mappedSb,
-                    x: x0,
-                    y: y0,
-                    width: Math.max(0, x1 - x0),
-                    height: Math.max(0, y1 - y0),
-                  };
+                if (mapped.length > 0) {
+                  auditSubBounds = mapped;
                 }
-                mapped.push(mappedSb);
-              }
-              if (mapped.length > 0) {
-                auditSubBounds = mapped;
               }
             }
-          }
-          let domMathColors = null;
-          if (nodeType === 'TransformMatchingMath' || nodeType === 'MathDerivation') {
-            const colors = [];
-            const pushFg = (c) => {
-              if (typeof c === 'string' && c && !colors.includes(c)) colors.push(c);
-            };
-            const collectTransFg = (tm, rawP = tm?.progress) => {
-              if (!tm || (!tm._sourceExpr && !tm._targetExpr)) return;
-              const rawNum = Number(rawP ?? 0);
-              const p = Number.isFinite(rawNum) ? clamp(rawNum, 0, 1) : 0;
-              if (p < 1 - 1e-6 && tm._sourceExpr) pushFg(tm._sourceExpr.color ?? tm.color ?? PALETTE.inkPure);
-              if (p > 1e-6 && tm._targetExpr) pushFg(tm._targetExpr.color ?? tm.color ?? PALETTE.inkPure);
-            };
-            if (nodeType === 'TransformMatchingMath') {
-              collectTransFg(node, node.progress);
-            } else if (typeof node.getStepProgress === 'function' && Array.isArray(node._transitions) && node._transitions.length > 0) {
-              const info = node.getStepProgress();
-              const activeTrans = node._transitions[info.transitionIndex] ?? node._transitions[0];
-              collectTransFg(activeTrans, info.localProgress);
+            let domMathColors = null;
+            if (nodeType === 'TransformMatchingMath' || nodeType === 'MathDerivation') {
+              const colors = [];
+              const pushFg = (c) => {
+                if (typeof c === 'string' && c && !colors.includes(c)) colors.push(c);
+              };
+              const collectTransFg = (tm, rawP = tm?.progress) => {
+                if (!tm || (!tm._sourceExpr && !tm._targetExpr)) return;
+                const rawNum = Number(rawP ?? 0);
+                const p = Number.isFinite(rawNum) ? clamp(rawNum, 0, 1) : 0;
+                if (p < 1 - 1e-6 && tm._sourceExpr) pushFg(tm._sourceExpr.color ?? tm.color ?? PALETTE.inkPure);
+                if (p > 1e-6 && tm._targetExpr) pushFg(tm._targetExpr.color ?? tm.color ?? PALETTE.inkPure);
+              };
+              if (nodeType === 'TransformMatchingMath') {
+                collectTransFg(node, node.progress);
+              } else if (typeof node.getStepProgress === 'function' && Array.isArray(node._transitions) && node._transitions.length > 0) {
+                const info = node.getStepProgress();
+                const activeTrans = node._transitions[info.transitionIndex] ?? node._transitions[0];
+                collectTransFg(activeTrans, info.localProgress);
+              }
+              if (colors.length > 0) domMathColors = colors;
             }
-            if (colors.length > 0) domMathColors = colors;
-          }
-          activeNodes.push({
-            node,
-            id: node.id,
-            type: nodeType,
-            isHud,
-            isBackdrop,
-            allowOverlap: Boolean(node.meta?.allowOverlap),
-            visible: effectiveVisible,
-            opacity: effectiveOpacity,
-            screenBounds,
-            auditSubBounds,
-            rawAuditSubBounds,
-            axesAncestor: findAxesAncestor(node),
-            mpmHost,
-            chromaticColors: collectNodeChromaticColors(node),
-            color: node.color ?? node.stroke ?? node.axisColor ?? null,
-            ...(domMathColors ? { domMathColors } : {}),
-            strokeColor: node.strokeColor ?? node.stroke ?? null,
-            fill: node.fill ?? null,
-            ...(nodeType === 'Angle' ? { hasLabel: Boolean(node.label) } : {}),
-            meta: entryMeta,
-          });
-        }
-      }
+            const vpSafeX = pass.viewportId !== null ? Math.min(safeX, passW * (safeX / W)) : safeX;
+            const vpSafeY = pass.viewportId !== null ? Math.min(safeY, passH * (safeY / H)) : safeY;
+            return {
+              node,
+              id: node.id,
+              type: nodeType,
+              isHud,
+              isBackdrop,
+              allowOverlap: Boolean(node.meta?.allowOverlap),
+              visible: effectiveVisible,
+              opacity: effectiveOpacity,
+              screenBounds,
+              clippedScreenBounds: pass.viewportId !== null ? clipBoundsToRect(screenBounds, passRect) : screenBounds,
+              viewportId: pass.viewportId,
+              viewportRect: passRect,
+              viewportBg: pass.viewportBg,
+              viewportSafeX: vpSafeX,
+              viewportSafeY: vpSafeY,
+              auditSubBounds,
+              rawAuditSubBounds,
+              axesAncestor: findAxesAncestor(node),
+              mpmHost,
+              chromaticColors: collectNodeChromaticColors(node),
+              color: node.color ?? node.stroke ?? node.axisColor ?? null,
+              ...(domMathColors ? { domMathColors } : {}),
+              strokeColor: node.strokeColor ?? node.stroke ?? null,
+              fill: node.fill ?? null,
+              ...(nodeType === 'Angle' ? { hasLabel: Boolean(node.label) } : {}),
+              meta: entryMeta,
+            };
+          };
 
-      if (node._planeNodes instanceof Map) {
-        const planeMap = Array.isArray(node.planes) ? new Map(node.planes.map((p) => [p?.id, p])) : null;
-        const mpmMat = typeof node.getWorldMatrix === 'function'
-          ? node.getWorldMatrix()
-          : [1, 0, 0, 1, node.x ?? 0, node.y ?? 0];
-        const baseHostMat = hostMat ? mulMatrix(hostMat, mpmMat) : mpmMat;
-        const effParallax = hostParallax ?? (typeof node.getEffectiveParallax === 'function' ? node.getEffectiveParallax() : 1);
-        const nextClip = node.clipToBounds ? (nodeScreenBounds ?? hostClipBounds) : hostClipBounds;
-        for (const [pId, pNode] of node._planeNodes.entries()) {
-          const planeSpec = planeMap?.get(pId);
-          if (planeSpec && (planeSpec.visible === false || (planeSpec.opacity ?? 1) <= 0.15)) continue;
-          let dx = 0;
-          let dy = 0;
-          if (planeSpec && typeof node._computePlaneParallaxOffset === 'function') {
-            const off = node._computePlaneParallaxOffset(planeSpec, stage, t);
-            dx = Number.isFinite(off?.dx) ? off.dx : 0;
-            dy = Number.isFinite(off?.dy) ? off.dy : 0;
+          if (pass.viewportId !== null) {
+            if (!completelyOutsidePass) {
+              pass.visibleNodes.add(node);
+              activeNodes.push(buildEntry());
+            } else if (!spatialOffscreenEligible && !pass.offscreenCandidates.has(node)) {
+              pass.offscreenCandidates.set(node, buildEntry());
+            }
+          } else if (!(spatialOffscreenEligible && completelyOutsidePass)) {
+            activeNodes.push(buildEntry());
           }
-          const px = (Number.isFinite(planeSpec?.x) ? planeSpec.x : 0) + dx;
-          const py = (Number.isFinite(planeSpec?.y) ? planeSpec.y : 0) + dy;
-          const nextHostMat = mulMatrix(baseHostMat, [1, 0, 0, 1, px, py]);
-          const planeOpacity = effectiveOpacity * clamp(planeSpec?.opacity ?? 1, 0, 1);
-          visit(
-            pNode,
-            effectiveVisible,
-            planeOpacity,
-            isHud,
-            resolvedSpatialZone,
-            resolvedAllowOffscreen,
-            nextHostMat,
-            effParallax,
-            mpmHost ?? node,
-            nextClip,
-          );
         }
-      }
 
-      if (Array.isArray(node.children)) {
-        for (const child of node.children) {
-          visit(
-            child,
-            effectiveVisible,
-            effectiveOpacity,
-            isHud,
-            resolvedSpatialZone,
-            resolvedAllowOffscreen,
-            hostMat,
-            hostParallax,
-            mpmHost,
-            hostClipBounds,
-          );
+        if (node._planeNodes instanceof Map) {
+          const planeMap = Array.isArray(node.planes) ? new Map(node.planes.map((p) => [p?.id, p])) : null;
+          const mpmMat = typeof node.getWorldMatrix === 'function'
+            ? node.getWorldMatrix()
+            : [1, 0, 0, 1, node.x ?? 0, node.y ?? 0];
+          const baseHostMat = hostMat ? mulMatrix(hostMat, mpmMat) : mpmMat;
+          const effParallax = hostParallax ?? (typeof node.getEffectiveParallax === 'function' ? node.getEffectiveParallax() : 1);
+          const nextClip = node.clipToBounds ? (nodeScreenBounds ?? hostClipBounds) : hostClipBounds;
+          for (const [pId, pNode] of node._planeNodes.entries()) {
+            const planeSpec = planeMap?.get(pId);
+            if (planeSpec && (planeSpec.visible === false || (planeSpec.opacity ?? 1) <= 0.15)) continue;
+            let dx = 0;
+            let dy = 0;
+            if (planeSpec && typeof node._computePlaneParallaxOffset === 'function') {
+              const off = node._computePlaneParallaxOffset(planeSpec, stage, t);
+              dx = Number.isFinite(off?.dx) ? off.dx : 0;
+              dy = Number.isFinite(off?.dy) ? off.dy : 0;
+            }
+            const px = (Number.isFinite(planeSpec?.x) ? planeSpec.x : 0) + dx;
+            const py = (Number.isFinite(planeSpec?.y) ? planeSpec.y : 0) + dy;
+            const nextHostMat = mulMatrix(baseHostMat, [1, 0, 0, 1, px, py]);
+            const planeOpacity = effectiveOpacity * clamp(planeSpec?.opacity ?? 1, 0, 1);
+            visit(
+              pNode,
+              effectiveVisible,
+              planeOpacity,
+              isHud,
+              resolvedSpatialZone,
+              resolvedAllowOffscreen,
+              nextHostMat,
+              effParallax,
+              mpmHost ?? node,
+              nextClip,
+            );
+          }
         }
+
+        if (Array.isArray(node.children)) {
+          for (const child of node.children) {
+            visit(
+              child,
+              effectiveVisible,
+              effectiveOpacity,
+              isHud,
+              resolvedSpatialZone,
+              resolvedAllowOffscreen,
+              hostMat,
+              hostParallax,
+              mpmHost,
+              hostClipBounds,
+            );
+          }
+        }
+      };
+
+      if (pass.includeWorld) {
+        visit(stage.root, true, 1, false);
+      }
+      if (pass.includeHud && stage.hud) {
+        visit(stage.hud, true, 1, true);
       }
     };
 
-    visit(stage.root, true, 1, false);
-    if (stage.hud) {
-      visit(stage.hud, true, 1, true);
+    if (multiCam) {
+      const orderedVps = stage.camera.getOrderedViewports()
+        .filter((vp) => vp && vp.visible !== false)
+        .map((vp) => ({ vp, rect: vp.resolveRect(W, H) }))
+        .filter(({ rect }) => rect && rect.width > 0 && rect.height > 0 && Number.isFinite(rect.x) && Number.isFinite(rect.y));
+
+      const visibleNodes = new Set();
+      const offscreenCandidates = new Map();
+
+      for (const { vp, rect } of orderedVps) {
+        runGeoPass({
+          viewportId: vp.id,
+          rect,
+          camera: vp.camera,
+          viewportBg: vp.bg ?? null,
+          filterFn: typeof vp.nodeFilter === 'function' ? vp.nodeFilter : null,
+          includeWorld: true,
+          includeHud: vp.includeHud === true,
+          visibleNodes,
+          offscreenCandidates,
+        });
+      }
+
+      const allIncludeHud = orderedVps.length > 0 && orderedVps.every(({ vp }) => vp.includeHud === true);
+      if (!allIncludeHud && stage.hud) {
+        runGeoPass({
+          viewportId: null,
+          rect: { x: 0, y: 0, width: W, height: H },
+          camera: stage.camera,
+          viewportBg: null,
+          filterFn: null,
+          includeWorld: false,
+          includeHud: true,
+          visibleNodes,
+          offscreenCandidates,
+        });
+      }
+
+      for (const [node, fallbackEntry] of offscreenCandidates.entries()) {
+        if (!visibleNodes.has(node)) {
+          activeNodes.push(fallbackEntry);
+        }
+      }
+    } else {
+      runGeoPass({
+        viewportId: null,
+        rect: { x: 0, y: 0, width: W, height: H },
+        camera: stage.camera,
+        viewportBg: null,
+        filterFn: null,
+        includeWorld: true,
+        includeHud: Boolean(stage.hud),
+        visibleNodes: new Set(),
+        offscreenCandidates: new Map(),
+      });
     }
 
     const maxBottom = hasVisibleRuler ? H - rulerHeight : H - safeY;
+
+    const unclippedMultiNodes = new Set();
+    const safeOkMultiNodes = new Set();
+    if (multiCam) {
+      for (const entry of activeNodes) {
+        const b = entry.screenBounds;
+        if (!b || !Number.isFinite(b.x) || !Number.isFinite(b.y) || !Number.isFinite(b.width) || !Number.isFinite(b.height)) {
+          continue;
+        }
+        if (b.width <= 0 && b.height <= 0) continue;
+        const r = entry.viewportRect ?? { x: 0, y: 0, width: W, height: H };
+        const rx = r.x;
+        const ry = r.y;
+        const rRight = rx + r.width;
+        const rBottom = ry + r.height;
+        const right = b.x + b.width;
+        const bottom = b.y + b.height;
+        const clipped = b.x < rx - 0.5 || b.y < ry - 0.5 || right > rRight + 0.5 || bottom > rBottom + 0.5;
+        let subClipped = false;
+        if (!clipped && Array.isArray(entry.auditSubBounds) && entry.auditSubBounds.length > 0) {
+          for (const sb of entry.auditSubBounds) {
+            if (sb.width <= 0 && sb.height <= 0) continue;
+            const sbR = sb.x + sb.width;
+            const sbB = sb.y + sb.height;
+            if (sb.x < rx - 0.5 || sb.y < ry - 0.5 || sbR > rRight + 0.5 || sbB > rBottom + 0.5) {
+              subClipped = true;
+              break;
+            }
+          }
+        }
+        if (!clipped && !subClipped) {
+          unclippedMultiNodes.add(entry.node);
+          const vpSafeX = entry.viewportSafeX ?? safeX;
+          const vpSafeY = entry.viewportSafeY ?? safeY;
+          const vpMaxBottom = (hasVisibleRuler && !entry.isHud && rBottom > H - rulerHeight)
+            ? Math.min(rBottom - vpSafeY, H - rulerHeight)
+            : (rBottom - vpSafeY);
+          const safeLeft = rx + vpSafeX;
+          const safeTop = ry + vpSafeY;
+          const safeRight = rRight - vpSafeX;
+          let safeBad = b.x < safeLeft - 0.5
+            || right > safeRight + 0.5
+            || b.y < safeTop - 0.5
+            || bottom > vpMaxBottom + 0.5;
+          if (!safeBad && Array.isArray(entry.auditSubBounds) && entry.auditSubBounds.length > 0) {
+            for (const sb of entry.auditSubBounds) {
+              if (sb.width <= 0 && sb.height <= 0) continue;
+              const sbR = sb.x + sb.width;
+              const sbB = sb.y + sb.height;
+              if (sb.x < safeLeft - 0.5 || sbR > safeRight + 0.5 || sb.y < safeTop - 0.5 || sbB > vpMaxBottom + 0.5) {
+                safeBad = true;
+                break;
+              }
+            }
+          }
+          if (!safeBad) {
+            safeOkMultiNodes.add(entry.node);
+          }
+        }
+      }
+    }
 
     // 1. Clipping & 2. Safe-Margin
     for (const entry of activeNodes) {
@@ -3430,12 +3679,28 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
       }
       if (b.width <= 0 && b.height <= 0) continue;
 
+      const r = entry.viewportRect ?? { x: 0, y: 0, width: W, height: H };
+      const rx = r.x;
+      const ry = r.y;
+      const rRight = rx + r.width;
+      const rBottom = ry + r.height;
+      const vpSafeX = entry.viewportSafeX ?? safeX;
+      const vpSafeY = entry.viewportSafeY ?? safeY;
+      const vpMaxBottom = entry.viewportId !== null
+        ? ((hasVisibleRuler && !entry.isHud && rBottom > H - rulerHeight)
+            ? Math.min(rBottom - vpSafeY, H - rulerHeight)
+            : (rBottom - vpSafeY))
+        : maxBottom;
+      const vpDetails = entry.viewportId !== null ? { viewportId: entry.viewportId, viewportRect: r } : {};
+
       const suppressFlightMargins = inFlightWindow && !entry.isHud && entry.meta?.allowOffscreen !== false;
+      const suppressSecondaryClip = multiCam && entry.viewportId !== null && unclippedMultiNodes.has(entry.node);
+      const suppressSecondarySafe = multiCam && entry.viewportId !== null && safeOkMultiNodes.has(entry.node);
       const right = b.x + b.width;
       const bottom = b.y + b.height;
       let emittedClip = false;
 
-      if (!suppressFlightMargins && (b.x < -0.5 || b.y < -0.5 || right > W + 0.5 || bottom > H + 0.5)) {
+      if (!suppressFlightMargins && !suppressSecondaryClip && (b.x < rx - 0.5 || b.y < ry - 0.5 || right > rRight + 0.5 || bottom > rBottom + 0.5)) {
         emittedClip = true;
         violations.push({
           frame,
@@ -3443,35 +3708,36 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
           rule: 'clipping',
           nodeIds: [entry.id],
           details: {
+            ...vpDetails,
             bounds: b,
             stageWidth: W,
             stageHeight: H,
             edges: {
-              left: b.x < -0.5,
-              top: b.y < -0.5,
-              right: right > W + 0.5,
-              bottom: bottom > H + 0.5,
+              left: b.x < rx - 0.5,
+              top: b.y < ry - 0.5,
+              right: right > rRight + 0.5,
+              bottom: bottom > rBottom + 0.5,
             },
           },
         });
-      } else if (!suppressFlightMargins && Array.isArray(entry.auditSubBounds) && entry.auditSubBounds.length > 0) {
+      } else if (!suppressFlightMargins && !suppressSecondaryClip && Array.isArray(entry.auditSubBounds) && entry.auditSubBounds.length > 0) {
         let firstClipped = null;
         let clippedCount = 0;
         for (const sb of entry.auditSubBounds) {
           if (sb.width <= 0 && sb.height <= 0) continue;
           const sbR = sb.x + sb.width;
           const sbB = sb.y + sb.height;
-          if (sb.x < -0.5 || sb.y < -0.5 || sbR > W + 0.5 || sbB > H + 0.5) {
+          if (sb.x < rx - 0.5 || sb.y < ry - 0.5 || sbR > rRight + 0.5 || sbB > rBottom + 0.5) {
             clippedCount += 1;
             if (!firstClipped) {
               firstClipped = {
                 subBoundId: sb.id,
                 bounds: sb,
                 edges: {
-                  left: sb.x < -0.5,
-                  top: sb.y < -0.5,
-                  right: sbR > W + 0.5,
-                  bottom: sbB > H + 0.5,
+                  left: sb.x < rx - 0.5,
+                  top: sb.y < ry - 0.5,
+                  right: sbR > rRight + 0.5,
+                  bottom: sbB > rBottom + 0.5,
                 },
               };
             }
@@ -3485,6 +3751,7 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
             rule: 'clipping',
             nodeIds: [entry.id],
             details: {
+              ...vpDetails,
               subBoundId: firstClipped.subBoundId,
               clippedCount,
               bounds: firstClipped.bounds,
@@ -3496,11 +3763,14 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
         }
       }
 
-      if (entry.type === 'TimelineRuler' || entry.meta?.allowSafeMargin || suppressFlightMargins) continue;
+      if (entry.type === 'TimelineRuler' || entry.meta?.allowSafeMargin || suppressFlightMargins || suppressSecondarySafe) continue;
 
-      const violatesSafeX = b.x < safeX - 0.5 || right > W - safeX + 0.5;
-      const violatesSafeTop = b.y < safeY - 0.5;
-      const violatesSafeBottom = bottom > maxBottom + 0.5;
+      const safeLeft = rx + vpSafeX;
+      const safeTop = ry + vpSafeY;
+      const safeRight = rRight - vpSafeX;
+      const violatesSafeX = b.x < safeLeft - 0.5 || right > safeRight + 0.5;
+      const violatesSafeTop = b.y < safeTop - 0.5;
+      const violatesSafeBottom = bottom > vpMaxBottom + 0.5;
       if (violatesSafeX || violatesSafeTop || violatesSafeBottom) {
         const isErrorType = SAFE_MARGIN_ERROR_TYPES.has(entry.type);
         violations.push({
@@ -3509,9 +3779,10 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
           rule: 'safe-margin',
           nodeIds: [entry.id],
           details: {
+            ...vpDetails,
             nodeType: entry.type,
             bounds: b,
-            safeBox: { left: safeX, top: safeY, right: W - safeX, bottom: maxBottom },
+            safeBox: { left: safeLeft, top: safeTop, right: safeRight, bottom: vpMaxBottom },
             hasTimelineRuler: hasVisibleRuler,
           },
         });
@@ -3522,7 +3793,7 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
           if (sb.width <= 0 && sb.height <= 0) continue;
           const sbR = sb.x + sb.width;
           const sbB = sb.y + sb.height;
-          if (sb.x < safeX - 0.5 || sbR > W - safeX + 0.5 || sb.y < safeY - 0.5 || sbB > maxBottom + 0.5) {
+          if (sb.x < safeLeft - 0.5 || sbR > safeRight + 0.5 || sb.y < safeTop - 0.5 || sbB > vpMaxBottom + 0.5) {
             subViolationCount += 1;
             if (!firstSubViolation) firstSubViolation = sb;
           }
@@ -3535,11 +3806,12 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
             rule: 'safe-margin',
             nodeIds: [entry.id],
             details: {
+              ...vpDetails,
               nodeType: entry.type,
               subBoundId: firstSubViolation.id,
               subViolationCount,
               bounds: firstSubViolation,
-              safeBox: { left: safeX, top: safeY, right: W - safeX, bottom: maxBottom },
+              safeBox: { left: safeLeft, top: safeTop, right: safeRight, bottom: vpMaxBottom },
               hasTimelineRuler: hasVisibleRuler,
             },
           });
@@ -3574,12 +3846,18 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
     for (let i = 0; i < activeNodes.length; i++) {
       const a = activeNodes[i];
       if (a.allowOverlap || a.isBackdrop) continue;
-      if (!a.screenBounds || a.screenBounds.width <= 0 || a.screenBounds.height <= 0) continue;
+      const aBox = a.clippedScreenBounds ?? a.screenBounds;
+      if (!aBox || aBox.width <= 0 || aBox.height <= 0) continue;
 
       for (let j = i + 1; j < activeNodes.length; j++) {
         const b = activeNodes[j];
         if (b.allowOverlap || b.isBackdrop) continue;
-        if (!b.screenBounds || b.screenBounds.width <= 0 || b.screenBounds.height <= 0) continue;
+        if (a.node === b.node) continue;
+        if (multiCam && a.viewportId !== null && b.viewportId !== null && a.viewportId !== b.viewportId) {
+          continue;
+        }
+        const bBox = b.clippedScreenBounds ?? b.screenBounds;
+        if (!bBox || bBox.width <= 0 || bBox.height <= 0) continue;
 
         // Exempt TimelineRuler HUD vs non-HUD (handled by safe-margin rule)
         if ((a.type === 'TimelineRuler' && !b.isHud) || (b.type === 'TimelineRuler' && !a.isHud)) {
@@ -3620,7 +3898,7 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
           }
         }
 
-        const area = intersectionArea(a.screenBounds, b.screenBounds);
+        const area = intersectionArea(aBox, bBox);
         if (area > frameMaxOverlap) frameMaxOverlap = area;
         if (area > maxOverlapAreaPx) maxOverlapAreaPx = area;
 
@@ -3631,9 +3909,10 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
             rule: 'overlap',
             nodeIds: [a.id, b.id],
             details: {
+              ...(a.viewportId !== null ? { viewportId: a.viewportId } : {}),
               areaPx: Number(area.toFixed(2)),
-              boxA: a.screenBounds,
-              boxB: b.screenBounds,
+              boxA: aBox,
+              boxB: bBox,
             },
           });
         }
@@ -3642,8 +3921,11 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
 
     // 4. Negative Space (exact sweep-line union of active non-backdrop, non-allowOverlap, non-TimelineRuler)
     const fgBoxes = activeNodes
-      .filter((n) => !n.isBackdrop && !n.allowOverlap && n.type !== 'TimelineRuler' && n.screenBounds.width > 0 && n.screenBounds.height > 0)
-      .map((n) => n.screenBounds);
+      .filter((n) => {
+        const nb = n.clippedScreenBounds ?? n.screenBounds;
+        return !n.isBackdrop && !n.allowOverlap && n.type !== 'TimelineRuler' && nb && nb.width > 0 && nb.height > 0;
+      })
+      .map((n) => n.clippedScreenBounds ?? n.screenBounds);
     const unionArea = computeRectUnionArea(fgBoxes, W, H);
     const negativeSpaceRatio = clamp(1 - unionArea / (W * H), 0, 1);
     if (negativeSpaceRatio < minNegativeSpaceRatio) {
@@ -3715,6 +3997,7 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
     const stageBgRgba = parseColorToRgba(stage.bg ?? PALETTE.bg) ?? [6, 6, 8, 255];
     for (const entry of activeNodes) {
       if (entry.type !== 'TextNode' || entry.opacity < 0.8) continue;
+      const baseBgRgba = (entry.viewportBg ? parseColorToRgba(entry.viewportBg) : null) ?? stageBgRgba;
       const resolvedSpans = typeof entry.node?.getResolvedSpans === 'function'
         ? entry.node.getResolvedSpans()
         : (Array.isArray(entry.node?.spans) ? entry.node.spans : null);
@@ -3734,8 +4017,8 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
             ]
           : null;
         const effBg = scaledSpanBg
-          ? (scaledSpanBg[3] < 255 ? compositeOver(scaledSpanBg, stageBgRgba) : scaledSpanBg)
-          : stageBgRgba;
+          ? (scaledSpanBg[3] < 255 ? compositeOver(scaledSpanBg, baseBgRgba) : scaledSpanBg)
+          : baseBgRgba;
         const scaledFg = [
           fgRgba[0],
           fgRgba[1],

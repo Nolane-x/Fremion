@@ -776,7 +776,8 @@ export class Composition {
 
     timeline.registerRoot(stage.root);
     timeline.registerRoot(stage.hud);
-    timeline.registerCamera(stage.camera);
+    const initialCamera = stage.camera;
+    timeline.registerCamera(initialCamera);
 
     const baseProps = this._resolvedProps ?? this.defaultProps;
     const props = { ...baseProps, ...(inputProps || {}) };
@@ -790,7 +791,19 @@ export class Composition {
       fps: this.fps,
       durationInFrames: this.durationInFrames,
       stage,
-      camera: stage.camera,
+      get camera() {
+        return stage.camera;
+      },
+      set camera(nextCamera) {
+        const prevCam = stage.camera;
+        stage.setCamera(nextCamera);
+        if (prevCam && prevCam !== stage.camera && typeof timeline.unregisterCamera === 'function') {
+          timeline.unregisterCamera(prevCam);
+        }
+        if (typeof timeline.registerCamera === 'function') {
+          timeline.registerCamera(stage.camera);
+        }
+      },
       timeline,
       audio: services.audio ?? null,
       assets: services.assets ?? null,
@@ -835,6 +848,15 @@ export class Composition {
       const setupResult = await setupFn(ctx);
       if (setupResult !== undefined) {
         ctx.setupResult = setupResult;
+      }
+    }
+
+    if (stage.camera !== initialCamera) {
+      if (typeof timeline.unregisterCamera === 'function') {
+        timeline.unregisterCamera(initialCamera);
+      }
+      if (typeof timeline.registerCamera === 'function') {
+        timeline.registerCamera(stage.camera);
       }
     }
 

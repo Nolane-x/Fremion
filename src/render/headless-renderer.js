@@ -1265,7 +1265,63 @@ async function initializeHarnessInPage(cdp, { sceneDef, props, layoutSidecar = n
       const computeStaticStateKey = (frame, dedupGrain = false) => {
         if (typeof comp._evaluate === 'function') return null;
         const cam = ctx.stage?.camera;
-        if (!cam || cam.driftAmp > 0 || cam.shakeTrauma > 0) return null;
+        if (!cam) return null;
+
+        let serializedCam;
+        const getEffectiveCamPose = (c) => (typeof c?.getEffectivePose === 'function' ? c.getEffectivePose() : c);
+        if (cam.isMultiCamera === true && typeof cam.getOrderedViewports === 'function') {
+          const orderedVps = cam.getOrderedViewports();
+          const vpKeys = [];
+          const stW = ctx.stage?.width ?? 1920;
+          const stH = ctx.stage?.height ?? 1080;
+          for (const vp of orderedVps) {
+            if (!vp) continue;
+            const vc = vp.camera;
+            const eff = vc ? getEffectiveCamPose(vc) : null;
+            if (vp.visible !== false) {
+              if (!eff || eff.driftAmp > 0 || eff.shakeTrauma > 0) return null;
+              if (typeof vc.hasUpdaters === 'function' && vc.hasUpdaters({ activeOnly: true })) return null;
+            }
+            const rect = typeof vp.resolveRect === 'function' ? vp.resolveRect(stW, stH) : { x: vp.x, y: vp.y, width: vp.width, height: vp.height };
+            vpKeys.push({
+              id: vp.id,
+              rect,
+              visible: vp.visible !== false,
+              zIndex: vp.zIndex ?? 0,
+              bg: vp.bg ?? null,
+              borderColor: vp.borderColor ?? null,
+              borderWidth: vp.borderWidth ?? 0,
+              borderRadius: vp.borderRadius ?? 0,
+              label: vp.label ?? '',
+              labelColor: vp.labelColor ?? '#A1A1AA',
+              labelFontSize: vp.labelFontSize ?? 14,
+              includeHud: Boolean(vp.includeHud),
+              nodeFilter: typeof vp.nodeFilter === 'function' ? getFnTag(vp.nodeFilter) : null,
+              camera: eff ? {
+                x: eff.x,
+                y: eff.y,
+                zoom: eff.zoom,
+                rotation: eff.rotation,
+                shakeTrauma: eff.shakeTrauma,
+                driftAmp: eff.driftAmp,
+              } : null,
+            });
+          }
+          serializedCam = { isMultiCamera: true, viewports: vpKeys };
+        } else {
+          const eff = getEffectiveCamPose(cam);
+          if (!eff || eff.driftAmp > 0 || eff.shakeTrauma > 0) return null;
+          if (typeof cam.hasUpdaters === 'function' && cam.hasUpdaters({ activeOnly: true })) return null;
+          serializedCam = {
+            x: eff.x,
+            y: eff.y,
+            zoom: eff.zoom,
+            rotation: eff.rotation,
+            shakeTrauma: eff.shakeTrauma,
+            driftAmp: eff.driftAmp,
+          };
+        }
+
         const tSec = frame / targetFps;
         if (hasActiveActionAt(ctx.timeline, tSec, 1 / targetFps)) return null;
 
@@ -1338,14 +1394,7 @@ async function initializeHarnessInPage(cdp, { sceneDef, props, layoutSidecar = n
                   : 0,
               }
             : {}),
-          cam: {
-            x: cam.x,
-            y: cam.y,
-            zoom: cam.zoom,
-            rotation: cam.rotation,
-            shakeTrauma: cam.shakeTrauma,
-            driftAmp: cam.driftAmp,
-          },
+          cam: serializedCam,
           root: rootTree,
           hud: hudTree,
         };

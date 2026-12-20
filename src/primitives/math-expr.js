@@ -2399,9 +2399,18 @@ export class MathExpr extends Node {
       const el = this._ensureDomRendered();
       const partEl = this._partElements.get(key) || this._partElements.get(target.canonicalId);
       if (el && el.isConnected && partEl && el.offsetWidth > 0 && el.offsetHeight > 0 && typeof partEl.getBoundingClientRect === 'function') {
-        const prevTransform = el.style.transform;
+        const savedTransforms = [];
+        let cur = el;
+        while (cur && cur.nodeType === 1) {
+          if (cur.id === 'fm-math-layer') break;
+          if (cur === document.body || cur === document.documentElement) break;
+          if (cur.style && (cur === el || (cur.style.transform && cur.style.transform !== 'none'))) {
+            savedTransforms.push([cur, cur.style.transform]);
+            cur.style.transform = 'none';
+          }
+          cur = cur.parentNode;
+        }
         try {
-          el.style.transform = 'none';
           const elRect = el.getBoundingClientRect();
           const partRect = partEl.getBoundingClientRect();
           if (elRect.width > 0 && elRect.height > 0 && partRect.width > 0 && partRect.height > 0) {
@@ -2417,7 +2426,9 @@ export class MathExpr extends Node {
             };
           }
         } finally {
-          el.style.transform = prevTransform;
+          for (let i = savedTransforms.length - 1; i >= 0; i--) {
+            savedTransforms[i][0].style.transform = savedTransforms[i][1];
+          }
         }
       }
     }

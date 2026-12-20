@@ -1772,6 +1772,8 @@ export class Node {
    */
   render(ctx, t, stage) {
     if (!this.visible || this.opacity <= 0.001) return;
+    const activeFilter = typeof stage?._activeNodeFilter === 'function' ? stage._activeNodeFilter : null;
+    if (activeFilter && !activeFilter(this)) return;
 
     ctx.save();
     ctx.globalAlpha *= Math.max(0, Math.min(1, this.opacity));
@@ -1837,6 +1839,7 @@ export class Node {
     if (this.children.length > 0) {
       const sorted = this.children.slice().sort((a, b) => safeZIndex(a) - safeZIndex(b));
       for (const child of sorted) {
+        if (activeFilter && !activeFilter(child)) continue;
         child.render(ctx, t, stage);
       }
     }

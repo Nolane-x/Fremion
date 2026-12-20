@@ -6,10 +6,218 @@
  * - Safe in Node headless environments when `document` is absent
  */
 
-import { PALETTE, LAYOUT } from './palette.js';
+import { PALETTE, TYPOGRAPHY, LAYOUT } from './palette.js';
 import { Node, Group, mulMatrix, invertMatrix, transformPoint, normalizeClipRect, normalizeClipShape, quantizeFrame, quantizeTime } from './node.js';
 import { Camera } from './camera.js';
+import { isMultiCamera } from './multi-camera.js';
 import { createPrng, deriveSeed } from './prng.js';
+
+function traceViewportPath(ctx, rect, borderRadius = 0) {
+  const { x, y, width: w, height: h } = rect;
+  const r = Math.max(0, Math.min(borderRadius || 0, w * 0.5, h * 0.5));
+  ctx.beginPath();
+  if (r > 1e-6) {
+    if (typeof ctx.roundRect === 'function') {
+      ctx.roundRect(x, y, w, h, r);
+    } else {
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    }
+  } else {
+    ctx.rect(x, y, w, h);
+  }
+}
+
+function parseCssColorAlpha(color) {
+  if (!color || typeof color !== 'string') return 0;
+  const s = color.trim().toLowerCase();
+  if (!s || s === 'transparent' || s === 'none') return 0;
+  if (s.startsWith('#')) {
+    if (s.length === 5) {
+      const a = parseInt(s[4] + s[4], 16);
+      return Number.isFinite(a) ? Math.max(0, Math.min(1, a / 255)) : 1;
+    }
+    if (s.length === 9) {
+      const a = parseInt(s.slice(7, 9), 16);
+      return Number.isFinite(a) ? Math.max(0, Math.min(1, a / 255)) : 1;
+    }
+    return 1;
+  }
+  const slashMatch = s.match(/\/\s*([+-]?(?:\d+\.?\d*|\.\d+))(%?)\s*\)$/);
+  if (slashMatch) {
+    const raw = parseFloat(slashMatch[1]);
+    if (!Number.isFinite(raw)) return 1;
+    return Math.max(0, Math.min(1, slashMatch[2] === '%' ? raw / 100 : raw));
+  }
+  const commaMatch = s.match(/^(?:rgba?|hsla?)\(\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*([+-]?(?:\d+\.?\d*|\.\d+))(%?)\s*\)$/);
+  if (commaMatch) {
+    const raw = parseFloat(commaMatch[1]);
+    if (!Number.isFinite(raw)) return 1;
+    return Math.max(0, Math.min(1, commaMatch[2] === '%' ? raw / 100 : raw));
+  }
+  return 1;
+}
+
+function buildViewportOcclusionMask(rect, occluders) {
+  if (!occluders || occluders.length === 0) return '';
+  const wStr = fmtClipPx(rect.width);
+  const hStr = fmtClipPx(rect.height);
+  let holes = '';
+  for (let i = 0; i < occluders.length; i++) {
+    const occ = occluders[i];
+    const alpha = Math.max(0, Math.min(1, occ.bgAlpha ?? 1));
+    if (alpha <= 0.001) continue;
+    const opaqueBg = alpha >= 0.999;
+    const opaqueBorder = occ.borderColor && occ.borderWidth > 0 && parseCssColorAlpha(occ.borderColor) >= 0.999;
+    const halfB = opaqueBg && opaqueBorder ? occ.borderWidth * 0.5 : 0;
+    const ox = fmtClipPx(occ.rect.x - rect.x - halfB);
+    const oy = fmtClipPx(occ.rect.y - rect.y - halfB);
+    const ow = fmtClipPx(occ.rect.width + halfB * 2);
+    const oh = fmtClipPx(occ.rect.height + halfB * 2);
+    const rawR = occ.borderRadius > 0 ? occ.borderRadius + halfB : 0;
+    const r = fmtClipPx(Math.max(0, Math.min(rawR, ow * 0.5, oh * 0.5)));
+    const opacityAttr = opaqueBg ? '' : ` fill-opacity="${fmtClipPx(alpha)}"`;
+    holes += r > 1e-6
+      ? `<rect x="${ox}" y="${oy}" width="${ow}" height="${oh}" rx="${r}" ry="${r}" fill="black"${opacityAttr}/>`
+      : `<rect x="${ox}" y="${oy}" width="${ow}" height="${oh}" fill="black"${opacityAttr}/>`;
+  }
+  if (!holes) return '';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${wStr}" height="${hStr}"><defs><mask id="m"><rect width="${wStr}" height="${hStr}" fill="white"/>${holes}</mask></defs><rect width="${wStr}" height="${hStr}" fill="white" mask="url(#m)"/></svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+}
+
+const SVG_URL_REF_ATTRS = [
+  'fill',
+  'stroke',
+  'clip-path',
+  'mask',
+  'filter',
+  'marker-start',
+  'marker-mid',
+  'marker-end',
+  'style',
+];
+const SVG_URL_STYLE_PROPS = [
+  'fill',
+  'stroke',
+  'clipPath',
+  'mask',
+  'maskImage',
+  'filter',
+  'markerStart',
+  'markerMid',
+  'markerEnd',
+];
+const XLINK_NS = 'http://www.w3.org/1999/xlink';
+
+function rescopeClonedDomIds(rootEl, prefix) {
+  if (!rootEl || typeof rootEl !== 'object') return;
+  const idMap = new Map();
+  const allEls = [];
+
+  const collectElements = (el) => {
+    if (!el || typeof el !== 'object') return;
+    allEls.push(el);
+    if (typeof el.getAttribute === 'function') {
+      const oldId = el.getAttribute('id');
+      if (oldId) {
+        const nextId = `${prefix}_${oldId}`;
+        idMap.set(oldId, nextId);
+        el.setAttribute('id', nextId);
+      }
+    } else if (typeof el.id === 'string' && el.id.length > 0) {
+      const nextId = `${prefix}_${el.id}`;
+      idMap.set(el.id, nextId);
+      el.id = nextId;
+    }
+    const ch = el.children ?? el.childNodes ?? null;
+    if (ch && typeof ch.length === 'number') {
+      for (let i = 0; i < ch.length; i++) {
+        collectElements(ch[i]);
+      }
+    }
+  };
+
+  collectElements(rootEl);
+  if (idMap.size === 0) return;
+
+  const rewriteUrlRefs = (val) => {
+    if (typeof val !== 'string' || !val.includes('#')) return val;
+    return val.replace(/url\(\s*(["']?)#([^\s"')]+)\1\s*\)/gi, (match, quote, refId) => {
+      const mapped = idMap.get(refId);
+      return mapped ? `url(${quote}#${mapped}${quote})` : match;
+    });
+  };
+
+  const rewriteHashRef = (val) => {
+    if (typeof val !== 'string' || !val.startsWith('#')) return val;
+    const mapped = idMap.get(val.slice(1));
+    return mapped ? `#${mapped}` : val;
+  };
+
+  for (let i = 0; i < allEls.length; i++) {
+    const el = allEls[i];
+    if (typeof el.getAttribute === 'function' && typeof el.setAttribute === 'function') {
+      for (let a = 0; a < SVG_URL_REF_ATTRS.length; a++) {
+        const attr = SVG_URL_REF_ATTRS[a];
+        const raw = el.getAttribute(attr);
+        if (raw && raw.includes('#')) {
+          const updated = rewriteUrlRefs(raw);
+          if (updated !== raw) {
+            el.setAttribute(attr, updated);
+          }
+        }
+      }
+      const href = el.getAttribute('href');
+      if (href && href.startsWith('#')) {
+        const updated = rewriteHashRef(href);
+        if (updated !== href) {
+          el.setAttribute('href', updated);
+        }
+      }
+      const hasNsXlink = typeof el.hasAttributeNS === 'function' && el.hasAttributeNS(XLINK_NS, 'href');
+      const xlinkHref = hasNsXlink && typeof el.getAttributeNS === 'function'
+        ? el.getAttributeNS(XLINK_NS, 'href')
+        : el.getAttribute('xlink:href');
+      if (xlinkHref && xlinkHref.startsWith('#')) {
+        const updated = rewriteHashRef(xlinkHref);
+        if (updated !== xlinkHref) {
+          if (hasNsXlink && typeof el.setAttributeNS === 'function') {
+            el.setAttributeNS(XLINK_NS, 'xlink:href', updated);
+          } else {
+            el.setAttribute('xlink:href', updated);
+          }
+        }
+      }
+    }
+    if (el.style && typeof el.style === 'object') {
+      for (let p = 0; p < SVG_URL_STYLE_PROPS.length; p++) {
+        const prop = SVG_URL_STYLE_PROPS[p];
+        const raw = el.style[prop];
+        if (typeof raw === 'string' && raw.includes('#')) {
+          const updated = rewriteUrlRefs(raw);
+          if (updated !== raw) {
+            el.style[prop] = updated;
+          }
+        }
+      }
+    }
+  }
+}
+
+function nodePassesFilter(node, filterFn, stopParent = null) {
+  if (typeof filterFn !== 'function') return true;
+  let curr = node;
+  while (curr && curr !== stopParent) {
+    if (!filterFn(curr)) return false;
+    curr = curr.parent;
+  }
+  return true;
+}
 
 const VALID_Z_INDEX_MODES = new Set(['local', 'global']);
 
@@ -432,7 +640,12 @@ export class Stage {
     this._idCounters = new Map();
     this._updaterSeq = 0;
     this._managedMathEls = new WeakSet();
+    this._vpMathLayers = new Map();
+    this._activeNodeFilter = null;
     this.camera = opts.camera || new Camera({ seed: this.seed });
+    if (typeof this.camera?._attachStage === 'function') {
+      this.camera._attachStage(this);
+    }
     this.root = new Group({ id: 'stage_root', stage: this });
     this.hud = new Group({ id: 'stage_hud', parallax: 0, stage: this });
 
@@ -441,6 +654,66 @@ export class Stage {
     this._grainCanvas = null;
     this._layoutPasses = [];
     this._trackers = new Map();
+  }
+
+  setCamera(camera) {
+    if (
+      !camera
+      || typeof camera !== 'object'
+      || Array.isArray(camera)
+      || (!isMultiCamera(camera) && typeof camera.applyTransform !== 'function')
+    ) {
+      throw new TypeError('Stage.setCamera requires a Camera, MovingCamera, StaticCamera, or MultiCamera instance');
+    }
+    this.camera = camera;
+    if (typeof camera._attachStage === 'function') {
+      camera._attachStage(this);
+    }
+    if (!isMultiCamera(camera)) {
+      this._cleanupMultiViewportMathLayers(this._resolveMathLayer());
+    }
+    return this;
+  }
+
+  _cleanupMultiViewportMathLayers(layer) {
+    if (this._vpMathLayers && this._vpMathLayers.size > 0) {
+      for (const vpDiv of this._vpMathLayers.values()) {
+        const children = vpDiv?.children ?? vpDiv?.childNodes ?? null;
+        if (children && typeof children[Symbol.iterator] === 'function') {
+          for (const ch of Array.from(children)) {
+            if (!ch || ch._fmVpClone || ch._fmWrappedMathEl?._fmVpClone) continue;
+            const targetEl = ch._fmWrappedMathEl ?? ch;
+            if (this._managedMathEls.has(targetEl) && layer && typeof layer.appendChild === 'function') {
+              if (Array.isArray(targetEl._fmClipWrappers) && targetEl._fmClipWrappers.length > 0) {
+                const outer = targetEl._fmClipWrappers[0];
+                if (outer) outer._fmWrappedMathEl = null;
+                targetEl._fmClipWrappers = null;
+              }
+              layer.appendChild(targetEl);
+            }
+          }
+        }
+        if (vpDiv?.parentNode && typeof vpDiv.parentNode.removeChild === 'function') {
+          vpDiv.parentNode.removeChild(vpDiv);
+        } else if (typeof vpDiv?.remove === 'function') {
+          vpDiv.remove();
+        }
+      }
+      this._vpMathLayers.clear();
+    }
+    const layerChildren = layer?.children ?? layer?.childNodes ?? null;
+    if (layerChildren && typeof layerChildren[Symbol.iterator] === 'function') {
+      for (const childEl of Array.from(layerChildren)) {
+        if (!childEl || typeof childEl !== 'object') continue;
+        if (childEl._fmVpClone === true || childEl._fmWrappedMathEl?._fmVpClone === true || childEl._fmVpContainer === true) {
+          if (childEl.parentNode && typeof childEl.parentNode.removeChild === 'function') {
+            childEl.parentNode.removeChild(childEl);
+          } else if (typeof childEl.remove === 'function') {
+            childEl.remove();
+          }
+        }
+      }
+    }
   }
 
   get zIndexMode() {
@@ -794,15 +1067,21 @@ export class Stage {
     return entries;
   }
 
-  _renderGlobalEntry(ctx, entry, W, H, t) {
+  _renderGlobalEntry(ctx, entry, W, H, t, cameraOverride = null, filterFn = null) {
     const { node, kind, parallax, stopParent } = entry;
     if (!node || !node.visible || (node.opacity ?? 1) <= 0.001) return;
+    if (filterFn && !nodePassesFilter(node, filterFn, stopParent)) return;
 
+    const cam = cameraOverride || this.camera;
     ctx.save();
-    this.camera.applyTransform(ctx, W, H, t, parallax);
+    cam.applyTransform(ctx, W, H, t, parallax);
     if (kind === 'subtree') {
       applyAncestorTransform(ctx, node, stopParent);
-      node.render(ctx, t, this);
+      if (filterFn) {
+        this._renderNodeFiltered(ctx, node, t, filterFn);
+      } else {
+        node.render(ctx, t, this);
+      }
     } else {
       if (typeof ctx.transform === 'function') {
         const rm = getRelativeMatrix(node, stopParent);
@@ -825,11 +1104,556 @@ export class Stage {
     ctx.restore();
   }
 
+  _renderNodeFiltered(ctx, node, t, filterFn) {
+    if (!node || !node.visible || (node.opacity ?? 1) <= 0.001) return;
+    if (!filterFn(node)) return;
+    const prevFilter = this._activeNodeFilter;
+    this._activeNodeFilter = filterFn;
+    try {
+      node.render(ctx, t, this);
+    } finally {
+      this._activeNodeFilter = prevFilter;
+    }
+  }
+
+  _drawViewportLabel(ctx, rect, vp) {
+    const labelText = String(vp.label ?? '').normalize('NFC').trim();
+    if (!labelText || typeof ctx.fillText !== 'function') return;
+
+    const fontSize = vp.labelFontSize ?? 14;
+    const padX = 10;
+    const padY = 5;
+    const x0 = rect.x + 12;
+    const y0 = rect.y + 12;
+
+    ctx.save();
+    ctx.font = `600 ${fontSize}px ${TYPOGRAPHY.sans}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const textW = typeof ctx.measureText === 'function'
+      ? Math.max(fontSize * 1.5, ctx.measureText(labelText).width)
+      : labelText.length * fontSize * 0.58;
+    const boxW = Math.min(rect.width - 24, textW + padX * 2);
+    const boxH = fontSize + padY * 2;
+
+    if (boxW > 4 && boxH > 4) {
+      traceViewportPath(ctx, { x: x0, y: y0, width: boxW, height: boxH }, 6);
+      ctx.fillStyle = 'rgba(6, 6, 8, 0.78)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(82, 82, 91, 0.55)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = vp.labelColor ?? '#A1A1AA';
+      ctx.fillText(labelText, x0 + padX, y0 + boxH * 0.5 + 0.5, Math.max(1, boxW - padX * 2));
+    }
+    ctx.restore();
+  }
+
+  _syncMultiViewportMathLayer(layer, t, frameOpt = null, globalEntries = null) {
+    const W = this.width;
+    const H = this.height;
+    const doc = layer.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    const resolvedEntries = this.camera.getOrderedViewports()
+      .filter((vp) => vp && vp.visible !== false)
+      .map((vp) => ({ vp, rect: vp.resolveRect(W, H) }))
+      .filter(({ rect }) => rect && rect.width > 0 && rect.height > 0 && Number.isFinite(rect.x) && Number.isFinite(rect.y));
+    const orderedViewports = resolvedEntries.map((entry) => entry.vp);
+    const resolvedRects = resolvedEntries.map((entry) => entry.rect);
+    const activeVpIds = new Set(orderedViewports.map((vp) => vp.id));
+
+    // Remove stale viewport containers (moving any canonical managed math elements back to layer first)
+    for (const [vpId, vpDiv] of [...this._vpMathLayers.entries()]) {
+      if (!activeVpIds.has(vpId)) {
+        const ch = vpDiv?.children ?? vpDiv?.childNodes ?? null;
+        if (ch && typeof ch[Symbol.iterator] === 'function') {
+          for (const item of Array.from(ch)) {
+            if (!item || item._fmVpClone || item._fmWrappedMathEl?._fmVpClone) continue;
+            const targetEl = item._fmWrappedMathEl ?? item;
+            if (this._managedMathEls.has(targetEl) && typeof layer.appendChild === 'function') {
+              if (Array.isArray(targetEl._fmClipWrappers) && targetEl._fmClipWrappers.length > 0) {
+                const outer = targetEl._fmClipWrappers[0];
+                if (outer) outer._fmWrappedMathEl = null;
+                targetEl._fmClipWrappers = null;
+              }
+              layer.appendChild(targetEl);
+            }
+          }
+        }
+        if (vpDiv?.parentNode && typeof vpDiv.parentNode.removeChild === 'function') {
+          vpDiv.parentNode.removeChild(vpDiv);
+        } else if (typeof vpDiv?.remove === 'function') {
+          vpDiv.remove();
+        }
+        this._vpMathLayers.delete(vpId);
+      }
+    }
+
+    const unwrapClipWrappersInto = (el, host) => {
+      const wrappers = el._fmClipWrappers;
+      if (Array.isArray(wrappers) && wrappers.length > 0) {
+        if (host && el.parentNode !== host && typeof host.appendChild === 'function') {
+          host.appendChild(el);
+        }
+        const outer = wrappers[0];
+        if (outer) outer._fmWrappedMathEl = null;
+        if (outer?.parentNode && typeof outer.parentNode.removeChild === 'function') {
+          outer.parentNode.removeChild(outer);
+        } else if (typeof outer?.remove === 'function') {
+          outer.remove();
+        }
+        el._fmClipWrappers = null;
+      }
+    };
+
+    const removeVpClones = (vpDiv) => {
+      const ch = vpDiv?.children ?? vpDiv?.childNodes ?? null;
+      if (!ch || typeof ch[Symbol.iterator] !== 'function') return;
+      for (const item of Array.from(ch)) {
+        if (item && (item._fmVpClone === true || item._fmWrappedMathEl?._fmVpClone === true)) {
+          if (item.parentNode && typeof item.parentNode.removeChild === 'function') {
+            item.parentNode.removeChild(item);
+          } else if (typeof item.remove === 'function') {
+            item.remove();
+          }
+        }
+      }
+    };
+
+    const usedOriginalEls = new Set();
+    const visitedOriginalEls = new Set();
+
+    const applyDomPlacement = (el, host, node, cam, viewW, viewH, effectiveOpacity, effectiveParallax, ancestorClips, zOrder, isClone, measureEl) => {
+      if (!el.style) {
+        if (el.parentNode !== host && typeof host.appendChild === 'function') {
+          host.appendChild(el);
+        }
+        return;
+      }
+      el.style.position = 'absolute';
+      el.style.left = '0px';
+      el.style.top = '0px';
+      el.style.transformOrigin = '0 0';
+
+      const camMat = cam.getTransformMatrix(viewW, viewH, t, effectiveParallax);
+      const m = mulMatrix(camMat, node.getWorldMatrix());
+      const transformStr = `matrix(${m[0]}, ${m[1]}, ${m[2]}, ${m[3]}, ${m[4]}, ${m[5]}) translate(-50%, -50%)`;
+      const { clipPaths, width: clipW, height: clipH } = computeDomClipPaths(node, measureEl || el, ancestorClips);
+      const canWrap = clipPaths.length > 1 && doc && typeof doc.createElement === 'function';
+
+      if (canWrap) {
+        const needed = clipPaths.length - 1;
+        let wrappers = !isClone && Array.isArray(el._fmClipWrappers) ? el._fmClipWrappers : null;
+        if (!wrappers || wrappers.length !== needed) {
+          if (!isClone) unwrapClipWrappersInto(el, host);
+          wrappers = [];
+          for (let wi = 0; wi < needed; wi++) {
+            const div = doc.createElement('div');
+            if (div.dataset) div.dataset.fmClipWrapper = String(wi);
+            if (isClone) div._fmVpClone = true;
+            wrappers.push(div);
+          }
+          for (let wi = 0; wi < needed - 1; wi++) {
+            wrappers[wi].appendChild(wrappers[wi + 1]);
+          }
+          wrappers[needed - 1].appendChild(el);
+          wrappers[0]._fmWrappedMathEl = el;
+          if (typeof host.appendChild === 'function') {
+            host.appendChild(wrappers[0]);
+          }
+          if (!isClone) el._fmClipWrappers = wrappers;
+        } else {
+          wrappers[0]._fmWrappedMathEl = el;
+          if (wrappers[0].parentNode !== host && typeof host.appendChild === 'function') {
+            host.appendChild(wrappers[0]);
+          }
+          if (el.parentNode !== wrappers[needed - 1]) {
+            wrappers[needed - 1].appendChild(el);
+          }
+        }
+
+        const outer = wrappers[0];
+        outer.style.position = 'absolute';
+        outer.style.left = '0px';
+        outer.style.top = '0px';
+        outer.style.width = `${fmtClipPx(clipW)}px`;
+        outer.style.height = `${fmtClipPx(clipH)}px`;
+        outer.style.transformOrigin = '0 0';
+        outer.style.transform = transformStr;
+        outer.style.opacity = String(effectiveOpacity);
+        outer.style.visibility = 'visible';
+        outer.style.zIndex = String(zOrder);
+        outer.style.clipPath = clipPaths[0];
+
+        for (let wi = 1; wi < needed; wi++) {
+          const mid = wrappers[wi];
+          mid.style.position = 'absolute';
+          mid.style.left = '0px';
+          mid.style.top = '0px';
+          mid.style.width = `${fmtClipPx(clipW)}px`;
+          mid.style.height = `${fmtClipPx(clipH)}px`;
+          mid.style.clipPath = clipPaths[wi];
+        }
+
+        el.style.transform = 'none';
+        el.style.opacity = '1';
+        el.style.visibility = 'visible';
+        el.style.zIndex = '';
+        el.style.clipPath = clipPaths[clipPaths.length - 1];
+      } else {
+        if (!isClone) unwrapClipWrappersInto(el, host);
+        if (el.parentNode !== host && typeof host.appendChild === 'function') {
+          host.appendChild(el);
+        }
+        el.style.transform = transformStr;
+        el.style.opacity = String(effectiveOpacity);
+        el.style.visibility = 'visible';
+        el.style.zIndex = String(zOrder);
+        el.style.clipPath = clipPaths[0] ?? '';
+      }
+    };
+
+    const syncViewportMath = (vp, vpIdx, vpDiv, rect) => {
+      let zOrder = 1;
+      const safeVpTag = `fm_vp_${vpIdx}_${String(vp.id).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+      const filterFn = typeof vp.nodeFilter === 'function' ? vp.nodeFilter : null;
+
+      const syncNodeInVp = (node, effectiveOpacity, effectiveVisible, effectiveParallax, ancestorClips) => {
+        const el = typeof node.getDomElement === 'function' ? node.getDomElement() : node._domElement;
+        if (!el) return;
+        this._managedMathEls.add(el);
+        visitedOriginalEls.add(el);
+        if (!effectiveVisible || effectiveOpacity <= 0.001) return;
+
+        if (!usedOriginalEls.has(el)) {
+          usedOriginalEls.add(el);
+          const wasConnected = Boolean(el.isConnected);
+          if (!wasConnected && el.parentNode !== vpDiv && typeof vpDiv.appendChild === 'function') {
+            vpDiv.appendChild(el);
+            if (el.isConnected && typeof node._syncDomTransform === 'function') {
+              node._syncDomTransform();
+            }
+          }
+          applyDomPlacement(el, vpDiv, node, vp.camera, rect.width, rect.height, effectiveOpacity, effectiveParallax, ancestorClips, zOrder++, false, el);
+        } else if (typeof el.cloneNode === 'function') {
+          const clone = el.cloneNode(true);
+          clone._fmVpClone = true;
+          if (clone.dataset) {
+            clone.dataset.fmVpClone = '1';
+            clone.dataset.viewportId = vp.id;
+          }
+          rescopeClonedDomIds(clone, safeVpTag);
+          if (clone.style) {
+            clone.style.transform = '';
+            clone.style.clipPath = '';
+          }
+          applyDomPlacement(clone, vpDiv, node, vp.camera, rect.width, rect.height, effectiveOpacity, effectiveParallax, ancestorClips, zOrder++, true, el);
+        }
+      };
+
+      const visitVp = (node, parentOpacity, parentVisible, inheritedParallax, ancestorClips = []) => {
+        if (!node || typeof node !== 'object') return;
+        if (filterFn && !filterFn(node)) return;
+        const effectiveVisible = parentVisible && node.visible !== false;
+        const effectiveOpacity = parentOpacity * Math.max(0, Math.min(1, node.opacity ?? 1));
+        syncNodeInVp(node, effectiveOpacity, effectiveVisible, inheritedParallax, ancestorClips);
+
+        if (node.children && node.children.length > 0) {
+          let nextClips = ancestorClips;
+          if (node.clipRect || node.clipShape) {
+            const wm = node.getWorldMatrix();
+            nextClips = [...ancestorClips];
+            if (node.clipRect) {
+              nextClips.push({ kind: 'rect', cr: normalizeClipRect(node.clipRect), worldMat: wm });
+            }
+            if (node.clipShape) {
+              nextClips.push({ kind: 'shape', cs: normalizeClipShape(node.clipShape), worldMat: wm });
+            }
+          }
+          const sortedChildren = node.children.slice().sort((a, b) => safeZIndex(a) - safeZIndex(b));
+          for (const child of sortedChildren) {
+            visitVp(child, effectiveOpacity, effectiveVisible, inheritedParallax, nextClips);
+          }
+        }
+      };
+
+      if (this.zIndexMode === 'global') {
+        const frameArg = Number.isInteger(frameOpt)
+          ? frameOpt
+          : Math.round((Number.isFinite(t) ? t : 0) * this.fps);
+        const entries = globalEntries ?? this._collectGlobalEntries(t, frameArg);
+        for (const entry of entries) {
+          const isHudPass = entry.layerPass === 2 || entry.layerPass === 3;
+          if (isHudPass && !vp.includeHud) continue;
+          if (filterFn && !nodePassesFilter(entry.node, filterFn, entry.stopParent)) continue;
+          if (entry.kind === 'subtree') {
+            visitVp(entry.node, 1, true, entry.parallax, []);
+          } else {
+            syncNodeInVp(entry.node, Math.max(0, Math.min(1, entry.node.opacity ?? 1)), entry.node.visible !== false, entry.parallax, []);
+          }
+        }
+      } else {
+        const worldNodes = this.root.children
+          .filter((n) => !n.overlay)
+          .sort((a, b) => {
+            const dp = (a.parallax ?? 1) - (b.parallax ?? 1);
+            return dp !== 0 ? dp : (safeZIndex(a) - safeZIndex(b));
+          });
+        for (const node of worldNodes) {
+          visitVp(node, 1, true, node.parallax ?? 1);
+        }
+
+        const worldOverlayNodes = this.root.children
+          .filter((n) => n.overlay === true)
+          .sort((a, b) => safeZIndex(a) - safeZIndex(b));
+        for (const node of worldOverlayNodes) {
+          visitVp(node, 1, true, node.parallax ?? 1);
+        }
+
+        if (vp.includeHud && this.hud) {
+          const hudNodes = this.hud.children
+            .filter((n) => !n.overlay)
+            .sort((a, b) => safeZIndex(a) - safeZIndex(b));
+          for (const node of hudNodes) {
+            visitVp(node, 1, true, 0);
+          }
+          const hudOverlayNodes = this.hud.children
+            .filter((n) => n.overlay === true)
+            .sort((a, b) => safeZIndex(a) - safeZIndex(b));
+          for (const node of hudOverlayNodes) {
+            visitVp(node, 1, true, 0);
+          }
+        }
+      }
+    };
+
+    for (let vpIdx = 0; vpIdx < orderedViewports.length; vpIdx++) {
+      const vp = orderedViewports[vpIdx];
+      const rect = resolvedRects[vpIdx];
+
+      let vpDiv = this._vpMathLayers.get(vp.id);
+      if (!vpDiv) {
+        if (!doc || typeof doc.createElement !== 'function') continue;
+        vpDiv = doc.createElement('div');
+        vpDiv.className = 'fm-vp-math-layer';
+        if (vpDiv.dataset) vpDiv.dataset.viewportId = vp.id;
+        vpDiv._fmVpContainer = true;
+        this._vpMathLayers.set(vp.id, vpDiv);
+      }
+      if (vpDiv.parentNode !== layer && typeof layer.appendChild === 'function') {
+        layer.appendChild(vpDiv);
+      }
+      if (vpDiv.style) {
+        vpDiv.style.position = 'absolute';
+        vpDiv.style.left = `${fmtClipPx(rect.x)}px`;
+        vpDiv.style.top = `${fmtClipPx(rect.y)}px`;
+        vpDiv.style.width = `${fmtClipPx(rect.width)}px`;
+        vpDiv.style.height = `${fmtClipPx(rect.height)}px`;
+        vpDiv.style.overflow = 'hidden';
+        vpDiv.style.pointerEvents = 'none';
+        vpDiv.style.borderRadius = vp.borderRadius > 0 ? `${fmtClipPx(vp.borderRadius)}px` : '';
+        vpDiv.style.zIndex = String(vpIdx + 1);
+
+        const occluders = [];
+        for (let j = vpIdx + 1; j < orderedViewports.length; j++) {
+          const occVp = orderedViewports[j];
+          if (!occVp || !occVp.bg) continue;
+          const bgAlpha = parseCssColorAlpha(occVp.bg);
+          if (bgAlpha <= 0.001) continue;
+          const occRect = resolvedRects[j];
+          if (!occRect || !(occRect.width > 0 && occRect.height > 0) || !Number.isFinite(occRect.x) || !Number.isFinite(occRect.y)) continue;
+          if (
+            occRect.x < rect.x + rect.width
+            && occRect.x + occRect.width > rect.x
+            && occRect.y < rect.y + rect.height
+            && occRect.y + occRect.height > rect.y
+          ) {
+            occluders.push({
+              rect: occRect,
+              bgAlpha,
+              borderRadius: occVp.borderRadius ?? 0,
+              borderWidth: occVp.borderWidth ?? 0,
+              borderColor: occVp.borderColor ?? null,
+            });
+          }
+        }
+        const maskVal = buildViewportOcclusionMask(rect, occluders);
+        vpDiv.style.maskImage = maskVal;
+        vpDiv.style.webkitMaskImage = maskVal;
+        if (maskVal) {
+          vpDiv.style.maskRepeat = 'no-repeat';
+          vpDiv.style.webkitMaskRepeat = 'no-repeat';
+          vpDiv.style.maskSize = '100% 100%';
+          vpDiv.style.webkitMaskSize = '100% 100%';
+        } else {
+          vpDiv.style.maskRepeat = '';
+          vpDiv.style.webkitMaskRepeat = '';
+          vpDiv.style.maskSize = '';
+          vpDiv.style.webkitMaskSize = '';
+        }
+      }
+
+      removeVpClones(vpDiv);
+      syncViewportMath(vp, vpIdx, vpDiv, rect);
+    }
+
+    // Stage-level HUD math nodes (when at least one viewport does not embed HUD)
+    removeVpClones(layer);
+    const allIncludeHud = orderedViewports.length > 0 && orderedViewports.every((vp) => vp.includeHud === true);
+    if (!allIncludeHud && this.hud) {
+      let hudZ = orderedViewports.length + 10;
+      const syncStageHudNode = (node, effectiveOpacity, effectiveVisible, ancestorClips = []) => {
+        const el = typeof node.getDomElement === 'function' ? node.getDomElement() : node._domElement;
+        if (!el) return;
+        this._managedMathEls.add(el);
+        visitedOriginalEls.add(el);
+        if (!effectiveVisible || effectiveOpacity <= 0.001) return;
+        if (!usedOriginalEls.has(el)) {
+          usedOriginalEls.add(el);
+          const wasConnected = Boolean(el.isConnected);
+          if (!wasConnected && el.parentNode !== layer && typeof layer.appendChild === 'function') {
+            layer.appendChild(el);
+            if (el.isConnected && typeof node._syncDomTransform === 'function') {
+              node._syncDomTransform();
+            }
+          }
+          applyDomPlacement(el, layer, node, this.camera, W, H, effectiveOpacity, 0, ancestorClips, hudZ++, false, el);
+        } else if (typeof el.cloneNode === 'function') {
+          const clone = el.cloneNode(true);
+          clone._fmVpClone = true;
+          if (clone.dataset) {
+            clone.dataset.fmVpClone = '1';
+            clone.dataset.viewportId = 'stage_hud';
+          }
+          rescopeClonedDomIds(clone, 'fm_vp_stage_hud');
+          if (clone.style) {
+            clone.style.transform = '';
+            clone.style.clipPath = '';
+          }
+          applyDomPlacement(clone, layer, node, this.camera, W, H, effectiveOpacity, 0, ancestorClips, hudZ++, true, el);
+        }
+      };
+      const visitStageHud = (node, parentOpacity, parentVisible, ancestorClips = []) => {
+        if (!node || typeof node !== 'object') return;
+        const effectiveVisible = parentVisible && node.visible !== false;
+        const effectiveOpacity = parentOpacity * Math.max(0, Math.min(1, node.opacity ?? 1));
+        syncStageHudNode(node, effectiveOpacity, effectiveVisible, ancestorClips);
+        if (node.children && node.children.length > 0) {
+          let nextClips = ancestorClips;
+          if (node.clipRect || node.clipShape) {
+            const wm = node.getWorldMatrix();
+            nextClips = [...ancestorClips];
+            if (node.clipRect) {
+              nextClips.push({ kind: 'rect', cr: normalizeClipRect(node.clipRect), worldMat: wm });
+            }
+            if (node.clipShape) {
+              nextClips.push({ kind: 'shape', cs: normalizeClipShape(node.clipShape), worldMat: wm });
+            }
+          }
+          const sortedChildren = node.children.slice().sort((a, b) => safeZIndex(a) - safeZIndex(b));
+          for (const child of sortedChildren) {
+            visitStageHud(child, effectiveOpacity, effectiveVisible, nextClips);
+          }
+        }
+      };
+      if (this.zIndexMode === 'global') {
+        const frameArg = Number.isInteger(frameOpt)
+          ? frameOpt
+          : Math.round((Number.isFinite(t) ? t : 0) * this.fps);
+        const entries = globalEntries ?? this._collectGlobalEntries(t, frameArg);
+        for (const entry of entries) {
+          if (entry.layerPass !== 2 && entry.layerPass !== 3) continue;
+          if (entry.kind === 'subtree') {
+            visitStageHud(entry.node, 1, true, []);
+          } else {
+            syncStageHudNode(
+              entry.node,
+              Math.max(0, Math.min(1, entry.node.opacity ?? 1)),
+              entry.node.visible !== false,
+              [],
+            );
+          }
+        }
+      } else {
+        const hudNodes = this.hud.children
+          .filter((n) => !n.overlay)
+          .sort((a, b) => safeZIndex(a) - safeZIndex(b));
+        for (const node of hudNodes) {
+          visitStageHud(node, 1, true, []);
+        }
+        const hudOverlayNodes = this.hud.children
+          .filter((n) => n.overlay === true)
+          .sort((a, b) => safeZIndex(a) - safeZIndex(b));
+        for (const node of hudOverlayNodes) {
+          visitStageHud(node, 1, true, []);
+        }
+      }
+    }
+
+    // Hide any managed math elements in the tree that were NOT rendered in any visible viewport
+    const hideUnusedInTree = (node) => {
+      if (!node || typeof node !== 'object') return;
+      const el = typeof node.getDomElement === 'function' ? node.getDomElement() : node._domElement;
+      if (el && !usedOriginalEls.has(el)) {
+        visitedOriginalEls.add(el);
+        this._managedMathEls.add(el);
+        unwrapClipWrappersInto(el, layer);
+        if (el.parentNode !== layer && typeof layer.appendChild === 'function') {
+          layer.appendChild(el);
+        }
+        if (el.style) {
+          el.style.position = 'absolute';
+          el.style.left = '0px';
+          el.style.top = '0px';
+          el.style.transformOrigin = '0 0';
+          el.style.visibility = 'hidden';
+          el.style.opacity = '0';
+          el.style.transform = '';
+          el.style.clipPath = '';
+          el.style.zIndex = '';
+        }
+      }
+      if (Array.isArray(node.children)) {
+        for (const ch of node.children) hideUnusedInTree(ch);
+      }
+    };
+    hideUnusedInTree(this.root);
+    hideUnusedInTree(this.hud);
+
+    // Prune detached/stale Fremion-managed canonical math elements (clones are already refreshed above)
+    const pruneFromHost = (host) => {
+      const rawChildren = host?.children ?? host?.childNodes ?? null;
+      if (!rawChildren || typeof rawChildren[Symbol.iterator] !== 'function') return;
+      for (const childEl of Array.from(rawChildren)) {
+        if (!childEl || typeof childEl !== 'object' || childEl._fmVpContainer || childEl._fmVpClone) continue;
+        const targetEl = childEl._fmWrappedMathEl ?? childEl;
+        if (!this._managedMathEls.has(targetEl) || visitedOriginalEls.has(targetEl)) continue;
+        unwrapClipWrappersInto(targetEl, host);
+        if (targetEl.parentNode && typeof targetEl.parentNode.removeChild === 'function') {
+          targetEl.parentNode.removeChild(targetEl);
+        } else if (typeof targetEl.remove === 'function') {
+          targetEl.remove();
+        }
+      }
+    };
+    pruneFromHost(layer);
+    for (const vpDiv of this._vpMathLayers.values()) {
+      pruneFromHost(vpDiv);
+    }
+  }
+
   _syncMathLayer(t, frameOpt = null, globalEntries = null) {
     const layer = this._resolveMathLayer();
     if (!layer) return;
 
     this.setMathInvert(this._shouldInvertMathLayer(t, frameOpt));
+
+    if (isMultiCamera(this.camera)) {
+      this._syncMultiViewportMathLayer(layer, t, frameOpt, globalEntries);
+      return;
+    }
+
+    this._cleanupMultiViewportMathLayers(layer);
 
     const W = this.width;
     const H = this.height;
@@ -1103,6 +1927,14 @@ export class Stage {
       const snapshot = Array.from(rawLayerChildren);
       for (const childEl of snapshot) {
         if (!childEl || typeof childEl !== 'object') continue;
+        if (childEl._fmVpClone === true || childEl._fmWrappedMathEl?._fmVpClone === true || childEl._fmVpContainer === true) {
+          if (childEl.parentNode && typeof childEl.parentNode.removeChild === 'function') {
+            childEl.parentNode.removeChild(childEl);
+          } else if (typeof childEl.remove === 'function') {
+            childEl.remove();
+          }
+          continue;
+        }
         const targetEl = childEl._fmWrappedMathEl ?? childEl;
         if (!this._managedMathEls.has(targetEl) || visitedEls.has(targetEl)) continue;
         unwrapClipWrappers(targetEl);
@@ -1158,7 +1990,162 @@ export class Stage {
     if (this.hud) notifyBeforeRender(this.hud);
 
     let globalEntries = null;
-    if (this.zIndexMode === 'global') {
+    if (isMultiCamera(this.camera)) {
+      if (this.zIndexMode === 'global') {
+        globalEntries = this._collectGlobalEntries(t, frameArg);
+      }
+
+      const orderedViewports = this.camera.getOrderedViewports().filter((vp) => vp && vp.visible !== false);
+
+      for (const vp of orderedViewports) {
+        const rect = vp.resolveRect(W, H);
+        if (!rect || !(rect.width > 0 && rect.height > 0) || !Number.isFinite(rect.x) || !Number.isFinite(rect.y)) continue;
+        const filterFn = typeof vp.nodeFilter === 'function' ? vp.nodeFilter : null;
+
+        ctx.save();
+        traceViewportPath(ctx, rect, vp.borderRadius);
+        ctx.clip();
+
+        if (vp.bg) {
+          ctx.fillStyle = vp.bg;
+          ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+        }
+
+        const prevFilter = this._activeNodeFilter;
+        this._activeNodeFilter = filterFn;
+        ctx.save();
+        try {
+          ctx.translate(rect.x, rect.y);
+
+          if (this.zIndexMode === 'global') {
+            for (const entry of globalEntries) {
+              if (entry.layerPass === 0 || entry.layerPass === 1) {
+                this._renderGlobalEntry(ctx, entry, rect.width, rect.height, t, vp.camera, filterFn);
+              }
+            }
+            if (vp.includeHud && this.hud) {
+              for (const entry of globalEntries) {
+                if (entry.layerPass === 2 || entry.layerPass === 3) {
+                  this._renderGlobalEntry(ctx, entry, rect.width, rect.height, t, vp.camera, filterFn);
+                }
+              }
+            }
+          } else {
+            const worldNodes = this.root.children
+              .filter((n) => !n.overlay)
+              .sort((a, b) => {
+                const dp = (a.parallax ?? 1) - (b.parallax ?? 1);
+                return dp !== 0 ? dp : (safeZIndex(a) - safeZIndex(b));
+              });
+            for (const node of worldNodes) {
+              if (!node.visible || node.opacity <= 0.001) continue;
+              if (filterFn && !filterFn(node)) continue;
+              ctx.save();
+              vp.camera.applyTransform(ctx, rect.width, rect.height, t, node.parallax ?? 1);
+              node.render(ctx, t, this);
+              ctx.restore();
+            }
+
+            const worldOverlayNodes = this.root.children
+              .filter((n) => n.overlay === true)
+              .sort((a, b) => safeZIndex(a) - safeZIndex(b));
+            for (const node of worldOverlayNodes) {
+              if (!node.visible || node.opacity <= 0.001) continue;
+              if (filterFn && !filterFn(node)) continue;
+              ctx.save();
+              vp.camera.applyTransform(ctx, rect.width, rect.height, t, node.parallax ?? 1);
+              node.render(ctx, t, this);
+              ctx.restore();
+            }
+
+            if (vp.includeHud && this.hud) {
+              const hudNodes = this.hud.children
+                .filter((n) => !n.overlay)
+                .sort((a, b) => safeZIndex(a) - safeZIndex(b));
+              for (const node of hudNodes) {
+                if (!node.visible || node.opacity <= 0.001) continue;
+                if (filterFn && !filterFn(node)) continue;
+                ctx.save();
+                vp.camera.applyTransform(ctx, rect.width, rect.height, t, 0);
+                node.render(ctx, t, this);
+                ctx.restore();
+              }
+
+              const hudOverlayNodes = this.hud.children
+                .filter((n) => n.overlay === true)
+                .sort((a, b) => safeZIndex(a) - safeZIndex(b));
+              for (const node of hudOverlayNodes) {
+                if (!node.visible || node.opacity <= 0.001) continue;
+                if (filterFn && !filterFn(node)) continue;
+                ctx.save();
+                vp.camera.applyTransform(ctx, rect.width, rect.height, t, 0);
+                node.render(ctx, t, this);
+                ctx.restore();
+              }
+            }
+          }
+        } finally {
+          ctx.restore();
+          this._activeNodeFilter = prevFilter;
+        }
+
+        if (vp.label) {
+          this._drawViewportLabel(ctx, rect, vp);
+        }
+        ctx.restore();
+
+        if (vp.borderWidth > 0 && vp.borderColor) {
+          ctx.save();
+          traceViewportPath(ctx, rect, vp.borderRadius);
+          ctx.strokeStyle = vp.borderColor;
+          ctx.lineWidth = vp.borderWidth;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // 4. Subtle cinematic vignette (pre-HUD so TimelineRuler stays crisp)
+      if (this.vignette > 0) {
+        const vig = ctx.createRadialGradient(W * 0.5, H * 0.5, H * 0.35, W * 0.5, H * 0.5, W * 0.72);
+        vig.addColorStop(0, 'rgba(0,0,0,0)');
+        vig.addColorStop(1, `rgba(0,0,0,${this.vignette})`);
+        ctx.fillStyle = vig;
+        ctx.fillRect(0, 0, W, H);
+      }
+
+      // 5. Stage-level HUD once over full canvas (unless all visible viewports already embed HUD)
+      const allIncludeHud = orderedViewports.length > 0 && orderedViewports.every((vp) => vp.includeHud === true);
+      if (!allIncludeHud && this.hud) {
+        if (this.zIndexMode === 'global') {
+          for (const entry of globalEntries) {
+            if (entry.layerPass === 2 || entry.layerPass === 3) {
+              this._renderGlobalEntry(ctx, entry, W, H, t);
+            }
+          }
+        } else {
+          const hudNodes = this.hud.children
+            .filter((n) => !n.overlay)
+            .sort((a, b) => safeZIndex(a) - safeZIndex(b));
+          for (const node of hudNodes) {
+            if (!node.visible || node.opacity <= 0.001) continue;
+            ctx.save();
+            this.camera.applyTransform(ctx, W, H, t, 0);
+            node.render(ctx, t, this);
+            ctx.restore();
+          }
+          const hudOverlayNodes = this.hud.children
+            .filter((n) => n.overlay === true)
+            .sort((a, b) => safeZIndex(a) - safeZIndex(b));
+          for (const node of hudOverlayNodes) {
+            if (!node.visible || node.opacity <= 0.001) continue;
+            ctx.save();
+            this.camera.applyTransform(ctx, W, H, t, 0);
+            node.render(ctx, t, this);
+            ctx.restore();
+          }
+        }
+      }
+    } else if (this.zIndexMode === 'global') {
       globalEntries = this._collectGlobalEntries(t, frameArg);
 
       // 3. World-space nodes (non-overlay) globally sorted by (parallax, zIndex, treeOrder)

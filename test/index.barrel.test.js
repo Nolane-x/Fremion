@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 82 M2-M5 + Wave 2-9 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 83 M2-M5 + Wave 2-9 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,7 +53,7 @@ test('src/index.js re-exports every public named symbol from all 82 M2-M5 + Wave
     }
   }
 
-  assert.equal(moduleCount, 82, `Expected 82 modules across M2-M5 and Wave 2-9, found ${moduleCount}`);
+  assert.equal(moduleCount, 83, `Expected 83 modules across M2-M5 and Wave 2-9, found ${moduleCount}`);
   assert.ok(expectedExports.size >= 200, `Expected >= 200 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
@@ -63,7 +63,8 @@ test('src/index.js re-exports every public named symbol from all 82 M2-M5 + Wave
     'Signal', 'Computed', 'ValueTracker', 'signal', 'computed', 'valueTracker',
     'AlwaysRedraw', 'alwaysRedraw',
     'thereAndBack', 'thereAndBackWithPause', 'rushInto', 'rushFrom', 'runningStart', 'doubleSmooth', 'wiggleRate', 'lingering', 'notQuiteThere', 'squishRateFunc',
-    'Camera', 'Node', 'Group', 'reflectPoint2D', 'Stage', 'Timeline', 'quantizeFrame', 'quantizeTime',
+    'Camera', 'MovingCamera', 'StaticCamera', 'CameraViewport', 'MultiCamera', 'isMultiCamera',
+    'Node', 'Group', 'reflectPoint2D', 'Stage', 'Timeline', 'quantizeFrame', 'quantizeTime',
     'describeEasing',
     'CHOREO_EFFECT', 'normalizeCueText', 'resolveCueTimestamp', 'waitFor', 'waitUntil', 'all', 'chain', 'sequence', 'runChoreography',
     'animationGroup', 'laggedStart', 'laggedStartMap', 'succession',
@@ -199,7 +200,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 83, `Expected >= 83 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 84, `Expected >= 84 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {

@@ -540,6 +540,8 @@ export class ShutterMotionBlur extends Node {
 
   render(ctx, t = 0, stage = null) {
     if (!this.visible || this.opacity <= 0.001) return;
+    const activeFilter = typeof stage?._activeNodeFilter === 'function' ? stage._activeNodeFilter : null;
+    if (activeFilter && !activeFilter(this)) return;
 
     if (this._evaluatingSubsample || !this.enabled || this.samples <= 1) {
       this._renderPassThrough(ctx, t, stage);

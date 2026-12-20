@@ -849,7 +849,17 @@ export class Timeline {
 
   registerCamera(camera) {
     if (camera) {
+      if (this._cameras.has(camera)) {
+        this._cameras.delete(camera);
+      }
       this._cameras.add(camera);
+      this._baked = false;
+    }
+    return this;
+  }
+
+  unregisterCamera(camera) {
+    if (camera && this._cameras.delete(camera)) {
       this._baked = false;
     }
     return this;
@@ -1531,7 +1541,37 @@ export class Timeline {
     return Math.max(1, maxT);
   }
 
-  _resetAllTargets() {
+  _collectAllCameras() {
+    const all = [];
+    const seen = new Set();
+    const addCam = (cam) => {
+      if (!cam || typeof cam !== 'object' || seen.has(cam)) return;
+      seen.add(cam);
+      all.push(cam);
+      if (cam.isMultiCamera === true && typeof cam.getViewports === 'function') {
+        for (const vp of cam.getViewports()) {
+          if (vp && vp.camera) addCam(vp.camera);
+        }
+      }
+    };
+    for (const cam of this._cameras) addCam(cam);
+    for (const root of this._rootNodes) {
+      if (root?._stage?.camera) addCam(root._stage.camera);
+    }
+    for (const target of this._targets) {
+      if (
+        target
+        && typeof target === 'object'
+        && (target.isMultiCamera === true || typeof target.getTransformMatrix === 'function')
+      ) {
+        addCam(target);
+      }
+    }
+    return all;
+  }
+
+  _resetAllTargets(opts = {}) {
+    const lazyCaptureCameras = opts?.lazyCaptureCameras ?? this._baked;
     const visited = new Set();
     for (const root of this._rootNodes) {
       if (!visited.has(root)) {
@@ -1539,9 +1579,17 @@ export class Timeline {
         if (typeof root.resetToInitialState === 'function') root.resetToInitialState();
       }
     }
-    for (const cam of this._cameras) {
+    for (const cam of this._collectAllCameras()) {
       if (!visited.has(cam)) {
         visited.add(cam);
+        if (lazyCaptureCameras && typeof cam.captureInitialState === 'function') {
+          const needsCapture = cam.isMultiCamera === true
+            ? cam._initialViewports == null
+            : cam._initialState == null;
+          if (needsCapture) {
+            cam.captureInitialState();
+          }
+        }
         if (typeof cam.resetToInitialState === 'function') cam.resetToInitialState();
       }
     }
@@ -2049,7 +2097,7 @@ export class Timeline {
     this._compileChoreographies();
 
     // Restore any previously snapshotted targets before capturing fresh state on re-bake
-    this._resetAllTargets();
+    this._resetAllTargets({ lazyCaptureCameras: false });
 
     const captured = new Set();
     const captureTarget = (obj) => {
@@ -2075,7 +2123,7 @@ export class Timeline {
       this._bindSubtreeFootLockTargets(root, bindVisited);
       captureTarget(root);
     }
-    for (const cam of this._cameras) captureTarget(cam);
+    for (const cam of this._collectAllCameras()) captureTarget(cam);
     for (const target of this._targets) {
       this._bindSubtreeFootLockTargets(target, bindVisited);
       captureTarget(target);
@@ -2232,7 +2280,10 @@ export class Timeline {
   }
 
   _resolveSpatialPanEvents() {
-    const registeredCam = this._cameras.values().next().value ?? null;
+    let latestRegisteredCam = null;
+    for (const c of this._cameras) {
+      latestRegisteredCam = c;
+    }
     let needsReset = false;
     for (const ev of this.sfxEvents) {
       const target = this._sfxTargets.get(ev) ?? null;
@@ -2247,7 +2298,7 @@ export class Timeline {
           : ev.time;
       this._evaluateOpsAt(sampleTime);
       needsReset = true;
-      const cam = target?._camera ?? registeredCam ?? target?._stage?.camera ?? null;
+      const cam = target?._camera ?? target?._stage?.camera ?? latestRegisteredCam ?? null;
       ev._resolvedPan = computeSpatialPan(target, cam, {
         width: this.width,
         height: this.height,
@@ -2349,11 +2400,13 @@ export class Timeline {
 
       // Execute frame-pure Node updaters globally in ascending (priority, regOrder) order
       // BEFORE onTimelineEvaluate() so AlwaysRedraw observes updated values on the same frame.
+      const allCameras = this._collectAllCameras();
+      const cameraSet = new Set(allCameras);
       const updaterEntries = [];
       const updaterVisited = new Set();
       let treeVisitIdx = 0;
       const collectUpdaters = (obj) => {
-        if (!obj || typeof obj !== 'object' || updaterVisited.has(obj)) return;
+        if (!obj || typeof obj !== 'object' || updaterVisited.has(obj) || cameraSet.has(obj)) return;
         updaterVisited.add(obj);
         const myTreeIdx = treeVisitIdx++;
         if (!(obj._updatersSuspended || obj._animUpdatersSuspended) && Array.isArray(obj._updaters) && obj._updaters.length > 0) {
@@ -2411,6 +2464,41 @@ export class Timeline {
       };
       for (const root of this._rootNodes) notifyEval(root);
       for (const target of this._targets) notifyEval(target);
+
+      // Execute frame-pure Camera updaters AFTER node updaters & onTimelineEvaluate so
+      // trackNode() / autoZoom() always observe the current frame's updated node positions/bounds.
+      const camUpdaterEntries = [];
+      for (let camIdx = 0; camIdx < allCameras.length; camIdx++) {
+        const cam = allCameras[camIdx];
+        if (!cam || cam._updatersSuspended || cam._animUpdatersSuspended) continue;
+        if (!Array.isArray(cam._updaters) || cam._updaters.length === 0) continue;
+        for (const u of cam._updaters) {
+          camUpdaterEntries.push({
+            cam,
+            ref: u,
+            fn: u.fn,
+            priority: u.priority ?? 100,
+            regOrder: u.regOrder,
+            camIdx,
+            localOrder: u.localOrder ?? 0,
+          });
+        }
+      }
+      if (camUpdaterEntries.length > 0) {
+        camUpdaterEntries.sort((a, b) => {
+          if (a.priority !== b.priority) return a.priority - b.priority;
+          const ra = a.regOrder ?? Infinity;
+          const rb = b.regOrder ?? Infinity;
+          if (ra !== rb) return ra - rb;
+          if (a.camIdx !== b.camIdx) return a.camIdx - b.camIdx;
+          return a.localOrder - b.localOrder;
+        });
+        const camFrame = Math.round(t * this.fps);
+        for (const entry of camUpdaterEntries) {
+          if (entry.cam._updatersSuspended || entry.cam._animUpdatersSuspended || !entry.cam._updaters?.includes(entry.ref)) continue;
+          entry.fn(entry.cam, t, camFrame, this);
+        }
+      }
     } finally {
       this._evaluatingTime = prevEvaluatingTime;
     }
