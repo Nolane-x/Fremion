@@ -5,7 +5,7 @@
  * Subcommands:
  *   fremion new <name>
  *   fremion studio [scenePath] [--port 4173] [--host 127.0.0.1] [--desktop] [--desktop-token <hex>] [--browser-bin <path>] [--headless]
- *   fremion render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080] [--proxy <0.1..1.0>] [--format jpeg|png] [--quality 94] [--crf <0..51>] [--chunks] [--chunk-frames 180] [--recycle-every 8] [--cdp-timeout 45000] [--resume] [--cache-dir .fremion-cache] [--concurrency 1] [--range start:end] [--no-dedup] [--lufs -14] [--true-peak -1] [--reverb room] [--mastering|--no-mastering] [--timings <path>] [--layout <path>]
+ *   fremion render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080] [--proxy <0.1..1.0>] [--format jpeg|png] [--quality 94] [--crf <0..51>] [--chunks] [--chunk-frames 180] [--recycle-every 8] [--cdp-timeout 45000] [--resume] [--cache-dir .fremion-cache] [--concurrency 1] [--range start:end | --start-frame <n> --end-frame <n> | --section <nameOrIndex>] [--no-dedup] [--lufs -14] [--true-peak -1] [--reverb room] [--mastering|--no-mastering] [--timings <path>] [--layout <path>]
  *   fremion audit <scenePath> [--full] [--mp4 <rendered.mp4>] [--mastering|--no-mastering] [--out <report.json>] [--timings <path>] [--layout <path>]
  *   fremion storyboard <input> --out <output>
  *   fremion thumbnail <scenePath> --frame <N> --out <thumb.png>
@@ -28,7 +28,7 @@ import {
   sceneToExcalidraw,
 } from '../src/bridge/excalidraw-codec.js';
 import { createDefaultAssetRegistry } from '../src/core/asset-registry.js';
-import { Composition, resolveSceneMetadata } from '../src/core/composition.js';
+import { Composition, normalizeSceneModule, resolveSceneMetadata } from '../src/core/composition.js';
 import { LAYOUT, PALETTE } from '../src/core/palette.js';
 import { Timeline } from '../src/core/timeline.js';
 import {
@@ -80,7 +80,9 @@ Commands:
                                      [--format jpeg|png] [--quality 94] [--crf <0..51>] [--chunks]
                                      [--chunk-frames 180] [--recycle-every 8] [--cdp-timeout 45000]
                                      [--resume] [--cache-dir .fremion-cache]
-                                     [--concurrency 1..3] [--range <start>:<end>] [--no-dedup]
+                                     [--concurrency 1..3] [--range <start>:<end>]
+                                     [--start-frame <n>] [--end-frame <n>] [--section <nameOrIndex>]
+                                     [--no-dedup]
                                      [--lufs <dB>] [--true-peak <dB>] [--reverb <preset>]
                                      [--mastering] [--no-mastering] [--timings <path>]
                                      [--layout <path>]
@@ -269,11 +271,9 @@ async function loadSceneLoose(scenePath, opts = {}) {
   const st = await fs.stat(absPath);
   const importUrl = `${pathToFileURL(absPath).href}?mtime=${Math.trunc(st.mtimeMs)}-${st.size}`;
   const mod = await import(importUrl);
-  const rawDef = mod.default && typeof mod.default === 'object'
-    ? { ...mod.default, ...mod }
-    : { ...mod };
+  const rawDef = normalizeSceneModule(mod);
 
-  if (typeof rawDef.setup !== 'function') {
+  if (!rawDef || typeof rawDef.setup !== 'function') {
     throw new TypeError(`Invalid scene contract: "${absPath}" must export a setup(ctx) function`);
   }
 
@@ -294,6 +294,7 @@ async function loadSceneLoose(scenePath, opts = {}) {
     defaultProps: meta.defaultProps,
     props: meta.props,
     _resolvedProps: meta.props,
+    sections: meta.sections ?? [],
     hasDynamicMetadata: meta.hasDynamicMetadata,
     scenePath: absPath,
     sceneDir: path.dirname(absPath),
@@ -678,6 +679,9 @@ async function cmdRender(args) {
       'cache-dir': { required: false },
       concurrency: { required: false },
       range: { required: false },
+      'start-frame': { required: false },
+      'end-frame': { required: false },
+      section: { required: false },
       'no-dedup': { required: false, type: 'boolean' },
       lufs: { required: false },
       'true-peak': { required: false },
@@ -790,6 +794,37 @@ async function cmdRender(args) {
     ? parseRenderRangeFlag(parsed.options.range)
     : undefined;
 
+  const startFrame = parsed.options['start-frame'] !== undefined
+    ? parseStrictInt(parsed.options['start-frame'], '--start-frame')
+    : undefined;
+  if (startFrame !== undefined && startFrame < 0) {
+    throw new CliUsageError(`Invalid --start-frame value "${startFrame}": expected integer >= 0`);
+  }
+
+  const endFrame = parsed.options['end-frame'] !== undefined
+    ? parseStrictInt(parsed.options['end-frame'], '--end-frame')
+    : undefined;
+  if (endFrame !== undefined && endFrame < 0) {
+    throw new CliUsageError(`Invalid --end-frame value "${endFrame}": expected integer >= 0`);
+  }
+
+  const section = parsed.options.section !== undefined
+    ? nfc(parsed.options.section).trim()
+    : undefined;
+  if (parsed.options.section !== undefined && !section) {
+    throw new CliUsageError('Invalid --section value: expected non-empty section name or 0-based index');
+  }
+
+  if (section !== undefined && (range !== undefined || startFrame !== undefined || endFrame !== undefined)) {
+    throw new CliUsageError('Cannot combine --section with --range, --start-frame, or --end-frame');
+  }
+  if (range !== undefined && (startFrame !== undefined || endFrame !== undefined)) {
+    throw new CliUsageError('Cannot combine --range with --start-frame or --end-frame');
+  }
+  if (startFrame !== undefined && endFrame !== undefined && startFrame > endFrame) {
+    throw new CliUsageError(`Invalid frame range: --start-frame (${startFrame}) cannot exceed --end-frame (${endFrame})`);
+  }
+
   const resume = parsed.options.resume === true;
   const chunks = parsed.options.chunks === true || resume;
   const dedupStaticFrames = parsed.options['no-dedup'] ? false : true;
@@ -861,6 +896,9 @@ async function cmdRender(args) {
     cacheDir,
     concurrency,
     range,
+    startFrame,
+    endFrame,
+    section,
     dedupStaticFrames,
     mastering,
     reverb,

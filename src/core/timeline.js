@@ -2281,6 +2281,10 @@ export class Timeline {
     return this.evaluateTime(Math.round(frame) / this.fps);
   }
 
+  seekFrame(frame) {
+    return this.evaluateFrame(frame);
+  }
+
   evaluateTime(t) {
     if (!Number.isFinite(t)) {
       throw new TypeError(`Timeline.evaluateTime expects a finite timestamp, got ${t}`);
@@ -2352,7 +2356,7 @@ export class Timeline {
         if (!obj || typeof obj !== 'object' || updaterVisited.has(obj)) return;
         updaterVisited.add(obj);
         const myTreeIdx = treeVisitIdx++;
-        if (!obj._updatersSuspended && Array.isArray(obj._updaters) && obj._updaters.length > 0) {
+        if (!(obj._updatersSuspended || obj._animUpdatersSuspended) && Array.isArray(obj._updaters) && obj._updaters.length > 0) {
           for (const u of obj._updaters) {
             updaterEntries.push({
               node: obj,
@@ -2381,10 +2385,13 @@ export class Timeline {
           if (a.treeIdx !== b.treeIdx) return a.treeIdx - b.treeIdx;
           return a.localOrder - b.localOrder;
         });
-        const frame = Math.round(t * this.fps);
         for (const entry of updaterEntries) {
-          if (entry.node._updatersSuspended || !entry.node._updaters?.includes(entry.ref)) continue;
-          entry.fn(entry.node, t, frame, this);
+          if (entry.node._updatersSuspended || entry.node._animUpdatersSuspended || !entry.node._updaters?.includes(entry.ref)) continue;
+          const nodeT = (typeof entry.node._animWarpedTime === 'number' && Number.isFinite(entry.node._animWarpedTime))
+            ? entry.node._animWarpedTime
+            : t;
+          const nodeFrame = Math.round(nodeT * this.fps);
+          entry.fn(entry.node, nodeT, nodeFrame, this);
         }
       }
 
@@ -2393,7 +2400,10 @@ export class Timeline {
         if (!obj || typeof obj !== 'object' || evalVisited.has(obj)) return;
         evalVisited.add(obj);
         if (typeof obj.onTimelineEvaluate === 'function') {
-          obj.onTimelineEvaluate(t, this);
+          const evalT = (typeof obj._animWarpedTime === 'number' && Number.isFinite(obj._animWarpedTime))
+            ? obj._animWarpedTime
+            : t;
+          obj.onTimelineEvaluate(evalT, this);
         }
         if (Array.isArray(obj.children)) {
           for (const ch of obj.children) notifyEval(ch);

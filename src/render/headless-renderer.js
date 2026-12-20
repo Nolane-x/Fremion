@@ -20,7 +20,8 @@ import { OfflineMixer, createTimelineAudioBridge } from '../audio/offline-mixer.
 import { REVERB_PRESETS } from '../audio/reverb.js';
 import { SampleBank } from '../audio/sample-bank.js';
 import { encodeWav } from '../audio/wav-encoder.js';
-import { Composition, resolveSceneMetadata } from '../core/composition.js';
+import { Composition, normalizeSceneModule, resolveSceneMetadata } from '../core/composition.js';
+import { resolveSceneSection } from '../core/scene.js';
 import { LAYOUT } from '../core/palette.js';
 import { Timeline } from '../core/timeline.js';
 import {
@@ -237,11 +238,9 @@ export async function loadSceneDefinition(scenePath, opts = {}) {
 
   const importUrl = `${pathToFileURL(resolvedPath).href}?mtime=${Math.trunc(st.mtimeMs)}-${st.size}`;
   const mod = await import(importUrl);
-  const def = mod.default && typeof mod.default === 'object'
-    ? { ...mod.default, ...mod }
-    : { ...mod };
+  const def = normalizeSceneModule(mod);
 
-  if (typeof def.setup !== 'function') {
+  if (!def || typeof def.setup !== 'function') {
     throw new TypeError(`Scene "${resolvedPath}" must export a setup(ctx) function`);
   }
 
@@ -271,6 +270,7 @@ export async function loadSceneDefinition(scenePath, opts = {}) {
     defaultProps: meta.defaultProps,
     props: meta.props,
     _resolvedProps: meta.props,
+    sections: meta.sections ?? [],
     hasDynamicMetadata: meta.hasDynamicMetadata,
     scenePath: resolvedPath,
     sceneDir: path.dirname(resolvedPath),
@@ -859,7 +859,7 @@ async function initializeHarnessInPage(cdp, { sceneDef, props, layoutSidecar = n
       activeLayout,
       activeTimings,
     ) => {
-      const [{ Composition }, { Timeline }, { createTimelineAudioBridge }, { quantizeFrame }, sceneMod] = await Promise.all([
+      const [{ Composition, normalizeSceneModule }, { Timeline }, { createTimelineAudioBridge }, { quantizeFrame }, sceneMod] = await Promise.all([
         import('/src/core/composition.js'),
         import('/src/core/timeline.js'),
         import('/src/audio/offline-mixer.js'),
@@ -867,9 +867,7 @@ async function initializeHarnessInPage(cdp, { sceneDef, props, layoutSidecar = n
         import('/__render_scene.js'),
       ]);
 
-      const rawDef = sceneMod.default && typeof sceneMod.default === 'object'
-        ? { ...sceneMod.default, ...sceneMod }
-        : sceneMod;
+      const rawDef = normalizeSceneModule(sceneMod);
 
       const resolvedDef = {
         ...rawDef,
@@ -1869,6 +1867,56 @@ export function validateRenderOptions(opts) {
     throw new TypeError(`Invalid peakSafe: expected boolean`);
   }
 
+  const hasRange = options.range !== undefined && options.range !== null;
+  const hasStartFrame = options.startFrame !== undefined && options.startFrame !== null;
+  const hasEndFrame = options.endFrame !== undefined && options.endFrame !== null;
+  const hasSection = options.section !== undefined && options.section !== null;
+
+  if (hasSection && (hasRange || hasStartFrame || hasEndFrame)) {
+    throw new RangeError('Cannot combine "section" with "range", "startFrame", or "endFrame"');
+  }
+  if (hasRange && (hasStartFrame || hasEndFrame)) {
+    throw new RangeError('Cannot combine "range" with "startFrame" or "endFrame"');
+  }
+
+  let startFrame = undefined;
+  if (hasStartFrame) {
+    if (typeof options.startFrame !== 'number' || !Number.isInteger(options.startFrame) || options.startFrame < 0) {
+      throw new RangeError(`Invalid startFrame=${options.startFrame}: expected integer >= 0`);
+    }
+    startFrame = options.startFrame;
+  }
+
+  let endFrame = undefined;
+  if (hasEndFrame) {
+    if (typeof options.endFrame !== 'number' || !Number.isInteger(options.endFrame) || options.endFrame < 0) {
+      throw new RangeError(`Invalid endFrame=${options.endFrame}: expected integer >= 0`);
+    }
+    endFrame = options.endFrame;
+  }
+
+  if (startFrame !== undefined && endFrame !== undefined && startFrame > endFrame) {
+    throw new RangeError(`Invalid frame bounds: startFrame (${startFrame}) cannot exceed endFrame (${endFrame})`);
+  }
+
+  let section = undefined;
+  if (hasSection) {
+    if (typeof options.section === 'number') {
+      if (!Number.isInteger(options.section) || options.section < 0) {
+        throw new RangeError(`Invalid section=${options.section}: expected non-negative integer index or section name`);
+      }
+      section = options.section;
+    } else if (typeof options.section === 'string') {
+      const trimmed = options.section.normalize('NFC').trim();
+      if (!trimmed) {
+        throw new RangeError('Invalid section: expected non-empty section name or 0-based index');
+      }
+      section = trimmed;
+    } else {
+      throw new TypeError(`Invalid section: expected string name or integer index, got ${typeof options.section}`);
+    }
+  }
+
   return {
     options,
     crf,
@@ -1889,6 +1937,9 @@ export function validateRenderOptions(opts) {
     recycleEvery,
     cdpTimeoutMs,
     peakSafe,
+    startFrame,
+    endFrame,
+    section,
   };
 }
 
@@ -1911,6 +1962,48 @@ function parseRenderRange(rawRange, totalSceneFrames) {
     );
   }
   return { start, end };
+}
+
+export function resolveRenderRangeAndSection(sceneDef, { range, startFrame, endFrame, section } = {}) {
+  const totalSceneFrames = sceneDef?.durationInFrames;
+  if (!Number.isInteger(totalSceneFrames) || totalSceneFrames < 1) {
+    throw new RangeError(`Invalid scene durationInFrames=${totalSceneFrames}`);
+  }
+
+  const hasRange = range !== undefined && range !== null;
+  const hasStart = startFrame !== undefined && startFrame !== null;
+  const hasEnd = endFrame !== undefined && endFrame !== null;
+  const hasSection = section !== undefined && section !== null;
+
+  if (hasSection && (hasRange || hasStart || hasEnd)) {
+    throw new RangeError('Cannot combine "section" with "range", "startFrame", or "endFrame"');
+  }
+  if (hasRange && (hasStart || hasEnd)) {
+    throw new RangeError('Cannot combine "range" with "startFrame" or "endFrame"');
+  }
+
+  if (hasSection) {
+    const resolvedSec = resolveSceneSection(sceneDef.sections, section);
+    const resolvedRange = parseRenderRange(
+      { start: resolvedSec.startFrame, end: resolvedSec.endFrame },
+      totalSceneFrames,
+    );
+    return { range: resolvedRange, section: resolvedSec };
+  }
+
+  if (hasStart || hasEnd) {
+    const s = hasStart ? startFrame : 0;
+    const e = hasEnd ? endFrame : totalSceneFrames - 1;
+    if (!Number.isInteger(s) || s < 0 || s >= totalSceneFrames) {
+      throw new RangeError(`Invalid startFrame=${s}: expected integer in [0, ${totalSceneFrames - 1}]`);
+    }
+    if (!Number.isInteger(e) || e < s || e >= totalSceneFrames) {
+      throw new RangeError(`Invalid endFrame=${e}: expected integer in [${s}, ${totalSceneFrames - 1}]`);
+    }
+    return { range: { start: s, end: e }, section: null };
+  }
+
+  return { range: parseRenderRange(range, totalSceneFrames), section: null };
 }
 
 const CACHE_ASSET_EXTS = new Set([
@@ -2435,6 +2528,9 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     recycleEvery,
     cdpTimeoutMs,
     peakSafe,
+    startFrame,
+    endFrame,
+    section,
   } = validateRenderOptions(opts);
 
   const sceneDef = await loadSceneDefinition(scenePath, {
@@ -2455,7 +2551,12 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
   const outWidth = proxyDims.width;
   const outHeight = proxyDims.height;
 
-  const range = parseRenderRange(options.range, sceneDef.durationInFrames);
+  const { range, section: resolvedSection } = resolveRenderRangeAndSection(sceneDef, {
+    range: options.range,
+    startFrame,
+    endFrame,
+    section,
+  });
   const renderFrameCount = range.end - range.start + 1;
   const resolvedOutPath = path.resolve(options.outPath);
   const hrTempPrefix = (typeof options.tempPrefix === 'string' && options.tempPrefix.trim())
@@ -2540,6 +2641,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
           proxy,
           fps: sceneDef.fps,
           durationInFrames: renderFrameCount,
+          resolvedRange: range,
+          section: resolvedSection,
           probe,
           stats: {
             imageFormat,
@@ -2809,6 +2912,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
       proxy,
       fps: sceneDef.fps,
       durationInFrames: renderFrameCount,
+      resolvedRange: range,
+      section: resolvedSection,
       probe,
       stats: {
         imageFormat,

@@ -11,7 +11,7 @@
 import { PALETTE, LAYOUT } from '../core/palette.js';
 import { clamp, lerp, resolveEasing, describeEasing } from '../core/easing.js';
 import { deriveSeed } from '../core/prng.js';
-import { Composition, TRANSITION_PRESETS } from '../core/composition.js';
+import { Composition, normalizeSceneModule, TRANSITION_PRESETS } from '../core/composition.js';
 import { excalidrawToSceneSpec } from '../bridge/excalidraw-codec.js';
 import * as VisualAuditor from '../qa/visual-auditor.js';
 import {
@@ -3336,8 +3336,10 @@ async function evaluateDirectorV2Audit(currentBlueprint, sceneSource, storyboard
   if (useGeometryOnly) {
     const moduleUrl = `data:text/javascript;charset=utf-8,${encodeURIComponent(sceneSource)}`;
     const mod = await import(moduleUrl);
-    const sceneDef = mod.default && typeof mod.default === 'object' ? { ...mod.default, ...mod } : mod;
-    const comp = new Composition(sceneDef);
+    const sceneDef = normalizeSceneModule(mod);
+    const comp = typeof sceneDef?.calculateMetadata === 'function'
+      ? await Composition.fromScene(sceneDef)
+      : new Composition(sceneDef);
     const ctx = await comp.setup(opts.inputProps ?? {});
     const frames = selectAuditFrames(comp.durationInFrames, opts.frames, opts.sampleCount ?? 5);
     const report = VisualAuditor.auditSceneGeometry(ctx.stage, ctx.timeline, frames, {

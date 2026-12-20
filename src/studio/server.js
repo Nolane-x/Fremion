@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LAYOUT } from '../core/palette.js';
 import { mulMatrix, transformPoint } from '../core/node.js';
 import { createDefaultAssetRegistry } from '../core/asset-registry.js';
-import { Composition, resolveSceneMetadata } from '../core/composition.js';
+import { Composition, normalizeSceneModule, resolveSceneMetadata } from '../core/composition.js';
 import { Timeline } from '../core/timeline.js';
 import { createTimelineAudioBridge, OfflineMixer } from '../audio/offline-mixer.js';
 import { SampleBank } from '../audio/sample-bank.js';
@@ -782,11 +782,9 @@ async function normalizeSceneModuleExports(mod, fallbackId, opts = {}) {
   if (!mod || typeof mod !== 'object') {
     throw new Error('Invalid scene contract: module must export an object');
   }
-  const rawDef = mod.default && typeof mod.default === 'object'
-    ? { ...mod.default, ...mod }
-    : { ...mod };
+  const rawDef = normalizeSceneModule(mod);
 
-  if (typeof rawDef.setup !== 'function') {
+  if (!rawDef || typeof rawDef.setup !== 'function') {
     throw new Error('Invalid scene contract: missing setup(ctx) function');
   }
 
@@ -806,6 +804,7 @@ async function normalizeSceneModuleExports(mod, fallbackId, opts = {}) {
     defaultProps: meta.defaultProps,
     props: meta.props,
     _resolvedProps: meta.props,
+    sections: meta.sections ?? [],
     hasDynamicMetadata: meta.hasDynamicMetadata,
   };
 }
@@ -1630,6 +1629,7 @@ export async function startStudioServer(scenePath, opts = {}) {
       durationSec,
       defaultProps: s.sceneDef.defaultProps ?? {},
       props: s.sceneDef.props ?? s.sceneDef.defaultProps ?? {},
+      sections: Array.isArray(s.sceneDef.sections) ? s.sceneDef.sections.map((sec) => ({ ...sec })) : [],
       hasDynamicMetadata: Boolean(s.sceneDef.hasDynamicMetadata),
       chapters,
       beats,

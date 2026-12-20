@@ -22,6 +22,8 @@ export * from './core/choreography.js';
 export * from './core/stage.js';
 export * from './core/layout.js';
 export * from './core/always-redraw.js';
+export * from './core/animation.js';
+export * from './core/scene.js';
 export * from './core/asset-registry.js';
 
 // Pre-Baked Simulation Engine (W5-M2)

@@ -5562,7 +5562,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
   const execFileAsync = utilMod.promisify(childProcessMod.execFile);
   const repoRoot = getRepoRootSync(pathMod, urlMod);
 
-  const { resolveSceneMetadata } = await import('../core/composition.js');
+  const { normalizeSceneModule, resolveSceneMetadata } = await import('../core/composition.js');
 
   let scenePath = null;
   let sceneDir = null;
@@ -5579,7 +5579,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
     sceneSource = rewriteSceneImportsForHttp(rawSource, repoRoot, sceneDir, pathMod);
     const importUrl = `${urlMod.pathToFileURL(scenePath).href}?mtime=${Math.trunc(st.mtimeMs)}-${st.size}`;
     const imported = await import(importUrl);
-    const def = imported.default && typeof imported.default === 'object' ? { ...imported.default, ...imported } : imported;
+    const def = normalizeSceneModule(imported);
     const fallbackId = pathMod.basename(scenePath, pathMod.extname(scenePath)) || 'fremion-scene';
     const resolvedMeta = await resolveSceneMetadata(def, {
       props: opts.inputProps ?? opts.props,
@@ -5999,15 +5999,13 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
 
     // Setup Composition inside real Chrome DOM + preload scene-relevant fonts
     await evalInPage(async (inputProps, resolvedMeta, activeLayout, activeTimings) => {
-      const [{ Composition }, { auditSceneGeometry, auditVisualMomentum, auditSpatialPanWindows }, sceneMod] = await Promise.all([
+      const [{ Composition, normalizeSceneModule }, { auditSceneGeometry, auditVisualMomentum, auditSpatialPanWindows }, sceneMod] = await Promise.all([
         import('/src/core/composition.js'),
         import('/src/qa/visual-auditor.js'),
         import('/__audit_scene.js'),
       ]);
 
-      const rawDef = sceneMod.default && typeof sceneMod.default === 'object'
-        ? { ...sceneMod.default, ...sceneMod }
-        : sceneMod;
+      const rawDef = normalizeSceneModule(sceneMod);
 
       const sceneDef = {
         ...rawDef,

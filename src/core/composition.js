@@ -530,7 +530,53 @@ function isPlainMetaObject(val) {
   return proto === Object.prototype || proto === null;
 }
 
+function isSceneClassValue(val) {
+  return Boolean(
+    typeof val === 'function'
+    && val.__fmSceneClass === true
+    && typeof val._toSceneDefinition === 'function'
+  );
+}
+
+function extractNamedSceneMetaOverrides(mod) {
+  const meta = {};
+  if (!mod || typeof mod !== 'object') return meta;
+  if (typeof mod.id === 'string' && mod.id.trim().length > 0) meta.id = mod.id;
+  if (mod.width !== undefined) meta.width = mod.width;
+  if (mod.height !== undefined) meta.height = mod.height;
+  if (mod.fps !== undefined) meta.fps = mod.fps;
+  if (mod.durationInFrames !== undefined) meta.durationInFrames = mod.durationInFrames;
+  if (mod.defaultProps !== undefined) meta.defaultProps = mod.defaultProps;
+  return meta;
+}
+
+export function normalizeSceneModule(rawDef) {
+  if (isSceneClassValue(rawDef)) {
+    return rawDef._toSceneDefinition(rawDef);
+  }
+  if (!rawDef || typeof rawDef !== 'object' || Array.isArray(rawDef)) {
+    return rawDef;
+  }
+  if (isSceneClassValue(rawDef.default)) {
+    const overrides = extractNamedSceneMetaOverrides(rawDef);
+    const converted = rawDef.default._toSceneDefinition(rawDef.default, overrides);
+    return { ...converted, ...overrides };
+  }
+  if (rawDef.default && typeof rawDef.default === 'object' && !Array.isArray(rawDef.default)) {
+    return { ...rawDef.default, ...rawDef };
+  }
+  return rawDef;
+}
+
 function unwrapSceneModule(rawDef) {
+  if (isSceneClassValue(rawDef)) {
+    return rawDef._toSceneDefinition(rawDef);
+  }
+  if (rawDef && typeof rawDef === 'object' && !Array.isArray(rawDef) && isSceneClassValue(rawDef.default)) {
+    const overrides = extractNamedSceneMetaOverrides(rawDef);
+    const converted = rawDef.default._toSceneDefinition(rawDef.default, overrides);
+    return { ...converted, ...overrides };
+  }
   if (
     rawDef &&
     typeof rawDef === 'object' &&
@@ -547,7 +593,10 @@ function unwrapSceneModule(rawDef) {
 }
 
 export async function resolveSceneMetadata(rawDef, opts = {}) {
-  if (!rawDef || typeof rawDef !== 'object' || Array.isArray(rawDef)) {
+  if (
+    !isSceneClassValue(rawDef)
+    && (!rawDef || typeof rawDef !== 'object' || Array.isArray(rawDef))
+  ) {
     throw new TypeError('resolveSceneMetadata requires a scene definition object');
   }
   const def = unwrapSceneModule(rawDef);
@@ -572,6 +621,7 @@ export async function resolveSceneMetadata(rawDef, opts = {}) {
   let fps = def.fps ?? LAYOUT.fps;
   let durationInFrames = def.durationInFrames;
   let props = mergedProps;
+  let sections = Array.isArray(def.sections) ? def.sections.map((s) => ({ ...s })) : [];
 
   const hasDynamicMetadata = typeof def.calculateMetadata === 'function';
   if (def.calculateMetadata !== undefined && def.calculateMetadata !== null && !hasDynamicMetadata) {
@@ -604,6 +654,12 @@ export async function resolveSceneMetadata(rawDef, opts = {}) {
     if (meta.height !== undefined) height = meta.height;
     if (meta.fps !== undefined) fps = meta.fps;
     if (meta.durationInFrames !== undefined) durationInFrames = meta.durationInFrames;
+    if (meta.sections !== undefined) {
+      if (!Array.isArray(meta.sections)) {
+        throw new TypeError('calculateMetadata return field "sections" must be an array');
+      }
+      sections = meta.sections.map((s) => ({ ...s }));
+    }
     if (meta.props !== undefined) {
       if (!isPlainMetaObject(meta.props)) {
         throw new TypeError('calculateMetadata return field "props" must be a plain object');
@@ -637,12 +693,14 @@ export async function resolveSceneMetadata(rawDef, opts = {}) {
     durationInFrames,
     defaultProps,
     props,
+    sections,
     hasDynamicMetadata,
   };
 }
 
 export class Composition {
-  constructor(sceneDef = {}) {
+  constructor(rawSceneDef = {}) {
+    const sceneDef = normalizeSceneModule(rawSceneDef);
     if (!sceneDef || typeof sceneDef.id !== 'string' || sceneDef.id.trim().length === 0) {
       throw new TypeError('Composition requires a non-empty string "id"');
     }
@@ -668,6 +726,7 @@ export class Composition {
     this.durationInFrames = durationInFrames;
     this.defaultProps = sceneDef.defaultProps ? { ...sceneDef.defaultProps } : {};
     this._resolvedProps = sceneDef._resolvedProps ? { ...sceneDef._resolvedProps } : null;
+    this.sections = Array.isArray(sceneDef.sections) ? sceneDef.sections.map((s) => ({ ...s })) : [];
     this.hasDynamicMetadata = Boolean(sceneDef.hasDynamicMetadata);
     this._setup = typeof sceneDef.setup === 'function' ? sceneDef.setup : null;
     this._evaluate = typeof sceneDef.evaluate === 'function' ? sceneDef.evaluate : null;
@@ -691,6 +750,7 @@ export class Composition {
       durationInFrames: meta.durationInFrames,
       defaultProps: meta.defaultProps,
       _resolvedProps: meta.props,
+      sections: meta.sections,
       hasDynamicMetadata: meta.hasDynamicMetadata,
     });
   }

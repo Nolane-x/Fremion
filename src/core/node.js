@@ -564,7 +564,16 @@ export function normalizeClipShape(cs) {
   throw new RangeError(`Unsupported clipShape type "${type}". Expected 'circle', 'roundedRect', or 'polygon'`);
 }
 
+let _animateBuilderFactory = null;
+
 export class Node {
+  static _registerAnimateFactory(fn) {
+    if (fn !== null && typeof fn !== 'function') {
+      throw new TypeError('Node._registerAnimateFactory expects a function or null');
+    }
+    _animateBuilderFactory = fn;
+  }
+
   constructor(opts = {}) {
     this._explicitId = opts.id != null;
     this._stage = opts.stage ?? null;
@@ -633,7 +642,13 @@ export class Node {
     this._updaters = [];
     this._updaterLocalSeq = 0;
     this._updatersSuspended = false;
+    this._animUpdatersSuspended = false;
+    this._suspendedAtTime = null;
+    this._animWarpedTime = null;
     this._savedState = null;
+
+    // Manim MoveToTarget target mobject (created via generateTarget())
+    this.target = null;
   }
 
   get scale() {
@@ -643,6 +658,25 @@ export class Node {
   set scale(v) {
     this.scaleX = v;
     this.scaleY = v;
+  }
+
+  get animate() {
+    if (typeof _animateBuilderFactory !== 'function') {
+      throw new Error('Node.animate requires importing src/core/animation.js or src/index.js');
+    }
+    return _animateBuilderFactory(this);
+  }
+
+  generateTarget(opts = {}) {
+    if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError(`Node.generateTarget options must be an object, got ${Array.isArray(opts) ? 'array' : typeof opts}`);
+    }
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const useCopy = safeOpts.copy !== undefined ? Boolean(safeOpts.copy) : true;
+    const copyOpts = { ...safeOpts, deep: safeOpts.deep ?? useCopy };
+    delete copyOpts.copy;
+    this.target = this.copy(copyOpts);
+    return this.target;
   }
 
   _attachStage(stage) {
@@ -1318,6 +1352,11 @@ export class Node {
     clone._updaters = [];
     clone._updaterLocalSeq = 0;
     clone._updatersSuspended = Boolean(this._updatersSuspended);
+    clone._animUpdatersSuspended = false;
+    clone._suspendedAtTime = null;
+    clone._animWarpedTime = null;
+    delete clone._fmPreIntroProps;
+    clone.target = null;
 
     if (hasExplicitId) {
       clone._explicitId = true;
@@ -1411,6 +1450,7 @@ export class Node {
         || k === 'parent'
         || k === 'children'
         || k === 'meta'
+        || k === 'target'
       ) {
         continue;
       }
@@ -1501,7 +1541,7 @@ export class Node {
   _capturePropSnapshot() {
     const snap = {};
     for (const [k, v] of Object.entries(this)) {
-      if (k.startsWith('_') || k === 'parent' || k === 'children' || k === 'meta' || k === 'id' || k === 'type') continue;
+      if (k.startsWith('_') || k === 'parent' || k === 'children' || k === 'meta' || k === 'id' || k === 'type' || k === 'target') continue;
       if (k === 'value' && this._valueSignal != null) continue;
       if (typeof v === 'function' || isDomNode(v)) continue;
       if (v === null || v === undefined || typeof v !== 'object') {
@@ -1582,6 +1622,9 @@ export class Node {
     if (this._initialState) {
       this._applyPropSnapshot(this._initialState);
     }
+    this._animUpdatersSuspended = false;
+    this._suspendedAtTime = null;
+    this._animWarpedTime = null;
     for (const c of this.children) c.resetToInitialState();
   }
 

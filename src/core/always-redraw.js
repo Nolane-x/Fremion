@@ -301,9 +301,22 @@ export class AlwaysRedraw extends Node {
   }
 
   onTimelineEvaluate(t, timeline) {
+    if (this._updatersSuspended) {
+      return;
+    }
     const fps = timeline?.fps ?? this._stage?.fps ?? 60;
-    const frame = Math.round(t * fps);
-    this.rebuild(t, frame);
+    if (this._animUpdatersSuspended) {
+      if (typeof this._suspendedAtTime === 'number' && Number.isFinite(this._suspendedAtTime)) {
+        const frozenT = this._suspendedAtTime;
+        this.rebuild(frozenT, Math.round(frozenT * fps));
+      }
+      return;
+    }
+    const evalT = (typeof this._animWarpedTime === 'number' && Number.isFinite(this._animWarpedTime))
+      ? this._animWarpedTime
+      : t;
+    const frame = Math.round(evalT * fps);
+    this.rebuild(evalT, frame);
   }
 
   _captureRedrawSnapshot() {

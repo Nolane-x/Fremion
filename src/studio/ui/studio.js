@@ -10,6 +10,7 @@
 
 import {
   Composition,
+  normalizeSceneModule,
   Timeline,
   ValueTracker,
   Signal,
@@ -1406,7 +1407,7 @@ function runNodeUpdaters(stage, timeline, frame, t, { skipUpdaterIds = null, ski
     if (!obj || typeof obj !== 'object' || updaterVisited.has(obj)) return;
     updaterVisited.add(obj);
     const myTreeIdx = treeVisitIdx++;
-    if (!obj._updatersSuspended && Array.isArray(obj._updaters) && obj._updaters.length > 0) {
+    if (!(obj._updatersSuspended || obj._animUpdatersSuspended) && Array.isArray(obj._updaters) && obj._updaters.length > 0) {
       const skipOnThisNode = !skipUpdaterForNodes || skipUpdaterForNodes.has(obj);
       for (const u of obj._updaters) {
         if (skipOnThisNode && skipUpdaterIds && u.id && skipUpdaterIds.has(u.id)) continue;
@@ -1440,8 +1441,12 @@ function runNodeUpdaters(stage, timeline, frame, t, { skipUpdaterIds = null, ski
       return a.localOrder - b.localOrder;
     });
     for (const u of updaterEntries) {
-      if (u.node._updatersSuspended || !u.node._updaters?.includes(u.ref)) continue;
-      u.fn(u.node, t, frame, timeline);
+      if (u.node._updatersSuspended || u.node._animUpdatersSuspended || !u.node._updaters?.includes(u.ref)) continue;
+      const nodeT = (typeof u.node._animWarpedTime === 'number' && Number.isFinite(u.node._animWarpedTime))
+        ? u.node._animWarpedTime
+        : t;
+      const nodeFrame = Math.round(nodeT * (timeline?.fps ?? 60));
+      u.fn(u.node, nodeT, nodeFrame, timeline);
     }
   }
 
@@ -1451,7 +1456,10 @@ function runNodeUpdaters(stage, timeline, frame, t, { skipUpdaterIds = null, ski
     if (!obj || typeof obj !== 'object' || evalVisited.has(obj)) return;
     evalVisited.add(obj);
     if (typeof obj.onTimelineEvaluate === 'function') {
-      obj.onTimelineEvaluate(t, timeline);
+      const evalT = (typeof obj._animWarpedTime === 'number' && Number.isFinite(obj._animWarpedTime))
+        ? obj._animWarpedTime
+        : t;
+      obj.onTimelineEvaluate(evalT, timeline);
     }
     if (Array.isArray(obj.children)) {
       for (const ch of obj.children) notifyEval(ch);
@@ -2125,9 +2133,7 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
   const mod = await import(modUrl);
   if (loadSeq !== state.loadSeq) return;
 
-  const sceneDef = mod.default && typeof mod.default === 'object'
-    ? { ...mod.default, ...mod }
-    : { ...mod };
+  const sceneDef = normalizeSceneModule(mod);
 
   const width = Number.isFinite(sceneDef.width) && sceneDef.width > 0 ? sceneDef.width : (meta.width || 1920);
   const height = Number.isFinite(sceneDef.height) && sceneDef.height > 0 ? sceneDef.height : (meta.height || 1080);
