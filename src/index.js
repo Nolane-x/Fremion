@@ -75,6 +75,8 @@ export * from './primitives/matrix-node.js';
 export * from './primitives/camera-3d.js';
 export * from './primitives/three-d-axes.js';
 export * from './primitives/surfaces-3d.js';
+export * from './primitives/mesh-3d.js';
+export * from './primitives/svg-mobject.js';
 export * from './primitives/number-line.js';
 export * from './primitives/geometry-kit.js';
 export * from './primitives/math-graph.js';

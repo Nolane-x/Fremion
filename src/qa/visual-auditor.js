@@ -126,6 +126,7 @@ const CONTAINER_ONLY_TYPES = new Set([
   'FlexRow',
   'FlexCol',
   'AlwaysRedraw',
+  'SvgMobject',
 ]);
 
 const DOM_MATH_TYPES = new Set([
@@ -627,6 +628,22 @@ function collectNodeChromaticColors(node) {
           }
           if ((obj.strokeWidth ?? 1.4) > 0) add(obj.stroke);
           if (obj.showVertices) add(obj.vertexColor);
+        } else if (oType === 'Mesh3D') {
+          const mat = obj.material;
+          const combinedOp = (obj.opacity ?? 1) * (mat?.opacity ?? 1);
+          if (mat && typeof mat === 'object' && combinedOp > 0.05) {
+            if (mat.shader === 'wireframe') {
+              if ((mat.wireframeWidth ?? 1) > 0) add(mat.wireframeColor);
+            } else {
+              add(mat.color);
+              if (mat.texture) add(mat.secondaryColor);
+              if (mat.emissive) add(mat.emissive);
+              if (mat.shader === 'fresnel') add(mat.fresnelColor);
+              if (mat.showEdges && (mat.edgeWidth ?? 0.8) > 0) {
+                add(mat.edgeColor ?? mat.wireframeColor);
+              }
+            }
+          }
         } else {
           for (const key of ['color', 'stroke', 'fill', 'normalColor']) {
             if (typeof obj[key] === 'string') add(obj[key]);
@@ -1390,6 +1407,15 @@ function collectNodeChromaticColors(node) {
   } else if (type === 'SvgIcon') {
     add(node.color);
     if (node.fill) add(node.fill);
+  } else if (type === 'SvgMobject') {
+    if (Array.isArray(node.children)) {
+      for (const ch of node.children) {
+        if (!ch || ch.visible === false || (ch.opacity ?? 1) <= 0.15) continue;
+        for (const hex of collectNodeChromaticColors(ch)) {
+          colors.add(hex);
+        }
+      }
+    }
   } else if (type === 'SubtitleTrack') {
     add(node.color);
     if (node.highlightActiveWord) {
@@ -1421,6 +1447,16 @@ function findAxesAncestor(node) {
   while (curr) {
     const t = curr.type || curr.constructor?.name;
     if (t === 'Axes' || t === 'NumberPlane' || t === 'ComplexPlane' || t === 'PolarPlane' || t === 'NumberLine' || t === 'UnitInterval') return curr;
+    curr = curr.parent;
+  }
+  return null;
+}
+
+function findSvgMobjectAncestor(node) {
+  let curr = node?.parent;
+  while (curr) {
+    const t = curr.type || curr.constructor?.name;
+    if (t === 'SvgMobject') return curr;
     curr = curr.parent;
   }
   return null;
@@ -1752,6 +1788,15 @@ function captureForegroundSignatures(stage, brief, tSample) {
         for (let oi = 0; oi < node.objects3d.length; oi++) {
           const obj = node.objects3d[oi];
           if (!obj || typeof obj !== 'object') continue;
+          let vertChecksum = 0;
+          if (obj._vertices instanceof Float64Array && obj._vertices.length > 0) {
+            const verts = obj._vertices;
+            const len = verts.length;
+            const stride = Math.max(1, Math.floor(len / 96));
+            for (let vi = 0; vi < len; vi += stride) {
+              vertChecksum += verts[vi] * ((vi % 7) + 1);
+            }
+          }
           objects3dState.push([
             oi,
             obj.visible === false ? 0 : 1,
@@ -1778,6 +1823,14 @@ function captureForegroundSignatures(stage, brief, tSample) {
             Array.isArray(obj.point) && Number.isFinite(obj.point[0]) ? Number(obj.point[0]) : 0,
             Array.isArray(obj.point) && Number.isFinite(obj.point[1]) ? Number(obj.point[1]) : 0,
             Array.isArray(obj.point) && Number.isFinite(obj.point[2]) ? Number(obj.point[2]) : 0,
+            Array.isArray(obj.position) && Number.isFinite(obj.position[0]) ? Number(obj.position[0]) : 0,
+            Array.isArray(obj.position) && Number.isFinite(obj.position[1]) ? Number(obj.position[1]) : 0,
+            Array.isArray(obj.position) && Number.isFinite(obj.position[2]) ? Number(obj.position[2]) : 0,
+            Array.isArray(obj.scale) && Number.isFinite(obj.scale[0]) ? Number(obj.scale[0]) : 1,
+            Array.isArray(obj.scale) && Number.isFinite(obj.scale[1]) ? Number(obj.scale[1]) : 1,
+            Array.isArray(obj.scale) && Number.isFinite(obj.scale[2]) ? Number(obj.scale[2]) : 1,
+            obj._vertices instanceof Float64Array ? obj._vertices.length : 0,
+            Number.isFinite(vertChecksum) ? Number(vertChecksum.toFixed(4)) : 0,
           ]);
         }
       }
@@ -2989,6 +3042,7 @@ export function auditSpatialPanWindows(stage, journeyOrTimeline = null, frames =
                 allowOverlap: Boolean(node.meta?.allowOverlap),
                 allowSafeMargin: Boolean(node.meta?.allowSafeMargin),
                 axesAncestor: findAxesAncestor(node),
+                svgAncestor: findSvgMobjectAncestor(node),
                 spatialZone: zone,
                 mpmHost,
               });
@@ -3077,6 +3131,7 @@ export function auditSpatialPanWindows(stage, journeyOrTimeline = null, frames =
               if (a.mpmHost && (a.mpmHost === other.node || a.mpmHost === other.mpmHost)) continue;
               if (other.mpmHost && other.mpmHost === a.node) continue;
               if (a.axesAncestor && a.axesAncestor === other.axesAncestor) continue;
+              if (a.svgAncestor && a.svgAncestor === other.svgAncestor) continue;
               const area = intersectionArea(b, other.bounds);
               if (area > 4) {
                 violations.push({
@@ -3465,6 +3520,7 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
               auditSubBounds,
               rawAuditSubBounds,
               axesAncestor: findAxesAncestor(node),
+              svgAncestor: findSvgMobjectAncestor(node),
               mpmHost,
               chromaticColors: collectNodeChromaticColors(node),
               color: node.color ?? node.stroke ?? node.axisColor ?? null,
@@ -3875,6 +3931,10 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
           continue;
         }
         if (b.mpmHost && b.mpmHost === a.node) {
+          continue;
+        }
+        // Exempt sibling vector shapes composing the same SvgMobject illustration
+        if (a.svgAncestor && a.svgAncestor === b.svgAncestor) {
           continue;
         }
         // Exempt geometric curves/plots sharing the same Axes/NumberPlane coordinate plane,

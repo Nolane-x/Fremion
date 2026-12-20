@@ -1509,10 +1509,17 @@ test('W9-M1 Hostile QA [H1-H4]: reflect zero-shear, MathExpr copy htmlId scoping
   assert.equal(mdCopy.progress, 0.5);
   assert.ok(mdCopy.getLocalBounds().width > 0);
 
+  const svgMob = new AllExports.SvgMobject('<svg viewBox="0 0 40 40"><rect id="r" x="5" y="5" width="30" height="30" fill="#EAB308"/></svg>');
+  const svgCopy = svgMob.copy({ id: 'svg_clone' });
+  assert.ok(svgCopy instanceof AllExports.SvgMobject);
+  assert.notEqual(svgCopy, svgMob);
+  assert.notEqual(svgCopy.getPath('r'), svgMob.getPath('r'));
+  assert.ok(svgCopy.getLocalBounds().width > 0);
+
   // Audit ALL exported Node subclasses: every default-constructible subclass produces a genuine Node copy (zero hollow shells)
   const requiredArgNames = new Set([
     'AlgoTrace', 'AlwaysRedraw', 'DiGraph', 'FourierEpicycles', 'MathDerivation', 'MathGraph',
-    'MatrixNode', 'SecantSlopeGroup', 'TaylorApproximation', 'TracedPath', 'TransformMatchingMath', 'VectorField2D',
+    'MatrixNode', 'SecantSlopeGroup', 'SvgMobject', 'TaylorApproximation', 'TracedPath', 'TransformMatchingMath', 'VectorField2D',
   ]);
   for (const [name, Ctor] of Object.entries(AllExports)) {
     if (typeof Ctor !== 'function' || !(Ctor === Node || Ctor.prototype instanceof Node)) continue;

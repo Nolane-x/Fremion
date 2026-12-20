@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 83 M2-M5 + Wave 2-9 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 85 M2-M5 + Wave 2-9 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,7 +53,7 @@ test('src/index.js re-exports every public named symbol from all 83 M2-M5 + Wave
     }
   }
 
-  assert.equal(moduleCount, 83, `Expected 83 modules across M2-M5 and Wave 2-9, found ${moduleCount}`);
+  assert.equal(moduleCount, 85, `Expected 85 modules across M2-M5 and Wave 2-9, found ${moduleCount}`);
   assert.ok(expectedExports.size >= 200, `Expected >= 200 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
@@ -88,6 +88,9 @@ test('src/index.js re-exports every public named symbol from all 83 M2-M5 + Wave
     'ThreeDAxes', 'Vector3D', 'Arrow3D', 'Plane3D', 'TangentPlane3D', 'decomposePolar3x3', 'interpolateMatrix3x3', 'LinearTransform3D',
     'SURFACE_PRESETS', 'ParametricSurface3D', 'integrateOde3DRK4', 'CURVE_3D_PRESETS', 'ParametricCurve3D',
     'POLYHEDRON_PRESETS', 'computePolyhedronTopology', 'Polyhedron3D',
+    'MATERIAL_SHADERS', 'PROCEDURAL_TEXTURES', 'Material3D', 'Mesh3D', 'extrude2D', 'revolve2D', 'morph3D', 'parseObjMesh',
+    'createBoxMesh', 'createSphereMesh', 'createCylinderMesh', 'createConeMesh', 'createTorusMesh',
+    'sanitizeSvgXml', 'parseSvgTransform', 'parseSvgDocument', 'SvgMobject',
     'NumberLine', 'UnitInterval',
     'computeCircumcircle', 'computeIncircle', 'computePerpendicularFoot', 'computeLineIntersection', 'polygonSignedArea', 'pointInPolygon',
     'Angle', 'RightAngle', 'ArcBetweenPoints', 'Sector', 'Annulus', 'RegularPolygon', 'StarPolygon', 'DashedLine', 'BraceBetweenPoints',
@@ -200,7 +203,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 84, `Expected >= 84 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 86, `Expected >= 86 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {

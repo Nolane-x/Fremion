@@ -419,8 +419,8 @@ jobs:
               queue.push(target);
             }
           }
-          if (visited.size < 84) {
-            throw new Error(`Expected >= 84 modules in src/index.js static graph, found ${visited.size}`);
+          if (visited.size < 86) {
+            throw new Error(`Expected >= 86 modules in src/index.js static graph, found ${visited.size}`);
           }
 
           // 3. Zero personal Windows/POSIX home path leaks across tracked source/config/docs/tests
@@ -556,7 +556,8 @@ jobs:
             test/w7m1.ci-hygiene.test.js \
             test/w9m1.mobject-tree.test.js \
             test/w9m2.animation-scene.test.js \
-            test/w9m3.multi-camera.test.js
+            test/w9m3.multi-camera.test.js \
+            test/w9m4.mesh3d-svg.test.js
 
   linux-integration:
     name: Linux Chrome + FFmpeg Integration (ubuntu-latest / Node 22)
@@ -624,6 +625,7 @@ jobs:
             test/w8m6.flagship-manim.test.js \
             test/w9m2.section-render.integration.test.js \
             test/w9m3.multi-camera.integration.test.js \
+            test/w9m4.mesh3d-svg.integration.test.js \
             test/studio.v3.test.js
 
   windows-desktop:
