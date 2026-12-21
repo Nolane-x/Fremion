@@ -2,7 +2,7 @@
 
 **A deterministic, code-first 2D educational & explainer video engine in Pure JavaScript** — uniting **3Blue1Brown/Manim** mathematical mastery (reactivity, polar linear algebra, pole-safe complex planes, pure Canvas2D 3D surfaces/attractors/polyhedra, Fourier/Taylor/Dijkstra/Bayes & planar-arrangement 2D booleans), integer-frame reproducibility (**Remotion**), kinetic physical weight (`12–60fps` **Alan Becker** character kinematics & pose/action library), cinema-grade offline cartography (**Natural Earth** world & **Vietnam Sovereignty Atlas** with **Quần đảo Hoàng Sa** & **Quần đảo Trường Sa**), and obsidian editorial restraint with motion-coupled broadcast audio (**Median-Lab**), complete with an interactive **Browser Studio v6** Creator Loop (`#fm-tracker-panel`, `REACTIVE` badges, `#fm-orbit-gizmo`), a `< 200 KB` **Windows Desktop Studio `.exe`** & cross-platform `--desktop` mode, bidirectional **Excalidraw v2** (Wave 8 + `SimWorld` + rich-text) storyboards, an autonomous **AI Director v5**, and a **4-Auditor Automated QA Suite**.
 
-> Zero Python · Zero Manim/TeXLive · Zero WebGL/Three.js · Zero 300 MB Chromium / Electron downloads · Zero React/Webpack build bloat · **`80` browser-safe ESM modules** (expanded from `66` in Wave 6 and `68` in Wave 7) · `252` SHA-256 verified offline assets (expanded from `249` in Wave 6) · 6/6 Multi-OS CI · Resilient 1080p60 MP4 export via local Chrome/Edge CDP + FFmpeg.
+> Zero Python · Zero Manim/TeXLive · Zero WebGL/Three.js · Zero 300 MB Chromium / Electron downloads · Zero React/Webpack build bloat · **`88` browser-safe ESM modules** (expanded from `66` in Wave 6, `68` in Wave 7, and `80` in Wave 8) · `252` SHA-256 verified offline assets (expanded from `249` in Wave 6) · 6/6 Multi-OS CI · Resilient 1080p60 MP4 export via local Chrome/Edge CDP + FFmpeg.
 
 ---
 
@@ -33,11 +33,13 @@ Generated directly from [scenes/wave2-stem/scene.js](scenes/wave2-stem/scene.js)
 - **Wave 7 — Bilingual Documentary World & Vietnam Sovereignty Atlas ([scenes/wave7-vietnam-world-atlas/](scenes/wave7-vietnam-world-atlas/scene.js)):** `45s` (`2,700` frames @ `1080p60`) 4-act flagship cartography showcase combining a 3D rotating `orthographic` Earth globe (`world-countries-50m.topojson`) with circular `Node.clipShape` aperture reveals (Canvas2D + `#fm-math-layer` CSS `clip-path`), Asia-Pacific `naturalEarth` SLERP maritime trade routes with a 60fps Alan Becker stick narrator (`footLock`), high-detail **`vietnam-sovereignty-hd.topojson`** (`1:10m` S-curve mainland, 8-region choropleth, collision-free Pole-of-Inaccessibility labels, rivers, cities, Phú Quốc & Côn Đảo) with dedicated zoomed **`createVietnamSovereigntyInsets()`** panels for **Quần đảo Hoàng Sa** (`15` named islands/reefs) & **Quần đảo Trường Sa** (`21` named islands/atolls) and `flyTo()` glides, inline rich-text Vietnamese spans (`TextNode` `richText: true`), and `-14.0 LUFS / <= -1.0 dBTP` broadcast mastering.
 - **Wave 8 — 3Blue1Brown-Caliber Manim Masterpiece ([scenes/wave8-manim-masterpiece/](scenes/wave8-manim-masterpiece/scene.js), [`output.mp4`](scenes/wave8-manim-masterpiece/output.mp4)):** `55s` (`3,300` frames @ `1080p60`) 5-act bilingual Vietnamese/Math showcase uniting `ValueTracker` (`det_t`, `theta_z`) + `AlwaysRedraw`, `LinearTransformGrid` v2 (polar decomposition, eigenvectors, determinant area), `TransformMatchingMath` v2 & `MathExpr` v2 (`substringsToIsolate`, `write`, `indicatePart`, `circumscribePart`), `MatrixNode` dot-product & Gauss–Jordan RREF, `ComplexPlane` conformal maps (`w = z²`, pole-safe `w = 1/z`) & Euler's Identity, dual pure-Canvas2D `Viewport3D` (`saddle` + gliding `TangentPlane3D` + `pinNodeTo3D` KaTeX, RK4 `lorenzAttractor` + orbiting/exploding `truncatedIcosahedron` $V - E + F = 2$), `FourierEpicycles`, `TaylorApproximation` + `SecantSlopeGroup`, `DiGraph` Dijkstra live-synced to `MatrixNode`, 3Blue1Brown `SampleSpace` Bayes + `UnitInterval`, Euclidean circumcircle + planar-arrangement 2D booleans/`Cutout(2 holes)`, and `-14.0 LUFS / <= -1.0 dBTP` broadcast mastering (`0` `AudioAuditor` warnings, `0` errors across all `3,300` frames).
 
+- **Wave 9 — Full Manim CE v0.22.1 Parity, Extensibility & Tutorials ([scenes/examples/manim/](scenes/examples/manim/)):** Delivers general Mobject tree operations & gradients (`W9-M1`), first-class `Animation` hierarchy + `node.animate` + `Scene` lifecycle + `--section`/`--start-frame`/`--end-frame` partial rendering (`W9-M2`), `MovingCamera`/`MultiCamera` + `Camera3D` parity (`W9-M3`), pure-Canvas2D indexed `Mesh3D` (Loop/Catmull-Clark subdivision, `extrude2D`, `revolve2D`, shaders/textures) & pure-JS `SvgMobject` (`W9-M4`), analytical probability distributions + `DistributionPlot`/`BoxPlot`/`ViolinPlot` + `Axes.getArea`/`getRiemannRectangles` + reactive `GeometryKit` + KaTeX `MathTable` (`W9-M5`), and extensible `PluginRegistry` + Manim CE ergonomics layer (`Circle`, `Square`, `VGroup`, `MathTex`, `MarkupText`, `BulletedList`, `Title`, `Paragraph`, `rateFuncs`) + 6 QA-audited tutorial scenes + pure-JS Visual Regression Harness (`W9-M6`). See [Manim CE v0.22.1 Parity Matrix](docs/MANIM_PARITY_MATRIX.md) (120/120 verified) & [Migration Guide](docs/MANIM_MIGRATION_GUIDE.md).
+
 ---
 
 ## Why Fremion?
 
-General-purpose programmatic video tools often turn into lifeless PowerPoint slide decks when driven by AI, while mathematical renderers can feel stiff and lack motion-coupled sound. Fremion locks seven non-negotiable pillars across **`80` browser-safe ESM modules**:
+General-purpose programmatic video tools often turn into lifeless PowerPoint slide decks when driven by AI, while mathematical renderers can feel stiff and lack motion-coupled sound. Fremion locks seven non-negotiable pillars across **`88` browser-safe ESM modules**:
 
 1. **Wave 8 Manim Mastery & Pure Canvas2D 3D Math (Zero WebGL):** Reactive `ValueTracker`, deterministic `AlwaysRedraw`, global-priority updaters, `MathExpr` v2 (`substringsToIsolate`, `write`), `TransformMatchingMath` v2 (`indicatePart`, `circumscribePart`), `LinearTransformGrid` v2 (polar decomposition, eigenvectors, determinant area), pole-safe `ComplexPlane`, `MatrixNode` (dot-product & Gauss–Jordan RREF), pure Canvas2D `Camera3D`/`Viewport3D`/`ThreeDAxes`/`ParametricSurface3D`/`TangentPlane3D`/RK4 `ParametricCurve3D`/`Polyhedron3D`/`pinNodeTo3D`, `NumberLine`/`UnitInterval`, `GeometryKit` (snapped planar-arrangement 2D booleans & `Cutout`), `MathGraph`/`DiGraph` (Dijkstra + live adjacency matrix sync), `CalculusKit` (`FourierEpicycles`, `TaylorApproximation`, `SecantSlopeGroup`), and 3Blue1Brown `SampleSpace`.
 2. **Integer-Frame & Pre-Baked Simulation Determinism:** Every frame (`t = frame / fps`, `60fps`), every pre-baked simulation (`SimTrace`, `PhysicsWorld2D`, `AgentSim2D`, `AlgoTrace`, `NeuralNetViz`), and every `48kHz` audio sample is a pure function of integer `frame`, `Mulberry32` PRNG seeds, `Signal`/`Computed` DAGs, and `RenderGate` async barriers. Seeking `0 → 1800 → 450 → 2850 → 450` produces byte-identical frames.
@@ -58,7 +60,7 @@ flowchart LR
         EXCAL["HITL Mode<br/>Bidirectional .excalidraw v2 + Wave 8 & SimWorld Round-Trip"]
         STUDIO["Browser Studio v6 & --desktop<br/>ValueTrackers, Orbit Gizmo, In-App Render, 4-Auditor QA, <200KB .exe"]
     end
-    subgraph Core["Fremion Deterministic Core (80 Browser-Safe Modules)"]
+    subgraph Core["Fremion Deterministic Core (88 Browser-Safe Modules)"]
         TIMELINE["Timeline, Choreography, Reactivity & SimWorld<br/>Integer frame + ValueTracker/AlwaysRedraw + 12-60fps Kinematics"]
         STAGE["Dual-Layer Stage + Pure Canvas2D 3D + GeoMap2D v2<br/>#fm-stage Canvas2D + #fm-math-layer KaTeX + 252 SHA-256 Assets"]
         AUDIO["AudioEventGraph<br/>28 Foley + AmbientScore + Spatial/Reverb + -14 LUFS / -1 dBTP"]
@@ -173,9 +175,12 @@ npm run test:e2e
 - [North-Star Goal & Constitutional Laws](docs/NORTH_STAR.md)
 - [Deep Research Comparison (Remotion, Manim, Median-Lab Clockwork, Alan Becker)](docs/RESEARCH_COMPARISON.md)
 - [Technical Architecture Specification & Interface Contracts](docs/ARCHITECTURE.md)
-- [Architecture Decision Records (`ADR-001` → `ADR-036`)](docs/adr/README.md)
+- [Architecture Decision Records (`ADR-001` → `ADR-042`)](docs/adr/README.md)
+- [Manim CE v0.22.1 Authoritative Parity Matrix (120/120 Verified)](docs/MANIM_PARITY_MATRIX.md)
+- [Manim CE (Python) → Fremion (JS ESM) Migration Guide](docs/MANIM_MIGRATION_GUIDE.md)
+- [Runnable Manim-Style Tutorials (`01`–`06`)](scenes/examples/manim/)
 - [AI Director & Human-in-the-Loop Authoring Guide](docs/AI_DIRECTOR_GUIDE.md)
-- [Multi-Phase Development Roadmap (Wave 1 → Wave 8)](docs/ROADMAP.md)
+- [Multi-Phase Development Roadmap (Wave 1 → Wave 9)](docs/ROADMAP.md)
 - [AI Agent Operating Manual](AGENTS.md) & [Contributing Guide](CONTRIBUTING.md)
 
 ## License

@@ -33,7 +33,10 @@ const MONOCHROME_HEX = new Set([
 
 const TEXT_CONTRAST_TYPES = new Set([
   'TextNode',
+  'Text',
   'MathExpr',
+  'Tex',
+  'MathTex',
   'TransformMatchingMath',
   'MathDerivation',
   'DecimalNumber',
@@ -68,7 +71,10 @@ const TEXT_CONTRAST_TYPES = new Set([
 
 const SAFE_MARGIN_ERROR_TYPES = new Set([
   'TextNode',
+  'Text',
   'MathExpr',
+  'Tex',
+  'MathTex',
   'TransformMatchingMath',
   'MathDerivation',
   'DecimalNumber',
@@ -129,6 +135,11 @@ const SAFE_MARGIN_ERROR_TYPES = new Set([
 
 const CONTAINER_ONLY_TYPES = new Set([
   'Group',
+  'VGroup',
+  'MarkupText',
+  'BulletedList',
+  'Title',
+  'Paragraph',
   'RiemannGroup',
   'ShutterMotionBlur',
   'Stack',
@@ -143,6 +154,8 @@ const CONTAINER_ONLY_TYPES = new Set([
 
 const DOM_MATH_TYPES = new Set([
   'MathExpr',
+  'Tex',
+  'MathTex',
   'TransformMatchingMath',
   'MathDerivation',
 ]);
@@ -483,7 +496,7 @@ function collectNodeChromaticColors(node) {
 
   const type = node.type || node.constructor?.name || 'Node';
 
-  if (type === 'TextNode') {
+  if (type === 'TextNode' || type === 'Text') {
     if ((node.fillOpacity ?? 1) > 0) add(node.fill ?? node.color);
     if ((node.strokeWidth ?? 0) > 0 && (node.strokeOpacity ?? 1) > 0) add(node.strokeColor ?? node.stroke);
     const resolvedSpans = typeof node.getResolvedSpans === 'function'
@@ -497,7 +510,7 @@ function collectNodeChromaticColors(node) {
         add(sp.bg);
       }
     }
-  } else if (type === 'MathExpr') {
+  } else if (type === 'MathExpr' || type === 'Tex' || type === 'MathTex') {
     add(node.color);
     if (node.partColors && typeof node.partColors === 'object') {
       for (const c of Object.values(node.partColors)) {
@@ -519,9 +532,20 @@ function collectNodeChromaticColors(node) {
     || type === 'BroadcastRipple'
   ) {
     add(node.color);
-  } else if (type === 'VectorPath') {
-    if ((node.strokeWidth ?? 1) > 0 && (node.strokeOpacity ?? 1) > 0) add(node.stroke);
-    if (node.fill && (node.fillOpacity ?? 1) > 0) add(node.fill);
+  } else if (
+    type === 'VectorPath'
+    || type === 'VMobject'
+    || type === 'Circle'
+    || type === 'Square'
+    || type === 'Rectangle'
+    || type === 'RoundedRectangle'
+    || type === 'Dot'
+    || type === 'Line'
+    || type === 'Arrow'
+    || type === 'DoubleArrow'
+  ) {
+    if ((node.strokeWidth ?? 1) > 0 && (node.strokeOpacity ?? 1) > 0.05) add(node.stroke);
+    if (node.fill && (node.fillOpacity ?? 1) > 0.05) add(node.fill);
   } else if (type === 'HighlightBox') {
     add(node.color ?? node.strokeColor);
     if (node.fill && (node.fillOpacity ?? 1) > 0) add(node.fill);
@@ -4082,7 +4106,7 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
     // 6. Styled TextNode span contrast checks (spans[].color vs spans[].bg / stage.bg >= 4.5)
     const stageBgRgba = parseColorToRgba(stage.bg ?? PALETTE.bg) ?? [6, 6, 8, 255];
     for (const entry of activeNodes) {
-      if (entry.type !== 'TextNode' || entry.opacity < 0.8) continue;
+      if ((entry.type !== 'TextNode' && entry.type !== 'Text') || entry.opacity < 0.8) continue;
       const baseBgRgba = (entry.viewportBg ? parseColorToRgba(entry.viewportBg) : null) ?? stageBgRgba;
       const resolvedSpans = typeof entry.node?.getResolvedSpans === 'function'
         ? entry.node.getResolvedSpans()
@@ -4119,7 +4143,7 @@ export function auditSceneGeometry(stage, timelineOrOpts, frames = [0], options 
             rule: 'contrast',
             nodeIds: [entry.id],
             details: {
-              nodeType: 'TextNode',
+              nodeType: entry.type,
               spanIndex: sIdx,
               spanText: sp.text.slice(0, 40),
               ratio: Number(ratio.toFixed(3)),
@@ -6491,6 +6515,11 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
 
       const CANVAS_TEXT_TYPES = new Set([
         'TextNode',
+        'Text',
+        'MarkupText',
+        'BulletedList',
+        'Title',
+        'Paragraph',
         'CodeBlock',
         'Table',
         'MathTable',
@@ -6548,7 +6577,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         if (type === 'AlwaysRedraw' && typeof node.ensureBuilt === 'function') {
           node.ensureBuilt();
         }
-        if (type === 'MathExpr' || type === 'TransformMatchingMath' || type === 'MathDerivation' || type === 'MathTable') hasMathExpr = true;
+        if (type === 'MathExpr' || type === 'Tex' || type === 'MathTex' || type === 'TransformMatchingMath' || type === 'MathDerivation' || type === 'MathTable') hasMathExpr = true;
         if (CANVAS_TEXT_TYPES.has(type)) hasCanvasText = true;
         if (node._planeNodes instanceof Map) {
           for (const pNode of node._planeNodes.values()) walkSetupNodes(pNode);

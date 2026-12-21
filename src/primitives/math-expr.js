@@ -1009,7 +1009,7 @@ function matchVerbatimFirstArgCmdEnd(str, idx) {
   return -1;
 }
 
-function scopeHtmlIdsInLatex(str, prevOwnerId, nextOwnerId, { onlyOwned = false } = {}) {
+export function scopeHtmlIdsInLatex(str, prevOwnerId, nextOwnerId, { onlyOwned = false } = {}) {
   if (typeof str !== 'string' || !str.includes('\\htmlId')) {
     return { latex: str, changed: false };
   }

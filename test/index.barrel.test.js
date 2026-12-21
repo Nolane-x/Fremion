@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 86 M2-M5 + Wave 2-9 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 88 M2-M5 + Wave 2-9 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,7 +53,7 @@ test('src/index.js re-exports every public named symbol from all 86 M2-M5 + Wave
     }
   }
 
-  assert.equal(moduleCount, 86, `Expected 86 modules across M2-M5 and Wave 2-9, found ${moduleCount}`);
+  assert.equal(moduleCount, 88, `Expected 88 modules across M2-M5 and Wave 2-9, found ${moduleCount}`);
   assert.ok(expectedExports.size >= 200, `Expected >= 200 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
@@ -111,6 +111,12 @@ test('src/index.js re-exports every public named symbol from all 86 M2-M5 + Wave
     'binomialPmf', 'binomialCdf', 'binomialQuantile',
     'poissonPmf', 'poissonCdf', 'poissonQuantile',
     'DISTRIBUTION_NAMES', 'createDistribution', 'DistributionPlot', 'computeBoxStats', 'BoxPlot', 'ViolinPlot',
+    'PluginRegistry', 'defaultPluginRegistry',
+    'MANIM_UNIT_PX', 'ORIGIN', 'UP', 'DOWN', 'LEFT', 'RIGHT', 'UL', 'UR', 'DL', 'DR', 'IN', 'OUT',
+    'PI', 'TAU', 'DEGREES', 'scaleVec',
+    'VMobject', 'VGroup', 'Circle', 'Square', 'Rectangle', 'RoundedRectangle', 'Dot',
+    'Line', 'Arrow', 'DoubleArrow', 'Tex', 'MathTex', 'Text', 'MarkupText',
+    'BulletedList', 'Title', 'Paragraph', 'rateFuncs',
     'HighlightBox', 'Underbrace', 'VectorArrow', 'CrossOut', 'Callout',
     'squashStretch', 'arcMove', 'smearTrail', 'followThrough', 'hitStop',
     'SmearWedge', 'SwingSmear', 'FeatheredHalo',
@@ -216,7 +222,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 87, `Expected >= 87 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 89, `Expected >= 89 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {

@@ -26,6 +26,7 @@ export * from './core/always-redraw.js';
 export * from './core/animation.js';
 export * from './core/scene.js';
 export * from './core/asset-registry.js';
+export * from './core/plugin-registry.js';
 
 // Pre-Baked Simulation Engine (W5-M2)
 export * from './sim/sim-trace.js';
@@ -83,6 +84,7 @@ export * from './primitives/math-graph.js';
 export * from './primitives/calculus-kit.js';
 export * from './primitives/sample-space.js';
 export * from './primitives/stats-plots.js';
+export * from './primitives/manim-compat.js';
 
 // Audio Engine & Voiceover Adapters (M4 + W4-M3)
 export * from './audio/foley.js';

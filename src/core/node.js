@@ -1339,6 +1339,7 @@ export class Node {
   _finalizeCopy(clone, opts = {}) {
     const safeOpts = opts && typeof opts === 'object' ? opts : {};
     const deep = safeOpts.deep !== false;
+    const preserveChildren = Boolean(safeOpts.preserveChildren ?? false);
     const copyUpdaters = Boolean(safeOpts.copyUpdaters ?? false);
     const cloneSignals = Boolean(safeOpts.cloneSignals ?? false);
     const hasExplicitId = safeOpts.id !== undefined && safeOpts.id !== null;
@@ -1346,7 +1347,9 @@ export class Node {
     clone._stage = null;
     clone.parent = null;
     clone._idPrefix = this._idPrefix || 'node';
-    clone._localChildSeq = 0;
+    if (!preserveChildren) {
+      clone._localChildSeq = 0;
+    }
     clone._initialState = null;
     clone._savedState = null;
     clone._updaters = [];
@@ -1407,18 +1410,33 @@ export class Node {
       }
     }
 
-    clone.children = [];
-    if (deep && Array.isArray(this.children) && this.children.length > 0) {
-      const childOpts = {
-        deep: true,
-        copyUpdaters,
-        cloneSignals,
-      };
-      for (const child of this.children) {
+    if (preserveChildren) {
+      if (!Array.isArray(clone.children)) {
+        clone.children = [];
+      }
+      for (const child of clone.children) {
         if (!child) continue;
-        const childCopy = typeof child.copy === 'function' ? child.copy(childOpts) : null;
-        if (childCopy) {
-          clone.add(childCopy);
+        child.parent = clone;
+        if (typeof child._detachStage === 'function') {
+          child._detachStage();
+        } else {
+          child._stage = null;
+        }
+      }
+    } else {
+      clone.children = [];
+      if (deep && Array.isArray(this.children) && this.children.length > 0) {
+        const childOpts = {
+          deep: true,
+          copyUpdaters,
+          cloneSignals,
+        };
+        for (const child of this.children) {
+          if (!child) continue;
+          const childCopy = typeof child.copy === 'function' ? child.copy(childOpts) : null;
+          if (childCopy) {
+            clone.add(childCopy);
+          }
         }
       }
     }
