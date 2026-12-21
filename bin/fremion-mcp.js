@@ -1,0 +1,914 @@
+#!/usr/bin/env node
+/**
+ * Fremion Studio — Zero-Dependency Pure-Node MCP Server (`W10-M1`, `ADR-043`)
+ *
+ * Implements Model Context Protocol (MCP 2024-11-05) over stdio JSON-RPC 2.0
+ * (newline-delimited JSON, with Content-Length fallback on input).
+ * Writes ONLY protocol JSON messages to stdout; diagnostics go strictly to stderr.
+ */
+
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+import { discoverStudioSession } from '../src/studio/session-discovery.js';
+
+export const MCP_PROTOCOL_VERSION = '2024-11-05';
+export const MCP_SERVER_INFO = Object.freeze({
+  name: 'fremion-studio-mcp',
+  version: '1.0.0',
+});
+
+export const MCP_RESOURCES = Object.freeze([
+  {
+    uri: 'fremion://scene',
+    name: 'Active Fremion Scene',
+    description: 'Active scene metadata, timeline beats/chapters/markers, stage nodes, and sidecars.',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'fremion://collab/state',
+    name: 'Collaboration State',
+    description: 'Full Human + AI collaboration state (history, annotations, proposals, messages, presence).',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'fremion://collab/annotations',
+    name: 'Review Annotations',
+    description: 'Frame/world-pinned review annotations and replies.',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'fremion://collab/proposals',
+    name: 'AI Proposals Queue',
+    description: 'Pending and decided layout/timings/annotation proposals.',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'fremion://assets',
+    name: 'Workspace Assets & Templates',
+    description: 'Offline fonts, Foley presets, character poses/actions, maps, archival media, and templates.',
+    mimeType: 'application/json',
+  },
+]);
+
+export const MCP_TOOLS = Object.freeze([
+  {
+    name: 'studio_status',
+    description: 'Get live Studio server health, active scene path/id, platform info, and session registration state.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_get_scene',
+    description: 'Fetch active scene structure, timeline beats/chapters/markers, serialized nodes, and spatial world.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_seek_frame',
+    description: 'Broadcast a live playhead seek event to move the human Studio preview to a target integer frame.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        frame: { type: 'integer', minimum: 0, description: 'Target integer frame index.' },
+        note: { type: 'string', description: 'Optional editorial note explaining why the playhead moved.' },
+        authorName: { type: 'string', description: 'Optional agent display name.' },
+      },
+      required: ['frame'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_capture_frame',
+    description: 'Render and capture a live PNG snapshot of integer frame N so the AI agent can inspect it directly.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        frame: { type: 'integer', minimum: 0, default: 0, description: 'Integer frame index to capture.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_get_collab_state',
+    description: 'Get full Human + AI collaboration state (undo/redo history, annotations, proposals, messages, presence).',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_list_annotations',
+    description: 'List review annotations/pins with optional filtering by status, category, nodeId, or frame.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['open', 'in_progress', 'resolved'] },
+        category: { type: 'string', enum: ['layout', 'timing', 'math', 'audio', 'style', 'general'] },
+        nodeId: { type: 'string' },
+        frame: { type: 'integer', minimum: 0 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_add_annotation',
+    description: 'Add a frame/world-pinned review annotation for the human or AI collaborator.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        frame: { type: 'integer', minimum: 0 },
+        text: { type: 'string', minLength: 1, maxLength: 2000 },
+        category: { type: 'string', enum: ['layout', 'timing', 'math', 'audio', 'style', 'general'], default: 'general' },
+        nodeId: { type: 'string' },
+        worldX: { type: 'number' },
+        worldY: { type: 'number' },
+        timeSec: { type: 'number', minimum: 0 },
+        authorName: { type: 'string', default: 'fremion-mcp-agent' },
+      },
+      required: ['frame', 'text'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_update_annotation',
+    description: 'Update an existing annotation status, text, category, coordinates, frame, or nodeId.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', minLength: 1 },
+        status: { type: 'string', enum: ['open', 'in_progress', 'resolved'] },
+        text: { type: 'string', minLength: 1, maxLength: 2000 },
+        category: { type: 'string', enum: ['layout', 'timing', 'math', 'audio', 'style', 'general'] },
+        frame: { type: 'integer', minimum: 0 },
+        worldX: { type: 'number' },
+        worldY: { type: 'number' },
+        nodeId: { type: 'string' },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_reply_annotation',
+    description: 'Reply to a review annotation thread.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', minLength: 1 },
+        text: { type: 'string', minLength: 1, maxLength: 2000 },
+        authorName: { type: 'string', default: 'fremion-mcp-agent' },
+      },
+      required: ['id', 'text'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_list_proposals',
+    description: 'List AI patch proposals filtered by optional status or target.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['pending', 'approved', 'rejected', 'superseded'] },
+        target: { type: 'string', enum: ['layout', 'timings', 'annotation'] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_propose_patch',
+    description: 'Submit a structured layout, timings, or annotation diff proposal for human review.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', minLength: 1, maxLength: 200 },
+        rationale: { type: 'string', maxLength: 2000 },
+        target: { type: 'string', enum: ['layout', 'timings', 'annotation'] },
+        patch: { type: 'object' },
+        previewSummary: { type: 'string', maxLength: 2000 },
+        annotationId: { type: 'string' },
+        authorName: { type: 'string', default: 'fremion-mcp-agent' },
+      },
+      required: ['title', 'target', 'patch'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_post_message',
+    description: 'Post a chat, action, or system message to the shared Human <-> AI collaboration thread.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', minLength: 1, maxLength: 2000 },
+        kind: { type: 'string', enum: ['chat', 'action', 'system'], default: 'chat' },
+        refs: { type: 'object' },
+        authorName: { type: 'string', default: 'fremion-mcp-agent' },
+      },
+      required: ['text'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_set_presence',
+    description: 'Register or update the AI agent live presence, active frame, node focus, and status.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1 },
+        activeFrame: { type: 'integer', minimum: 0, default: 0 },
+        activeNodeId: { type: 'string' },
+        status: { type: 'string', enum: ['idle', 'inspecting', 'proposing', 'editing', 'rendering'], default: 'inspecting' },
+        capabilities: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['id', 'name'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_run_audit',
+    description: 'Run Studio QA audit ("geometry" pure-Node fast check or "full" 4-auditor suite).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['geometry', 'full'], default: 'geometry' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_auto_repair_propose',
+    description: 'Run geometry audit and generate layout Proposals for any overlap, clipping, or safe-margin defects.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        frames: { type: 'array', items: { type: 'integer', minimum: 0 } },
+        autoApply: { type: 'boolean', default: false },
+        authorName: { type: 'string', default: 'fremion-auto-repair' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_list_assets',
+    description: 'List bundled fonts, Foley presets, character poses/actions, workspace files, and project templates.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_create_scene',
+    description: 'Scaffold a runnable Obsidian ESM scene under scenes/ from one of 5 curated templates.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        template: { type: 'string', enum: ['blank', 'manim_proof', 'calculus_riemann', 'multi_camera', 'mesh_3d'], default: 'blank' },
+        name: { type: 'string', minLength: 1 },
+        title: { type: 'string' },
+        subdir: { type: 'string' },
+        relPath: { type: 'string' },
+        overwrite: { type: 'boolean', default: false },
+        select: { type: 'boolean', default: false },
+      },
+      required: ['name'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_export_mp4',
+    description: 'Trigger a headless 1080p60 MP4 render job inside Studio (output strictly contained in renders/).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        outPath: { type: 'string' },
+        crf: { type: 'integer', minimum: 0, maximum: 51 },
+        proxy: { type: 'number', minimum: 0.1, maximum: 1.0 },
+        chunks: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  },
+]);
+
+export function parseMcpCliArgs(argv = []) {
+  const opts = {
+    url: process.env.FREMION_STUDIO_URL || null,
+    agentToken: process.env.FREMION_AGENT_TOKEN || null,
+    workspace: process.env.FREMION_WORKSPACE || null,
+    registryPath: process.env.FREMION_SESSION_REGISTRY || null,
+    help: false,
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i];
+    if (tok === '--help' || tok === '-h') {
+      opts.help = true;
+      continue;
+    }
+    const readVal = (flag) => {
+      const eq = tok.indexOf('=');
+      if (eq !== -1) return tok.slice(eq + 1);
+      if (i + 1 >= argv.length) {
+        throw new Error(`Missing value for ${flag}`);
+      }
+      return argv[++i];
+    };
+    if (tok === '--url' || tok.startsWith('--url=')) {
+      opts.url = readVal('--url');
+    } else if (tok === '--agent-token' || tok.startsWith('--agent-token=')) {
+      opts.agentToken = readVal('--agent-token');
+    } else if (tok === '--workspace' || tok.startsWith('--workspace=')) {
+      opts.workspace = path.resolve(readVal('--workspace'));
+    } else if (tok === '--registry' || tok.startsWith('--registry=')) {
+      opts.registryPath = path.resolve(readVal('--registry'));
+    } else {
+      throw new Error(`Unknown option "${tok}" for fremion mcp`);
+    }
+  }
+  return opts;
+}
+
+export function createMcpDispatcher(cliOpts = {}) {
+  let initialized = false;
+
+  async function resolveConnection() {
+    let url = cliOpts.url ? String(cliOpts.url).replace(/\/+$/, '') : null;
+    let agentToken = cliOpts.agentToken || null;
+    let csrfToken = null;
+
+    if (!url || !agentToken) {
+      const session = await discoverStudioSession(
+        {
+          url: url || undefined,
+          workspaceRoot: cliOpts.workspace || undefined,
+        },
+        {
+          registryPath: cliOpts.registryPath || undefined,
+        },
+      );
+      if (session) {
+        url = url || session.url;
+        agentToken = agentToken || session.agentToken || null;
+        csrfToken = session.csrfToken || null;
+      }
+    }
+
+    if (!url) {
+      throw new Error(
+        'No active Fremion Studio session discovered. Start Studio (`fremion studio <scene>`) or pass `--url` & `--agent-token`.',
+      );
+    }
+
+    return { url: url.replace(/\/+$/, ''), agentToken, csrfToken };
+  }
+
+  async function studioRequest(method, apiPath, body = null, { expectBinary = false } = {}) {
+    const conn = await resolveConnection();
+    const targetUrl = `${conn.url}${apiPath}`;
+    const headers = {};
+    if (conn.agentToken) {
+      headers['X-Fremion-Agent-Token'] = conn.agentToken;
+    } else if (conn.csrfToken) {
+      headers['X-Fremion-Token'] = conn.csrfToken;
+    }
+    let reqBody;
+    if (body !== null && body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      reqBody = JSON.stringify(body);
+    }
+
+    const res = await fetch(targetUrl, {
+      method,
+      headers,
+      body: reqBody,
+    });
+
+    if (expectBinary) {
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(`HTTP ${res.status} ${apiPath}: ${text}`);
+      }
+      const arr = await res.arrayBuffer();
+      return Buffer.from(arr);
+    }
+
+    const text = await res.text();
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { raw: text };
+    }
+    if (!res.ok) {
+      const errMsg = parsed?.error || `HTTP ${res.status}`;
+      throw new Error(`Studio API error (${res.status}) on ${method} ${apiPath}: ${errMsg}`);
+    }
+    return parsed;
+  }
+
+  async function executeTool(name, args = {}) {
+    const a = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+
+    switch (name) {
+      case 'studio_status': {
+        const [health, platform] = await Promise.all([
+          studioRequest('GET', '/api/health'),
+          studioRequest('GET', '/api/desktop/platform'),
+        ]);
+        return { content: [{ type: 'text', text: JSON.stringify({ health, platform }, null, 2) }] };
+      }
+
+      case 'studio_get_scene': {
+        const data = await studioRequest('GET', '/api/scene');
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_seek_frame': {
+        const data = await studioRequest('POST', '/api/collab/seek', {
+          frame: a.frame,
+          ...(a.note !== undefined ? { note: a.note } : {}),
+          author: { role: 'agent', name: a.authorName || 'fremion-mcp-agent' },
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_capture_frame': {
+        const frame = a.frame ?? 0;
+        const png = await studioRequest('GET', `/api/collab/frame.png?frame=${encodeURIComponent(String(frame))}`, null, {
+          expectBinary: true,
+        });
+        return {
+          content: [
+            { type: 'image', data: png.toString('base64'), mimeType: 'image/png' },
+            { type: 'text', text: `Captured frame ${frame} (${png.byteLength} bytes PNG)` },
+          ],
+        };
+      }
+
+      case 'studio_get_collab_state': {
+        const data = await studioRequest('GET', '/api/collab/state');
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_list_annotations': {
+        const qs = new URLSearchParams();
+        if (a.status) qs.set('status', a.status);
+        if (a.category) qs.set('category', a.category);
+        if (a.nodeId) qs.set('nodeId', a.nodeId);
+        if (a.frame !== undefined) qs.set('frame', String(a.frame));
+        const suffix = qs.toString() ? `?${qs.toString()}` : '';
+        const data = await studioRequest('GET', `/api/collab/annotations${suffix}`);
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_add_annotation': {
+        const data = await studioRequest('POST', '/api/collab/annotations', {
+          author: { role: 'agent', name: a.authorName || 'fremion-mcp-agent' },
+          frame: a.frame,
+          text: a.text,
+          category: a.category || 'general',
+          ...(a.nodeId !== undefined ? { nodeId: a.nodeId } : {}),
+          ...(a.worldX !== undefined ? { worldX: a.worldX } : {}),
+          ...(a.worldY !== undefined ? { worldY: a.worldY } : {}),
+          ...(a.timeSec !== undefined ? { timeSec: a.timeSec } : {}),
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_update_annotation': {
+        if (!a.id) throw new Error('studio_update_annotation requires "id"');
+        const patch = {};
+        for (const k of ['status', 'text', 'category', 'frame', 'worldX', 'worldY', 'nodeId']) {
+          if (a[k] !== undefined) patch[k] = a[k];
+        }
+        const data = await studioRequest('PATCH', `/api/collab/annotations/${encodeURIComponent(a.id)}`, patch);
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_reply_annotation': {
+        if (!a.id) throw new Error('studio_reply_annotation requires "id"');
+        const data = await studioRequest('POST', `/api/collab/annotations/${encodeURIComponent(a.id)}/reply`, {
+          author: { role: 'agent', name: a.authorName || 'fremion-mcp-agent' },
+          text: a.text,
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_list_proposals': {
+        const qs = new URLSearchParams();
+        if (a.status) qs.set('status', a.status);
+        if (a.target) qs.set('target', a.target);
+        const suffix = qs.toString() ? `?${qs.toString()}` : '';
+        const data = await studioRequest('GET', `/api/collab/proposals${suffix}`);
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_propose_patch': {
+        const data = await studioRequest('POST', '/api/collab/proposals', {
+          author: { role: 'agent', name: a.authorName || 'fremion-mcp-agent' },
+          title: a.title,
+          rationale: a.rationale || '',
+          target: a.target,
+          patch: a.patch,
+          previewSummary: a.previewSummary || '',
+          ...(a.annotationId !== undefined ? { annotationId: a.annotationId } : {}),
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_post_message': {
+        const data = await studioRequest('POST', '/api/collab/messages', {
+          author: { role: 'agent', name: a.authorName || 'fremion-mcp-agent' },
+          text: a.text,
+          kind: a.kind || 'chat',
+          ...(a.refs !== undefined ? { refs: a.refs } : {}),
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_set_presence': {
+        const data = await studioRequest('POST', '/api/collab/presence', {
+          id: a.id,
+          role: 'agent',
+          name: a.name,
+          activeFrame: a.activeFrame ?? 0,
+          ...(a.activeNodeId !== undefined ? { activeNodeId: a.activeNodeId } : {}),
+          status: a.status || 'inspecting',
+          ...(a.capabilities !== undefined ? { capabilities: a.capabilities } : {}),
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_run_audit': {
+        const mode = a.mode === undefined ? 'geometry' : a.mode;
+        if (mode !== 'geometry' && mode !== 'full') {
+          throw new Error(`Invalid audit mode "${mode}"; expected "geometry" or "full"`);
+        }
+        const data = await studioRequest('POST', '/api/audit', { mode });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_auto_repair_propose': {
+        const data = await studioRequest('POST', '/api/collab/auto-repair', {
+          ...(a.frames !== undefined ? { frames: a.frames } : {}),
+          autoApply: Boolean(a.autoApply),
+          author: { role: 'agent', name: a.authorName || 'fremion-auto-repair' },
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_list_assets': {
+        const data = await studioRequest('GET', '/api/assets');
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_create_scene': {
+        const data = await studioRequest('POST', '/api/project/create', {
+          template: a.template || 'blank',
+          name: a.name,
+          ...(a.title !== undefined ? { title: a.title } : {}),
+          ...(a.subdir !== undefined ? { subdir: a.subdir } : {}),
+          ...(a.relPath !== undefined ? { relPath: a.relPath } : {}),
+          overwrite: Boolean(a.overwrite),
+          select: Boolean(a.select),
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_export_mp4': {
+        const data = await studioRequest('POST', '/api/render', {
+          mode: 'mp4',
+          ...(a.outPath !== undefined ? { outPath: a.outPath } : {}),
+          ...(a.crf !== undefined ? { crf: a.crf } : {}),
+          ...(a.proxy !== undefined ? { proxy: a.proxy } : {}),
+          ...(a.chunks !== undefined ? { chunks: a.chunks } : {}),
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      default: {
+        const err = new Error(`Unknown MCP tool "${name}"`);
+        err.code = -32601;
+        throw err;
+      }
+    }
+  }
+
+  async function readResource(uri) {
+    switch (uri) {
+      case 'fremion://scene':
+        return await studioRequest('GET', '/api/scene');
+      case 'fremion://collab/state':
+        return await studioRequest('GET', '/api/collab/state');
+      case 'fremion://collab/annotations':
+        return await studioRequest('GET', '/api/collab/annotations');
+      case 'fremion://collab/proposals':
+        return await studioRequest('GET', '/api/collab/proposals');
+      case 'fremion://assets':
+        return await studioRequest('GET', '/api/assets');
+      default: {
+        const err = new Error(`Unknown resource URI "${uri}"`);
+        err.code = -32002;
+        throw err;
+      }
+    }
+  }
+
+  async function handleMessage(msg) {
+    if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
+      return {
+        jsonrpc: '2.0',
+        id: msg?.id ?? null,
+        error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request' },
+      };
+    }
+
+    const isNotification = msg.id === undefined;
+    const { id, method, params = {} } = msg;
+
+    if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
+      initialized = true;
+      return null;
+    }
+
+    try {
+      if (method === 'initialize') {
+        initialized = true;
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            protocolVersion: MCP_PROTOCOL_VERSION,
+            capabilities: {
+              tools: {},
+              resources: {},
+            },
+            serverInfo: MCP_SERVER_INFO,
+          },
+        };
+      }
+
+      if (method === 'ping') {
+        return { jsonrpc: '2.0', id, result: {} };
+      }
+
+      if (method === 'tools/list') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            tools: MCP_TOOLS,
+          },
+        };
+      }
+
+      if (method === 'tools/call') {
+        const toolName = params?.name;
+        const rawToolArgs = params?.arguments;
+        if (
+          rawToolArgs !== undefined
+          && rawToolArgs !== null
+          && (typeof rawToolArgs !== 'object' || Array.isArray(rawToolArgs))
+        ) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32602, message: 'tools/call "arguments" must be an object' },
+          };
+        }
+        const toolArgs = rawToolArgs ?? {};
+        if (typeof toolName !== 'string' || !toolName) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32602, message: 'tools/call requires string "name"' },
+          };
+        }
+        const known = MCP_TOOLS.some((t) => t.name === toolName);
+        if (!known) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32601, message: `Unknown tool "${toolName}"` },
+          };
+        }
+        try {
+          const result = await executeTool(toolName, toolArgs);
+          return { jsonrpc: '2.0', id, result };
+        } catch (toolErr) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [{ type: 'text', text: String(toolErr?.message || toolErr) }],
+              isError: true,
+            },
+          };
+        }
+      }
+
+      if (method === 'resources/list') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            resources: MCP_RESOURCES,
+          },
+        };
+      }
+
+      if (method === 'resources/read') {
+        const uri = params?.uri;
+        if (typeof uri !== 'string' || !uri) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32602, message: 'resources/read requires string "uri"' },
+          };
+        }
+        const payload = await readResource(uri);
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify(payload, null, 2),
+              },
+            ],
+          },
+        };
+      }
+
+      if (isNotification) return null;
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32601, message: `Method not found: ${method}` },
+      };
+    } catch (err) {
+      if (isNotification) return null;
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: {
+          code: Number.isInteger(err?.code) ? err.code : -32603,
+          message: String(err?.message || err || 'Internal MCP server error'),
+        },
+      };
+    }
+  }
+
+  return {
+    get initialized() {
+      return initialized;
+    },
+    handleMessage,
+  };
+}
+
+export async function runMcpStdioServer(argv = process.argv.slice(2), io = {}) {
+  const opts = parseMcpCliArgs(argv);
+  const stdin = io.stdin ?? process.stdin;
+  const stdout = io.stdout ?? process.stdout;
+  const stderr = io.stderr ?? process.stderr;
+
+  if (opts.help) {
+    stderr.write(
+      'Fremion Studio MCP Server\n' +
+        'Usage: fremion mcp [--url <url>] [--agent-token <token>] [--workspace <dir>] [--registry <path>]\n',
+    );
+    return 0;
+  }
+
+  const dispatcher = createMcpDispatcher(opts);
+  let rawBuffer = Buffer.alloc(0);
+  let writeChain = Promise.resolve();
+  let queue = Promise.resolve();
+
+  function sendJsonLine(obj) {
+    const line = `${JSON.stringify(obj)}\n`;
+    writeChain = writeChain.then(() => new Promise((resolve, reject) => {
+      stdout.write(line, 'utf8', (err) => (err ? reject(err) : resolve()));
+    }));
+    return writeChain;
+  }
+
+  function processIncomingChunk() {
+    while (rawBuffer.length > 0) {
+      // Trim leading whitespace/newlines for newline-delimited JSON
+      let startIdx = 0;
+      while (startIdx < rawBuffer.length && (rawBuffer[startIdx] === 0x20 || rawBuffer[startIdx] === 0x09 || rawBuffer[startIdx] === 0x0d || rawBuffer[startIdx] === 0x0a)) {
+        startIdx++;
+      }
+      if (startIdx > 0) {
+        rawBuffer = rawBuffer.subarray(startIdx);
+      }
+      if (rawBuffer.length === 0) break;
+
+      // Support Content-Length framed JSON-RPC if received
+      const headProbe = rawBuffer.subarray(0, 32).toString('ascii').toLowerCase();
+      if (headProbe.startsWith('content-length:') || headProbe.startsWith('content-type:')) {
+        const headerEnd = rawBuffer.indexOf('\r\n\r\n');
+        const altHeaderEnd = headerEnd === -1 ? rawBuffer.indexOf('\n\n') : -1;
+        const sepIdx = headerEnd !== -1 ? headerEnd : altHeaderEnd;
+        const sepLen = headerEnd !== -1 ? 4 : 2;
+        if (sepIdx === -1) break;
+        const headerStr = rawBuffer.subarray(0, sepIdx).toString('ascii');
+        const match = /content-length:\s*(\d+)/i.exec(headerStr);
+        if (!match) {
+          rawBuffer = rawBuffer.subarray(sepIdx + sepLen);
+          continue;
+        }
+        const contentLen = Number(match[1]);
+        const bodyStart = sepIdx + sepLen;
+        if (rawBuffer.length < bodyStart + contentLen) break;
+        const jsonBytes = rawBuffer.subarray(bodyStart, bodyStart + contentLen).toString('utf8');
+        rawBuffer = rawBuffer.subarray(bodyStart + contentLen);
+        enqueueRawMessage(jsonBytes);
+        continue;
+      }
+
+      // Standard MCP newline-delimited JSON-RPC
+      const nlIdx = rawBuffer.indexOf(0x0a);
+      if (nlIdx === -1) break;
+      const line = rawBuffer.subarray(0, nlIdx).toString('utf8').trim();
+      rawBuffer = rawBuffer.subarray(nlIdx + 1);
+      if (line) {
+        enqueueRawMessage(line);
+      }
+    }
+  }
+
+  function enqueueRawMessage(rawText) {
+    queue = queue.then(async () => {
+      let msg;
+      try {
+        msg = JSON.parse(rawText);
+      } catch (err) {
+        await sendJsonLine({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32700, message: `Parse error: ${err.message}` },
+        });
+        return;
+      }
+      const response = await dispatcher.handleMessage(msg);
+      if (response !== null && response !== undefined) {
+        await sendJsonLine(response);
+      }
+    }).catch((err) => {
+      stderr.write(`[fremion-mcp] Error processing message: ${err?.stack || err}\n`);
+    });
+  }
+
+  await new Promise((resolve) => {
+    stdin.on('data', (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+      rawBuffer = Buffer.concat([rawBuffer, buf]);
+      processIncomingChunk();
+    });
+    stdin.once('end', async () => {
+      const trailing = rawBuffer.toString('utf8').trim();
+      rawBuffer = Buffer.alloc(0);
+      if (trailing && !/^(?:content-length|content-type):/i.test(trailing)) {
+        enqueueRawMessage(trailing);
+      }
+      await queue;
+      await writeChain.catch(() => {});
+      resolve();
+    });
+    stdin.once('error', async () => {
+      await queue;
+      resolve();
+    });
+  });
+
+  return 0;
+}
+
+const isEntrypoint = process.argv[1]
+  && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+
+if (isEntrypoint) {
+  runMcpStdioServer(process.argv.slice(2)).then(
+    (code) => {
+      process.exitCode = Number.isInteger(code) ? code : 0;
+    },
+    (err) => {
+      process.stderr.write(`Error: ${err?.message || err}\n`);
+      process.exitCode = 1;
+    },
+  );
+}

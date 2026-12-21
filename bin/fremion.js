@@ -9,6 +9,7 @@
  *   fremion audit <scenePath> [--full] [--mp4 <rendered.mp4>] [--mastering|--no-mastering] [--out <report.json>] [--timings <path>] [--layout <path>]
  *   fremion storyboard <input> --out <output>
  *   fremion thumbnail <scenePath> --frame <N> --out <thumb.png>
+ *   fremion mcp [--url <url>] [--agent-token <token>] [--workspace <dir>] [--registry <path>]
  */
 
 import { execFile } from 'node:child_process';
@@ -60,6 +61,7 @@ import {
 } from '../src/render/headless-renderer.js';
 import { launchDesktopStudio } from '../src/studio/desktop-launcher.js';
 import { startStudioServer } from '../src/studio/server.js';
+import { runMcpStdioServer } from './fremion-mcp.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -91,6 +93,8 @@ Commands:
                                                                Run VisualAuditor QA (or --full 4-auditor suite)
   storyboard <input> --out <output>                            Convert .excalidraw <-> .js/.mjs or DirectorBrief .json -> .excalidraw/.js
   thumbnail <scenePath> --frame <N> --out <thumb.png>          Capture deterministic PNG thumbnail at integer frame N
+  mcp [--url <url>] [--agent-token <token>] [--workspace <dir>]
+                                                               Start stdio JSON-RPC 2.0 MCP server for AI agents
   help                                                         Show this usage message
 
 Options:
@@ -1380,6 +1384,29 @@ async function cmdThumbnail(args) {
   return 0;
 }
 
+async function cmdMcp(args) {
+  const parsed = parseSubcommandArgs('mcp', args, {
+    positionals: [],
+    options: {
+      url: { required: false },
+      'agent-token': { required: false },
+      workspace: { required: false },
+      registry: { required: false },
+    },
+  });
+  if (parsed.help) {
+    process.stdout.write(USAGE_TEXT);
+    return 0;
+  }
+
+  const forwarded = [];
+  if (parsed.options.url !== undefined) forwarded.push('--url', parsed.options.url);
+  if (parsed.options['agent-token'] !== undefined) forwarded.push('--agent-token', parsed.options['agent-token']);
+  if (parsed.options.workspace !== undefined) forwarded.push('--workspace', parsed.options.workspace);
+  if (parsed.options.registry !== undefined) forwarded.push('--registry', parsed.options.registry);
+  return await runMcpStdioServer(forwarded);
+}
+
 const SUBCOMMANDS = {
   new: cmdNew,
   studio: cmdStudio,
@@ -1387,6 +1414,7 @@ const SUBCOMMANDS = {
   audit: cmdAudit,
   storyboard: cmdStoryboard,
   thumbnail: cmdThumbnail,
+  mcp: cmdMcp,
 };
 
 async function main() {

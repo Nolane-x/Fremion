@@ -10,6 +10,7 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -27,6 +28,14 @@ import { auditAudioGraph, auditAudioMix } from '../qa/audio-auditor.js';
 import { auditSimulations } from '../qa/sim-auditor.js';
 import { auditAssets } from '../qa/asset-auditor.js';
 import { computeWaveformPeaks } from './ui/waveform.js';
+import { CollabStore } from './collab-store.js';
+import { registerStudioSession, unregisterStudioSession } from './session-discovery.js';
+import {
+  PROJECT_TEMPLATES,
+  buildTemplateSceneSource,
+  generateGeometryRepairProposals,
+  scanWorkspaceAssets,
+} from './collab-helpers.js';
 import {
   ExcalidrawCodecError,
   excalidrawToSceneSpec,
@@ -39,6 +48,7 @@ const UI_DIR = path.join(STUDIO_DIR, 'ui');
 const REPO_ROOT = path.resolve(STUDIO_DIR, '..', '..');
 
 const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
+const MAX_COLLAB_BYTES = 1024 * 1024;
 const SIDECAR_DEBOUNCE_MS = 80;
 const AUDIO_EXTS = new Set(['.wav', '.mp3', '.ogg', '.m4a', '.aac', '.flac']);
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif']);
@@ -170,6 +180,50 @@ function isPlainObject(val) {
   if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
   const proto = Object.getPrototypeOf(val);
   return proto === Object.prototype || proto === null;
+}
+
+function assertAllowedObjectKeys(obj, allowedSet, label) {
+  if (!isPlainObject(obj)) {
+    throw makeHttpError(400, `${label} must be a JSON object`);
+  }
+  for (const key of Object.getOwnPropertyNames(obj)) {
+    if (FORBIDDEN_SIDECAR_KEYS.has(key) || FORBIDDEN_SIDECAR_KEYS.has(nfc(key))) {
+      throw makeHttpError(400, `Forbidden key "${key}" in ${label}`);
+    }
+    if (!allowedSet.has(key)) {
+      throw makeHttpError(400, `Unknown field "${key}" in ${label}`);
+    }
+  }
+}
+
+function assertNoForbiddenObjectKeys(value, label = 'payload', depth = 0) {
+  if (depth > 32) {
+    throw makeHttpError(400, `${label} exceeds maximum nesting depth`);
+  }
+  if (value === null || value === undefined || typeof value !== 'object') return;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      assertNoForbiddenObjectKeys(value[i], `${label}[${i}]`, depth + 1);
+    }
+    return;
+  }
+  if (!isPlainObject(value)) {
+    throw makeHttpError(400, `${label} must contain only plain objects and arrays`);
+  }
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (FORBIDDEN_SIDECAR_KEYS.has(key) || FORBIDDEN_SIDECAR_KEYS.has(nfc(key))) {
+      throw makeHttpError(400, `Forbidden key "${key}" in ${label}`);
+    }
+    assertNoForbiddenObjectKeys(value[key], `${label}.${key}`, depth + 1);
+  }
+}
+
+function safeDecodePathParam(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw makeHttpError(400, 'Malformed URL parameter encoding');
+  }
 }
 
 /**
@@ -1326,6 +1380,19 @@ export async function startStudioServer(scenePath, opts = {}) {
     desktopToken = randomBytes(32).toString('hex');
   }
 
+  let agentToken = null;
+  if (options.agentToken !== undefined && options.agentToken !== null) {
+    if (typeof options.agentToken !== 'string' || !options.agentToken.trim()) {
+      throw new TypeError('Studio agentToken must be a non-empty string');
+    }
+    if (!DESKTOP_TOKEN_RE.test(options.agentToken)) {
+      throw new RangeError('Invalid Studio agentToken: expected 8..256 characters matching [A-Za-z0-9._-]');
+    }
+    agentToken = options.agentToken;
+  } else {
+    agentToken = randomBytes(32).toString('hex');
+  }
+
   if (options.openScenePicker !== undefined && options.openScenePicker !== null && typeof options.openScenePicker !== 'function') {
     throw new TypeError('Studio openScenePicker option must be a function');
   }
@@ -1385,6 +1452,34 @@ export async function startStudioServer(scenePath, opts = {}) {
 
   let stateVersion = 1;
   let activeState = null;
+  const collabStore = new CollabStore(initial.absScenePath);
+  await collabStore.load();
+  let sessionRegistered = false;
+  let registeredUrl = null;
+  let sessionStartedAt = null;
+  async function syncRegisteredSession(overrideUrl = null) {
+    if (options.disableSessionRegistry === true || isClosed) return;
+    const targetUrl = overrideUrl || registeredUrl;
+    if (!targetUrl) return;
+    registeredUrl = targetUrl;
+    const saved = await registerStudioSession(
+      {
+        pid: process.pid,
+        url: targetUrl,
+        host: listenHost,
+        port: actualPort,
+        workspaceRoot: realRepoRoot,
+        scenePath: activeState?.scenePath ?? null,
+        desktopMode,
+        agentToken,
+        csrfToken,
+        ...(sessionStartedAt !== null ? { startedAt: sessionStartedAt } : {}),
+      },
+      { registryPath: options.sessionRegistryPath },
+    );
+    sessionStartedAt = saved.startedAt;
+    sessionRegistered = true;
+  }
 
   async function readSidecarIfExists(absScenePath, kind, opts = {}) {
     const filePath = resolveSidecarPath(absScenePath, kind);
@@ -1880,15 +1975,424 @@ export async function startStudioServer(scenePath, opts = {}) {
     return { ok: true };
   }
 
+  function _verifyAgentTokenHeader(req) {
+    const providedAgentRaw = req.headers?.['x-fremion-agent-token'];
+    if (providedAgentRaw === undefined) {
+      return { present: false, ok: false };
+    }
+    if (typeof providedAgentRaw !== 'string' || !providedAgentRaw) {
+      return { present: true, ok: false, status: 403, error: 'Invalid agent token' };
+    }
+    const aa = Buffer.from(providedAgentRaw, 'utf8');
+    const ab = Buffer.from(agentToken, 'utf8');
+    if (aa.length !== ab.length || !timingSafeEqual(aa, ab)) {
+      return { present: true, ok: false, status: 403, error: 'Invalid agent token' };
+    }
+    return { present: true, ok: true };
+  }
+
   function _verifyCreatorMutation(req) {
+    const hostOriginCheck = _verifyHostAndOrigin(req);
+    if (!hostOriginCheck.ok) {
+      return hostOriginCheck;
+    }
+    const agentCheck = _verifyAgentTokenHeader(req);
+    if (agentCheck.present) {
+      if (!agentCheck.ok) {
+        return { ok: false, status: agentCheck.status, error: agentCheck.error };
+      }
+      return { ok: true, actorType: 'agent' };
+    }
     const csrfCheck = _verifyMutationRequest(req, { requireCsrf: true });
     if (!csrfCheck.ok) {
       return csrfCheck;
     }
     if (desktopMode) {
-      return _verifyDesktopRequest(req);
+      const desktopCheck = _verifyDesktopRequest(req);
+      if (!desktopCheck.ok) return desktopCheck;
     }
-    return { ok: true };
+    return { ok: true, actorType: 'human' };
+  }
+
+  function _verifyCollabRead(req) {
+    const hostOriginCheck = _verifyHostAndOrigin(req);
+    if (!hostOriginCheck.ok) {
+      return hostOriginCheck;
+    }
+    const agentCheck = _verifyAgentTokenHeader(req);
+    if (agentCheck.present && !agentCheck.ok) {
+      return { ok: false, status: agentCheck.status, error: agentCheck.error };
+    }
+    return { ok: true, actorType: agentCheck.present ? 'agent' : 'human' };
+  }
+
+  function mergeLayoutSidecar(baseLayout, patch) {
+    const baseNodes = isPlainObject(baseLayout?.nodes) ? baseLayout.nodes : {};
+    const baseWaypoints = isPlainObject(baseLayout?.waypoints) ? baseLayout.waypoints : {};
+    const patchNodes = isPlainObject(patch?.nodes) ? patch.nodes : {};
+    const patchWaypoints = isPlainObject(patch?.waypoints) ? patch.waypoints : {};
+
+    const mergedNodes = structuredClone(baseNodes);
+    for (const [rawId, val] of Object.entries(patchNodes)) {
+      const id = nfc(rawId).trim();
+      if (!id || FORBIDDEN_SIDECAR_KEYS.has(id) || !isPlainObject(val)) continue;
+      const prev = Object.hasOwn(mergedNodes, id) && isPlainObject(mergedNodes[id]) ? mergedNodes[id] : {};
+      const nextNode = { ...prev, ...val };
+      if (isPlainObject(prev.camera3d) || isPlainObject(val.camera3d)) {
+        nextNode.camera3d = {
+          ...(isPlainObject(prev.camera3d) ? prev.camera3d : {}),
+          ...(isPlainObject(val.camera3d) ? val.camera3d : {}),
+        };
+      }
+      mergedNodes[id] = nextNode;
+    }
+
+    const mergedWaypoints = structuredClone(baseWaypoints);
+    for (const [rawId, val] of Object.entries(patchWaypoints)) {
+      const id = nfc(rawId).trim();
+      if (!id || FORBIDDEN_SIDECAR_KEYS.has(id) || !isPlainObject(val)) continue;
+      const prev = Object.hasOwn(mergedWaypoints, id) && isPlainObject(mergedWaypoints[id]) ? mergedWaypoints[id] : {};
+      mergedWaypoints[id] = { ...prev, ...val };
+    }
+
+    return {
+      version: 1,
+      nodes: mergedNodes,
+      waypoints: mergedWaypoints,
+    };
+  }
+
+  function mergeTimingsSidecar(baseTimings, patch) {
+    const base = isPlainObject(baseTimings) ? structuredClone(baseTimings) : { version: 1 };
+    const p = isPlainObject(patch) ? structuredClone(patch) : {};
+    const merged = { ...base, ...p, version: 1 };
+    if (isPlainObject(base.markers) && isPlainObject(p.markers)) {
+      merged.markers = { ...base.markers, ...p.markers };
+    }
+    return merged;
+  }
+
+  async function applyLayoutSidecarAtomically(validatedLayout, customPath = null) {
+    const sidecarPath = resolveSidecarPath(activeState.scenePath, 'layout', customPath);
+    const layoutSnapshot = captureStageLayoutSnapshot(activeState.compCtx?.stage, activeState.compCtx?.timeline);
+    const prevLayoutSidecar = activeState.layoutSidecar;
+    try {
+      if (activeState.compCtx?.stage) {
+        if (activeState.baseLayoutSnapshot) {
+          restoreStageLayoutSnapshot(activeState.baseLayoutSnapshot, activeState.compCtx.timeline);
+        }
+        applyLayoutSidecar(activeState.compCtx.stage, activeState.compCtx.timeline, validatedLayout);
+        activeState.comp?.evaluate(0, activeState.compCtx);
+      }
+      await writeSidecarAtomic(sidecarPath, validatedLayout);
+      activeState.layoutSidecar = validatedLayout;
+      activeState.version = stateVersion++;
+      const spatialWorld = extractSpatialContext(
+        activeState.compCtx?.stage,
+        activeState.compCtx?.timeline,
+        activeState.sceneDef,
+      );
+      return { sidecarPath, prevLayoutSidecar, layoutSnapshot, spatialWorld };
+    } catch (err) {
+      restoreStageLayoutSnapshot(layoutSnapshot, activeState.compCtx?.timeline);
+      activeState.layoutSidecar = prevLayoutSidecar;
+      if (activeState.compCtx) {
+        try { activeState.comp?.evaluate(0, activeState.compCtx); } catch { /* ignore */ }
+      }
+      throw err;
+    }
+  }
+
+  async function applyTimingsSidecarAtomically(validatedTimings, customPath = null) {
+    const tl = activeState?.compCtx?.timeline;
+    if (!tl) {
+      throw makeHttpError(404, 'Active scene timeline is unavailable');
+    }
+    const sidecarPath = resolveSidecarPath(activeState.scenePath, 'timings', customPath);
+    const snapshot = tl.captureTimingSnapshot();
+    const prevTimingsSidecar = activeState.timingsSidecar;
+    try {
+      tl.loadTimings(validatedTimings);
+      activeState.comp?.evaluate(0, activeState.compCtx);
+      await writeSidecarAtomic(sidecarPath, validatedTimings);
+    } catch (err) {
+      tl.restoreTimingSnapshot(snapshot);
+      tl.bake();
+      activeState.comp?.evaluate(0, activeState.compCtx);
+      activeState.timingsSidecar = prevTimingsSidecar;
+      throw err;
+    }
+    activeState.timingsSidecar = validatedTimings;
+    activeState.peakCache?.clear();
+    activeState.version = stateVersion++;
+    const patch = tl.exportTimings();
+    const effFps = tl.fps > 0 ? tl.fps : activeState.sceneDef.fps;
+    const nextDurationSec = Math.max(1 / effFps, tl.getDuration());
+    const nextDurationInFrames = Math.max(1, Math.round(nextDurationSec * effFps));
+    return { sidecarPath, prevTimingsSidecar, tlSnapshot: snapshot, patch, nextDurationSec, nextDurationInFrames };
+  }
+
+  async function applyHistoryRestorePayload(restorePayload, entry) {
+    if (!restorePayload || !isPlainObject(restorePayload)) {
+      return { kind: entry?.target || 'collab', broadcasts: [] };
+    }
+    if (Object.hasOwn(restorePayload, 'layout')) {
+      const targetLayout = restorePayload.layout
+        ? validateLayoutSidecar(restorePayload.layout, { stage: activeState.compCtx?.stage })
+        : { version: 1, nodes: {}, waypoints: {} };
+      const applied = await applyLayoutSidecarAtomically(targetLayout);
+      return {
+        kind: 'layout',
+        layout: targetLayout,
+        spatialWorld: applied.spatialWorld,
+        broadcasts: [
+          ['sidecar-updated', {
+            kind: 'layout',
+            version: activeState.version,
+            layout: targetLayout,
+            spatialWorld: applied.spatialWorld,
+          }],
+        ],
+      };
+    }
+    if (Object.hasOwn(restorePayload, 'timings')) {
+      const tl = activeState?.compCtx?.timeline;
+      const targetTimings = restorePayload.timings
+        ? validateTimingsSidecar(restorePayload.timings)
+        : validateTimingsSidecar(tl ? tl.exportTimings() : { version: 1 });
+      const applied = await applyTimingsSidecarAtomically(targetTimings);
+      return {
+        kind: 'timings',
+        timings: targetTimings,
+        broadcasts: [
+          ['sidecar-updated', {
+            kind: 'timings',
+            version: activeState.version,
+            fps: applied.patch.fps,
+            timings: targetTimings,
+            durationSec: applied.nextDurationSec,
+            durationInFrames: applied.nextDurationInFrames,
+            markers: applied.patch.markers,
+            beats: applied.patch.beats,
+            chapters: applied.patch.chapters,
+            tweens: applied.patch.tweens,
+            voiceTracks: applied.patch.voiceTracks,
+          }],
+        ],
+      };
+    }
+    if (Object.hasOwn(restorePayload, 'annotation')) {
+      const annSnap = restorePayload.annotation;
+      if (annSnap === null) {
+        const createdId = entry?.after?.annotation?.id;
+        if (createdId && collabStore.getAnnotation(createdId)) {
+          const removed = collabStore.deleteAnnotation(createdId);
+          return {
+            kind: 'annotation',
+            broadcasts: [
+              ['collab-annotation', { action: 'deleted', id: removed.id, annotation: removed }],
+            ],
+          };
+        }
+        return { kind: 'annotation', broadcasts: [] };
+      }
+      if (isPlainObject(annSnap) && annSnap.id) {
+        if (collabStore.getAnnotation(annSnap.id)) {
+          const updated = collabStore.updateAnnotation(annSnap.id, {
+            status: annSnap.status,
+            text: annSnap.text,
+            category: annSnap.category,
+            frame: annSnap.frame,
+            worldX: annSnap.worldX,
+            worldY: annSnap.worldY,
+            nodeId: annSnap.nodeId,
+          });
+          return {
+            kind: 'annotation',
+            broadcasts: [
+              ['collab-annotation', { action: 'updated', annotation: updated }],
+            ],
+          };
+        }
+        const restored = collabStore.restoreAnnotation(annSnap);
+        return {
+          kind: 'annotation',
+          broadcasts: [
+            ['collab-annotation', { action: 'created', annotation: restored }],
+          ],
+        };
+      }
+      return { kind: 'annotation', broadcasts: [] };
+    }
+    return { kind: entry?.target || 'collab', broadcasts: [] };
+  }
+
+  async function approveProposalAtomically(proposalId, { decidedBy, note } = {}) {
+    const existing = collabStore.getProposal(proposalId);
+    if (!existing) {
+      throw makeHttpError(404, `Proposal "${proposalId}" not found`);
+    }
+    if (existing.status !== 'pending') {
+      throw makeHttpError(409, `Invalid proposal state transition: "${existing.id}" is already "${existing.status}"`);
+    }
+    if (decidedBy !== undefined) {
+      assertAllowedObjectKeys(decidedBy, new Set(['role', 'name']), 'decidedBy');
+      const dRole = nfc(decidedBy.role).trim();
+      if (!['human', 'agent', 'system'].includes(dRole)) {
+        throw makeHttpError(400, 'decidedBy.role must be one of human, agent, system');
+      }
+      if (typeof decidedBy.name !== 'string' || !nfc(decidedBy.name).trim() || nfc(decidedBy.name).trim().length > 120) {
+        throw makeHttpError(400, 'decidedBy.name must be a non-empty string <= 120 characters');
+      }
+    }
+    if (note !== undefined && note !== null && typeof note !== 'string') {
+      throw makeHttpError(400, 'decisionNote must be a string');
+    }
+
+    const prevCollabSnapshot = collabStore.toJSON();
+    let beforeSnapshot;
+    let afterSnapshot;
+    let sidecarApplied = null;
+    let rollbackSidecar = null;
+    let resolvedAnnotation = null;
+    let prevAnnotationState = null;
+
+    if (existing.target === 'layout') {
+      const prevLayout = activeState.layoutSidecar
+        ? structuredClone(activeState.layoutSidecar)
+        : { version: 1, nodes: {}, waypoints: {} };
+      const mergedLayout = mergeLayoutSidecar(prevLayout, existing.patch);
+      const validatedLayout = validateLayoutSidecar(mergedLayout, { stage: activeState.compCtx?.stage });
+      const prevLayoutFile = resolveSidecarPath(activeState.scenePath, 'layout');
+      const hadPrevLayoutFile = fsSync.existsSync(prevLayoutFile);
+      const applied = await applyLayoutSidecarAtomically(validatedLayout);
+      beforeSnapshot = { layout: prevLayout };
+      afterSnapshot = { layout: validatedLayout };
+      sidecarApplied = { kind: 'layout', ...applied, layout: validatedLayout };
+      rollbackSidecar = async () => {
+        if (hadPrevLayoutFile) {
+          await applyLayoutSidecarAtomically(prevLayout).catch(() => {});
+        } else {
+          await applyLayoutSidecarAtomically({ version: 1, nodes: {}, waypoints: {} }).catch(() => {});
+          await fs.unlink(prevLayoutFile).catch(() => {});
+          activeState.layoutSidecar = null;
+        }
+      };
+    } else if (existing.target === 'timings') {
+      const tl = activeState?.compCtx?.timeline;
+      if (!tl) {
+        throw makeHttpError(404, 'Active scene timeline is unavailable');
+      }
+      const prevTimings = activeState.timingsSidecar
+        ? structuredClone(activeState.timingsSidecar)
+        : validateTimingsSidecar(tl.exportTimings());
+      const mergedTimings = mergeTimingsSidecar(prevTimings, existing.patch);
+      const validatedTimings = validateTimingsSidecar(mergedTimings);
+      const applied = await applyTimingsSidecarAtomically(validatedTimings);
+      beforeSnapshot = { timings: prevTimings };
+      afterSnapshot = { timings: validatedTimings };
+      sidecarApplied = { kind: 'timings', ...applied, timings: validatedTimings };
+      rollbackSidecar = async () => {
+        await applyTimingsSidecarAtomically(prevTimings).catch(() => {});
+      };
+    } else if (existing.target === 'annotation') {
+      const targetAnnId = existing.patch?.annotationId || existing.annotationId;
+      if (targetAnnId && collabStore.getAnnotation(targetAnnId)) {
+        prevAnnotationState = collabStore.getAnnotation(targetAnnId);
+        const annPatch = {};
+        for (const k of ['status', 'text', 'category', 'frame', 'worldX', 'worldY', 'nodeId']) {
+          if (existing.patch[k] !== undefined) annPatch[k] = existing.patch[k];
+        }
+        if (Object.keys(annPatch).length === 0) annPatch.status = 'resolved';
+        const updatedAnn = collabStore.updateAnnotation(targetAnnId, annPatch);
+        beforeSnapshot = { annotation: prevAnnotationState };
+        afterSnapshot = { annotation: updatedAnn };
+        resolvedAnnotation = updatedAnn;
+      } else if (existing.patch?.action === 'create' && existing.patch?.text) {
+        const created = collabStore.addAnnotation({
+          author: existing.author,
+          frame: existing.patch.frame ?? 0,
+          worldX: existing.patch.worldX ?? null,
+          worldY: existing.patch.worldY ?? null,
+          nodeId: existing.patch.nodeId ?? null,
+          category: existing.patch.category ?? 'general',
+          text: existing.patch.text,
+        });
+        beforeSnapshot = { annotation: null };
+        afterSnapshot = { annotation: created };
+        resolvedAnnotation = created;
+      } else {
+        beforeSnapshot = { annotation: null };
+        afterSnapshot = { annotation: null };
+      }
+    }
+
+    try {
+      const decidedProposal = collabStore.markProposalStatus(existing.id, 'approved', { decidedBy, note });
+      const histEntry = collabStore.recordHistory({
+        actor: decidedBy ?? { role: 'human', name: 'studio-user' },
+        summary: `Approve proposal: ${existing.title}`,
+        target: existing.target,
+        before: beforeSnapshot,
+        after: afterSnapshot,
+      });
+
+      if (existing.target !== 'annotation' && existing.annotationId) {
+        const linked = collabStore.getAnnotation(existing.annotationId);
+        if (linked && linked.status !== 'resolved') {
+          resolvedAnnotation = collabStore.updateAnnotation(existing.annotationId, { status: 'resolved' });
+        }
+      }
+
+      await collabStore.save();
+
+      if (sidecarApplied?.kind === 'layout') {
+        broadcastSse('sidecar-updated', {
+          kind: 'layout',
+          version: activeState.version,
+          layout: sidecarApplied.layout,
+          spatialWorld: sidecarApplied.spatialWorld,
+        });
+      } else if (sidecarApplied?.kind === 'timings') {
+        broadcastSse('sidecar-updated', {
+          kind: 'timings',
+          version: activeState.version,
+          fps: sidecarApplied.patch.fps,
+          timings: sidecarApplied.timings,
+          durationSec: sidecarApplied.nextDurationSec,
+          durationInFrames: sidecarApplied.nextDurationInFrames,
+          markers: sidecarApplied.patch.markers,
+          beats: sidecarApplied.patch.beats,
+          chapters: sidecarApplied.patch.chapters,
+          tweens: sidecarApplied.patch.tweens,
+          voiceTracks: sidecarApplied.patch.voiceTracks,
+        });
+      }
+
+      if (resolvedAnnotation) {
+        broadcastSse('collab-annotation', { action: 'updated', annotation: resolvedAnnotation });
+      }
+      broadcastSse('collab-proposal', { action: 'approved', proposal: decidedProposal });
+      broadcastSse('collab-history', { action: 'recorded', entry: histEntry, history: collabStore.getHistory() });
+
+      return {
+        proposal: decidedProposal,
+        historyEntry: histEntry,
+        resolvedAnnotation,
+      };
+    } catch (err) {
+      if (rollbackSidecar) {
+        await rollbackSidecar();
+      }
+      // Restore collabStore in-memory state if save failed
+      collabStore.seq = prevCollabSnapshot.seq;
+      collabStore.historyCursor = prevCollabSnapshot.historyCursor;
+      collabStore.history = structuredClone(prevCollabSnapshot.history);
+      collabStore.annotations = structuredClone(prevCollabSnapshot.annotations);
+      collabStore.proposals = structuredClone(prevCollabSnapshot.proposals);
+      collabStore.messages = structuredClone(prevCollabSnapshot.messages);
+      throw err;
+    }
   }
 
   async function listWorkspaceScenes() {
@@ -2927,6 +3431,9 @@ export async function startStudioServer(scenePath, opts = {}) {
 
         const layoutSnapshot = captureStageLayoutSnapshot(activeState.compCtx?.stage, activeState.compCtx?.timeline);
         const prevLayoutSidecar = activeState.layoutSidecar;
+        const prevLayoutForHistory = prevLayoutSidecar
+          ? structuredClone(prevLayoutSidecar)
+          : { version: 1, nodes: {}, waypoints: {} };
         try {
           if (activeState.compCtx?.stage) {
             if (activeState.baseLayoutSnapshot) {
@@ -2946,6 +3453,23 @@ export async function startStudioServer(scenePath, opts = {}) {
           }
           sendJson(res, err.statusCode || 500, { ok: false, error: err?.message || 'Failed to persist layout sidecar' });
           return;
+        }
+
+        try {
+          const histEntry = collabStore.recordHistory({
+            actor: {
+              role: authCheck.actorType === 'agent' ? 'agent' : 'human',
+              name: authCheck.actorType === 'agent' ? 'mcp-agent' : 'studio-user',
+            },
+            summary: 'Update layout sidecar',
+            target: 'layout',
+            before: { layout: prevLayoutForHistory },
+            after: { layout: validatedLayout },
+          });
+          await collabStore.save();
+          broadcastSse('collab-history', { action: 'recorded', entry: histEntry, history: collabStore.getHistory() });
+        } catch {
+          // Do not fail primary /api/layout response if collab sidecar save encounters an error
         }
 
         const spatialWorld = extractSpatialContext(
@@ -3058,6 +3582,9 @@ export async function startStudioServer(scenePath, opts = {}) {
         }
 
         const snapshot = tl.captureTimingSnapshot();
+        const prevTimingsForHistory = activeState.timingsSidecar
+          ? structuredClone(activeState.timingsSidecar)
+          : validateTimingsSidecar(tl.exportTimings());
         try {
           tl.loadTimings(validatedTimings);
           activeState.comp?.evaluate(0, activeState.compCtx);
@@ -3072,6 +3599,22 @@ export async function startStudioServer(scenePath, opts = {}) {
         activeState.timingsSidecar = validatedTimings;
         activeState.peakCache?.clear();
         activeState.version = stateVersion++;
+        try {
+          const histEntry = collabStore.recordHistory({
+            actor: {
+              role: authCheck.actorType === 'agent' ? 'agent' : 'human',
+              name: authCheck.actorType === 'agent' ? 'mcp-agent' : 'studio-user',
+            },
+            summary: 'Update timings sidecar',
+            target: 'timings',
+            before: { timings: prevTimingsForHistory },
+            after: { timings: validatedTimings },
+          });
+          await collabStore.save();
+          broadcastSse('collab-history', { action: 'recorded', entry: histEntry, history: collabStore.getHistory() });
+        } catch {
+          // Do not fail primary /api/timings response if collab sidecar save encounters an error
+        }
         const patch = tl.exportTimings();
         const effFps = tl.fps > 0 ? tl.fps : activeState.sceneDef.fps;
         const nextDurationSec = Math.max(1 / effFps, tl.getDuration());
@@ -3241,6 +3784,8 @@ export async function startStudioServer(scenePath, opts = {}) {
 
         sceneEpoch += 1;
         activeState = nextState;
+        await collabStore.switchScene(activeState.scenePath).catch(() => {});
+        await syncRegisteredSession().catch(() => {});
         armWatchersForScene(validated);
 
         broadcastSse('scene-updated', {
@@ -3398,6 +3943,8 @@ export async function startStudioServer(scenePath, opts = {}) {
 
         sceneEpoch += 1;
         activeState = nextState;
+        await collabStore.switchScene(activeState.scenePath).catch(() => {});
+        await syncRegisteredSession().catch(() => {});
         armWatchersForScene(validated);
 
         const relPath = nfc(toPosixRel(realRepoRoot, activeState.scenePath));
@@ -3845,6 +4392,1001 @@ export async function startStudioServer(scenePath, opts = {}) {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/desktop/platform') {
+        const authCheck = _verifyCollabRead(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          platform: process.platform,
+          arch: process.arch,
+          nodeVersion: process.version,
+          desktopMode,
+          workspaceRoot: realRepoRoot,
+          scenePath: activeState?.scenePath ?? null,
+          sessionRegistered,
+        });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/assets') {
+        const authCheck = _verifyCollabRead(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        const assets = await scanWorkspaceAssets({
+          repoRoot: realRepoRoot,
+          sceneDir: activeState?.sceneDir ?? null,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          ...assets,
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/project/create') {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        let rawBody;
+        try {
+          rawBody = await readRequestBody(req, MAX_COLLAB_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+          return;
+        }
+        if (!isPlainObject(body)) {
+          sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+          return;
+        }
+        try {
+          assertAllowedObjectKeys(
+            body,
+            new Set(['template', 'name', 'title', 'subdir', 'relPath', 'overwrite', 'select']),
+            'project create request',
+          );
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        if (body.overwrite !== undefined && body.overwrite !== null && typeof body.overwrite !== 'boolean') {
+          sendJson(res, 400, { ok: false, error: 'overwrite must be a boolean' });
+          return;
+        }
+        if (body.select !== undefined && body.select !== null && typeof body.select !== 'boolean') {
+          sendJson(res, 400, { ok: false, error: 'select must be a boolean' });
+          return;
+        }
+        if (body.title !== undefined && body.title !== null && typeof body.title !== 'string') {
+          sendJson(res, 400, { ok: false, error: 'title must be a string' });
+          return;
+        }
+        const template = body.template === undefined || body.template === null ? 'blank' : nfc(body.template).trim();
+        if (!PROJECT_TEMPLATES.includes(template)) {
+          sendJson(res, 400, { ok: false, error: `Unknown template "${template}"; expected one of ${PROJECT_TEMPLATES.join(', ')}` });
+          return;
+        }
+        const rawName = body.name;
+        if (typeof rawName !== 'string' || !nfc(rawName).trim()) {
+          sendJson(res, 400, { ok: false, error: 'Project name must be a non-empty string' });
+          return;
+        }
+        const cleanName = nfc(rawName).trim();
+        if (
+          cleanName === '.' || cleanName === '..'
+          || cleanName.startsWith('.')
+          || cleanName.includes('..') || cleanName.includes('\0')
+          || /[<>:"/\\|?*\x00-\x1f]/.test(cleanName)
+        ) {
+          sendJson(res, 403, { ok: false, error: `Invalid project name "${rawName}"` });
+          return;
+        }
+
+        let targetSceneFile;
+        if (body.relPath !== undefined && body.relPath !== null) {
+          if (typeof body.relPath !== 'string' || !body.relPath.trim()) {
+            sendJson(res, 400, { ok: false, error: 'relPath must be a non-empty string' });
+            return;
+          }
+          const rawRel = body.relPath.trim().replace(/\\/g, '/').replace(/^scenes\//i, '');
+          const resolvedRel = resolveContainedPath(realScenesDir, rawRel);
+          if (resolvedRel.error) {
+            sendJson(res, resolvedRel.error, { ok: false, error: 'Forbidden relPath outside scenes/' });
+            return;
+          }
+          if (!JS_EXTS.has(path.extname(resolvedRel.path).toLowerCase())) {
+            sendJson(res, 400, { ok: false, error: 'Scene relPath must end with .js or .mjs' });
+            return;
+          }
+          targetSceneFile = resolvedRel.path;
+        } else if (body.subdir !== undefined && body.subdir !== null && String(body.subdir).trim() !== '') {
+          if (typeof body.subdir !== 'string') {
+            sendJson(res, 400, { ok: false, error: 'subdir must be a string' });
+            return;
+          }
+          const subRes = resolveContainedPath(realScenesDir, `${body.subdir.trim()}/${cleanName}/scene.js`);
+          if (subRes.error) {
+            sendJson(res, subRes.error, { ok: false, error: 'Forbidden subdir outside scenes/' });
+            return;
+          }
+          targetSceneFile = subRes.path;
+        } else {
+          const baseRes = resolveContainedPath(realScenesDir, `${cleanName}/scene.js`);
+          if (baseRes.error) {
+            sendJson(res, baseRes.error, { ok: false, error: 'Forbidden project target outside scenes/' });
+            return;
+          }
+          targetSceneFile = baseRes.path;
+        }
+
+        if (!isUnderDir(targetSceneFile, realScenesDir)) {
+          sendJson(res, 403, { ok: false, error: 'Created scene must reside inside scenes/' });
+          return;
+        }
+
+        // Verify no existing ancestor is a symlink escaping realScenesDir
+        const realScenesCmp = normalizePathKey(realScenesDir);
+        let probeDir = path.dirname(targetSceneFile);
+        while (true) {
+          const probeCmp = normalizePathKey(probeDir);
+          if (probeCmp === realScenesCmp) break;
+          if (!isUnderDir(probeDir, realScenesDir)) {
+            sendJson(res, 403, { ok: false, error: 'Target directory escapes scenes/' });
+            return;
+          }
+          try {
+            const lst = fsSync.lstatSync(probeDir);
+            if (lst.isSymbolicLink()) {
+              sendJson(res, 403, { ok: false, error: 'Forbidden symlink in target scene directory' });
+              return;
+            }
+            if (!lst.isDirectory()) {
+              sendJson(res, 400, { ok: false, error: 'Target parent path is not a directory' });
+              return;
+            }
+          } catch (err) {
+            if (err?.code !== 'ENOENT') {
+              sendJson(res, 403, { ok: false, error: 'Target directory inaccessible' });
+              return;
+            }
+          }
+          const parent = path.dirname(probeDir);
+          if (parent === probeDir) break;
+          probeDir = parent;
+        }
+
+        const overwrite = body.overwrite === true;
+        let existedBefore = false;
+        try {
+          const targetLst = fsSync.lstatSync(targetSceneFile);
+          if (targetLst.isSymbolicLink()) {
+            sendJson(res, 403, { ok: false, error: 'Forbidden symbolic link at target scene path' });
+            return;
+          }
+          if (targetLst.isDirectory()) {
+            sendJson(res, 400, { ok: false, error: 'Target scene path is a directory' });
+            return;
+          }
+          existedBefore = true;
+          if (!overwrite) {
+            sendJson(res, 409, { ok: false, error: `Scene already exists at "${toPosixRel(realRepoRoot, targetSceneFile)}"` });
+            return;
+          }
+        } catch (err) {
+          if (err?.code !== 'ENOENT') {
+            sendJson(res, 403, { ok: false, error: 'Target scene path inaccessible' });
+            return;
+          }
+        }
+
+        const title = body.title !== undefined && body.title !== null ? nfc(body.title).trim().slice(0, 200) : null;
+        const importFrom = toPosixRel(path.dirname(targetSceneFile), path.join(realRepoRoot, 'src', 'index.js'));
+        const sourceCode = buildTemplateSceneSource({
+          template,
+          id: cleanName,
+          title: title || `Fremion — ${cleanName}`,
+          importFrom: importFrom.startsWith('.') ? importFrom : `./${importFrom}`,
+        });
+
+        await fs.mkdir(path.dirname(targetSceneFile), { recursive: true });
+        const realCreatedDir = await fs.realpath(path.dirname(targetSceneFile));
+        if (normalizePathKey(realCreatedDir) !== realScenesCmp && !isUnderDir(realCreatedDir, realScenesDir)) {
+          sendJson(res, 403, { ok: false, error: 'Created directory escapes scenes/' });
+          return;
+        }
+
+        const safeTargetFile = path.join(realCreatedDir, path.basename(targetSceneFile));
+        const prevContent = existedBefore ? await fs.readFile(safeTargetFile, 'utf8').catch(() => null) : null;
+        const tmpCreatePath = path.join(realCreatedDir, `.${path.basename(safeTargetFile)}.tmp.${process.pid}.${++writeSeq}`);
+        try {
+          await fs.writeFile(tmpCreatePath, sourceCode, 'utf8');
+          await fs.rename(tmpCreatePath, safeTargetFile);
+        } catch (err) {
+          await fs.unlink(tmpCreatePath).catch(() => {});
+          sendJson(res, 500, { ok: false, error: err?.message || 'Failed to write new scene file' });
+          return;
+        }
+
+        let validated;
+        let nextState;
+        try {
+          validated = await validateStudioScene(safeTargetFile, { props: options.props });
+          nextState = await buildStateFromFile(validated);
+          if (nextState.nodeEvalError) {
+            throw nextState.nodeEvalError;
+          }
+        } catch (err) {
+          if (!existedBefore) {
+            await fs.unlink(safeTargetFile).catch(() => {});
+          } else if (prevContent !== null) {
+            await fs.writeFile(safeTargetFile, prevContent, 'utf8').catch(() => {});
+          }
+          sendJson(res, 422, { ok: false, error: `Generated template scene failed validation: ${err?.message || err}` });
+          return;
+        }
+        targetSceneFile = safeTargetFile;
+
+        const relPath = nfc(toPosixRel(realRepoRoot, targetSceneFile));
+        const shouldSelect = body.select === true;
+        if (shouldSelect) {
+          sceneEpoch += 1;
+          activeState = nextState;
+          await collabStore.switchScene(activeState.scenePath).catch(() => {});
+          await syncRegisteredSession().catch(() => {});
+          armWatchersForScene(validated);
+          broadcastSse('scene-switched', {
+            version: activeState.version,
+            id: nfc(activeState.sceneDef.id),
+            durationInFrames: activeState.sceneDef.durationInFrames,
+            scenePath: activeState.scenePath,
+            relPath,
+            sceneEpoch,
+          });
+        }
+
+        const createdPayload = {
+          template,
+          id: nfc(validated.sceneDef.id),
+          relPath,
+          scenePath: targetSceneFile,
+          selected: shouldSelect,
+        };
+        broadcastSse('scene-created', createdPayload);
+        sendJson(res, 201, { ok: true, ...createdPayload });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/collab/state') {
+        const authCheck = _verifyCollabRead(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          scenePath: activeState?.scenePath ?? null,
+          sceneName: nfc(activeState?.sceneDef?.id || ''),
+          ...collabStore.getState(),
+        });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/collab/history') {
+        const authCheck = _verifyCollabRead(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        sendJson(res, 200, { ok: true, ...collabStore.getHistory() });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/collab/undo') {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        if (!collabStore.getHistory().canUndo) {
+          sendJson(res, 409, { ok: false, error: 'Nothing to undo' });
+          return;
+        }
+        try {
+          let pendingBroadcasts = [];
+          const resUndo = await collabStore.undo(async (restorePayload, entry) => {
+            const outcome = await applyHistoryRestorePayload(restorePayload, entry);
+            pendingBroadcasts = outcome?.broadcasts ?? [];
+          });
+          for (const [evName, evPayload] of pendingBroadcasts) {
+            broadcastSse(evName, evPayload);
+          }
+          broadcastSse('collab-history', { action: 'undo', entry: resUndo.entry, history: collabStore.getHistory() });
+          sendJson(res, 200, {
+            ok: true,
+            action: 'undo',
+            entry: resUndo.entry,
+            history: collabStore.getHistory(),
+            layoutSidecar: activeState.layoutSidecar ?? null,
+            timingsSidecar: activeState.timingsSidecar ?? null,
+          });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Undo failed' });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/collab/redo') {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        if (!collabStore.getHistory().canRedo) {
+          sendJson(res, 409, { ok: false, error: 'Nothing to redo' });
+          return;
+        }
+        try {
+          let pendingBroadcasts = [];
+          const resRedo = await collabStore.redo(async (restorePayload, entry) => {
+            const outcome = await applyHistoryRestorePayload(restorePayload, entry);
+            pendingBroadcasts = outcome?.broadcasts ?? [];
+          });
+          for (const [evName, evPayload] of pendingBroadcasts) {
+            broadcastSse(evName, evPayload);
+          }
+          broadcastSse('collab-history', { action: 'redo', entry: resRedo.entry, history: collabStore.getHistory() });
+          sendJson(res, 200, {
+            ok: true,
+            action: 'redo',
+            entry: resRedo.entry,
+            history: collabStore.getHistory(),
+            layoutSidecar: activeState.layoutSidecar ?? null,
+            timingsSidecar: activeState.timingsSidecar ?? null,
+          });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Redo failed' });
+        }
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/collab/annotations') {
+        const authCheck = _verifyCollabRead(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        try {
+          const annotations = collabStore.listAnnotations({
+            status: parsedUrl.searchParams.get('status') ?? undefined,
+            category: parsedUrl.searchParams.get('category') ?? undefined,
+            nodeId: parsedUrl.searchParams.get('nodeId') ?? undefined,
+            frame: parsedUrl.searchParams.get('frame') ?? undefined,
+          });
+          sendJson(res, 200, { ok: true, annotations });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 400, { ok: false, error: err?.message || 'Invalid query' });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/collab/annotations') {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        let rawBody;
+        try {
+          rawBody = await readRequestBody(req, MAX_COLLAB_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+          return;
+        }
+        try {
+          const annotation = collabStore.addAnnotation(body);
+          await collabStore.save();
+          broadcastSse('collab-annotation', { action: 'created', annotation });
+          sendJson(res, 201, { ok: true, annotation });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Failed to add annotation' });
+        }
+        return;
+      }
+
+      const annReplyMatch = pathname.match(/^\/api\/collab\/annotations\/([^/]+)\/reply$/);
+      if (method === 'POST' && annReplyMatch) {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        let rawBody;
+        try {
+          rawBody = await readRequestBody(req, MAX_COLLAB_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+          return;
+        }
+        try {
+          const annId = safeDecodePathParam(annReplyMatch[1]);
+          const reply = collabStore.replyAnnotation(annId, body);
+          await collabStore.save();
+          const annotation = collabStore.getAnnotation(annId);
+          broadcastSse('collab-annotation', { action: 'replied', annotationId: annId, reply, annotation });
+          sendJson(res, 201, { ok: true, reply, annotation });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Failed to reply to annotation' });
+        }
+        return;
+      }
+
+      const annItemMatch = pathname.match(/^\/api\/collab\/annotations\/([^/]+)$/);
+      if (annItemMatch && (method === 'PATCH' || method === 'DELETE')) {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        let annId;
+        try {
+          annId = safeDecodePathParam(annItemMatch[1]);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        if (method === 'DELETE') {
+          try {
+            const removed = collabStore.deleteAnnotation(annId);
+            await collabStore.save();
+            broadcastSse('collab-annotation', { action: 'deleted', id: removed.id, annotation: removed });
+            sendJson(res, 200, { ok: true, deleted: true, id: removed.id });
+          } catch (err) {
+            sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Annotation not found' });
+          }
+          return;
+        }
+        let rawBody;
+        try {
+          rawBody = await readRequestBody(req, MAX_COLLAB_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+          return;
+        }
+        try {
+          const annotation = collabStore.updateAnnotation(annId, body);
+          await collabStore.save();
+          broadcastSse('collab-annotation', { action: 'updated', annotation });
+          sendJson(res, 200, { ok: true, annotation });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Failed to update annotation' });
+        }
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/collab/proposals') {
+        const authCheck = _verifyCollabRead(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        try {
+          const proposals = collabStore.listProposals({
+            status: parsedUrl.searchParams.get('status') ?? undefined,
+            target: parsedUrl.searchParams.get('target') ?? undefined,
+          });
+          sendJson(res, 200, { ok: true, proposals });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 400, { ok: false, error: err?.message || 'Invalid query' });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/collab/proposals') {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        let rawBody;
+        try {
+          rawBody = await readRequestBody(req, MAX_COLLAB_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+          return;
+        }
+        try {
+          if (isPlainObject(body) && body.target === 'layout' && isPlainObject(body.patch)) {
+            validateLayoutSidecar(body.patch, { stage: activeState.compCtx?.stage });
+          } else if (isPlainObject(body) && body.target === 'timings' && isPlainObject(body.patch)) {
+            validateTimingsSidecar(body.patch);
+          }
+          const proposal = collabStore.createProposal(body);
+          await collabStore.save();
+          broadcastSse('collab-proposal', { action: 'created', proposal });
+          sendJson(res, 201, { ok: true, proposal });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Failed to create proposal' });
+        }
+        return;
+      }
+
+      const propApproveMatch = pathname.match(/^\/api\/collab\/proposals\/([^/]+)\/approve$/);
+      if (method === 'POST' && propApproveMatch) {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        let rawBody = '';
+        try {
+          rawBody = await readRequestBody(req, MAX_COLLAB_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let body = {};
+        if (rawBody && rawBody.trim()) {
+          try {
+            body = JSON.parse(rawBody);
+          } catch (err) {
+            sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+            return;
+          }
+          if (!isPlainObject(body)) {
+            sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+            return;
+          }
+        }
+        try {
+          assertAllowedObjectKeys(body, new Set(['decidedBy', 'note']), 'proposal approve request');
+          assertNoForbiddenObjectKeys(body, 'proposal approve request');
+          const propId = safeDecodePathParam(propApproveMatch[1]);
+          const decidedBy = body.decidedBy ?? {
+            role: authCheck.actorType === 'agent' ? 'agent' : 'human',
+            name: authCheck.actorType === 'agent' ? 'mcp-agent' : 'studio-user',
+          };
+          const approved = await approveProposalAtomically(propId, { decidedBy, note: body.note });
+          sendJson(res, 200, {
+            ok: true,
+            proposal: approved.proposal,
+            history: collabStore.getHistory(),
+            resolvedAnnotation: approved.resolvedAnnotation,
+            layoutSidecar: activeState.layoutSidecar ?? null,
+            timingsSidecar: activeState.timingsSidecar ?? null,
+          });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Failed to approve proposal' });
+        }
+        return;
+      }
+
+      const propRejectMatch = pathname.match(/^\/api\/collab\/proposals\/([^/]+)\/reject$/);
+      if (method === 'POST' && propRejectMatch) {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        let rawBody = '';
+        try {
+          rawBody = await readRequestBody(req, MAX_COLLAB_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let body = {};
+        if (rawBody && rawBody.trim()) {
+          try {
+            body = JSON.parse(rawBody);
+          } catch (err) {
+            sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+            return;
+          }
+          if (!isPlainObject(body)) {
+            sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+            return;
+          }
+        }
+        try {
+          assertAllowedObjectKeys(body, new Set(['decidedBy', 'note']), 'proposal reject request');
+          assertNoForbiddenObjectKeys(body, 'proposal reject request');
+          const propId = safeDecodePathParam(propRejectMatch[1]);
+          const decidedBy = body.decidedBy ?? {
+            role: authCheck.actorType === 'agent' ? 'agent' : 'human',
+            name: authCheck.actorType === 'agent' ? 'mcp-agent' : 'studio-user',
+          };
+          const proposal = collabStore.markProposalStatus(propId, 'rejected', { decidedBy, note: body.note });
+          await collabStore.save();
+          broadcastSse('collab-proposal', { action: 'rejected', proposal });
+          sendJson(res, 200, { ok: true, proposal });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Failed to reject proposal' });
+        }
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/collab/messages') {
+        const authCheck = _verifyCollabRead(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        try {
+          const limitParam = parsedUrl.searchParams.get('limit');
+          const sinceParam = parsedUrl.searchParams.get('sinceSeq');
+          if (limitParam !== null && !/^\d+$/.test(limitParam.trim())) {
+            throw makeHttpError(400, `Invalid messages limit "${limitParam}"`);
+          }
+          if (sinceParam !== null && !/^\d+$/.test(sinceParam.trim())) {
+            throw makeHttpError(400, `Invalid messages sinceSeq "${sinceParam}"`);
+          }
+          const messages = collabStore.listMessages({
+            ...(limitParam !== null ? { limit: Number(limitParam.trim()) } : {}),
+            ...(sinceParam !== null ? { sinceSeq: Number(sinceParam.trim()) } : {}),
+          });
+          sendJson(res, 200, { ok: true, messages });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 400, { ok: false, error: err?.message || 'Invalid query' });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/collab/messages') {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        let rawBody;
+        try {
+          rawBody = await readRequestBody(req, MAX_COLLAB_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+          return;
+        }
+        try {
+          const message = collabStore.postMessage(body);
+          await collabStore.save();
+          broadcastSse('collab-message', { message });
+          sendJson(res, 201, { ok: true, message });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Failed to post message' });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/collab/presence') {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        let rawBody;
+        try {
+          rawBody = await readRequestBody(req, MAX_COLLAB_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+          return;
+        }
+        try {
+          const presence = collabStore.updatePresence(body);
+          const active = collabStore.getActivePresence();
+          broadcastSse('collab-presence', { action: 'updated', presence, active });
+          sendJson(res, 200, { ok: true, presence, active });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Failed to update presence' });
+        }
+        return;
+      }
+
+      const presenceDeleteMatch = pathname.match(/^\/api\/collab\/presence\/([^/]+)$/);
+      if (method === 'DELETE' && presenceDeleteMatch) {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        let targetId;
+        try {
+          targetId = safeDecodePathParam(presenceDeleteMatch[1]);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        const removed = collabStore.removePresence(targetId);
+        const active = collabStore.getActivePresence();
+        broadcastSse('collab-presence', { action: 'removed', id: targetId, active });
+        sendJson(res, 200, { ok: true, removed, active });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/collab/auto-repair') {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        if (!activeState?.compCtx?.stage || !activeState?.compCtx?.timeline) {
+          sendJson(res, 409, { ok: false, error: 'Active scene stage/timeline unavailable for auto-repair' });
+          return;
+        }
+        let rawBody = '';
+        try {
+          rawBody = await readRequestBody(req, MAX_COLLAB_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let body = {};
+        if (rawBody && rawBody.trim()) {
+          try {
+            body = JSON.parse(rawBody);
+          } catch (err) {
+            sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+            return;
+          }
+          if (!isPlainObject(body)) {
+            sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+            return;
+          }
+        }
+        try {
+          assertAllowedObjectKeys(body, new Set(['frames', 'autoApply', 'author']), 'auto-repair request');
+          assertNoForbiddenObjectKeys(body, 'auto-repair request');
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        if (body.frames !== undefined) {
+          if (!Array.isArray(body.frames) || body.frames.some((f) => typeof f !== 'number' || !Number.isInteger(f) || f < 0)) {
+            sendJson(res, 400, { ok: false, error: 'frames must be an array of integers >= 0' });
+            return;
+          }
+        }
+        if (body.autoApply !== undefined && body.autoApply !== null && typeof body.autoApply !== 'boolean') {
+          sendJson(res, 400, { ok: false, error: 'autoApply must be a boolean' });
+          return;
+        }
+        const author = body.author ?? { role: 'agent', name: 'fremion-auto-repair' };
+        const autoApply = body.autoApply === true;
+
+        let generated;
+        try {
+          generated = generateGeometryRepairProposals({
+            stage: activeState.compCtx.stage,
+            timeline: activeState.compCtx.timeline,
+            comp: activeState.comp,
+            compCtx: activeState.compCtx,
+            currentLayout: activeState.layoutSidecar,
+            frames: body.frames,
+          });
+        } catch (err) {
+          try {
+            activeState.comp?.evaluate(0, activeState.compCtx);
+          } catch { /* ignore */ }
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Auto-repair geometry scan failed' });
+          return;
+        }
+        try {
+          activeState.comp?.evaluate(0, activeState.compCtx);
+        } catch { /* ignore */ }
+
+        const createdProposals = [];
+        let appliedCount = 0;
+        try {
+          for (const draft of generated.proposals) {
+            const prop = collabStore.createProposal({
+              author,
+              title: draft.title,
+              rationale: draft.rationale,
+              target: draft.target,
+              patch: draft.patch,
+              previewSummary: draft.previewSummary,
+            });
+            broadcastSse('collab-proposal', { action: 'created', proposal: prop });
+            if (autoApply) {
+              const applied = await approveProposalAtomically(prop.id, {
+                decidedBy: author,
+                note: 'Auto-applied via /api/collab/auto-repair',
+              });
+              createdProposals.push(applied.proposal);
+              appliedCount += 1;
+            } else {
+              createdProposals.push(prop);
+            }
+          }
+          if (!autoApply && createdProposals.length > 0) {
+            await collabStore.save();
+          }
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Failed to record auto-repair proposals' });
+          return;
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          auditSummary: generated.auditSummary,
+          proposals: createdProposals,
+          appliedCount,
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/collab/seek') {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        let rawBody;
+        try {
+          rawBody = await readRequestBody(req, MAX_COLLAB_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+          return;
+        }
+        try {
+          assertAllowedObjectKeys(body, new Set(['frame', 'note', 'author']), 'collab seek request');
+          assertNoForbiddenObjectKeys(body, 'collab seek request');
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        if (body.note !== undefined && body.note !== null && typeof body.note !== 'string') {
+          sendJson(res, 400, { ok: false, error: 'note must be a string' });
+          return;
+        }
+        if (body.author !== undefined && body.author !== null) {
+          try {
+            assertAllowedObjectKeys(body.author, new Set(['role', 'name']), 'seek.author');
+            const sRole = nfc(body.author.role).trim();
+            if (!['human', 'agent'].includes(sRole)) {
+              throw makeHttpError(400, 'seek.author.role must be "human" or "agent"');
+            }
+            if (typeof body.author.name !== 'string' || !nfc(body.author.name).trim() || nfc(body.author.name).trim().length > 120) {
+              throw makeHttpError(400, 'seek.author.name must be a non-empty string <= 120 characters');
+            }
+          } catch (err) {
+            sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+            return;
+          }
+        }
+        const tl = activeState?.compCtx?.timeline;
+        const fps = tl?.fps > 0 ? tl.fps : (activeState?.sceneDef?.fps || 60);
+        const durationSec = tl ? Math.max(1 / fps, tl.getDuration()) : (activeState.sceneDef.durationInFrames / fps);
+        const totalFrames = Math.max(1, Math.round(durationSec * fps));
+        const maxFrame = totalFrames - 1;
+        if (typeof body.frame !== 'number' || !Number.isInteger(body.frame) || body.frame < 0 || body.frame > maxFrame) {
+          sendJson(res, 400, { ok: false, error: `Invalid seek frame ${JSON.stringify(body.frame)}: expected integer in [0, ${maxFrame}]` });
+          return;
+        }
+        const note = body.note !== undefined && body.note !== null ? nfc(body.note).trim().slice(0, 500) : null;
+        const author = body.author
+          ? { role: nfc(body.author.role).trim(), name: nfc(body.author.name).trim() }
+          : {
+              role: authCheck.actorType === 'agent' ? 'agent' : 'human',
+              name: authCheck.actorType === 'agent' ? 'mcp-agent' : 'studio-user',
+            };
+        const timeSec = Number((body.frame / fps).toFixed(6));
+        broadcastSse('collab-seek', {
+          frame: body.frame,
+          timeSec,
+          author,
+          note,
+        });
+        sendJson(res, 200, { ok: true, frame: body.frame, timeSec });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/collab/frame.png') {
+        const authCheck = _verifyCollabRead(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        if (activeState?.mode === 'memory' || !activeState?.scenePath) {
+          sendJson(res, 409, { ok: false, error: 'Cannot capture frame PNG for an unsaved in-memory scene' });
+          return;
+        }
+        const rawFrame = parsedUrl.searchParams.get('frame') ?? '0';
+        if (!/^\d+$/.test(rawFrame)) {
+          sendJson(res, 400, { ok: false, error: `Invalid frame parameter "${rawFrame}"` });
+          return;
+        }
+        const frame = Number(rawFrame);
+        const maxFrame = Math.max(0, (activeState?.sceneDef?.durationInFrames ?? 1) - 1);
+        if (!Number.isInteger(frame) || frame < 0 || frame > maxFrame) {
+          sendJson(res, 400, { ok: false, error: `Frame ${frame} out of range [0, ${maxFrame}]` });
+          return;
+        }
+
+        const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fremion-collab-frame-'));
+        const tmpPng = path.join(tmpDir, `frame-${frame}.png`);
+        try {
+          const { renderSceneThumbnail } = await import('../render/headless-renderer.js');
+          await renderSceneThumbnail(activeState.scenePath, {
+            frame,
+            outPath: tmpPng,
+            layoutSidecar: activeState.layoutSidecar ?? null,
+            timingsSidecar: activeState.timingsSidecar ?? null,
+          });
+          const pngBytes = await fs.readFile(tmpPng);
+          res.writeHead(200, {
+            'Content-Type': 'image/png',
+            'Content-Length': pngBytes.byteLength,
+            'Cache-Control': 'no-store',
+          });
+          res.end(pngBytes);
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Failed to capture frame PNG' });
+        } finally {
+          await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+        }
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/events') {
         if (desktopMode || LOOPBACK_HOSTS.has(listenHost.toLowerCase())) {
           const hostCheck = _verifyHostAndOrigin(req);
@@ -3891,6 +5433,7 @@ export async function startStudioServer(scenePath, opts = {}) {
   const addr = server.address();
   actualPort = typeof addr === 'object' && addr ? addr.port : port;
   const url = `http://${urlHost}:${actualPort}`;
+  await syncRegisteredSession(url);
 
   const reload = async ({ emitEvent = 'scene-updated', reason = 'manual', file = null, generation = null } = {}) => {
     const startEpoch = sceneEpoch;
@@ -4041,6 +5584,8 @@ export async function startStudioServer(scenePath, opts = {}) {
       if (auditToAwait) {
         await auditToAwait.catch(() => {});
       }
+      await unregisterStudioSession(url, { registryPath: options.sessionRegistryPath }).catch(() => {});
+      sessionRegistered = false;
       await new Promise((resolve) => {
         for (const client of sseClients) {
           try {
@@ -4062,6 +5607,8 @@ export async function startStudioServer(scenePath, opts = {}) {
     port: actualPort,
     url,
     csrfToken,
+    agentToken,
+    collabStore,
     desktopMode,
     desktopToken,
     close,

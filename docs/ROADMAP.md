@@ -138,7 +138,15 @@ Full research, tooling probe, and R5 gate analysis are specified in [docs/WAVE6_
 
 ---
 
-## 10. R5 Anti-Bloat Entry Gates (Mandatory for All Wave 2 → Wave 9 Features)
+## 10. Wave 10 (In Progress) — Human + AI Co-Creation Core & MCP Studio Integration (`W10-M1`)
+
+| Milestone | ADR | Status | Core Deliverables | Dependencies | Primary Exit Criteria |
+|---|---|---|---|---|---|
+| **`W10-M1`** | [ADR-043](adr/043-wave10-collab-core-mcp-server.md) | **Completed** | **Human + AI Co-Creation Core (`CollabStore`), Session Auto-Discovery, REST/SSE Collab Endpoints, Assets/Templates & Pure-Node MCP Server:** `src/studio/collab-store.js` (atomic `<scene>.collab.json`, monotonic `seq`, max-100 undo/redo with rollback, annotations/replies, proposal state machine, 500-message thread, TTL presence); `src/studio/session-discovery.js` (`~/.fremion/studio-sessions.json` with `0o600` POSIX permissions & dead-PID pruning); `src/studio/server.js` + `src/studio/collab-helpers.js` (`agentToken`, `/api/collab/*`, `/api/collab/auto-repair`, `/api/collab/seek`, `/api/collab/frame.png`, `/api/assets`, `/api/project/create` 5 Obsidian templates, `/api/desktop/platform`, SSE `collab-*` events); `bin/fremion-mcp.js` & `fremion mcp` (pure-Node stdio JSON-RPC 2.0 MCP server with 18 tools & 5 resources). | `W9-M6` | `test/w10m1.collab-mcp.test.js` (pure-Node `unit-matrix`), `test/studio.*.test.js`, `test/w6m2.desktop-studio.test.js`, `test/index.barrel.test.js` (`88` modules), and `test/w7m1.ci-hygiene.test.js` pass 100%. |
+
+---
+
+## 11. R5 Anti-Bloat Entry Gates (Mandatory for All Wave 2 → Wave 10 Features)
 
 Before any Wave 2–8 module enters implementation, it must pass **all six** R5 architectural gates:
 

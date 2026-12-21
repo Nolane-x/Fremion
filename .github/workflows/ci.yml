@@ -559,7 +559,8 @@ jobs:
             test/w9m3.multi-camera.test.js \
             test/w9m4.mesh3d-svg.test.js \
             test/w9m5.stats-geometry-tables.test.js \
-            test/w9m6.compat-plugin-parity.test.js
+            test/w9m6.compat-plugin-parity.test.js \
+            test/w10m1.collab-mcp.test.js
 
   linux-integration:
     name: Linux Chrome + FFmpeg Integration (ubuntu-latest / Node 22)
