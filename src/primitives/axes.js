@@ -10,7 +10,7 @@
 import { Node, Group, transformPoint, mulMatrix } from '../core/node.js';
 import { PALETTE, TYPOGRAPHY, LAYOUT } from '../core/palette.js';
 import { clamp, lerp } from '../core/easing.js';
-import { VectorPath } from './vector-path.js';
+import { VectorPath, isGradientDescriptor } from './vector-path.js';
 import { TextNode, resolveFontFamily } from './text-node.js';
 import { computeLinearEigenmodes } from './vector-field-2d.js';
 
@@ -77,10 +77,125 @@ function lineSeg(a, b) {
   ];
 }
 
+function normZero(v) {
+  return Object.is(v, -0) || v === 0 ? 0 : v;
+}
+
+function parseColorRgba(color) {
+  if (typeof color !== 'string') return null;
+  const s = color.trim();
+  if (s.toLowerCase() === 'transparent') {
+    return { r: 0, g: 0, b: 0, a: 0 };
+  }
+  if (s.startsWith('#')) {
+    const hex = s.slice(1);
+    if (hex.length === 3 || hex.length === 4) {
+      const r = parseInt(hex[0] + hex[0], 16);
+      const g = parseInt(hex[1] + hex[1], 16);
+      const b = parseInt(hex[2] + hex[2], 16);
+      const a = hex.length === 4 ? parseInt(hex[3] + hex[3], 16) / 255 : 1;
+      if ([r, g, b, a].some(Number.isNaN)) return null;
+      return { r, g, b, a };
+    }
+    if (hex.length === 6 || hex.length === 8) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1;
+      if ([r, g, b, a].some(Number.isNaN)) return null;
+      return { r, g, b, a };
+    }
+    return null;
+  }
+  const m = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+  if (m) {
+    const r = clamp(Number(m[1]), 0, 255);
+    const g = clamp(Number(m[2]), 0, 255);
+    const b = clamp(Number(m[3]), 0, 255);
+    const a = m[4] !== undefined ? clamp(Number(m[4]), 0, 1) : 1;
+    if ([r, g, b, a].some(Number.isNaN)) return null;
+    return { r, g, b, a };
+  }
+  return null;
+}
+
+function formatHexOrRgba({ r, g, b, a }) {
+  const ri = Math.round(clamp(r, 0, 255));
+  const gi = Math.round(clamp(g, 0, 255));
+  const bi = Math.round(clamp(b, 0, 255));
+  if (a >= 0.9999) {
+    const h = (n) => n.toString(16).padStart(2, '0');
+    return `#${h(ri)}${h(gi)}${h(bi)}`;
+  }
+  return `rgba(${ri}, ${gi}, ${bi}, ${Number(clamp(a, 0, 1).toFixed(4))})`;
+}
+
+function sampleColorStops(stops, u) {
+  const t = clamp(u, 0, 1);
+  if (stops.length === 1) return formatHexOrRgba(stops[0].rgba);
+  if (t <= stops[0].offset) return formatHexOrRgba(stops[0].rgba);
+  if (t >= stops[stops.length - 1].offset) return formatHexOrRgba(stops[stops.length - 1].rgba);
+  for (let i = 0; i < stops.length - 1; i++) {
+    const a = stops[i];
+    const b = stops[i + 1];
+    if (t >= a.offset && t <= b.offset) {
+      const span = b.offset - a.offset;
+      const localU = span > 1e-12 ? (t - a.offset) / span : 0;
+      return formatHexOrRgba({
+        r: lerp(a.rgba.r, b.rgba.r, localU),
+        g: lerp(a.rgba.g, b.rgba.g, localU),
+        b: lerp(a.rgba.b, b.rgba.b, localU),
+        a: lerp(a.rgba.a, b.rgba.a, localU),
+      });
+    }
+  }
+  return formatHexOrRgba(stops[stops.length - 1].rgba);
+}
+
+function simpsonIntegral(fn, a, b, steps = 32) {
+  const n = Math.max(2, steps % 2 === 0 ? steps : steps + 1);
+  const h = (b - a) / n;
+  let sum = 0;
+  const fa = fn(a);
+  const fb = fn(b);
+  if (Number.isFinite(fa)) sum += fa;
+  if (Number.isFinite(fb)) sum += fb;
+  for (let i = 1; i < n; i++) {
+    const x = a + i * h;
+    const fx = fn(x);
+    if (!Number.isFinite(fx)) continue;
+    sum += (i % 2 === 1 ? 4 : 2) * fx;
+  }
+  return (h / 3) * sum;
+}
+
 export class RiemannGroup extends Group {
   constructor(opts = {}) {
     super({ idPrefix: 'riemann_rects', ...opts });
     this.totalArea = opts.totalArea ?? 0;
+  }
+
+  getRiemannSum() {
+    return normZero(this.totalArea);
+  }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const { deep, copyUpdaters, cloneSignals, id, ...ctorOverrides } = safeOpts;
+    const cloned = new RiemannGroup({
+      x: this.x,
+      y: this.y,
+      scaleX: this.scaleX,
+      scaleY: this.scaleY,
+      rotation: this.rotation,
+      opacity: this.opacity,
+      visible: this.visible,
+      parallax: this.parallax,
+      zIndex: this.zIndex,
+      totalArea: this.totalArea,
+      ...ctorOverrides,
+    });
+    return this._finalizeCopy(cloned, { deep, copyUpdaters, cloneSignals, id });
   }
 
   getLocalBounds() {
@@ -399,10 +514,568 @@ export class Axes extends Node {
       subpathBreaks,
       closedSubpaths,
     });
+    curve._fn = fn;
+    curve._xRange = [rxMin, rxMax];
     if (opts.attach !== false) {
       this.add(curve);
     }
     return curve;
+  }
+
+  _resolveGraphInput(graphOrFn, caller) {
+    if (typeof graphOrFn === 'function') {
+      return { fn: graphOrFn, defaultRange: null };
+    }
+    if (graphOrFn && typeof graphOrFn === 'object' && typeof graphOrFn._fn === 'function') {
+      return {
+        fn: graphOrFn._fn,
+        defaultRange: Array.isArray(graphOrFn._xRange) && graphOrFn._xRange.length >= 2
+          ? [graphOrFn._xRange[0], graphOrFn._xRange[1]]
+          : null,
+      };
+    }
+    throw new TypeError(`${caller} requires a plotted curve from Axes.plot() or a function fn(x)`);
+  }
+
+  /**
+   * Build a sign-consistent closed area under a curve or between two crossing curves
+   * with bisected crossing roots (zero bowtie artifacts) and exact `.getExactArea()`.
+   */
+  getArea(graphOrFn, opts = {}) {
+    if (opts !== null && opts !== undefined && (typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('Axes.getArea options must be a plain object');
+    }
+    const safeOpts = opts ?? {};
+    const primary = this._resolveGraphInput(graphOrFn, 'Axes.getArea');
+    const [axMin, axMax] = this.xRange;
+    const [yMin, yMax] = this.yRange;
+
+    const rawXRange = safeOpts.xRange ?? primary.defaultRange ?? [axMin, axMax];
+    if (!Array.isArray(rawXRange) || rawXRange.length < 2) {
+      throw new RangeError('Axes.getArea xRange must be [xMin, xMax]');
+    }
+    const xMin = rawXRange[0];
+    const xMax = rawXRange[1];
+    if (typeof xMin !== 'number' || typeof xMax !== 'number' || !Number.isFinite(xMin) || !Number.isFinite(xMax) || xMax <= xMin) {
+      throw new RangeError(`Axes.getArea xRange invalid: [${xMin}, ${xMax}]`);
+    }
+    if (this.xScale === 'log' && xMin <= 0) {
+      throw new RangeError(`Logarithmic Axes.getArea requires xMin > 0, got ${xMin}`);
+    }
+
+    const rawSamples = safeOpts.samples ?? 128;
+    if (typeof rawSamples !== 'number' || !Number.isFinite(rawSamples) || Math.floor(rawSamples) < 2) {
+      throw new RangeError(`Axes.getArea samples must be >= 2, got ${rawSamples}`);
+    }
+    const samples = Math.floor(rawSamples);
+
+    let gFn;
+    if (safeOpts.boundedGraph !== undefined && safeOpts.boundedGraph !== null) {
+      gFn = this._resolveGraphInput(safeOpts.boundedGraph, 'Axes.getArea(boundedGraph)').fn;
+    } else {
+      const baseline = safeOpts.baseline ?? (this.yScale === 'log' ? yMin : clamp(0, yMin, yMax));
+      if (typeof baseline !== 'number' || !Number.isFinite(baseline) || (this.yScale === 'log' && baseline <= 0)) {
+        throw new RangeError(`Axes.getArea invalid baseline: ${baseline}`);
+      }
+      gFn = () => baseline;
+    }
+
+    let splitSignColors = null;
+    if (safeOpts.splitSignColors !== undefined && safeOpts.splitSignColors !== null) {
+      if (
+        !Array.isArray(safeOpts.splitSignColors)
+        || safeOpts.splitSignColors.length !== 2
+        || typeof safeOpts.splitSignColors[0] !== 'string'
+        || typeof safeOpts.splitSignColors[1] !== 'string'
+        || !safeOpts.splitSignColors[0].trim()
+        || !safeOpts.splitSignColors[1].trim()
+      ) {
+        throw new RangeError('Axes.getArea splitSignColors must be [posColor, negColor] of non-empty color strings');
+      }
+      splitSignColors = [safeOpts.splitSignColors[0], safeOpts.splitSignColors[1]];
+    }
+
+    const fFn = primary.fn;
+    const shouldClip = safeOpts.clip ?? this.clipPlots;
+    const rawFillOpacity = safeOpts.fillOpacity !== undefined
+      ? safeOpts.fillOpacity
+      : (safeOpts.opacity !== undefined && safeOpts.opacity !== null ? safeOpts.opacity : 0.35);
+    if (typeof rawFillOpacity !== 'number' || !Number.isFinite(rawFillOpacity) || rawFillOpacity < 0 || rawFillOpacity > 1) {
+      throw new RangeError(`Axes.getArea fillOpacity must be finite in [0, 1], got ${rawFillOpacity}`);
+    }
+    const fillOpacity = rawFillOpacity;
+    const fillColor = safeOpts.color ?? safeOpts.fill ?? PALETTE.accentSlate;
+    const stroke = safeOpts.stroke !== undefined ? safeOpts.stroke : null;
+    const strokeWidth = safeOpts.strokeWidth ?? 0;
+    if (typeof strokeWidth !== 'number' || !Number.isFinite(strokeWidth) || strokeWidth < 0) {
+      throw new RangeError(`Axes.getArea strokeWidth must be finite >= 0, got ${strokeWidth}`);
+    }
+    const asymptoteThreshold = safeOpts.asymptoteThreshold !== undefined && safeOpts.asymptoteThreshold !== null
+      ? safeOpts.asymptoteThreshold
+      : (yMax - yMin) * 4;
+    if (typeof asymptoteThreshold !== 'number' || Number.isNaN(asymptoteThreshold) || asymptoteThreshold <= 0) {
+      throw new RangeError(`Axes.getArea asymptoteThreshold must be > 0, got ${asymptoteThreshold}`);
+    }
+
+    const evalDiff = (x) => {
+      const fv = fFn(x);
+      const gv = gFn(x);
+      if (!this._isValidY(fv) || !this._isValidY(gv)) return NaN;
+      return fv - gv;
+    };
+
+    const bisectRoot = (lo, hi, dLo, dHi) => {
+      let a = lo;
+      let b = hi;
+      let fa = dLo;
+      const maxResidual = Math.max(1e-5, 0.5 * Math.min(Math.abs(dLo), Math.abs(dHi)));
+      for (let iter = 0; iter < 36; iter++) {
+        const mid = (a + b) * 0.5;
+        const fm = evalDiff(mid);
+        if (!Number.isFinite(fm)) return null;
+        if (Math.abs(fm) <= 1e-13) {
+          return mid;
+        }
+        if (Math.abs(b - a) <= 1e-13 * Math.max(1, Math.abs(a), Math.abs(b))) {
+          return Math.abs(fm) <= maxResidual ? mid : null;
+        }
+        if ((fa > 0 && fm > 0) || (fa < 0 && fm < 0)) {
+          a = mid;
+          fa = fm;
+        } else {
+          b = mid;
+        }
+      }
+      const xRoot = (a + b) * 0.5;
+      const fRoot = evalDiff(xRoot);
+      if (!Number.isFinite(fRoot) || Math.abs(fRoot) > maxResidual) {
+        return null;
+      }
+      return xRoot;
+    };
+
+    // Sample grid and partition into sign-consistent sub-intervals via exact bisection
+    const xs = new Array(samples + 1);
+    for (let i = 0; i <= samples; i++) {
+      const u = i / samples;
+      xs[i] = this.xScale === 'log'
+        ? xMin * Math.pow(xMax / xMin, u)
+        : xMin + u * (xMax - xMin);
+    }
+
+    const totalSpan = xMax - xMin;
+    const xEps = 1e-12 * Math.max(1e-15, totalSpan);
+    const intervals = []; // { sign: 1 | -1, xs: number[] }
+    let current = null;
+    const flushInterval = () => {
+      if (current && current.xs.length >= 2) {
+        intervals.push(current);
+      }
+      current = null;
+    };
+
+    for (let i = 0; i < samples; i++) {
+      const x0 = xs[i];
+      const x1 = xs[i + 1];
+      const d0 = evalDiff(x0);
+      const d1 = evalDiff(x1);
+      if (!Number.isFinite(d0) || !Number.isFinite(d1) || Math.abs(d1 - d0) > asymptoteThreshold) {
+        flushInterval();
+        continue;
+      }
+      const xMid = this.xScale === 'log' ? Math.sqrt(x0 * x1) : (x0 + x1) * 0.5;
+      const dMid = evalDiff(xMid);
+      if (
+        !Number.isFinite(dMid)
+        || Math.abs(dMid - d0) > asymptoteThreshold
+        || Math.abs(d1 - dMid) > asymptoteThreshold
+      ) {
+        flushInterval();
+        continue;
+      }
+
+      if (Math.abs(d0) <= 1e-13 && Math.abs(d1) <= 1e-13) {
+        flushInterval();
+        continue;
+      }
+
+      if ((d0 > 0 && d1 < 0) || (d0 < 0 && d1 > 0)) {
+        const xRoot = bisectRoot(x0, x1, d0, d1);
+        if (xRoot === null) {
+          flushInterval();
+          continue;
+        }
+        const s0 = d0 > 0 ? 1 : -1;
+        const s1 = -s0;
+        if (!current || current.sign !== s0) {
+          flushInterval();
+          current = { sign: s0, xs: [x0] };
+        }
+        if (xRoot > current.xs[current.xs.length - 1] + xEps) {
+          current.xs.push(xRoot);
+        }
+        flushInterval();
+        current = { sign: s1, xs: [xRoot, x1] };
+        continue;
+      }
+
+      const segSign = Math.abs(d0) > 1e-13 ? (d0 > 0 ? 1 : -1) : (d1 > 0 ? 1 : -1);
+      if (!current || current.sign !== segSign) {
+        flushInterval();
+        current = { sign: segSign, xs: [x0, x1] };
+      } else {
+        current.xs.push(x1);
+      }
+
+      if (Math.abs(d1) <= 1e-13) {
+        flushInterval();
+      }
+    }
+    flushInterval();
+
+    // Compute exact signed & unsigned integral across root-bounded intervals
+    let signedArea = 0;
+    let unsignedArea = 0;
+    for (const iv of intervals) {
+      const a = iv.xs[0];
+      const b = iv.xs[iv.xs.length - 1];
+      if (b <= a) continue;
+      const frac = clamp((b - a) / totalSpan, 0, 1);
+      const subSteps = Math.max(16, Math.ceil((samples * 2) * frac));
+      const val = simpsonIntegral(evalDiff, a, b, subSteps);
+      signedArea += val;
+      unsignedArea += Math.abs(val);
+    }
+    const exactAreaResult = {
+      signed: normZero(signedArea),
+      unsigned: normZero(unsignedArea),
+    };
+
+    const buildSubpathsForIntervals = (list) => {
+      const segments = [];
+      const subpathBreaks = [];
+      const closedSubpaths = [];
+
+      for (const iv of list) {
+        const polyPts = [];
+        for (let k = 0; k < iv.xs.length; k++) {
+          const x = iv.xs[k];
+          let y = fFn(x);
+          if (!this._isValidY(y)) continue;
+          if (shouldClip) y = clamp(y, yMin, yMax);
+          polyPts.push(this.c2p(x, y));
+        }
+        for (let k = iv.xs.length - 1; k >= 0; k--) {
+          const x = iv.xs[k];
+          let y = gFn(x);
+          if (!this._isValidY(y)) continue;
+          if (shouldClip) y = clamp(y, yMin, yMax);
+          polyPts.push(this.c2p(x, y));
+        }
+        // Deduplicate consecutive identical points before emitting closed ring
+        const cleanPts = [];
+        for (const p of polyPts) {
+          if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+          if (cleanPts.length === 0 || Math.hypot(p.x - cleanPts[cleanPts.length - 1].x, p.y - cleanPts[cleanPts.length - 1].y) > 1e-7) {
+            cleanPts.push(p);
+          }
+        }
+        if (cleanPts.length > 1 && Math.hypot(cleanPts[0].x - cleanPts[cleanPts.length - 1].x, cleanPts[0].y - cleanPts[cleanPts.length - 1].y) <= 1e-7) {
+          cleanPts.pop();
+        }
+        if (cleanPts.length < 3) continue;
+
+        subpathBreaks.push(segments.length);
+        closedSubpaths.push(true);
+        for (let j = 0; j < cleanPts.length; j++) {
+          segments.push(lineSeg(cleanPts[j], cleanPts[(j + 1) % cleanPts.length]));
+        }
+      }
+      return { segments, subpathBreaks, closedSubpaths };
+    };
+
+    const attachAreaApi = (node) => {
+      const origCopy = node.copy.bind(node);
+      node.getExactArea = () => ({ signed: exactAreaResult.signed, unsigned: exactAreaResult.unsigned });
+      node.copy = (copyOpts = {}) => {
+        const safeCopyOpts = copyOpts && typeof copyOpts === 'object' ? copyOpts : {};
+        const { deep, copyUpdaters, cloneSignals, id, ...overrides } = safeCopyOpts;
+        const cloned = origCopy(safeCopyOpts);
+        if (node instanceof Group) {
+          for (const [k, v] of Object.entries(overrides)) {
+            if (k === 'meta' && v && typeof v === 'object') {
+              cloned.meta = { ...(cloned.meta || {}), ...v };
+            } else {
+              cloned[k] = v;
+            }
+          }
+        }
+        attachAreaApi(cloned);
+        return cloned;
+      };
+      return node;
+    };
+
+    let resultNode;
+    if (splitSignColors) {
+      const posIntervals = intervals.filter((iv) => iv.sign > 0);
+      const negIntervals = intervals.filter((iv) => iv.sign < 0);
+      const grp = new Group({
+        idPrefix: 'axes_area',
+        meta: {
+          signedArea: exactAreaResult.signed,
+          unsignedArea: exactAreaResult.unsigned,
+          subIntervalCount: intervals.length,
+        },
+      });
+      if (posIntervals.length > 0) {
+        const geom = buildSubpathsForIntervals(posIntervals);
+        grp.add(new VectorPath({
+          idPrefix: 'area_pos',
+          fill: splitSignColors[0],
+          fillOpacity,
+          stroke,
+          strokeWidth,
+          segments: geom.segments,
+          subpathBreaks: geom.subpathBreaks,
+          closedSubpaths: geom.closedSubpaths,
+          meta: { sign: 1, subIntervalCount: posIntervals.length },
+        }));
+      }
+      if (negIntervals.length > 0) {
+        const geom = buildSubpathsForIntervals(negIntervals);
+        grp.add(new VectorPath({
+          idPrefix: 'area_neg',
+          fill: splitSignColors[1],
+          fillOpacity,
+          stroke,
+          strokeWidth,
+          segments: geom.segments,
+          subpathBreaks: geom.subpathBreaks,
+          closedSubpaths: geom.closedSubpaths,
+          meta: { sign: -1, subIntervalCount: negIntervals.length },
+        }));
+      }
+      resultNode = attachAreaApi(grp);
+    } else {
+      const geom = buildSubpathsForIntervals(intervals);
+      const vp = new VectorPath({
+        idPrefix: 'axes_area',
+        fill: fillColor,
+        fillOpacity,
+        stroke,
+        strokeWidth,
+        segments: geom.segments,
+        subpathBreaks: geom.subpathBreaks,
+        closedSubpaths: geom.closedSubpaths,
+        meta: {
+          signedArea: exactAreaResult.signed,
+          unsignedArea: exactAreaResult.unsigned,
+          subIntervalCount: intervals.length,
+        },
+      });
+      resultNode = attachAreaApi(vp);
+    }
+
+    if (safeOpts.attach !== false) {
+      this.add(resultNode);
+    }
+    return resultNode;
+  }
+
+  /**
+   * Build Manim-style Riemann rectangles (`RiemannGroup`) with `dx`, multi-stop color gradient,
+   * optional `boundedGraph`, and `inputSampleType: 'left' | 'right' | 'center' | 'midpoint'`.
+   */
+  getRiemannRectangles(graphOrFn, opts = {}) {
+    if (opts !== null && opts !== undefined && (typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('Axes.getRiemannRectangles options must be a plain object');
+    }
+    const safeOpts = opts ?? {};
+    const primary = this._resolveGraphInput(graphOrFn, 'Axes.getRiemannRectangles');
+    const [axMin, axMax] = this.xRange;
+    const [yMin, yMax] = this.yRange;
+
+    const rawXRange = safeOpts.xRange ?? primary.defaultRange ?? [axMin, axMax];
+    if (!Array.isArray(rawXRange) || rawXRange.length < 2) {
+      throw new RangeError('Axes.getRiemannRectangles xRange must be [xMin, xMax]');
+    }
+    const xMin = rawXRange[0];
+    const xMax = rawXRange[1];
+    if (typeof xMin !== 'number' || typeof xMax !== 'number' || !Number.isFinite(xMin) || !Number.isFinite(xMax) || xMax <= xMin) {
+      throw new RangeError(`Axes.getRiemannRectangles xRange invalid: [${xMin}, ${xMax}]`);
+    }
+    if (this.xScale === 'log' && xMin <= 0) {
+      throw new RangeError(`Logarithmic Axes.getRiemannRectangles requires xMin > 0, got ${xMin}`);
+    }
+
+    const inputSampleType = safeOpts.inputSampleType ?? 'left';
+    if (!['left', 'right', 'center', 'midpoint'].includes(inputSampleType)) {
+      throw new RangeError(
+        `Axes.getRiemannRectangles inputSampleType must be 'left', 'right', 'center', or 'midpoint', got "${inputSampleType}"`,
+      );
+    }
+
+    const widthScaleFactor = safeOpts.widthScaleFactor ?? 1.0;
+    if (typeof widthScaleFactor !== 'number' || !Number.isFinite(widthScaleFactor) || widthScaleFactor <= 0 || widthScaleFactor > 1) {
+      throw new RangeError(`Axes.getRiemannRectangles widthScaleFactor must be finite in (0, 1], got ${widthScaleFactor}`);
+    }
+
+    let edges;
+    if (safeOpts.dx !== undefined && safeOpts.dx !== null) {
+      const dx = safeOpts.dx;
+      if (typeof dx !== 'number' || !Number.isFinite(dx) || dx <= 0) {
+        throw new RangeError(`Axes.getRiemannRectangles dx must be finite > 0, got ${dx}`);
+      }
+      const approxCount = Math.ceil((xMax - xMin) / dx);
+      if (approxCount > 2000) {
+        throw new RangeError(`Axes.getRiemannRectangles produces ${approxCount} bars (max 2000); increase dx`);
+      }
+      edges = [xMin];
+      let cur = xMin;
+      const stepEps = dx * 1e-9;
+      while (cur < xMax - stepEps) {
+        const next = Math.min(xMax, cur + dx);
+        if (next - cur <= stepEps) break;
+        edges.push(next);
+        cur = next;
+      }
+    } else if (safeOpts.count !== undefined && safeOpts.count !== null) {
+      const count = safeOpts.count;
+      if (typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > 2000) {
+        throw new RangeError(`Axes.getRiemannRectangles count must be an integer in [1, 2000], got ${count}`);
+      }
+      const step = (xMax - xMin) / count;
+      edges = [];
+      for (let i = 0; i <= count; i++) {
+        edges.push(i === count ? xMax : xMin + i * step);
+      }
+    } else {
+      const dx = 0.25;
+      const approxCount = Math.ceil((xMax - xMin) / dx);
+      if (approxCount > 2000) {
+        throw new RangeError(`Axes.getRiemannRectangles default dx=0.25 produces ${approxCount} bars (max 2000); specify dx or count`);
+      }
+      edges = [xMin];
+      let cur = xMin;
+      const stepEps = dx * 1e-9;
+      while (cur < xMax - stepEps) {
+        const next = Math.min(xMax, cur + dx);
+        if (next - cur <= stepEps) break;
+        edges.push(next);
+        cur = next;
+      }
+    }
+
+    const barCount = Math.max(0, edges.length - 1);
+
+    let gFn;
+    if (safeOpts.boundedGraph !== undefined && safeOpts.boundedGraph !== null) {
+      gFn = this._resolveGraphInput(safeOpts.boundedGraph, 'Axes.getRiemannRectangles(boundedGraph)').fn;
+    } else {
+      const baseline = safeOpts.baseline ?? (this.yScale === 'log' ? yMin : 0);
+      if (typeof baseline !== 'number' || !Number.isFinite(baseline) || (this.yScale === 'log' && baseline <= 0)) {
+        throw new RangeError(`Axes.getRiemannRectangles invalid baseline: ${baseline}`);
+      }
+      gFn = () => baseline;
+    }
+
+    // Build color resolver (single color, multi-stop color array, or GradientDescriptor)
+    let colorStops = null;
+    const rawColors = safeOpts.colors;
+    const rawColor = safeOpts.color;
+    if (rawColors !== undefined && rawColors !== null) {
+      if (isGradientDescriptor(rawColors)) {
+        colorStops = rawColors.stops.map((st) => {
+          const rgba = parseColorRgba(st.color);
+          if (!rgba) throw new TypeError(`Axes.getRiemannRectangles invalid gradient stop color: ${JSON.stringify(st.color)}`);
+          return { offset: st.offset, rgba };
+        });
+      } else if (Array.isArray(rawColors) && rawColors.length >= 1) {
+        colorStops = rawColors.map((c, idx) => {
+          const rgba = parseColorRgba(c);
+          if (!rgba) throw new TypeError(`Axes.getRiemannRectangles colors[${idx}] is not a valid CSS hex/rgb color: ${JSON.stringify(c)}`);
+          return {
+            offset: rawColors.length === 1 ? 0 : idx / (rawColors.length - 1),
+            rgba,
+          };
+        });
+      } else {
+        throw new TypeError('Axes.getRiemannRectangles colors must be a non-empty color array or GradientDescriptor');
+      }
+    } else if (isGradientDescriptor(rawColor)) {
+      colorStops = rawColor.stops.map((st) => {
+        const rgba = parseColorRgba(st.color);
+        if (!rgba) throw new TypeError(`Axes.getRiemannRectangles invalid gradient stop color: ${JSON.stringify(st.color)}`);
+        return { offset: st.offset, rgba };
+      });
+    }
+
+    const fallbackColor = typeof rawColor === 'string' ? rawColor : PALETTE.accentSlate;
+    const rawFillOpacity = safeOpts.fillOpacity ?? 0.65;
+    if (typeof rawFillOpacity !== 'number' || !Number.isFinite(rawFillOpacity) || rawFillOpacity < 0 || rawFillOpacity > 1) {
+      throw new RangeError(`Axes.getRiemannRectangles fillOpacity must be finite in [0, 1], got ${rawFillOpacity}`);
+    }
+    const fillOpacity = rawFillOpacity;
+    const stroke = safeOpts.stroke !== undefined ? safeOpts.stroke : PALETTE.bg;
+    const strokeWidth = safeOpts.strokeWidth ?? 1.2;
+    if (typeof strokeWidth !== 'number' || !Number.isFinite(strokeWidth) || strokeWidth < 0) {
+      throw new RangeError(`Axes.getRiemannRectangles strokeWidth must be finite >= 0, got ${strokeWidth}`);
+    }
+    const shouldClip = safeOpts.clip ?? this.clipPlots;
+    const fFn = primary.fn;
+
+    const group = new RiemannGroup({ idPrefix: 'riemann_rects' });
+    let totalArea = 0;
+
+    for (let i = 0; i < barCount; i++) {
+      const x0 = edges[i];
+      const x1 = edges[i + 1];
+      const barDx = x1 - x0;
+      const xSample = inputSampleType === 'right'
+        ? x1
+        : (inputSampleType === 'center' || inputSampleType === 'midpoint')
+          ? (x0 + x1) * 0.5
+          : x0;
+
+      let yTop = fFn(xSample);
+      let yBot = gFn(xSample);
+      if (!this._isValidY(yBot)) yBot = this.yScale === 'log' ? yMin : 0;
+      if (!this._isValidY(yTop)) yTop = yBot;
+
+      totalArea += barDx * (yTop - yBot);
+
+      const pLeft = this.c2p(x0, yBot);
+      const pRight = this.c2p(x1, yBot);
+      const yTopPlot = shouldClip ? clamp(yTop, yMin, yMax) : yTop;
+      const yBotPlot = shouldClip ? clamp(yBot, yMin, yMax) : yBot;
+      const pyTop = this.c2p(xSample, yTopPlot).y;
+      const pyBot = this.c2p(xSample, yBotPlot).y;
+
+      const fullW = Math.abs(pRight.x - pLeft.x);
+      const rw = Math.max(0, fullW * widthScaleFactor);
+      const cx = (pLeft.x + pRight.x) * 0.5;
+      const rx = cx - rw * 0.5;
+      const ry = Math.min(pyTop, pyBot);
+      const rh = Math.abs(pyBot - pyTop);
+
+      const u = barCount <= 1 ? 0 : i / (barCount - 1);
+      const barFill = colorStops ? sampleColorStops(colorStops, u) : fallbackColor;
+
+      const rect = VectorPath.rect(rx, ry, rw, rh, {
+        stroke,
+        fill: barFill,
+        fillOpacity,
+        strokeWidth,
+      });
+      group.add(rect);
+    }
+
+    group.totalArea = normZero(totalArea);
+    if (safeOpts.attach !== false) {
+      this.add(group);
+    }
+    return group;
   }
 
   /**

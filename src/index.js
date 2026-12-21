@@ -82,6 +82,7 @@ export * from './primitives/geometry-kit.js';
 export * from './primitives/math-graph.js';
 export * from './primitives/calculus-kit.js';
 export * from './primitives/sample-space.js';
+export * from './primitives/stats-plots.js';
 
 // Audio Engine & Voiceover Adapters (M4 + W4-M3)
 export * from './audio/foley.js';

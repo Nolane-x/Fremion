@@ -41,6 +41,7 @@ const TEXT_CONTRAST_TYPES = new Set([
   'Odometer',
   'CodeBlock',
   'Table',
+  'MathTable',
   'Callout',
   'Underbrace',
   'AgentSim2D',
@@ -82,6 +83,7 @@ const SAFE_MARGIN_ERROR_TYPES = new Set([
   'MatrixNode',
   'Viewport3D',
   'Table',
+  'MathTable',
   'Callout',
   'Underbrace',
   'PhysicsWorld2D',
@@ -114,6 +116,13 @@ const SAFE_MARGIN_ERROR_TYPES = new Set([
   'StarPolygon',
   'DashedLine',
   'ArcBetweenPoints',
+  'Polygon',
+  'ConvexHull',
+  'Circumcircle',
+  'Incircle',
+  'DistributionPlot',
+  'BoxPlot',
+  'ViolinPlot',
   'SecantSlopeGroup',
   'TaylorApproximation',
 ]);
@@ -127,6 +136,9 @@ const CONTAINER_ONLY_TYPES = new Set([
   'FlexCol',
   'AlwaysRedraw',
   'SvgMobject',
+  'DistributionPlot',
+  'BoxPlot',
+  'ViolinPlot',
 ]);
 
 const DOM_MATH_TYPES = new Set([
@@ -1049,10 +1061,10 @@ function collectNodeChromaticColors(node) {
         collectPlaneSubtree(pNode, 1);
       }
     }
-  } else if (type === 'Table') {
+  } else if (type === 'Table' || type === 'MathTable') {
     add(node.color);
     add(node.headerColor);
-    add(node.ruleColor);
+    add(node.ruleColor ?? node.borderColor);
     add(node.headerRuleColor);
     if (node.bgColor) add(node.bgColor);
     if (node.headerBgColor) add(node.headerBgColor);
@@ -1181,6 +1193,10 @@ function collectNodeChromaticColors(node) {
     || type === 'RegularPolygon'
     || type === 'StarPolygon'
     || type === 'DashedLine'
+    || type === 'Polygon'
+    || type === 'ConvexHull'
+    || type === 'Circumcircle'
+    || type === 'Incircle'
   ) {
     if ((node.strokeWidth ?? 1) > 0) add(node.stroke);
     if (node.fill && (node.fillOpacity ?? 1) > 0.001) add(node.fill);
@@ -1446,7 +1462,17 @@ function findAxesAncestor(node) {
   let curr = node?.parent;
   while (curr) {
     const t = curr.type || curr.constructor?.name;
-    if (t === 'Axes' || t === 'NumberPlane' || t === 'ComplexPlane' || t === 'PolarPlane' || t === 'NumberLine' || t === 'UnitInterval') return curr;
+    if (
+      t === 'Axes'
+      || t === 'NumberPlane'
+      || t === 'ComplexPlane'
+      || t === 'PolarPlane'
+      || t === 'NumberLine'
+      || t === 'UnitInterval'
+      || t === 'DistributionPlot'
+      || t === 'BoxPlot'
+      || t === 'ViolinPlot'
+    ) return curr;
     curr = curr.parent;
   }
   return null;
@@ -5185,6 +5211,7 @@ import * as GeometryKitMod from '/src/primitives/geometry-kit.js';
 import * as MathGraphMod from '/src/primitives/math-graph.js';
 import * as CalculusKitMod from '/src/primitives/calculus-kit.js';
 import * as SampleSpaceMod from '/src/primitives/sample-space.js';
+import * as StatsPlotsMod from '/src/primitives/stats-plots.js';
 import * as CodeBlockMod from '/src/primitives/code-block.js';
 import * as ContourMorphMod from '/src/primitives/contour-morph.js';
 import * as CinemaOpticsMod from '/src/primitives/cinema-optics.js';
@@ -5226,7 +5253,7 @@ const { Iso3D, CONIC_PRESETS, computeTorque } = Iso3DMod;
 const { MathExpr } = MathExprMod;
 const { squashStretch, arcMove, smearTrail, followThrough, hitStop, SmearWedge, SwingSmear, FeatheredHalo } = MotionFxMod;
 const { Particles } = ParticlesMod;
-const { Table } = TableMod;
+const { Table, MathTable } = TableMod;
 const { TextNode, parseRichTextSpans, resolveFontFamily } = TextNodeMod;
 const { TimelineRuler } = TimelineRulerMod;
 const { VectorPath, linearGradient, radialGradient, isGradientDescriptor, resolveCanvasPaint } = VectorPathMod;
@@ -5248,10 +5275,11 @@ const { normalizeVec3, vec3Add, vec3Sub, vec3Scale, vec3Dot, vec3Cross, vec3Leng
 const { Vector3D, Arrow3D, ThreeDAxes, Plane3D, TangentPlane3D, decomposePolar3x3, interpolateMatrix3x3, LinearTransform3D } = ThreeDAxesMod;
 const { SURFACE_PRESETS, ParametricSurface3D, integrateOde3DRK4, CURVE_3D_PRESETS, ParametricCurve3D, POLYHEDRON_PRESETS, computePolyhedronTopology, Polyhedron3D } = Surfaces3DMod;
 const { NumberLine, UnitInterval } = NumberLineMod;
-const { computeCircumcircle, computeIncircle, computePerpendicularFoot, computeLineIntersection, polygonSignedArea, pointInPolygon, Angle, RightAngle, ArcBetweenPoints, Sector, Annulus, RegularPolygon, StarPolygon, DashedLine, BraceBetweenPoints, booleanUnion, booleanIntersection, booleanDifference, booleanExclusion, Cutout } = GeometryKitMod;
+const { computeCircumcircle, computeIncircle, computePerpendicularFoot, computeLineIntersection, polygonSignedArea, pointInPolygon, computeConvexHull, computeCircleLineIntersection, computeCircleCircleIntersection, reflectPoint, Angle, RightAngle, ArcBetweenPoints, Sector, Annulus, RegularPolygon, StarPolygon, DashedLine, BraceBetweenPoints, Polygon, ConvexHull, Circumcircle, Incircle, bindMidpoint, bindPerpendicularFoot, bindCircumcircle, bindIncircle, bindLineIntersection, booleanUnion, booleanIntersection, booleanDifference, booleanExclusion, Cutout } = GeometryKitMod;
 const { MathGraph, DiGraph } = MathGraphMod;
 const { computeDft2D, FourierEpicycles, SecantSlopeGroup, createSecantSlopeGroup, computeTaylorCoeffs, TaylorApproximation } = CalculusKitMod;
 const { SampleSpace } = SampleSpaceMod;
+const { logGamma, erf, erfc, regularizedIncompleteGamma, regularizedIncompleteBeta, normalPdf, normalCdf, normalQuantile, studentTPdf, studentTCdf, studentTQuantile, chiSquarePdf, chiSquareCdf, chiSquareQuantile, exponentialPdf, exponentialCdf, exponentialQuantile, betaPdf, betaCdf, betaQuantile, uniformPdf, uniformCdf, uniformQuantile, binomialPmf, binomialCdf, binomialQuantile, poissonPmf, poissonCdf, poissonQuantile, DISTRIBUTION_NAMES, createDistribution, DistributionPlot, computeBoxStats, BoxPlot, ViolinPlot } = StatsPlotsMod;
 const { CODE_LANGUAGES, CODE_THEMES, tokenizeCode, patienceDiff, CodeBlock } = CodeBlockMod;
 const { flattenPathToPolylines, resampleRing, alignRingRotation, alignContours, morphPaths, MorphShape } = ContourMorphMod;
 const { TRANSITION_PRESETS, ImpactFrameFX, ShutterMotionBlur, ZoomedLens, ShowPassingFlash, scheduleImpactFrames, showPassingFlash } = CinemaOpticsMod;
@@ -6465,6 +6493,10 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         'TextNode',
         'CodeBlock',
         'Table',
+        'MathTable',
+        'DistributionPlot',
+        'BoxPlot',
+        'ViolinPlot',
         'TimelineRuler',
         'Callout',
         'Underbrace',
@@ -6516,7 +6548,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         if (type === 'AlwaysRedraw' && typeof node.ensureBuilt === 'function') {
           node.ensureBuilt();
         }
-        if (type === 'MathExpr' || type === 'TransformMatchingMath' || type === 'MathDerivation') hasMathExpr = true;
+        if (type === 'MathExpr' || type === 'TransformMatchingMath' || type === 'MathDerivation' || type === 'MathTable') hasMathExpr = true;
         if (CANVAS_TEXT_TYPES.has(type)) hasCanvasText = true;
         if (node._planeNodes instanceof Map) {
           for (const pNode of node._planeNodes.values()) walkSetupNodes(pNode);

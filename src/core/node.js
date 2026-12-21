@@ -1542,6 +1542,10 @@ export class Node {
     const snap = {};
     for (const [k, v] of Object.entries(this)) {
       if (k.startsWith('_') || k === 'parent' || k === 'children' || k === 'meta' || k === 'id' || k === 'type' || k === 'target') continue;
+      if (k === 'visible' && this._degeneracyHiddenVisible) {
+        snap[k] = true;
+        continue;
+      }
       if (k === 'value' && this._valueSignal != null) continue;
       if (typeof v === 'function' || isDomNode(v)) continue;
       if (v === null || v === undefined || typeof v !== 'object') {

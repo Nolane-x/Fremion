@@ -1516,10 +1516,35 @@ test('W9-M1 Hostile QA [H1-H4]: reflect zero-shear, MathExpr copy htmlId scoping
   assert.notEqual(svgCopy.getPath('r'), svgMob.getPath('r'));
   assert.ok(svgCopy.getLocalBounds().width > 0);
 
+  // W9-M5 required-arg Node subclasses: verify genuine deep copy() (zero hollow shells)
+  const dp = new AllExports.DistributionPlot({ distribution: 'normal' });
+  const dpCopy = dp.copy({ id: 'dp_clone' });
+  assert.ok(dpCopy instanceof AllExports.DistributionPlot && dpCopy !== dp && dpCopy.children.length > 0);
+  const bp = new AllExports.BoxPlot({ values: [1, 2, 3, 4, 5] });
+  const bpCopy = bp.copy({ id: 'bp_clone' });
+  assert.ok(bpCopy instanceof AllExports.BoxPlot && bpCopy !== bp && bpCopy.children.length > 0);
+  const vp = new AllExports.ViolinPlot({ values: [1, 2, 3, 4, 5] });
+  const vpCopy = vp.copy({ id: 'vp_clone' });
+  assert.ok(vpCopy instanceof AllExports.ViolinPlot && vpCopy !== vp && vpCopy.children.length > 0);
+  const poly = new AllExports.Polygon([[0, 0], [40, 0], [20, 30]]);
+  const polyCopy = poly.copy({ id: 'poly_clone' });
+  assert.ok(polyCopy instanceof AllExports.Polygon && polyCopy !== poly);
+  const hull = new AllExports.ConvexHull([[0, 0], [40, 0], [20, 30]]);
+  const hullCopy = hull.copy({ id: 'hull_clone' });
+  assert.ok(hullCopy instanceof AllExports.ConvexHull && hullCopy !== hull);
+  const cc = new AllExports.Circumcircle([0, 0], [60, 0], [0, 80]);
+  const ccCopy = cc.copy({ id: 'cc_clone' });
+  assert.ok(ccCopy instanceof AllExports.Circumcircle && ccCopy !== cc);
+  const ic = new AllExports.Incircle([0, 0], [60, 0], [0, 80]);
+  const icCopy = ic.copy({ id: 'ic_clone' });
+  assert.ok(icCopy instanceof AllExports.Incircle && icCopy !== ic);
+
   // Audit ALL exported Node subclasses: every default-constructible subclass produces a genuine Node copy (zero hollow shells)
   const requiredArgNames = new Set([
-    'AlgoTrace', 'AlwaysRedraw', 'DiGraph', 'FourierEpicycles', 'MathDerivation', 'MathGraph',
-    'MatrixNode', 'SecantSlopeGroup', 'SvgMobject', 'TaylorApproximation', 'TracedPath', 'TransformMatchingMath', 'VectorField2D',
+    'AlgoTrace', 'AlwaysRedraw', 'BoxPlot', 'Circumcircle', 'ConvexHull', 'DiGraph',
+    'DistributionPlot', 'FourierEpicycles', 'Incircle', 'MathDerivation', 'MathGraph',
+    'MatrixNode', 'Polygon', 'SecantSlopeGroup', 'SvgMobject', 'TaylorApproximation',
+    'TracedPath', 'TransformMatchingMath', 'VectorField2D', 'ViolinPlot',
   ]);
   for (const [name, Ctor] of Object.entries(AllExports)) {
     if (typeof Ctor !== 'function' || !(Ctor === Node || Ctor.prototype instanceof Node)) continue;

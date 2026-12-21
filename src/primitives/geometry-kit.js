@@ -8,7 +8,7 @@
  *   `booleanUnion`, `booleanIntersection`, `booleanDifference`, `booleanExclusion`, `Cutout`
  */
 
-import { Node, transformPoint } from '../core/node.js';
+import { Node, transformPoint, invertMatrix, deepClone } from '../core/node.js';
 import { PALETTE, TYPOGRAPHY } from '../core/palette.js';
 import { clamp, lerp } from '../core/easing.js';
 import { VectorPath } from './vector-path.js';
@@ -1903,4 +1903,1072 @@ export function Cutout(mainShape, holes, opts = {}) {
     current.meta.booleanOp = 'cutout';
   }
   return current;
+}
+
+// ============================================================================
+// 4. Extended Pure Geometry Solvers (ADR-041 / W9-M5)
+// ============================================================================
+
+function parseCircle(circle, label = 'circle') {
+  if (!circle || typeof circle !== 'object' || Array.isArray(circle)) {
+    throw new TypeError(`${label} must be { cx, cy, r } or { center, radius }`);
+  }
+  let cx;
+  let cy;
+  if (circle.center !== undefined && circle.center !== null) {
+    const c = parsePoint(circle.center, `${label}.center`);
+    cx = c.x;
+    cy = c.y;
+  } else {
+    cx = circle.cx ?? circle.x;
+    cy = circle.cy ?? circle.y;
+  }
+  const r = circle.r ?? circle.radius;
+  if (typeof cx !== 'number' || !Number.isFinite(cx) || typeof cy !== 'number' || !Number.isFinite(cy)) {
+    throw new RangeError(`${label} center must be finite numbers, got (${cx}, ${cy})`);
+  }
+  if (typeof r !== 'number' || !Number.isFinite(r) || r <= 0) {
+    throw new RangeError(`${label} radius must be a positive finite number, got ${r}`);
+  }
+  return { cx: normZero(cx), cy: normZero(cy), r: normZero(r) };
+}
+
+function circleToBezierSegments(cx, cy, r, arcCount = 8) {
+  const step = (Math.PI * 2) / arcCount;
+  const k = (4 / 3) * Math.tan(step * 0.25);
+  const segs = [];
+  for (let i = 0; i < arcCount; i++) {
+    const a0 = i * step;
+    const a1 = (i + 1) * step;
+    const cos0 = Math.cos(a0);
+    const sin0 = Math.sin(a0);
+    const cos1 = Math.cos(a1);
+    const sin1 = Math.sin(a1);
+    const p0 = { x: normZero(cx + r * cos0), y: normZero(cy + r * sin0) };
+    const p3 = { x: normZero(cx + r * cos1), y: normZero(cy + r * sin1) };
+    const c1 = { x: normZero(p0.x - k * r * sin0), y: normZero(p0.y + k * r * cos0) };
+    const c2 = { x: normZero(p3.x + k * r * sin1), y: normZero(p3.y - k * r * cos1) };
+    segs.push([p0, c1, c2, p3]);
+  }
+  return segs;
+}
+
+/**
+ * Andrew's monotone chain O(n log n) 2D convex hull returning CCW extreme vertices.
+ * Throws RangeError if fewer than 3 non-collinear points exist.
+ */
+export function computeConvexHull(points) {
+  if (!Array.isArray(points)) {
+    throw new TypeError('computeConvexHull requires an array of points');
+  }
+  if (points.length < 3) {
+    throw new RangeError(`computeConvexHull requires at least 3 points, got ${points.length}`);
+  }
+
+  const parsed = points.map((p, i) => parsePoint(p, `computeConvexHull[${i}]`));
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of parsed) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  const span = Math.max(maxX - minX, maxY - minY);
+  if (!(span > 0)) {
+    throw new RangeError('computeConvexHull: points are collinear or degenerate');
+  }
+  const dedupTol = 1e-12 * span;
+  const crossTol = 1e-12 * span * span;
+  const areaTol = 1e-12 * span * span;
+
+  parsed.sort((a, b) => (a.x !== b.x ? a.x - b.x : a.y - b.y));
+
+  // Scale-invariant deduplication
+  const uniq = [];
+  for (const p of parsed) {
+    if (uniq.length === 0 || Math.hypot(p.x - uniq[uniq.length - 1].x, p.y - uniq[uniq.length - 1].y) > dedupTol) {
+      uniq.push(p);
+    }
+  }
+  if (uniq.length < 3) {
+    throw new RangeError('computeConvexHull requires at least 3 distinct non-collinear points');
+  }
+
+  const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+
+  const lower = [];
+  for (const p of uniq) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= crossTol) {
+      lower.pop();
+    }
+    lower.push(p);
+  }
+
+  const upper = [];
+  for (let i = uniq.length - 1; i >= 0; i--) {
+    const p = uniq[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= crossTol) {
+      upper.pop();
+    }
+    upper.push(p);
+  }
+
+  lower.pop();
+  upper.pop();
+  const hull = lower.concat(upper);
+
+  if (hull.length < 3 || Math.abs(polygonSignedArea(hull)) <= areaTol) {
+    throw new RangeError('computeConvexHull: points are collinear or degenerate');
+  }
+  return hull.map((p) => ({ x: normZero(p.x), y: normZero(p.y) }));
+}
+
+/**
+ * Exact intersection(s) between a circle and a line (or segment when `segmentOnly: true`).
+ * Returns [], [pt], or [pt1, pt2] deterministically sorted along ray p1 -> p2.
+ */
+export function computeCircleLineIntersection(circle, p1, p2, opts = {}) {
+  if (opts !== null && opts !== undefined && (typeof opts !== 'object' || Array.isArray(opts))) {
+    throw new TypeError('computeCircleLineIntersection options must be a plain object');
+  }
+  const safeOpts = opts ?? {};
+  const segmentOnly = Boolean(safeOpts.segmentOnly ?? false);
+
+  const c = parseCircle(circle, 'computeCircleLineIntersection(circle)');
+  const a = parsePoint(p1, 'computeCircleLineIntersection(p1)');
+  const b = parsePoint(p2, 'computeCircleLineIntersection(p2)');
+
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  if (len <= 1e-12 * Math.min(1, c.r) || len === 0) {
+    throw new RangeError('computeCircleLineIntersection: p1 and p2 must be distinct points');
+  }
+
+  const ux = dx / len;
+  const uy = dy / len;
+  const fx = a.x - c.cx;
+  const fy = a.y - c.cy;
+  const sMid = -(fx * ux + fy * uy);
+  const relQx = fx + sMid * ux;
+  const relQy = fy + sMid * uy;
+  const dist = Math.hypot(relQx, relQy);
+  const linTol = 1e-9 * c.r;
+
+  if (dist > c.r + linTol) {
+    return [];
+  }
+
+  const segTol = 1e-9;
+  const inRange = (t) => (!segmentOnly || (t >= -segTol && t <= 1 + segTol));
+  const tMid = sMid / len;
+
+  if (Math.abs(c.r - dist) <= linTol) {
+    return inRange(tMid) ? [{ x: normZero(c.cx + relQx), y: normZero(c.cy + relQy) }] : [];
+  }
+
+  const ratio = dist / c.r;
+  const ds = c.r * Math.sqrt(Math.max(0, (1 - ratio) * (1 + ratio)));
+  const dt = ds / len;
+  const candidates = [
+    { t: tMid - dt, x: c.cx + (relQx - ds * ux), y: c.cy + (relQy - ds * uy) },
+    { t: tMid + dt, x: c.cx + (relQx + ds * ux), y: c.cy + (relQy + ds * uy) },
+  ]; // guaranteed sorted ascending along p1 -> p2
+  const out = [];
+  for (const cand of candidates) {
+    if (inRange(cand.t)) {
+      out.push({ x: normZero(cand.x), y: normZero(cand.y) });
+    }
+  }
+  return out;
+}
+
+/**
+ * Exact intersection(s) between two circles.
+ * Returns [], [pt], or [pt1, pt2] deterministically sorted by (x, y).
+ * Throws RangeError if circles are identical (infinitely many intersections).
+ */
+export function computeCircleCircleIntersection(c1, c2) {
+  const a = parseCircle(c1, 'computeCircleCircleIntersection(c1)');
+  const b = parseCircle(c2, 'computeCircleCircleIntersection(c2)');
+
+  const dx = b.cx - a.cx;
+  const dy = b.cy - a.cy;
+  const d = Math.hypot(dx, dy);
+  const scale = Math.max(a.r, b.r, d);
+  const tol = 1e-9 * scale;
+
+  if (d <= 1e-12 * scale) {
+    if (Math.abs(a.r - b.r) <= tol) {
+      throw new RangeError('computeCircleCircleIntersection: circles are identical (infinitely many intersections)');
+    }
+    return [];
+  }
+
+  if (d > a.r + b.r + tol || d < Math.abs(a.r - b.r) - tol) {
+    return [];
+  }
+
+  const ux = dx / d;
+  const uy = dy / d;
+  // Anchor chord midpoint from the smaller circle to prevent catastrophic cancellation when r1 >> r2,
+  // and divide by d before squaring to prevent underflow/overflow at extreme radii.
+  let px;
+  let py;
+  if (a.r <= b.r) {
+    const distA = 0.5 * ((a.r / d) * a.r + ((d - b.r) / d) * (d + b.r));
+    px = a.cx + distA * ux;
+    py = a.cy + distA * uy;
+  } else {
+    const distB = 0.5 * ((b.r / d) * b.r + ((d - a.r) / d) * (d + a.r));
+    px = b.cx - distB * ux;
+    py = b.cy - distB * uy;
+  }
+
+  // Scale-normalized Heron height with cancel-free parenthesization (R >= r)
+  const R = Math.max(a.r, b.r);
+  const r = Math.min(a.r, b.r);
+  const s1 = ((R + d) + r) / scale;
+  const s2 = ((R - d) + r) / scale;
+  const s3 = ((d - r) + R) / scale;
+  const s4 = ((d - R) + r) / scale;
+  const heronProd = s1 * s2 * s3 * s4;
+  const h = heronProd > 0 ? (0.5 * scale * (scale / d)) * Math.sqrt(heronProd) : 0;
+  if (h <= 1e-9 * r) {
+    return [{ x: normZero(px), y: normZero(py) }];
+  }
+
+  const pts = [
+    { x: normZero(px - h * uy), y: normZero(py + h * ux) },
+    { x: normZero(px + h * uy), y: normZero(py - h * ux) },
+  ];
+  const sortTol = 1e-12 * scale;
+  pts.sort((p, q) => (Math.abs(p.x - q.x) > sortTol ? p.x - q.x : p.y - q.y));
+  return pts;
+}
+
+/**
+ * Exact 2D point reflection across a center point (if `lineEnd == null`),
+ * across axis `'x'` / `'y'`, or across the infinite line through `(axisOrLineStart, lineEnd)`.
+ */
+export function reflectPoint(point, axisOrLineStart, lineEnd = null) {
+  const p = parsePoint(point, 'reflectPoint(point)');
+  if (lineEnd === null || lineEnd === undefined) {
+    if (typeof axisOrLineStart === 'string') {
+      const axis = axisOrLineStart.trim().toLowerCase();
+      if (axis === 'x') return { x: normZero(p.x), y: normZero(-p.y) };
+      if (axis === 'y') return { x: normZero(-p.x), y: normZero(p.y) };
+      throw new RangeError(`reflectPoint axis must be 'x' or 'y', got "${axisOrLineStart}"`);
+    }
+    const c = parsePoint(axisOrLineStart, 'reflectPoint(center)');
+    return { x: normZero(2 * c.x - p.x), y: normZero(2 * c.y - p.y) };
+  }
+
+  const lA = parsePoint(axisOrLineStart, 'reflectPoint(lineStart)');
+  const lB = parsePoint(lineEnd, 'reflectPoint(lineEnd)');
+  if (Math.hypot(lB.x - lA.x, lB.y - lA.y) <= EPS) {
+    throw new RangeError('reflectPoint: lineStart and lineEnd must be distinct points');
+  }
+  const foot = computePerpendicularFoot(p, lA, lB);
+  return {
+    x: normZero(2 * foot.x - p.x),
+    y: normZero(2 * foot.y - p.y),
+  };
+}
+
+// ============================================================================
+// 5. Polygon, ConvexHull, Circumcircle & Incircle Mobjects (ADR-041 / W9-M5)
+// ============================================================================
+
+function extractStyleOptsForCopy(vp) {
+  return {
+    x: vp.x,
+    y: vp.y,
+    scaleX: vp.scaleX,
+    scaleY: vp.scaleY,
+    rotation: vp.rotation,
+    opacity: vp.opacity,
+    visible: vp.visible,
+    parallax: vp.parallax,
+    zIndex: vp.zIndex,
+    overlay: vp.overlay,
+    fpsStep: vp.fpsStep,
+    fpsPhase: vp.fpsPhase,
+    clipRect: vp.clipRect ? deepClone(vp.clipRect) : null,
+    clipShape: vp.clipShape ? deepClone(vp.clipShape) : null,
+    meta: vp.meta ? deepClone(vp.meta) : {},
+    glowColor: vp.glowColor,
+    glowBlur: vp.glowBlur,
+    blendMode: vp.blendMode,
+    stroke: vp.stroke && typeof vp.stroke === 'object' ? deepClone(vp.stroke) : vp.stroke,
+    fill: vp.fill && typeof vp.fill === 'object' ? deepClone(vp.fill) : vp.fill,
+    fillRule: vp.fillRule,
+    fillOpacity: vp.fillOpacity,
+    strokeOpacity: vp.strokeOpacity,
+    fillDuringDraw: vp.fillDuringDraw,
+    strokeWidth: vp.strokeWidth,
+    lineCap: vp.lineCap,
+    lineJoin: vp.lineJoin,
+    lineDash: [...vp.lineDash],
+    lineDashOffset: vp.lineDashOffset,
+    drawStart: vp.drawStart,
+    drawEnd: vp.drawEnd,
+    drawProgress: vp.drawProgress,
+    byArcLength: vp.byArcLength,
+  };
+}
+
+function extractNodeOrPoints(pointsOrNodes, refParent = null) {
+  if (!Array.isArray(pointsOrNodes)) {
+    throw new TypeError('ConvexHull requires an array of points or Node instances');
+  }
+  let invRef = null;
+  if (refParent && typeof refParent.getWorldMatrix === 'function') {
+    invRef = invertMatrix(refParent.getWorldMatrix());
+    if (!invRef) {
+      throw new RangeError('ConvexHull opts.parent has a singular world transform matrix');
+    }
+  }
+  return pointsOrNodes.map((item, i) => {
+    if (item instanceof Node) {
+      if (refParent && item.parent === refParent) {
+        return { x: normZero(item.x), y: normZero(item.y) };
+      }
+      const wp = item.getWorldPosition();
+      if (invRef) {
+        const lp = transformPoint(invRef, wp.x, wp.y);
+        return { x: normZero(lp.x), y: normZero(lp.y) };
+      }
+      return { x: normZero(wp.x), y: normZero(wp.y) };
+    }
+    return parsePoint(item, `ConvexHull[${i}]`);
+  });
+}
+
+export class Polygon extends VectorPath {
+  constructor(vertices, opts = {}) {
+    let rawVerts = vertices;
+    let rawOpts = opts;
+    if (vertices && !Array.isArray(vertices) && typeof vertices === 'object' && Array.isArray(vertices.vertices)) {
+      rawVerts = vertices.vertices;
+      rawOpts = vertices;
+    }
+    if (!Array.isArray(rawVerts) || rawVerts.length < 3) {
+      throw new RangeError(`Polygon requires an array of at least 3 vertices, got ${Array.isArray(rawVerts) ? rawVerts.length : typeof rawVerts}`);
+    }
+    if (rawOpts !== null && rawOpts !== undefined && (typeof rawOpts !== 'object' || Array.isArray(rawOpts))) {
+      throw new TypeError('Polygon options must be a plain object');
+    }
+    const safeOpts = rawOpts ?? {};
+    const verts = rawVerts.map((v, i) => parsePoint(v, `Polygon.vertices[${i}]`));
+
+    super({
+      idPrefix: 'polygon',
+      ...safeOpts,
+      stroke: safeOpts.stroke !== undefined ? safeOpts.stroke : PALETTE.inkPure,
+      strokeWidth: safeOpts.strokeWidth ?? 2.2,
+      fill: safeOpts.fill ?? null,
+      segments: ringToLinearSegments(verts, true),
+      subpathBreaks: [0],
+      closedSubpaths: [true],
+    });
+    this._vertices = verts;
+  }
+
+  getVertices() {
+    return this._vertices.map((p) => ({ x: p.x, y: p.y }));
+  }
+
+  setVertices(vertices) {
+    if (!Array.isArray(vertices) || vertices.length < 3) {
+      throw new RangeError('Polygon.setVertices requires an array of at least 3 vertices');
+    }
+    const verts = vertices.map((v, i) => parsePoint(v, `Polygon.setVertices[${i}]`));
+    this._vertices = verts;
+    this.segments = ringToLinearSegments(verts, true);
+    this.subpathBreaks = [0];
+    this.closedSubpaths = [true];
+    this._morphAlignedA = null;
+    this._morphAlignedB = null;
+    return this;
+  }
+
+  getArea() {
+    return normZero(Math.abs(polygonSignedArea(this._vertices)));
+  }
+
+  getPerimeter() {
+    const v = this._vertices;
+    let perim = 0;
+    for (let i = 0; i < v.length; i++) {
+      const next = v[(i + 1) % v.length];
+      perim += Math.hypot(next.x - v[i].x, next.y - v[i].y);
+    }
+    return normZero(perim);
+  }
+
+  getCentroid() {
+    const v = this._vertices;
+    const n = v.length;
+    let twiceArea = 0;
+    let cx = 0;
+    let cy = 0;
+    for (let i = 0; i < n; i++) {
+      const a = v[i];
+      const b = v[(i + 1) % n];
+      const cross = a.x * b.y - b.x * a.y;
+      twiceArea += cross;
+      cx += (a.x + b.x) * cross;
+      cy += (a.y + b.y) * cross;
+    }
+    if (Math.abs(twiceArea) <= 1e-10) {
+      let sx = 0;
+      let sy = 0;
+      for (const p of v) {
+        sx += p.x;
+        sy += p.y;
+      }
+      return { x: normZero(sx / n), y: normZero(sy / n) };
+    }
+    return {
+      x: normZero(cx / (3 * twiceArea)),
+      y: normZero(cy / (3 * twiceArea)),
+    };
+  }
+
+  isConvex() {
+    const v = this._vertices;
+    const n = v.length;
+    if (n < 3) return false;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const p of v) {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+    const span = Math.max(maxX - minX, maxY - minY);
+    if (!(span > 0) || Math.abs(polygonSignedArea(v)) <= 1e-12 * span * span) return false;
+
+    // Collapse consecutive duplicate vertices (including wrap-around) so zero-length edges never drop a corner turn
+    const dupTol = 1e-12 * span;
+    const pts = [];
+    for (let i = 0; i < n; i++) {
+      const p = v[i];
+      if (pts.length === 0 || Math.hypot(p.x - pts[pts.length - 1].x, p.y - pts[pts.length - 1].y) > dupTol) {
+        pts.push(p);
+      }
+    }
+    while (pts.length > 1 && Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) <= dupTol) {
+      pts.pop();
+    }
+    const m = pts.length;
+    if (m < 3) return false;
+
+    let sign = 0;
+    let totalAngle = 0;
+    for (let i = 0; i < m; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % m];
+      const c = pts[(i + 2) % m];
+      const e1x = b.x - a.x;
+      const e1y = b.y - a.y;
+      const e2x = c.x - b.x;
+      const e2y = c.y - b.y;
+      const l1 = Math.hypot(e1x, e1y);
+      const l2 = Math.hypot(e2x, e2y);
+      if (l1 <= dupTol || l2 <= dupTol) continue;
+      const cross = e1x * e2y - e1y * e2x;
+      const dot = e1x * e2x + e1y * e2y;
+      if (Math.abs(cross) > 1e-9 * l1 * l2) {
+        const s = cross > 0 ? 1 : -1;
+        if (sign === 0) sign = s;
+        else if (s !== sign) return false;
+      } else if (dot < 0) {
+        return false;
+      }
+      totalAngle += Math.atan2(cross, dot);
+    }
+    return sign !== 0 && Math.abs(Math.abs(totalAngle) - 2 * Math.PI) < 1e-4;
+  }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const { deep, copyUpdaters, cloneSignals, id, ...ctorOverrides } = safeOpts;
+    const cloned = new Polygon(this.getVertices(), {
+      ...extractStyleOptsForCopy(this),
+      ...ctorOverrides,
+    });
+    return this._finalizeCopy(cloned, { deep, copyUpdaters, cloneSignals, id });
+  }
+}
+
+function resolveHullRefParent(pointsOrNodes, opts = {}, fallbackParent = null) {
+  if (opts.worldSpace === true) return null;
+  if (opts.parent !== undefined && opts.parent !== null) {
+    if (!(opts.parent instanceof Node)) {
+      throw new TypeError(`ConvexHull opts.parent must be a Node instance, got ${typeof opts.parent}`);
+    }
+    return opts.parent;
+  }
+  if (fallbackParent) return fallbackParent;
+  if (Array.isArray(pointsOrNodes) && pointsOrNodes.length > 0 && pointsOrNodes[0] instanceof Node) {
+    const firstParent = pointsOrNodes[0].parent;
+    if (firstParent && pointsOrNodes.every((item) => item instanceof Node && item.parent === firstParent)) {
+      return firstParent;
+    }
+  }
+  return null;
+}
+
+export class ConvexHull extends Polygon {
+  constructor(pointsOrNodes, opts = {}) {
+    if (opts !== null && opts !== undefined && (typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('ConvexHull options must be a plain object');
+    }
+    const safeOpts = opts ?? {};
+    const { parent: _optParent, worldSpace: _optWorldSpace, ...restOpts } = safeOpts;
+    const refParent = resolveHullRefParent(pointsOrNodes, safeOpts, null);
+    const pts = extractNodeOrPoints(pointsOrNodes, refParent);
+    const hull = computeConvexHull(pts);
+    super(hull, {
+      idPrefix: 'convex_hull',
+      stroke: restOpts.stroke !== undefined ? restOpts.stroke : PALETTE.accentSlate,
+      fill: restOpts.fill !== undefined ? restOpts.fill : PALETTE.accentSlateGlow,
+      fillOpacity: restOpts.fillOpacity ?? 0.2,
+      ...restOpts,
+    });
+  }
+
+  updateFromPoints(pointsOrNodes, opts = {}) {
+    if (opts !== null && opts !== undefined && (typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('ConvexHull.updateFromPoints options must be a plain object');
+    }
+    const safeOpts = opts ?? {};
+    const refParent = resolveHullRefParent(pointsOrNodes, safeOpts, this.parent);
+    const pts = extractNodeOrPoints(pointsOrNodes, refParent);
+    const hull = computeConvexHull(pts);
+    return this.setVertices(hull);
+  }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const { deep, copyUpdaters, cloneSignals, id, ...ctorOverrides } = safeOpts;
+    const cloned = new ConvexHull(this.getVertices(), {
+      ...extractStyleOptsForCopy(this),
+      ...ctorOverrides,
+    });
+    return this._finalizeCopy(cloned, { deep, copyUpdaters, cloneSignals, id });
+  }
+}
+
+export class Circumcircle extends VectorPath {
+  constructor(p1, p2, p3, opts = {}) {
+    if (opts !== null && opts !== undefined && (typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('Circumcircle options must be a plain object');
+    }
+    const safeOpts = opts ?? {};
+    const a = parsePoint(p1, 'Circumcircle(p1)');
+    const b = parsePoint(p2, 'Circumcircle(p2)');
+    const c = parsePoint(p3, 'Circumcircle(p3)');
+    const cc = computeCircumcircle(a, b, c);
+    const segments = circleToBezierSegments(cc.cx, cc.cy, cc.r);
+
+    super({
+      idPrefix: 'circumcircle',
+      ...safeOpts,
+      stroke: safeOpts.stroke !== undefined ? safeOpts.stroke : PALETTE.accentSlate,
+      strokeWidth: safeOpts.strokeWidth ?? 2,
+      fill: safeOpts.fill ?? null,
+      segments,
+      subpathBreaks: [0],
+      closedSubpaths: [true],
+    });
+    this.center = { x: cc.cx, y: cc.cy };
+    this.radius = cc.r;
+    this._p1 = a;
+    this._p2 = b;
+    this._p3 = c;
+  }
+
+  getCenterPoint() {
+    return { x: this.center.x, y: this.center.y };
+  }
+
+  setPoints(p1, p2, p3) {
+    const a = parsePoint(p1, 'Circumcircle.setPoints(p1)');
+    const b = parsePoint(p2, 'Circumcircle.setPoints(p2)');
+    const c = parsePoint(p3, 'Circumcircle.setPoints(p3)');
+    const cc = computeCircumcircle(a, b, c);
+    this.center = { x: cc.cx, y: cc.cy };
+    this.radius = cc.r;
+    this._p1 = a;
+    this._p2 = b;
+    this._p3 = c;
+    this.segments = circleToBezierSegments(cc.cx, cc.cy, cc.r);
+    this.subpathBreaks = [0];
+    this.closedSubpaths = [true];
+    this._morphAlignedA = null;
+    this._morphAlignedB = null;
+    return this;
+  }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const { deep, copyUpdaters, cloneSignals, id, ...ctorOverrides } = safeOpts;
+    const cloned = new Circumcircle(this._p1, this._p2, this._p3, {
+      ...extractStyleOptsForCopy(this),
+      ...ctorOverrides,
+    });
+    return this._finalizeCopy(cloned, { deep, copyUpdaters, cloneSignals, id });
+  }
+}
+
+export class Incircle extends VectorPath {
+  constructor(p1, p2, p3, opts = {}) {
+    if (opts !== null && opts !== undefined && (typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('Incircle options must be a plain object');
+    }
+    const safeOpts = opts ?? {};
+    const a = parsePoint(p1, 'Incircle(p1)');
+    const b = parsePoint(p2, 'Incircle(p2)');
+    const c = parsePoint(p3, 'Incircle(p3)');
+    const ic = computeIncircle(a, b, c);
+    const segments = circleToBezierSegments(ic.cx, ic.cy, ic.r);
+
+    super({
+      idPrefix: 'incircle',
+      ...safeOpts,
+      stroke: safeOpts.stroke !== undefined ? safeOpts.stroke : PALETTE.accentAmber,
+      strokeWidth: safeOpts.strokeWidth ?? 2,
+      fill: safeOpts.fill ?? null,
+      segments,
+      subpathBreaks: [0],
+      closedSubpaths: [true],
+    });
+    this.center = { x: ic.cx, y: ic.cy };
+    this.radius = ic.r;
+    this._p1 = a;
+    this._p2 = b;
+    this._p3 = c;
+  }
+
+  getCenterPoint() {
+    return { x: this.center.x, y: this.center.y };
+  }
+
+  setPoints(p1, p2, p3) {
+    const a = parsePoint(p1, 'Incircle.setPoints(p1)');
+    const b = parsePoint(p2, 'Incircle.setPoints(p2)');
+    const c = parsePoint(p3, 'Incircle.setPoints(p3)');
+    const ic = computeIncircle(a, b, c);
+    this.center = { x: ic.cx, y: ic.cy };
+    this.radius = ic.r;
+    this._p1 = a;
+    this._p2 = b;
+    this._p3 = c;
+    this.segments = circleToBezierSegments(ic.cx, ic.cy, ic.r);
+    this.subpathBreaks = [0];
+    this.closedSubpaths = [true];
+    this._morphAlignedA = null;
+    this._morphAlignedB = null;
+    return this;
+  }
+
+  copy(opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const { deep, copyUpdaters, cloneSignals, id, ...ctorOverrides } = safeOpts;
+    const cloned = new Incircle(this._p1, this._p2, this._p3, {
+      ...extractStyleOptsForCopy(this),
+      ...ctorOverrides,
+    });
+    return this._finalizeCopy(cloned, { deep, copyUpdaters, cloneSignals, id });
+  }
+}
+
+// ============================================================================
+// 6. Declarative Seek-Invariant Geometry Updaters (ADR-041 / W9-M5)
+// ============================================================================
+
+function assertNodeArg(node, fnName, argName) {
+  if (!(node instanceof Node)) {
+    throw new TypeError(`${fnName} "${argName}" must be a Node instance, got ${node === null ? 'null' : typeof node}`);
+  }
+}
+
+function assertAnchorArg(anchor, label) {
+  if (anchor instanceof Node) return;
+  parsePoint(anchor, label);
+}
+
+function readAnchorInParentSpace(anchor, targetNode, label) {
+  if (anchor instanceof Node) {
+    if (anchor.parent === targetNode.parent) {
+      return { x: normZero(anchor.x), y: normZero(anchor.y) };
+    }
+    const wp = anchor.getWorldPosition();
+    if (targetNode.parent && typeof targetNode.parent.getWorldMatrix === 'function') {
+      const inv = invertMatrix(targetNode.parent.getWorldMatrix());
+      if (!inv) return null;
+      const lp = transformPoint(inv, wp.x, wp.y);
+      return { x: normZero(lp.x), y: normZero(lp.y) };
+    }
+    return { x: normZero(wp.x), y: normZero(wp.y) };
+  }
+  return parsePoint(anchor, label);
+}
+
+function readAnchorInWorldSpace(anchor, targetNode, label) {
+  if (anchor instanceof Node) {
+    const wp = anchor.getWorldPosition();
+    return { x: normZero(wp.x), y: normZero(wp.y) };
+  }
+  const pt = parsePoint(anchor, label);
+  if (targetNode.parent && typeof targetNode.parent.getWorldMatrix === 'function') {
+    const wp = transformPoint(targetNode.parent.getWorldMatrix(), pt.x, pt.y);
+    return { x: normZero(wp.x), y: normZero(wp.y) };
+  }
+  return pt;
+}
+
+function readAnchorInNodeLocalSpace(anchor, targetNode, label) {
+  const parentPt = readAnchorInParentSpace(anchor, targetNode, label);
+  if (!parentPt) return null;
+  if (
+    targetNode.x === 0
+    && targetNode.y === 0
+    && targetNode.rotation === 0
+    && targetNode.scaleX === 1
+    && targetNode.scaleY === 1
+  ) {
+    return parentPt;
+  }
+  const invLocal = invertMatrix(targetNode.getLocalMatrix());
+  if (!invLocal) return null;
+  const lp = transformPoint(invLocal, parentPt.x, parentPt.y);
+  return { x: normZero(lp.x), y: normZero(lp.y) };
+}
+
+function isNodeResetByTimeline(node, timeline) {
+  if (!timeline || !node || !node._initialState) return false;
+  if (timeline._targets && timeline._targets.has(node)) return true;
+  if (timeline._rootNodes) {
+    let cur = node;
+    while (cur) {
+      if (timeline._rootNodes.has(cur)) return true;
+      cur = cur.parent;
+    }
+  }
+  return false;
+}
+
+function createDegeneracyVisibilityTracker(targetNode) {
+  let hiddenByDegeneracy = false;
+  return {
+    hide(isInitialImmediate = false) {
+      if (targetNode.visible !== false) {
+        targetNode.visible = false;
+        hiddenByDegeneracy = true;
+        if (isInitialImmediate) {
+          targetNode._degeneracyHiddenVisible = true;
+        }
+      }
+    },
+    restore(timeline) {
+      if (targetNode._degeneracyHiddenVisible) {
+        delete targetNode._degeneracyHiddenVisible;
+      }
+      if (isNodeResetByTimeline(targetNode, timeline)) {
+        // Timeline already restored true initial visibility and applied any tl.set/tl.to/tl.action ops for this frame.
+        hiddenByDegeneracy = false;
+        return;
+      }
+      if (hiddenByDegeneracy) {
+        targetNode.visible = true;
+        hiddenByDegeneracy = false;
+      }
+    },
+    cleanup() {
+      if (targetNode._degeneracyHiddenVisible) {
+        delete targetNode._degeneracyHiddenVisible;
+      }
+    },
+  };
+}
+
+function resolveUpdaterOptions(opts, fnName) {
+  if (opts !== null && opts !== undefined && (typeof opts !== 'object' || Array.isArray(opts))) {
+    throw new TypeError(`${fnName} options must be a plain object`);
+  }
+  const safeOpts = opts ?? {};
+  const priority = safeOpts.priority ?? 50;
+  if (typeof priority !== 'number' || !Number.isFinite(priority)) {
+    throw new RangeError(`${fnName} priority must be a finite number, got ${priority}`);
+  }
+  return {
+    priority,
+    immediate: safeOpts.immediate !== false,
+    id: safeOpts.id ?? null,
+    segmentOnly: Boolean(safeOpts.segmentOnly ?? false),
+    t: safeOpts.t ?? 0.5,
+  };
+}
+
+/**
+ * Bind `targetNode` to stay at the midpoint of `(nodeA, nodeB)` on every frame evaluation.
+ */
+export function bindMidpoint(targetNode, nodeA, nodeB, opts = {}) {
+  assertNodeArg(targetNode, 'bindMidpoint', 'targetNode');
+  assertAnchorArg(nodeA, 'bindMidpoint(nodeA)');
+  assertAnchorArg(nodeB, 'bindMidpoint(nodeB)');
+  const cfg = resolveUpdaterOptions(opts, 'bindMidpoint');
+  if (typeof cfg.t !== 'number' || !Number.isFinite(cfg.t)) {
+    throw new RangeError(`bindMidpoint t must be finite, got ${cfg.t}`);
+  }
+
+  const updater = () => {
+    const a = readAnchorInParentSpace(nodeA, targetNode, 'bindMidpoint(nodeA)');
+    const b = readAnchorInParentSpace(nodeB, targetNode, 'bindMidpoint(nodeB)');
+    if (!a || !b) return;
+    targetNode.x = normZero(lerp(a.x, b.x, cfg.t));
+    targetNode.y = normZero(lerp(a.y, b.y, cfg.t));
+  };
+
+  targetNode.addUpdater(updater, { priority: cfg.priority, id: cfg.id });
+  if (cfg.immediate) updater();
+
+  return {
+    updater,
+    stop() {
+      targetNode.removeUpdater(updater);
+    },
+  };
+}
+
+/**
+ * Bind `targetNode` to stay at the perpendicular foot of `pointNode` onto line `(lineA, lineB)`.
+ * Computes perpendicularity in world space (preserving right angles under non-uniform parent scale),
+ * gracefully hides `targetNode` when `lineA === lineB`, and restores visibility when non-degenerate.
+ */
+export function bindPerpendicularFoot(targetNode, pointNode, lineA, lineB, opts = {}) {
+  assertNodeArg(targetNode, 'bindPerpendicularFoot', 'targetNode');
+  assertAnchorArg(pointNode, 'bindPerpendicularFoot(pointNode)');
+  assertAnchorArg(lineA, 'bindPerpendicularFoot(lineA)');
+  assertAnchorArg(lineB, 'bindPerpendicularFoot(lineB)');
+  const cfg = resolveUpdaterOptions(opts, 'bindPerpendicularFoot');
+  const vis = createDegeneracyVisibilityTracker(targetNode);
+  let runningImmediate = false;
+
+  const updater = (_node, _t, _frame, timeline) => {
+    const pW = readAnchorInWorldSpace(pointNode, targetNode, 'bindPerpendicularFoot(pointNode)');
+    const aW = readAnchorInWorldSpace(lineA, targetNode, 'bindPerpendicularFoot(lineA)');
+    const bW = readAnchorInWorldSpace(lineB, targetNode, 'bindPerpendicularFoot(lineB)');
+    try {
+      const footW = computePerpendicularFoot(pW, aW, bW);
+      let footLocal = footW;
+      if (targetNode.parent && typeof targetNode.parent.getWorldMatrix === 'function') {
+        const invParent = invertMatrix(targetNode.parent.getWorldMatrix());
+        if (!invParent) {
+          vis.hide(runningImmediate);
+          return;
+        }
+        footLocal = transformPoint(invParent, footW.x, footW.y);
+      }
+      vis.restore(timeline);
+      targetNode.x = normZero(footLocal.x);
+      targetNode.y = normZero(footLocal.y);
+    } catch {
+      vis.hide(runningImmediate);
+    }
+  };
+
+  targetNode.addUpdater(updater, { priority: cfg.priority, id: cfg.id });
+  if (cfg.immediate) {
+    runningImmediate = true;
+    updater(targetNode, 0, 0, null);
+    runningImmediate = false;
+  }
+
+  return {
+    updater,
+    stop() {
+      vis.cleanup();
+      targetNode.removeUpdater(updater);
+    },
+  };
+}
+
+/**
+ * Bind `circleNode` (`Circumcircle` or `VectorPath`) to track the circumcircle of `(nodeA, nodeB, nodeC)`.
+ * Gracefully hides `circleNode` on collinear/degenerate points and restores visibility when valid.
+ */
+export function bindCircumcircle(circleNode, nodeA, nodeB, nodeC, opts = {}) {
+  if (!(circleNode instanceof VectorPath)) {
+    throw new TypeError(`bindCircumcircle "circleNode" must be a VectorPath (or Circumcircle) instance, got ${circleNode === null ? 'null' : typeof circleNode}`);
+  }
+  assertAnchorArg(nodeA, 'bindCircumcircle(nodeA)');
+  assertAnchorArg(nodeB, 'bindCircumcircle(nodeB)');
+  assertAnchorArg(nodeC, 'bindCircumcircle(nodeC)');
+  const cfg = resolveUpdaterOptions(opts, 'bindCircumcircle');
+  const vis = createDegeneracyVisibilityTracker(circleNode);
+  let runningImmediate = false;
+
+  const updater = (_node, _t, _frame, timeline) => {
+    const a = readAnchorInNodeLocalSpace(nodeA, circleNode, 'bindCircumcircle(nodeA)');
+    const b = readAnchorInNodeLocalSpace(nodeB, circleNode, 'bindCircumcircle(nodeB)');
+    const c = readAnchorInNodeLocalSpace(nodeC, circleNode, 'bindCircumcircle(nodeC)');
+    if (!a || !b || !c) {
+      vis.hide(runningImmediate);
+      return;
+    }
+    try {
+      if (typeof circleNode.setPoints === 'function' && circleNode instanceof Circumcircle) {
+        circleNode.setPoints(a, b, c);
+      } else {
+        const cc = computeCircumcircle(a, b, c);
+        circleNode.center = { x: cc.cx, y: cc.cy };
+        circleNode.radius = cc.r;
+        circleNode.segments = circleToBezierSegments(cc.cx, cc.cy, cc.r);
+        circleNode.subpathBreaks = [0];
+        circleNode.closedSubpaths = [true];
+        circleNode._morphAlignedA = null;
+        circleNode._morphAlignedB = null;
+      }
+      vis.restore(timeline);
+    } catch {
+      vis.hide(runningImmediate);
+    }
+  };
+
+  circleNode.addUpdater(updater, { priority: cfg.priority, id: cfg.id });
+  if (cfg.immediate) {
+    runningImmediate = true;
+    updater(circleNode, 0, 0, null);
+    runningImmediate = false;
+  }
+
+  return {
+    updater,
+    stop() {
+      vis.cleanup();
+      circleNode.removeUpdater(updater);
+    },
+  };
+}
+
+/**
+ * Bind `circleNode` (`Incircle` or `VectorPath`) to track the incircle of `(nodeA, nodeB, nodeC)`.
+ * Gracefully hides `circleNode` on collinear/degenerate points and restores visibility when valid.
+ */
+export function bindIncircle(circleNode, nodeA, nodeB, nodeC, opts = {}) {
+  if (!(circleNode instanceof VectorPath)) {
+    throw new TypeError(`bindIncircle "circleNode" must be a VectorPath (or Incircle) instance, got ${circleNode === null ? 'null' : typeof circleNode}`);
+  }
+  assertAnchorArg(nodeA, 'bindIncircle(nodeA)');
+  assertAnchorArg(nodeB, 'bindIncircle(nodeB)');
+  assertAnchorArg(nodeC, 'bindIncircle(nodeC)');
+  const cfg = resolveUpdaterOptions(opts, 'bindIncircle');
+  const vis = createDegeneracyVisibilityTracker(circleNode);
+  let runningImmediate = false;
+
+  const updater = (_node, _t, _frame, timeline) => {
+    const a = readAnchorInNodeLocalSpace(nodeA, circleNode, 'bindIncircle(nodeA)');
+    const b = readAnchorInNodeLocalSpace(nodeB, circleNode, 'bindIncircle(nodeB)');
+    const c = readAnchorInNodeLocalSpace(nodeC, circleNode, 'bindIncircle(nodeC)');
+    if (!a || !b || !c) {
+      vis.hide(runningImmediate);
+      return;
+    }
+    try {
+      if (typeof circleNode.setPoints === 'function' && circleNode instanceof Incircle) {
+        circleNode.setPoints(a, b, c);
+      } else {
+        const ic = computeIncircle(a, b, c);
+        circleNode.center = { x: ic.cx, y: ic.cy };
+        circleNode.radius = ic.r;
+        circleNode.segments = circleToBezierSegments(ic.cx, ic.cy, ic.r);
+        circleNode.subpathBreaks = [0];
+        circleNode.closedSubpaths = [true];
+        circleNode._morphAlignedA = null;
+        circleNode._morphAlignedB = null;
+      }
+      vis.restore(timeline);
+    } catch {
+      vis.hide(runningImmediate);
+    }
+  };
+
+  circleNode.addUpdater(updater, { priority: cfg.priority, id: cfg.id });
+  if (cfg.immediate) {
+    runningImmediate = true;
+    updater(circleNode, 0, 0, null);
+    runningImmediate = false;
+  }
+
+  return {
+    updater,
+    stop() {
+      vis.cleanup();
+      circleNode.removeUpdater(updater);
+    },
+  };
+}
+
+/**
+ * Bind `targetNode` to track the intersection of lines `(a1, a2)` and `(b1, b2)`.
+ * Gracefully hides `targetNode` when lines are parallel or degenerate and restores visibility when valid.
+ */
+export function bindLineIntersection(targetNode, a1, a2, b1, b2, opts = {}) {
+  assertNodeArg(targetNode, 'bindLineIntersection', 'targetNode');
+  assertAnchorArg(a1, 'bindLineIntersection(a1)');
+  assertAnchorArg(a2, 'bindLineIntersection(a2)');
+  assertAnchorArg(b1, 'bindLineIntersection(b1)');
+  assertAnchorArg(b2, 'bindLineIntersection(b2)');
+  const cfg = resolveUpdaterOptions(opts, 'bindLineIntersection');
+  const vis = createDegeneracyVisibilityTracker(targetNode);
+  let runningImmediate = false;
+
+  const updater = (_node, _t, _frame, timeline) => {
+    const pA1 = readAnchorInParentSpace(a1, targetNode, 'bindLineIntersection(a1)');
+    const pA2 = readAnchorInParentSpace(a2, targetNode, 'bindLineIntersection(a2)');
+    const pB1 = readAnchorInParentSpace(b1, targetNode, 'bindLineIntersection(b1)');
+    const pB2 = readAnchorInParentSpace(b2, targetNode, 'bindLineIntersection(b2)');
+    if (!pA1 || !pA2 || !pB1 || !pB2) {
+      vis.hide(runningImmediate);
+      return;
+    }
+    try {
+      const ix = computeLineIntersection(pA1, pA2, pB1, pB2, { segmentOnly: cfg.segmentOnly });
+      if (!ix) {
+        vis.hide(runningImmediate);
+        return;
+      }
+      vis.restore(timeline);
+      targetNode.x = ix.x;
+      targetNode.y = ix.y;
+    } catch {
+      vis.hide(runningImmediate);
+    }
+  };
+
+  targetNode.addUpdater(updater, { priority: cfg.priority, id: cfg.id });
+  if (cfg.immediate) {
+    runningImmediate = true;
+    updater(targetNode, 0, 0, null);
+    runningImmediate = false;
+  }
+
+  return {
+    updater,
+    stop() {
+      vis.cleanup();
+      targetNode.removeUpdater(updater);
+    },
+  };
 }
