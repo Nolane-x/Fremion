@@ -708,9 +708,8 @@ describe('W10-M2 / ADR-044 — Studio UI v7 5-Zone Workspace in Headless Chrome 
         assert.ok(layout800.gizmoBottom <= layout800.dockBottom + 1, `Expected #gizmo-section unclipped inside 800x600 dock (${layout800.gizmoBottom} vs ${layout800.dockBottom})`);
         assert.equal(layout800.railLabelsVisible, true, 'Horizontal rail at 800x600 should display full labels');
 
-        // [M-2] #new-scene-slot-btn cancel/empty no-op, 403 error display, and success payload
+        // [M-2] #new-scene-slot-btn -> inline #new-scene-modal cancel/empty no-op, 403 error display, and success payload
         const createFlow = await cdp.evaluate(async () => {
-          const origPrompt = window.prompt;
           const origFetch = window.fetch.bind(window);
           const calls = [];
           window.fetch = async (url, opts) => {
@@ -731,44 +730,58 @@ describe('W10-M2 / ADR-044 — Studio UI v7 5-Zone Workspace in Headless Chrome 
             return origFetch(url, opts);
           };
 
-          const btn = document.getElementById('new-scene-slot-btn');
+          const trigger = document.getElementById('new-scene-slot-btn');
+          const backdrop = document.getElementById('new-scene-modal-backdrop');
+          const nameInp = document.getElementById('new-scene-name-input');
+          const submitBtn = document.getElementById('new-scene-submit-btn');
+          const cancelBtn = document.getElementById('new-scene-cancel-btn');
+
           // Cancel -> no fetch
-          window.prompt = () => null;
-          btn.click();
+          trigger.click();
+          cancelBtn.click();
           await new Promise((r) => setTimeout(r, 20));
           const callsAfterCancel = calls.length;
 
-          // Whitespace -> no fetch
-          window.prompt = () => '   ';
-          btn.click();
+          // Whitespace -> submit stays disabled, no fetch
+          trigger.click();
+          nameInp.value = '   ';
+          nameInp.dispatchEvent(new Event('input', { bubbles: true }));
+          const blankSubmitDisabled = submitBtn.disabled;
+          submitBtn.click();
           await new Promise((r) => setTimeout(r, 20));
           const callsAfterBlank = calls.length;
 
           // 403 error -> localized error banner
-          window.prompt = () => 'bad-name';
-          btn.click();
-          for (let i = 0; i < 40 && btn.disabled; i++) await new Promise((r) => setTimeout(r, 20));
-          await new Promise((r) => setTimeout(r, 20));
+          nameInp.value = 'bad-name';
+          nameInp.dispatchEvent(new Event('input', { bubbles: true }));
+          submitBtn.click();
+          for (let i = 0; i < 60 && submitBtn.textContent.includes('…'); i++) await new Promise((r) => setTimeout(r, 20));
+          await new Promise((r) => setTimeout(r, 30));
           const errStatus = document.getElementById('status-banner')?.textContent?.trim() || '';
           const errClass = document.getElementById('status-banner')?.classList.contains('fm-status-error');
 
-          // Success -> localized created banner
-          window.prompt = () => 'demo-new';
-          btn.click();
-          for (let i = 0; i < 60 && btn.disabled; i++) await new Promise((r) => setTimeout(r, 25));
-          await new Promise((r) => setTimeout(r, 50));
+          // Success -> localized created banner & modal closes
+          nameInp.value = 'demo-new';
+          nameInp.dispatchEvent(new Event('input', { bubbles: true }));
+          submitBtn.click();
+          for (let i = 0; i < 120; i++) {
+            const txt = document.getElementById('status-banner')?.textContent || '';
+            if (backdrop.hidden && txt.includes('scenes/demo-new/scene.js')) break;
+            await new Promise((r) => setTimeout(r, 25));
+          }
           const okStatus = document.getElementById('status-banner')?.textContent?.trim() || '';
 
-          window.prompt = origPrompt;
           window.fetch = origFetch;
-          return { callsAfterCancel, callsAfterBlank, calls, errStatus, errClass, okStatus };
+          return { callsAfterCancel, blankSubmitDisabled, callsAfterBlank, calls, errStatus, errClass, okStatus, modalClosed: backdrop.hidden };
         });
         assert.equal(createFlow.callsAfterCancel, 0);
+        assert.equal(createFlow.blankSubmitDisabled, true);
         assert.equal(createFlow.callsAfterBlank, 0);
         assert.equal(createFlow.calls.length, 2);
         assert.deepEqual(createFlow.calls[1], { name: 'demo-new', template: 'blank', select: true });
         assert.equal(createFlow.errClass, true);
         assert.ok(createFlow.errStatus.includes('Invalid project name'), `Expected 403 error in status, got "${createFlow.errStatus}"`);
+        assert.equal(createFlow.modalClosed, true);
         assert.ok(createFlow.okStatus.includes('scenes/demo-new/scene.js'), `Expected created path in status, got "${createFlow.okStatus}"`);
 
         assertCleanPage(cdp, monitor, 'Studio UI v7 CDP');

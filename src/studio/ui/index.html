@@ -88,23 +88,41 @@
         </div>
 
         <div id="left-panel-scenes" class="fm-drawer-panel" data-left-panel="scenes">
-          <button id="new-scene-slot-btn" type="button" class="fm-btn fm-btn-primary fm-btn-block" data-i18n-title="left.newSceneHint">
-            <span data-i18n="left.newScene">+ Tạo cảnh mới</span>
-          </button>
-          <div id="left-scenes-list" class="fm-drawer-list"></div>
+          <div id="panel-scenes" class="fm-hub-panel">
+            <button id="new-scene-slot-btn" type="button" class="fm-btn fm-btn-primary fm-btn-block" data-i18n-title="left.newSceneHint">
+              <span data-i18n="left.newScene">+ Tạo cảnh mới</span>
+            </button>
+            <input id="scenes-search-input" type="search" class="fm-hub-search" autocomplete="off" spellcheck="false" data-i18n-placeholder="hub.scenesSearch" data-i18n-aria-label="hub.scenesSearchAria" placeholder="Tìm cảnh theo tên hoặc đường dẫn…" aria-label="Tìm kiếm cảnh trong dự án">
+            <div id="left-scenes-list" class="fm-drawer-list"></div>
+          </div>
         </div>
 
         <div id="left-panel-outliner" class="fm-drawer-panel" data-left-panel="outliner" hidden>
-          <div id="left-outliner-list" class="fm-drawer-list"></div>
+          <div id="panel-outliner" class="fm-hub-panel">
+            <input id="outliner-search-input" type="search" class="fm-hub-search" autocomplete="off" spellcheck="false" data-i18n-placeholder="hub.outlinerSearch" data-i18n-aria-label="hub.outlinerSearchAria" placeholder="Lọc theo ID hoặc loại node…" aria-label="Tìm kiếm node trong cấu trúc cảnh">
+            <div id="left-outliner-list" class="fm-drawer-list fm-outliner-tree" role="tree" aria-label="Cây cấu trúc cảnh" data-i18n-aria-label="hub.outlinerTreeAria"></div>
+          </div>
         </div>
 
         <div id="left-panel-assets" class="fm-drawer-panel" data-left-panel="assets" hidden>
-          <div id="left-assets-list" class="fm-drawer-list"></div>
+          <div id="panel-assets" class="fm-hub-panel">
+            <div id="left-assets-list" class="fm-asset-summary-grid"></div>
+            <input id="assets-search-input" type="search" class="fm-hub-search" autocomplete="off" spellcheck="false" data-i18n-placeholder="hub.assetsSearch" data-i18n-aria-label="hub.assetsSearchAria" placeholder="Tìm Foley, tư thế, bản đồ, SVG…" aria-label="Tìm kiếm tài nguyên ngoại tuyến">
+            <div id="assets-subtabs" class="fm-hub-subtabs" role="tablist" data-i18n-aria-label="hub.assetsSubtabsAria" aria-label="Danh mục tài nguyên">
+              <button id="assets-tab-foley" type="button" class="fm-hub-subtab is-active" role="tab" aria-selected="true" aria-controls="assets-browser-list" tabindex="0" data-asset-subtab="foley" data-i18n="hub.assetsTabFoley">Foley SFX</button>
+              <button id="assets-tab-poses" type="button" class="fm-hub-subtab" role="tab" aria-selected="false" aria-controls="assets-browser-list" tabindex="-1" data-asset-subtab="poses" data-i18n="hub.assetsTabPoses">Tư thế / HĐ</button>
+              <button id="assets-tab-media" type="button" class="fm-hub-subtab" role="tab" aria-selected="false" aria-controls="assets-browser-list" tabindex="-1" data-asset-subtab="media" data-i18n="hub.assetsTabMedia">Media / SVG</button>
+            </div>
+            <div id="assets-browser-list" class="fm-drawer-list fm-asset-browser-list" role="tabpanel" aria-labelledby="assets-tab-foley"></div>
+          </div>
         </div>
 
         <div id="left-panel-tools" class="fm-drawer-panel" data-left-panel="tools" hidden>
           <p class="fm-drawer-hint" data-i18n="left.toolsHint">Xuất hoặc nhập dữ liệu thời gian và bảng Excalidraw.</p>
           <div class="fm-tools-stack">
+            <button id="open-export-center-btn" data-action="open-export-center" type="button" class="fm-btn fm-btn-primary fm-btn-block" data-i18n-aria-label="hub.openExportCenter">
+              <span data-i18n="hub.openExportCenter">Trung tâm Xuất bản…</span>
+            </button>
             <button id="export-timings-btn" data-action="export-timings" type="button" class="fm-btn fm-btn-block" data-i18n-aria-label="transport.exportTimings">
               <span data-i18n="transport.exportTimings">Xuất Timings</span>
             </button>
@@ -274,8 +292,9 @@
             <div class="fm-panel-heading" data-i18n="qa.exportTitle">Xuất bản &amp; Kết xuất</div>
             <p class="fm-drawer-hint" data-i18n="qa.exportDesc">Xuất tệp thời gian, Excalidraw hoặc chạy kiểm định toàn diện 4 bộ kiểm tra.</p>
             <div class="fm-tools-stack">
+              <button id="open-export-center-qa-btn" type="button" class="fm-btn fm-btn-primary fm-btn-block" data-i18n-aria-label="hub.openExportCenter"><span data-i18n="hub.openExportCenter">Trung tâm Xuất bản…</span></button>
               <button type="button" class="fm-btn fm-btn-block" data-mirror-click="render-thumb-btn"><span data-i18n="toolbar.renderPng">Xuất PNG</span></button>
-              <button type="button" class="fm-btn fm-btn-primary fm-btn-block" data-mirror-click="render-mp4-btn"><span data-i18n="toolbar.exportMp4">Xuất MP4</span></button>
+              <button type="button" class="fm-btn fm-btn-block" data-mirror-click="render-mp4-btn"><span data-i18n="toolbar.exportMp4">Xuất MP4</span></button>
               <button type="button" class="fm-btn fm-btn-block" data-mirror-click="export-timings-btn"><span data-i18n="transport.exportTimings">Xuất Timings</span></button>
               <button type="button" class="fm-btn fm-btn-block" data-mirror-click="export-excalidraw-btn"><span data-i18n="transport.exportExcalidraw">Xuất Excalidraw</span></button>
               <button type="button" class="fm-btn fm-btn-block" data-mirror-click="import-excalidraw-btn"><span data-i18n="transport.importExcalidraw">Nhập Excalidraw</span></button>

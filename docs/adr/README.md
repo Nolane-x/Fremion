@@ -57,6 +57,7 @@
 | [ADR-043](./043-wave10-collab-core-mcp-server.md) | Human + AI Co-Creation Core (`CollabStore`), Session Auto-Discovery, REST/SSE Collab Endpoints, Assets/Templates APIs & Zero-Dependency Pure-Node MCP Server (`W10-M1`) | Wave 10 (M1) | `src/studio/{collab-store,collab-helpers,session-discovery,server}.js`, `bin/{fremion-mcp,fremion}.js`, `test/w10m1.collab-mcp.test.js`, `.github/workflows/ci.yml` | Accepted |
 | [ADR-044](./044-wave10-studio-ui-v7-workspace.md) | Studio UI v7 — 5-Zone Obsidian Editorial NLE Workspace, Bilingual Vietnamese/English (`i18n.js`), Command Palette (`Ctrl+K`) & Responsive Layouts (`W10-M2`) | Wave 10 (M2) | `src/studio/server.js`, `src/studio/ui/{index.html,studio.css,studio.js,i18n.js,command-palette.js}`, `test/w10m2.studio-ui-v7.test.js`, `.github/workflows/ci.yml` | Accepted |
 | [ADR-045](./045-wave10-human-ai-co-creation-ui.md) | Interactive Human + AI Co-Creation UI, Live Presence, Canvas Review Pins, Proposal Diff Preview & MCP Config (`W10-M3`) | Wave 10 (M3) | `src/studio/server.js`, `src/studio/ui/{collab-panel.js,index.html,studio.css,studio.js,i18n.js,waveform.js}`, `test/w10m3.collab-ui.test.js`, `.github/workflows/ci.yml` | Accepted |
+| [ADR-046](./046-wave10-project-hub-asset-browser-export.md) | Project Hub, Interactive Scene Outliner, Searchable Asset/Foley/Pose Browser & Unified Export Center (`W10-M4`) | Wave 10 (M4) | `src/studio/server.js`, `src/studio/ui/{project-hub.js,index.html,studio.css,studio.js,i18n.js}`, `test/w10m4.project-hub-export.test.js`, `.github/workflows/ci.yml` | Accepted |
 
 ---
 

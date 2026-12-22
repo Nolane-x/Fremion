@@ -37,6 +37,7 @@ import { getLocale, setLocale, toggleLocale, t, applyI18nToDom } from '/i18n.js'
 import { CommandPaletteController, buildBilingualKeywords } from '/command-palette.js';
 import { createStudioPanelRegistry } from '/panel-registry.js';
 import { CollabPanelController } from '/collab-panel.js';
+import { ProjectHubController } from '/project-hub.js';
 
 function nfc(val) {
   if (val === undefined || val === null) return '';
@@ -74,9 +75,19 @@ const dom = {
   leftDrawerTitle: document.getElementById('left-drawer-title'),
   leftDrawerCloseBtn: document.getElementById('left-drawer-close-btn'),
   leftScenesList: document.getElementById('left-scenes-list'),
+  panelScenes: document.getElementById('panel-scenes'),
+  scenesSearchInput: document.getElementById('scenes-search-input'),
   newSceneSlotBtn: document.getElementById('new-scene-slot-btn'),
+  panelOutliner: document.getElementById('panel-outliner'),
+  outlinerSearchInput: document.getElementById('outliner-search-input'),
   leftOutlinerList: document.getElementById('left-outliner-list'),
+  panelAssets: document.getElementById('panel-assets'),
+  assetsSearchInput: document.getElementById('assets-search-input'),
+  assetsSubtabs: document.getElementById('assets-subtabs'),
+  assetsBrowserList: document.getElementById('assets-browser-list'),
   leftAssetsList: document.getElementById('left-assets-list'),
+  openExportCenterBtn: document.getElementById('open-export-center-btn'),
+  openExportCenterQaBtn: document.getElementById('open-export-center-qa-btn'),
   stepBackBtn: document.getElementById('step-back-btn'),
   playBtn: document.getElementById('play-btn'),
   stepFwdBtn: document.getElementById('step-fwd-btn'),
@@ -226,6 +237,7 @@ const state = {
   commandPalette: null,
   panelRegistry: null,
   collabPanel: null,
+  projectHub: null,
   collabState: null,
   clientId: null,
   proposalPreview: null,
@@ -717,6 +729,7 @@ async function hydrateRenderStatus() {
     state.renderBusy = Boolean(data?.busy);
     state.activeRenderJobId = state.renderBusy ? (data?.job?.id ?? null) : null;
     updateRenderControlsUi();
+    state.projectHub?.updateRenderJob(data?.job ?? null, state.renderBusy);
   } catch {
     // ignore transient startup status check errors
   }
@@ -2181,6 +2194,11 @@ function renderTimelineRulerTicks() {
 }
 
 function renderLeftScenes() {
+  if (state.projectHub) {
+    const activeRel = nfc(dom.sceneSwitcher?.value || state.sceneMeta?.relPath || '');
+    state.projectHub.setScenes(state.sceneList, activeRel);
+    return;
+  }
   if (!dom.leftScenesList) return;
   dom.leftScenesList.textContent = '';
   const activeRel = nfc(dom.sceneSwitcher?.value || state.sceneMeta?.relPath || '');
@@ -2221,6 +2239,10 @@ function renderLeftScenes() {
 }
 
 function renderLeftOutliner() {
+  if (state.projectHub) {
+    state.projectHub.renderOutliner({ onlyIfVisible: true });
+    return;
+  }
   if (!dom.leftOutlinerList) return;
   if (state.activeLeftTab !== 'outliner' || dom.leftDrawer?.hidden) return;
   dom.leftOutlinerList.textContent = '';
@@ -2256,6 +2278,10 @@ function renderLeftOutliner() {
 }
 
 function renderLeftAssets() {
+  if (state.projectHub) {
+    state.projectHub.setAssets(state.assetsCatalog, state.assetsError);
+    return;
+  }
   if (!dom.leftAssetsList) return;
   dom.leftAssetsList.textContent = '';
   if (state.assetsError) {
@@ -2564,9 +2590,13 @@ function updateLanguageUi() {
   state.characterPanel?.refreshI18n();
   state.dopeSheet?.refreshI18n();
   state.collabPanel?.refreshI18n();
-  renderLeftScenes();
-  renderLeftOutliner();
-  renderLeftAssets();
+  if (state.projectHub) {
+    state.projectHub.refreshI18n();
+  } else {
+    renderLeftScenes();
+    renderLeftOutliner();
+    renderLeftAssets();
+  }
   state.commandPalette?.refreshI18n();
 }
 
@@ -2856,6 +2886,44 @@ function buildPaletteCommands() {
       run: () => {
         setRightTab('collab');
         state.collabPanel?.requestAutoRepair();
+      },
+    },
+    {
+      id: 'new-scene-template',
+      groupLabel: gExport,
+      label: t('cmd.newScene'),
+      keywords: buildBilingualKeywords('cmd.newScene', 'new scene create template modal'),
+      run: () => state.projectHub?.openNewSceneModal(),
+    },
+    {
+      id: 'open-export-center',
+      groupLabel: gExport,
+      label: t('cmd.openExportCenter'),
+      keywords: buildBilingualKeywords('cmd.openExportCenter', 'export center mp4 png section range'),
+      run: () => state.projectHub?.openExportCenter('mp4'),
+    },
+    {
+      id: 'focus-outliner',
+      groupLabel: gTransport,
+      label: t('cmd.focusOutliner'),
+      keywords: buildBilingualKeywords('cmd.focusOutliner', 'outliner hierarchy tree nodes'),
+      run: () => {
+        if (state.activeLeftTab !== 'outliner' || dom.leftDrawer?.hidden) {
+          setLeftTab('outliner');
+        }
+        dom.outlinerSearchInput?.focus();
+      },
+    },
+    {
+      id: 'browse-assets',
+      groupLabel: gTransport,
+      label: t('cmd.browseAssets'),
+      keywords: buildBilingualKeywords('cmd.browseAssets', 'assets foley sfx poses actions svg media'),
+      run: () => {
+        if (state.activeLeftTab !== 'assets' || dom.leftDrawer?.hidden) {
+          setLeftTab('assets');
+        }
+        dom.assetsSearchInput?.focus();
       },
     },
     {
@@ -3418,6 +3486,15 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
     state.collabPanel?.clearPreview({ silent: true });
   }
   document.documentElement.dataset.fmReady = 'true';
+  if (state.sceneMeta?.relPath) {
+    state.projectHub?.cacheSceneMeta(state.sceneMeta.relPath, {
+      width: state.width,
+      height: state.height,
+      fps: state.fps,
+      durationInFrames: state.durationInFrames,
+    });
+  }
+  state.projectHub?.onSceneLoaded?.({ preserveFrame });
   state.collabPanel?.scheduleHumanPresence({ status: 'idle', immediate: true });
   setStatusKey('status.loadedScene', { id });
 }
@@ -3686,6 +3763,7 @@ function initStudioControllers() {
           }
         }
         renderInspector();
+        state.projectHub?.syncSelectedNode(sel?.kind === 'node' ? sel.id : null);
         state.collabPanel?.onSelectionChanged(sel?.kind === 'node' ? sel.id : null);
       },
       onPreviewCamera3D: ({ id, camera3d, cancelled }) => {
@@ -4383,6 +4461,75 @@ function initStudioControllers() {
     });
   }
 
+  if (!state.projectHub) {
+    state.projectHub = new ProjectHubController({
+      panelRegistry: state.panelRegistry,
+      buildHeaders: buildCreatorHeaders,
+      scenesPanelEl: dom.panelScenes,
+      scenesListEl: dom.leftScenesList,
+      scenesSearchEl: dom.scenesSearchInput,
+      outlinerPanelEl: dom.panelOutliner,
+      outlinerListEl: dom.leftOutlinerList,
+      outlinerSearchEl: dom.outlinerSearchInput,
+      assetsPanelEl: dom.panelAssets,
+      assetsListEl: dom.leftAssetsList,
+      assetsSearchEl: dom.assetsSearchInput,
+      assetsBrowserEl: dom.assetsBrowserList,
+      assetsTabListEl: dom.assetsSubtabs,
+      getSceneContext: () => ({
+        stage: state.compCtx?.stage ?? null,
+        sceneId: state.sceneMeta?.id ?? 'scene',
+        relPath: state.sceneMeta?.relPath ?? '',
+        width: state.width,
+        height: state.height,
+        fps: state.fps,
+        durationInFrames: state.durationInFrames,
+        currentFrame: state.currentFrame,
+        sections: Array.isArray(state.sceneMeta?.sections) ? state.sceneMeta.sections : [],
+      }),
+      getSelectedNodeId: () => (state.gizmo?.selected?.kind === 'node' ? state.gizmo.selected.id : null),
+      onSwitchScene: (rel) => {
+        if (state.pendingSceneSwitch) return;
+        if (dom.sceneSwitcher && rel && dom.sceneSwitcher.value !== rel) {
+          dom.sceneSwitcher.value = rel;
+          dom.sceneSwitcher.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      },
+      onSceneCreated: async (data) => {
+        clearUndoHistory();
+        renderFullAuditReport(dom.qaFullReport, null);
+        const alreadyLoaded = data?.version != null && state.lastOpenedSceneVersion === data.version;
+        if (!alreadyLoaded) {
+          if (data?.version != null) {
+            state.lastOpenedSceneVersion = data.version;
+          }
+          await loadActiveScene({ preserveFrame: false });
+        }
+        await refreshSceneList();
+        setStatusKey('status.newSceneCreated', { path: nfc(data?.relPath || data?.id || 'scene') });
+      },
+      onSelectNode: (nodeId) => {
+        if (nodeId) state.gizmo?.selectNode(nodeId);
+      },
+      onRetryAssets: () => refreshAssetsCatalog(),
+      onRenderStarted: (job) => {
+        state.activeRenderJobId = job?.id ?? state.activeRenderJobId;
+        state.renderBusy = true;
+        updateRenderControlsUi();
+      },
+      onRenderCancelled: (job) => {
+        if (job?.id) recordFinishedRenderJob(job.id);
+        state.activeRenderJobId = null;
+        state.renderBusy = false;
+        updateRenderControlsUi();
+      },
+      onExportExcalidraw: () => exportExcalidrawJson({ rethrow: true }),
+      onExportTimings: () => exportTimingsJson({ rethrow: true }),
+      onStatus: (msg, isError = false) => setStatus(msg, isError),
+      onOpenLeftTab: (tabId) => setLeftTab(tabId),
+    });
+  }
+
   if (!state.commandPalette) {
     state.commandPalette = new CommandPaletteController({
       getCommands: () => buildPaletteCommands(),
@@ -4390,6 +4537,68 @@ function initStudioControllers() {
         setStatusKey('status.paletteCmdFailed', { error: err?.message || String(err || 'error') }, true);
       },
     });
+  }
+}
+
+async function exportTimingsJson({ rethrow = false } = {}) {
+  try {
+    let patch = null;
+    const res = await fetch('/api/timeline/patch', { cache: 'no-store' });
+    if (res.ok) {
+      const json = await res.json();
+      patch = json.patch;
+    } else if (state.compCtx?.timeline) {
+      patch = state.compCtx.timeline.exportTimings();
+    }
+    if (!patch) {
+      const err = new Error('Timings export unavailable');
+      setStatus(err.message, true);
+      if (rethrow) throw err;
+      return false;
+    }
+    const blob = new Blob([JSON.stringify(patch, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${nfc(state.sceneMeta?.id || 'scene')}.timings.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setStatusKey('status.exportedTimings');
+    return true;
+  } catch (err) {
+    setStatus(`Timings export failed: ${err?.message || 'error'}`, true);
+    if (rethrow) throw err;
+    return false;
+  }
+}
+
+async function exportExcalidrawJson({ rethrow = false } = {}) {
+  try {
+    const res = await fetch('/api/excalidraw/export', { cache: 'no-store' });
+    if (!res.ok) {
+      const err = new Error(`HTTP ${res.status}`);
+      setStatus(`Export failed: ${err.message}`, true);
+      if (rethrow) throw err;
+      return false;
+    }
+    const data = await res.json();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${nfc(state.sceneMeta?.id || 'scene')}.excalidraw`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setStatusKey('status.exportedExcalidraw');
+    return true;
+  } catch (err) {
+    setStatus(`Export failed: ${err?.message || 'error'}`, true);
+    if (rethrow) throw err;
+    return false;
   }
 }
 
@@ -4496,37 +4705,16 @@ function bindEvents() {
     setLeftTab(null);
   });
 
-  dom.newSceneSlotBtn?.addEventListener('click', async () => {
-    const rawName = typeof window.prompt === 'function'
-      ? window.prompt(t('status.newScenePrompt'), '')
-      : '';
-    const cleanName = nfc(rawName || '').trim();
-    if (!cleanName) return;
-    dom.newSceneSlotBtn.disabled = true;
-    try {
-      const res = await fetch('/api/project/create', {
-        method: 'POST',
-        headers: buildCreatorHeaders(),
-        body: JSON.stringify({ name: cleanName, template: 'blank', select: true }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setStatusKey('status.newSceneFailed', { error: data.error || res.status }, true);
-        return;
-      }
-      clearUndoHistory();
-      renderFullAuditReport(dom.qaFullReport, null);
-      if (data.version != null) {
-        state.lastOpenedSceneVersion = data.version;
-      }
-      await loadActiveScene({ preserveFrame: false });
-      await refreshSceneList();
-      setStatusKey('status.newSceneCreated', { path: nfc(data.relPath || cleanName) });
-    } catch (err) {
-      setStatusKey('status.newSceneFailed', { error: err?.message || 'error' }, true);
-    } finally {
-      if (dom.newSceneSlotBtn) dom.newSceneSlotBtn.disabled = false;
-    }
+  dom.newSceneSlotBtn?.addEventListener('click', () => {
+    state.projectHub?.openNewSceneModal();
+  });
+
+  dom.openExportCenterBtn?.addEventListener('click', () => {
+    state.projectHub?.openExportCenter('mp4');
+  });
+
+  dom.openExportCenterQaBtn?.addEventListener('click', () => {
+    state.projectHub?.openExportCenter('mp4');
   });
 
   dom.characterDirectorToggleBtn?.addEventListener('click', () => {
@@ -4640,6 +4828,14 @@ function bindEvents() {
     const mod = ev.ctrlKey || ev.metaKey;
     const rawKey = String(ev.key || '');
     const key = rawKey.toLowerCase();
+
+    if (state.projectHub?.isModalOpen) {
+      if (rawKey === 'Escape' && !ev.isComposing && ev.keyCode !== 229) {
+        ev.preventDefault();
+        state.projectHub.handleEscape();
+      }
+      return;
+    }
 
     if (state.collabPanel?.isMcpPopoverOpen) {
       if (rawKey === 'Escape') {
@@ -4795,6 +4991,7 @@ function bindEvents() {
     if (state.renderBusy) return;
     state.renderBusy = true;
     updateRenderControlsUi();
+    state.projectHub?.updateRenderJob(undefined, true);
     setStatus(mode === 'thumbnail' ? `Rendering PNG frame ${state.currentFrame}…` : 'Exporting MP4…');
     try {
       const payload = mode === 'thumbnail'
@@ -4807,17 +5004,27 @@ function bindEvents() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        state.renderBusy = false;
-        state.activeRenderJobId = null;
-        updateRenderControlsUi();
+        if (res.status === 409 && data.job) {
+          state.activeRenderJobId = data.job?.id ?? state.activeRenderJobId;
+          state.renderBusy = true;
+          updateRenderControlsUi();
+          state.projectHub?.updateRenderJob(data.job, true);
+        } else {
+          state.renderBusy = false;
+          state.activeRenderJobId = null;
+          updateRenderControlsUi();
+          state.projectHub?.updateRenderJob(undefined, false);
+        }
         setStatus(`Render rejected: ${data.error || res.status}`, true);
         return;
       }
       state.activeRenderJobId = data.job?.id ?? state.activeRenderJobId;
+      if (data.job) state.projectHub?.updateRenderJob(data.job, true);
       setStatus(`Render started -> ${nfc(data.job?.outPath || mode)}`);
     } catch (err) {
       state.renderBusy = false;
       updateRenderControlsUi();
+      state.projectHub?.updateRenderJob(undefined, false);
       setStatus(`Render failed: ${err?.message || 'error'}`, true);
     }
   };
@@ -4890,56 +5097,12 @@ function bindEvents() {
     setStatus(`Proxy scrub: ${allowed}x`);
   });
 
-  dom.exportTimingsBtn?.addEventListener('click', async () => {
-    try {
-      let patch = null;
-      const res = await fetch('/api/timeline/patch', { cache: 'no-store' });
-      if (res.ok) {
-        const json = await res.json();
-        patch = json.patch;
-      } else if (state.compCtx?.timeline) {
-        patch = state.compCtx.timeline.exportTimings();
-      }
-      if (!patch) {
-        setStatus('Timings export unavailable', true);
-        return;
-      }
-      const blob = new Blob([JSON.stringify(patch, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${nfc(state.sceneMeta?.id || 'scene')}.timings.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      setStatus('Exported .timings.json');
-    } catch (err) {
-      setStatus(`Timings export failed: ${err?.message || 'error'}`, true);
-    }
+  dom.exportTimingsBtn?.addEventListener('click', () => {
+    exportTimingsJson({ rethrow: false }).catch(() => {});
   });
 
-  dom.exportBtn.addEventListener('click', async () => {
-    try {
-      const res = await fetch('/api/excalidraw/export', { cache: 'no-store' });
-      if (!res.ok) {
-        setStatus(`Export failed: HTTP ${res.status}`, true);
-        return;
-      }
-      const data = await res.json();
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${nfc(state.sceneMeta?.id || 'scene')}.excalidraw`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      setStatus('Exported .excalidraw');
-    } catch (err) {
-      setStatus(`Export failed: ${err?.message || 'error'}`, true);
-    }
+  dom.exportBtn.addEventListener('click', () => {
+    exportExcalidrawJson({ rethrow: false }).catch(() => {});
   });
 
   dom.openSceneBtn?.addEventListener('click', async () => {
@@ -5119,10 +5282,21 @@ function bindEvents() {
     }
     clearUndoHistory();
     renderFullAuditReport(dom.qaFullReport, null);
-    loadActiveScene({ preserveFrame: false })
-      .then(() => refreshSceneList())
-      .then(() => setStatus(`Switched to ${nfc(info?.id || info?.relPath || 'scene')}`))
-      .catch((err) => setStatus(`Scene switch reload failed: ${err?.message || 'error'}`, true));
+    const loadPromise = loadActiveScene({ preserveFrame: false });
+    const switchSeq = state.loadSeq;
+    loadPromise
+      .then(() => {
+        if (state.loadSeq !== switchSeq) return;
+        return refreshSceneList();
+      })
+      .then(() => {
+        if (state.loadSeq !== switchSeq) return;
+        setStatus(`Switched to ${nfc(info?.id || info?.relPath || 'scene')}`);
+      })
+      .catch((err) => {
+        if (state.loadSeq !== switchSeq) return;
+        setStatus(`Scene switch reload failed: ${err?.message || 'error'}`, true);
+      });
   });
   es.addEventListener('render-progress', (ev) => {
     let info = null;
@@ -5133,6 +5307,7 @@ function bindEvents() {
     if (info?.jobId) state.activeRenderJobId = info.jobId;
     state.renderBusy = true;
     updateRenderControlsUi();
+    state.projectHub?.updateRenderJob(info, true);
     const pct = Number.isFinite(info?.progress) ? Math.round(info.progress * 100) : 0;
     setStatus(`Rendering ${info?.mode || 'output'} (${pct}%) -> ${nfc(info?.outPath || '')}`);
   });
@@ -5143,6 +5318,7 @@ function bindEvents() {
     state.activeRenderJobId = null;
     state.renderBusy = false;
     updateRenderControlsUi();
+    state.projectHub?.updateRenderJob({ ...(info || {}), status: 'completed', progress: 1 }, false);
     setStatus(`Render complete -> ${nfc(info?.outPath || '')}`);
   });
   es.addEventListener('render-cancelled', (ev) => {
@@ -5152,6 +5328,7 @@ function bindEvents() {
     state.activeRenderJobId = null;
     state.renderBusy = false;
     updateRenderControlsUi();
+    state.projectHub?.updateRenderJob({ ...(info || {}), status: 'cancelled' }, false);
     setStatus(`Render cancelled (${nfc(info?.outPath || '')})`);
   });
   es.addEventListener('render-error', (ev) => {
@@ -5161,6 +5338,7 @@ function bindEvents() {
     state.activeRenderJobId = null;
     state.renderBusy = false;
     updateRenderControlsUi();
+    state.projectHub?.updateRenderJob({ ...(info || {}), status: 'error' }, false);
     setStatus(`Render error: ${nfc(info?.error || 'failed')}`, true);
   });
   es.addEventListener('timeline-updated', async () => {
@@ -5217,6 +5395,10 @@ function bindEvents() {
     if (state.commandPalette) {
       state.commandPalette.dispose();
       state.commandPalette = null;
+    }
+    if (state.projectHub) {
+      state.projectHub.dispose();
+      state.projectHub = null;
     }
     if (state.collabPanel) {
       state.collabPanel.dispose();

@@ -2502,6 +2502,14 @@ export async function startStudioServer(scenePath, opts = {}) {
     return results;
   }
 
+  const WINDOWS_RESERVED_BASENAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+
+  function hasWindowsReservedSegment(relOrName) {
+    const clean = nfc(relOrName || '').trim();
+    if (!clean) return false;
+    return clean.split(/[\\/]+/).some((seg) => seg && WINDOWS_RESERVED_BASENAME_RE.test(seg));
+  }
+
   function resolveSafeRenderOutPath(rawOutPath, mode, sceneId, frame) {
     const requiredExt = mode === 'thumbnail' ? '.png' : '.mp4';
     const rendersRoot = path.resolve(realRepoRoot, 'renders');
@@ -2629,6 +2637,12 @@ export async function startStudioServer(scenePath, opts = {}) {
       throw makeHttpError(400, `outPath for mode="${mode}" must end with "${requiredExt}"`);
     }
 
+    // Reject Windows reserved device basenames anywhere inside renders/
+    const relInsideRenders = path.relative(realRendersDir, realTarget);
+    if (hasWindowsReservedSegment(relInsideRenders)) {
+      throw makeHttpError(400, `outPath must not use a Windows reserved filename: "${relInsideRenders}"`);
+    }
+
     return {
       absOutPath: realTarget,
       relOutPath: nfc(toPosixRel(realRepoRoot, realTarget)),
@@ -2647,6 +2661,9 @@ export async function startStudioServer(scenePath, opts = {}) {
       relScenePath: job.relScenePath,
       outPath: job.relOutPath,
       frame: job.frame,
+      section: job.section ?? null,
+      startFrame: job.startFrame ?? null,
+      endFrame: job.endFrame ?? null,
       progress: job.progress,
       error: job.error,
       startedEpoch: job.startedEpoch,
@@ -2858,6 +2875,7 @@ export async function startStudioServer(scenePath, opts = {}) {
         || pathname === '/spatial-minimap.js'
         || pathname === '/character-panel.js'
         || pathname === '/collab-panel.js'
+        || pathname === '/project-hub.js'
       )) {
         await serveStaticFile(res, path.join(UI_DIR, pathname.slice(1)), 'no-store');
         return;
@@ -4075,6 +4093,31 @@ export async function startStudioServer(scenePath, opts = {}) {
             sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
             return;
           }
+          try {
+            assertAllowedObjectKeys(
+              body,
+              new Set([
+                'mode',
+                'frame',
+                'outPath',
+                'chunks',
+                'crf',
+                'proxy',
+                'chunkFrames',
+                'recycleEvery',
+                'section',
+                'startFrame',
+                'endFrame',
+                'width',
+                'height',
+                'fps',
+              ]),
+              'render request',
+            );
+          } catch (err) {
+            sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+            return;
+          }
         }
 
         const mode = body.mode ?? 'thumbnail';
@@ -4128,6 +4171,112 @@ export async function startStudioServer(scenePath, opts = {}) {
           }
         }
 
+        let section = null;
+        if (body.section !== undefined && body.section !== null) {
+          if (mode !== 'mp4') {
+            sendJson(res, 400, { ok: false, error: 'section is only supported for mp4 renders' });
+            return;
+          }
+          if (typeof body.section !== 'string') {
+            sendJson(res, 400, { ok: false, error: 'Invalid section: expected non-empty string' });
+            return;
+          }
+          const cleanSection = nfc(body.section).trim();
+          if (
+            !cleanSection
+            || cleanSection.length > 128
+            || cleanSection.startsWith('-')
+            || /[\x00-\x1f;&|`$<>\\]/.test(cleanSection)
+          ) {
+            sendJson(res, 400, { ok: false, error: `Invalid section "${body.section}"` });
+            return;
+          }
+          const sceneSections = Array.isArray(activeState?.sceneDef?.sections) ? activeState.sceneDef.sections : [];
+          if (sceneSections.length === 0) {
+            sendJson(res, 400, { ok: false, error: 'Active scene does not define any sections' });
+            return;
+          }
+          const matchesSection = sceneSections.some((sec, idx) => (
+            nfc(sec?.name ?? '') === cleanSection
+            || String(sec?.index ?? idx) === cleanSection
+          ));
+          if (!matchesSection) {
+            sendJson(res, 400, { ok: false, error: `Unknown section "${cleanSection}"` });
+            return;
+          }
+          section = cleanSection;
+        }
+
+        let startFrame = null;
+        let endFrame = null;
+        if (body.startFrame !== undefined && body.startFrame !== null) {
+          if (mode !== 'mp4') {
+            sendJson(res, 400, { ok: false, error: 'startFrame is only supported for mp4 renders' });
+            return;
+          }
+          if (typeof body.startFrame !== 'number' || !Number.isInteger(body.startFrame) || body.startFrame < 0 || body.startFrame > maxFrame) {
+            sendJson(res, 400, { ok: false, error: `Invalid startFrame ${JSON.stringify(body.startFrame)}: expected integer in [0, ${maxFrame}]` });
+            return;
+          }
+          startFrame = body.startFrame;
+        }
+        if (body.endFrame !== undefined && body.endFrame !== null) {
+          if (mode !== 'mp4') {
+            sendJson(res, 400, { ok: false, error: 'endFrame is only supported for mp4 renders' });
+            return;
+          }
+          if (typeof body.endFrame !== 'number' || !Number.isInteger(body.endFrame) || body.endFrame < 0 || body.endFrame > maxFrame) {
+            sendJson(res, 400, { ok: false, error: `Invalid endFrame ${JSON.stringify(body.endFrame)}: expected integer in [0, ${maxFrame}]` });
+            return;
+          }
+          endFrame = body.endFrame;
+        }
+        if (section !== null && (startFrame !== null || endFrame !== null)) {
+          sendJson(res, 400, { ok: false, error: 'Cannot combine section with startFrame or endFrame' });
+          return;
+        }
+        if (startFrame !== null && endFrame !== null && startFrame > endFrame) {
+          sendJson(res, 400, { ok: false, error: `Invalid frame range: startFrame (${startFrame}) must be <= endFrame (${endFrame})` });
+          return;
+        }
+
+        let renderWidth = null;
+        let renderHeight = null;
+        let renderFps = null;
+        if (body.width !== undefined && body.width !== null) {
+          if (mode !== 'mp4') {
+            sendJson(res, 400, { ok: false, error: 'width is only supported for mp4 renders' });
+            return;
+          }
+          if (typeof body.width !== 'number' || !Number.isInteger(body.width) || body.width < 64 || body.width > 7680 || body.width % 2 !== 0) {
+            sendJson(res, 400, { ok: false, error: `Invalid width ${JSON.stringify(body.width)}: expected even integer in [64, 7680]` });
+            return;
+          }
+          renderWidth = body.width;
+        }
+        if (body.height !== undefined && body.height !== null) {
+          if (mode !== 'mp4') {
+            sendJson(res, 400, { ok: false, error: 'height is only supported for mp4 renders' });
+            return;
+          }
+          if (typeof body.height !== 'number' || !Number.isInteger(body.height) || body.height < 64 || body.height > 7680 || body.height % 2 !== 0) {
+            sendJson(res, 400, { ok: false, error: `Invalid height ${JSON.stringify(body.height)}: expected even integer in [64, 7680]` });
+            return;
+          }
+          renderHeight = body.height;
+        }
+        if (body.fps !== undefined && body.fps !== null) {
+          if (mode !== 'mp4') {
+            sendJson(res, 400, { ok: false, error: 'fps is only supported for mp4 renders' });
+            return;
+          }
+          if (typeof body.fps !== 'number' || !Number.isInteger(body.fps) || body.fps < 1 || body.fps > 120) {
+            sendJson(res, 400, { ok: false, error: `Invalid fps ${JSON.stringify(body.fps)}: expected integer in [1, 120]` });
+            return;
+          }
+          renderFps = body.fps;
+        }
+
         let resolvedOut;
         try {
           resolvedOut = resolveSafeRenderOutPath(body.outPath, mode, activeState.sceneDef.id, frame);
@@ -4166,6 +4315,12 @@ export async function startStudioServer(scenePath, opts = {}) {
                 resolvedOut.absOutPath,
                 ...(body.crf !== undefined && body.crf !== null ? ['--crf', String(body.crf)] : []),
                 ...(body.proxy !== undefined && body.proxy !== null ? ['--proxy', String(body.proxy)] : []),
+                ...(renderWidth !== null ? ['--width', String(renderWidth)] : []),
+                ...(renderHeight !== null ? ['--height', String(renderHeight)] : []),
+                ...(renderFps !== null ? ['--fps', String(renderFps)] : []),
+                ...(section !== null ? ['--section', section] : []),
+                ...(startFrame !== null ? ['--start-frame', String(startFrame)] : []),
+                ...(endFrame !== null ? ['--end-frame', String(endFrame)] : []),
                 ...(body.chunks === true ? ['--chunks'] : []),
                 ...(body.chunkFrames !== undefined && body.chunkFrames !== null ? ['--chunk-frames', String(body.chunkFrames)] : []),
                 ...(body.recycleEvery !== undefined && body.recycleEvery !== null ? ['--recycle-every', String(body.recycleEvery)] : []),
@@ -4192,6 +4347,9 @@ export async function startStudioServer(scenePath, opts = {}) {
             outPath: resolvedOut.absOutPath,
             relOutPath: resolvedOut.relOutPath,
             frame,
+            section,
+            startFrame,
+            endFrame,
             progress: 0,
             error: null,
             cancelled: false,
@@ -4205,14 +4363,20 @@ export async function startStudioServer(scenePath, opts = {}) {
           renderStarting = false;
         }
 
-        broadcastSse('render-progress', {
+        const buildRenderSsePayload = (statusOverride = null, progressOverride = null, extra = {}) => ({
           jobId: job.id,
           mode: job.mode,
-          status: 'running',
-          progress: 0,
+          status: statusOverride ?? job.status,
+          progress: progressOverride ?? job.progress,
           outPath: job.relOutPath,
-          frame: job.frame,
+          frame: job.frame ?? null,
+          section: job.section ?? null,
+          startFrame: job.startFrame ?? null,
+          endFrame: job.endFrame ?? null,
+          ...extra,
         });
+
+        broadcastSse('render-progress', buildRenderSsePayload('running', 0));
 
         let stdoutLineBuf = '';
         child.stdout?.on('data', (chunk) => {
@@ -4232,13 +4396,7 @@ export async function startStudioServer(scenePath, opts = {}) {
             const pct = Math.max(0, Math.min(99, latestPct)) / 100;
             if (pct > job.progress) {
               job.progress = pct;
-              broadcastSse('render-progress', {
-                jobId: job.id,
-                mode: job.mode,
-                status: 'running',
-                progress: job.progress,
-                outPath: job.relOutPath,
-              });
+              broadcastSse('render-progress', buildRenderSsePayload('running', job.progress));
             }
           }
         });
@@ -4254,35 +4412,17 @@ export async function startStudioServer(scenePath, opts = {}) {
           }
           if (job.cancelled) {
             job.status = 'cancelled';
-            broadcastSse('render-cancelled', {
-              jobId: job.id,
-              mode: job.mode,
-              status: 'cancelled',
-              outPath: job.relOutPath,
-            });
+            broadcastSse('render-cancelled', buildRenderSsePayload('cancelled'));
             return;
           }
           if (code === 0 && !errObj) {
             job.status = 'completed';
             job.progress = 1;
-            broadcastSse('render-complete', {
-              jobId: job.id,
-              mode: job.mode,
-              status: 'completed',
-              progress: 1,
-              outPath: job.relOutPath,
-              frame: job.frame,
-            });
+            broadcastSse('render-complete', buildRenderSsePayload('completed', 1));
           } else {
             job.status = 'error';
             job.error = nfc(errObj?.message || job.stderrBuf.trim() || `Render exited with code ${code}`);
-            broadcastSse('render-error', {
-              jobId: job.id,
-              mode: job.mode,
-              status: 'error',
-              error: job.error,
-              outPath: job.relOutPath,
-            });
+            broadcastSse('render-error', buildRenderSsePayload('error', job.progress, { error: job.error }));
           }
         };
 
@@ -4533,6 +4673,10 @@ export async function startStudioServer(scenePath, opts = {}) {
           sendJson(res, 403, { ok: false, error: `Invalid project name "${rawName}"` });
           return;
         }
+        if (/\s/.test(cleanName) || WINDOWS_RESERVED_BASENAME_RE.test(cleanName)) {
+          sendJson(res, 400, { ok: false, error: `Invalid project name "${rawName}"` });
+          return;
+        }
 
         let targetSceneFile;
         if (body.relPath !== undefined && body.relPath !== null) {
@@ -4550,6 +4694,11 @@ export async function startStudioServer(scenePath, opts = {}) {
             sendJson(res, 400, { ok: false, error: 'Scene relPath must end with .js or .mjs' });
             return;
           }
+          const relFromScenes = path.relative(realScenesDir, resolvedRel.path);
+          if (/\s/.test(relFromScenes) || hasWindowsReservedSegment(relFromScenes)) {
+            sendJson(res, 400, { ok: false, error: `Invalid scene relPath "${body.relPath}"` });
+            return;
+          }
           targetSceneFile = resolvedRel.path;
         } else if (body.subdir !== undefined && body.subdir !== null && String(body.subdir).trim() !== '') {
           if (typeof body.subdir !== 'string') {
@@ -4559,6 +4708,11 @@ export async function startStudioServer(scenePath, opts = {}) {
           const subRes = resolveContainedPath(realScenesDir, `${body.subdir.trim()}/${cleanName}/scene.js`);
           if (subRes.error) {
             sendJson(res, subRes.error, { ok: false, error: 'Forbidden subdir outside scenes/' });
+            return;
+          }
+          const relFromScenes = path.relative(realScenesDir, subRes.path);
+          if (/\s/.test(relFromScenes) || hasWindowsReservedSegment(relFromScenes)) {
+            sendJson(res, 400, { ok: false, error: `Invalid subdir "${body.subdir}"` });
             return;
           }
           targetSceneFile = subRes.path;
