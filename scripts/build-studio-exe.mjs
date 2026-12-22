@@ -61,7 +61,7 @@ function makePngChunk(type, data) {
   return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
 }
 
-function renderObsidianPixels(size) {
+export function renderObsidianPixels(size) {
   const rgba = new Uint8Array(size * size * 4);
   const setPx = (x, y, [r, g, b, a]) => {
     if (x < 0 || y < 0 || x >= size || y >= size) return;
@@ -156,7 +156,7 @@ function encodeRgbaAsIcoDib(size, rgba) {
   return buf;
 }
 
-function encodeRgbaAsPng(size, rgba) {
+export function encodeRgbaAsPng(size, rgba) {
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   const ihdr = Buffer.allocUnsafe(13);
   ihdr.writeUInt32BE(size, 0);

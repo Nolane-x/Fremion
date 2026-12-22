@@ -60,6 +60,11 @@ import {
   resolveSceneSidecars,
 } from '../src/render/headless-renderer.js';
 import { launchDesktopStudio } from '../src/studio/desktop-launcher.js';
+import {
+  getStudioInstallStatus,
+  installStudio,
+  uninstallStudio,
+} from '../src/studio/installer.js';
 import { startStudioServer } from '../src/studio/server.js';
 import { runMcpStdioServer } from './fremion-mcp.js';
 
@@ -78,6 +83,12 @@ Commands:
   new <name>                                                   Scaffold a new Fremion project directory
   studio [scenePath] [--port 4173] [--host 127.0.0.1] [--desktop] [--desktop-token <hex>] [--browser-bin <path>] [--headless]
                                                                Start local Browser Studio HTTP server or isolated --desktop app window
+  studio install [--prefix <dir>] [--platform win32|darwin|linux] [--no-shortcuts] [--force] [--build] [--exe <path>] [--json]
+                                                               Install Fremion Studio desktop launcher, shortcuts/bundle, and manifest
+  studio uninstall [--prefix <dir>] [--platform win32|darwin|linux] [--dry-run] [--json]
+                                                               Uninstall Fremion Studio files and shortcuts recorded in manifest.json
+  studio status [--prefix <dir>] [--platform win32|darwin|linux] [--no-verify-hash] [--json]
+                                                               Inspect Fremion Studio desktop installation health and SHA-256 digests
   render <scenePath> --out <out.mp4> [--fps 60] [--width 1920] [--height 1080] [--proxy <0.1..1.0>]
                                      [--format jpeg|png] [--quality 94] [--crf <0..51>] [--chunks]
                                      [--chunk-frames 180] [--recycle-every 8] [--cdp-timeout 45000]
@@ -538,7 +549,134 @@ async function cmdNew(args) {
   }
 }
 
+async function cmdStudioInstall(args) {
+  const parsed = parseSubcommandArgs('studio install', args, {
+    positionals: [],
+    options: {
+      prefix: { required: false },
+      platform: { required: false },
+      'no-shortcuts': { required: false, type: 'boolean' },
+      force: { required: false, type: 'boolean' },
+      build: { required: false, type: 'boolean' },
+      exe: { required: false },
+      json: { required: false, type: 'boolean' },
+    },
+  });
+  if (parsed.help) {
+    process.stdout.write(USAGE_TEXT);
+    return 0;
+  }
+
+  const res = await installStudio({
+    platform: parsed.options.platform,
+    prefix: parsed.options.prefix ?? null,
+    engineRoot: REPO_ROOT,
+    shortcuts: parsed.options['no-shortcuts'] !== true,
+    force: parsed.options.force === true,
+    buildIfMissing: parsed.options.build === true,
+    exeSourcePath: parsed.options.exe ?? null,
+  });
+
+  if (parsed.options.json) {
+    process.stdout.write(`${JSON.stringify(res, null, 2).normalize('NFC')}\n`);
+  } else {
+    process.stdout.write(
+      nfc(
+        `Installed Fremion Studio v${res.version} (${res.platform})\n` +
+          `  - Dir: ${res.installDir}\n` +
+          `  - Launcher: ${res.launcherPath}\n` +
+          `  - Manifest: ${res.manifestPath}\n` +
+          `  - Shortcuts: ${res.shortcuts.length}\n`,
+      ),
+    );
+  }
+  return 0;
+}
+
+async function cmdStudioUninstall(args) {
+  const parsed = parseSubcommandArgs('studio uninstall', args, {
+    positionals: [],
+    options: {
+      prefix: { required: false },
+      platform: { required: false },
+      'dry-run': { required: false, type: 'boolean' },
+      json: { required: false, type: 'boolean' },
+    },
+  });
+  if (parsed.help) {
+    process.stdout.write(USAGE_TEXT);
+    return 0;
+  }
+
+  const res = await uninstallStudio({
+    platform: parsed.options.platform,
+    prefix: parsed.options.prefix ?? null,
+    dryRun: parsed.options['dry-run'] === true,
+  });
+
+  if (parsed.options.json) {
+    process.stdout.write(`${JSON.stringify(res, null, 2).normalize('NFC')}\n`);
+  } else if (res.dryRun) {
+    process.stdout.write(
+      nfc(
+        `Dry run uninstall (${res.platform}): ${res.wouldRemove.length} item(s) would be removed from ${res.installDir}\n`,
+      ),
+    );
+  } else if (res.uninstalled) {
+    process.stdout.write(
+      nfc(`Uninstalled Fremion Studio (${res.platform}): removed ${res.removed.length} item(s)\n`),
+    );
+  } else {
+    process.stdout.write(nfc(`Fremion Studio is not installed at ${res.installDir}\n`));
+  }
+  return 0;
+}
+
+async function cmdStudioStatus(args) {
+  const parsed = parseSubcommandArgs('studio status', args, {
+    positionals: [],
+    options: {
+      prefix: { required: false },
+      platform: { required: false },
+      'no-verify-hash': { required: false, type: 'boolean' },
+      json: { required: false, type: 'boolean' },
+    },
+  });
+  if (parsed.help) {
+    process.stdout.write(USAGE_TEXT);
+    return 0;
+  }
+
+  const res = await getStudioInstallStatus({
+    platform: parsed.options.platform,
+    prefix: parsed.options.prefix ?? null,
+    verifyHash: parsed.options['no-verify-hash'] !== true,
+  });
+
+  if (parsed.options.json) {
+    process.stdout.write(`${JSON.stringify(res, null, 2).normalize('NFC')}\n`);
+  } else if (!res.installed) {
+    process.stdout.write(nfc(`Not installed (${res.platform}): ${res.installDir}\n`));
+  } else {
+    process.stdout.write(
+      nfc(
+        `Fremion Studio v${res.version || 'unknown'} (${res.platform})\n` +
+          `  - Installed: ${res.installed}\n` +
+          `  - Healthy: ${res.healthy}\n` +
+          `  - Hash OK: ${res.hashOk}\n` +
+          `  - Launcher: ${res.launcherPath}\n` +
+          (res.issues.length > 0 ? `  - Issues:\n${res.issues.map((i) => `      * ${i}`).join('\n')}\n` : ''),
+      ),
+    );
+  }
+  return res.installed && !res.healthy ? 1 : 0;
+}
+
 async function cmdStudio(args) {
+  if (args[0] === 'install') return await cmdStudioInstall(args.slice(1));
+  if (args[0] === 'uninstall') return await cmdStudioUninstall(args.slice(1));
+  if (args[0] === 'status') return await cmdStudioStatus(args.slice(1));
+
   const parsed = parseSubcommandArgs('studio', args, {
     positionals: [{ name: 'scenePath', required: false }],
     options: {

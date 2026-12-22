@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Fremion Studio">
+  <rect x="0" y="0" width="512" height="512" rx="96" ry="96" fill="#060608"/>
+  <rect x="12" y="12" width="488" height="488" rx="84" ry="84" fill="none" stroke="#27272A" stroke-width="16"/>
+  <g fill="#F5F5F7" shape-rendering="crispEdges">
+    <rect x="86" y="96" width="124" height="32"/>
+    <rect x="86" y="96" width="31" height="224"/>
+    <rect x="86" y="192" width="93" height="32"/>
+    <rect x="272" y="96" width="31" height="224"/>
+    <rect x="303" y="128" width="31" height="32"/>
+    <rect x="334" y="160" width="31" height="32"/>
+    <rect x="365" y="128" width="31" height="32"/>
+    <rect x="396" y="96" width="31" height="224"/>
+  </g>
+  <rect x="72" y="388" width="368" height="50" rx="8" ry="8" fill="#EAB308"/>
+</svg>

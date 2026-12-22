@@ -1,0 +1,228 @@
+# Fremion Studio — Hướng Dẫn Sử Dụng & Cộng Tác AI (User + AI Co-Creation Guide)
+
+> **Ngôn ngữ / Languages:** Tiếng Việt (NFC) & English  
+> **Yêu cầu / Requirements:** Node.js `>= 22.0.0`, Google Chrome / Microsoft Edge / Chromium, FFmpeg (cho xuất MP4 / for MP4 export)  
+> **Kiến trúc / Architecture:** Zero-bloat local-first (`127.0.0.1`), 100% offline, deterministic integer-frame (`1920×1080 @ 60fps`).
+
+---
+
+## 1. Cài Đặt & Khởi Chạy Đa Nền Tảng (Cross-Platform Installation & Launch)
+
+Fremion Studio không dùng Electron hay Node SEA. Mọi nền tảng đều khởi chạy cửa sổ desktop cô lập (`--app=`) trực tiếp bằng trình duyệt hệ thống (Edge/Chrome/Chromium) kết nối tới máy chủ loopback `127.0.0.1`.
+
+### 1.1 Windows (`win32`)
+
+Vị trí mặc định: `%LOCALAPPDATA%\FremionStudio` (kèm lối tắt Start Menu và Desktop).
+
+```powershell
+# 1. Biên dịch launcher gốc < 200 KB (nếu chưa có dist/fremion-studio.exe)
+npm run build:studio-exe
+
+# 2. Cài đặt chính thức vào %LOCALAPPDATA%\FremionStudio + tạo lối tắt
+node <repo-root>/bin/fremion.js studio install
+
+# 3. Kiểm tra tình trạng cài đặt và SHA-256
+node <repo-root>/bin/fremion.js studio status
+
+# 4. Gỡ cài đặt (xem trước bằng --dry-run)
+node <repo-root>/bin/fremion.js studio uninstall --dry-run
+node <repo-root>/bin/fremion.js studio uninstall
+```
+
+- **Khởi chạy trực tiếp:** Nhấp đúp `Fremion Studio` trên Desktop/Start Menu, hoặc chạy `dist/fremion-studio.exe --root "<repo-root>"`.
+- **Cài đặt thử nghiệm (sandbox):** Thêm `--prefix <temp-dir>` để không chạm tới `%LOCALAPPDATA%` thật.
+- **Tùy chọn CLI:** `--no-shortcuts`, `--force`, `--build`, `--exe <path>`, `--json`.
+
+### 1.2 macOS (`darwin`)
+
+Vị trí mặc định: `~/Applications/Fremion Studio.app`.
+
+```bash
+# Cài đặt gói ứng dụng macOS (.app bundle kèm Info.plist & icon Retina)
+node <repo-root>/bin/fremion.js studio install --platform darwin
+
+# Kiểm tra trạng thái & mã băm SHA-256
+node <repo-root>/bin/fremion.js studio status --platform darwin
+
+# Khởi chạy qua Spotlight / Launchpad / Finder hoặc CLI:
+open "$HOME/Applications/Fremion Studio.app"
+```
+
+### 1.3 Linux (`linux` — Chuẩn XDG Desktop Entry v1.5)
+
+Vị trí mặc định: `~/.local/bin/fremion-studio`, `~/.local/share/applications/fremion-studio.desktop`, và icon `hicolor` (scalable SVG + `512×512` PNG).
+
+```bash
+node <repo-root>/bin/fremion.js studio install --platform linux
+node <repo-root>/bin/fremion.js studio status --platform linux
+```
+
+Sau khi cài đặt, tìm **Fremion Studio** trong menu ứng dụng của GNOME / KDE / XFCE hoặc chạy `fremion-studio`.
+
+### 1.4 Web PWA (Chrome / Edge "Install app")
+
+Khi mở Fremion Studio trên trình duyệt:
+
+```bash
+node <repo-root>/bin/fremion.js studio scenes/wave1-physics-math/scene.js --port 4173
+```
+
+1. Truy cập `http://127.0.0.1:4173`.
+2. Nhấn biểu tượng **Install Fremion Studio / Cài đặt ứng dụng** trên thanh địa chỉ của Chrome hoặc Edge.
+3. Trình duyệt sử dụng `/manifest.webmanifest`, `/icon.svg`, `/app-icon-192.png`, và `/app-icon-512.png` (100% offline, Obsidian `#060608`).
+
+### 1.5 Đóng Gói Phát Hành (Release Packager)
+
+```bash
+npm run package:studio-release
+```
+
+Xuất ra `dist/release/` (untracked trong git):
+- `fremion-studio-win-x64.exe` (`< 204,800` bytes)
+- `fremion-studio-macos-app.tar.gz` (`Fremion Studio.app/` + `install.sh` + `README-MACOS.txt`)
+- `fremion-studio-linux-xdg.tar.gz` (XDG layout + `install.sh` + `README-LINUX.txt`)
+- `SHA256SUMS.txt` (mã băm SHA-256 chữ thường, đã sắp xếp)
+
+---
+
+## 2. Kết Nối Tác Tử AI Qua MCP (`fremion mcp`)
+
+Fremion Studio tích hợp sẵn máy chủ **Model Context Protocol (MCP)** chạy qua `stdio` JSON-RPC 2.0 (zero external dependencies) với **18 công cụ** và **5 tài nguyên** (`fremion://scene`, `fremion://collab/state`, `fremion://collab/annotations`, `fremion://collab/proposals`, `fremion://assets`).
+
+> **Mẹo nhanh / Quick Copy:** Mở tab **Cộng tác AI (`AI Co-Op`)** trong Studio và nhấn nút **Sao chép cấu hình MCP (`Copy MCP Config`)** để lấy JSON sẵn có cho phiên Studio đang mở.
+
+### 2.1 Cấu hình JSON dùng chung (Antigravity / Claude Desktop / Cursor / Codex)
+
+Thay `<repo-root>` bằng đường dẫn tuyệt đối tới thư mục mã nguồn Fremion trên máy bạn:
+
+```json
+{
+  "mcpServers": {
+    "fremion-studio": {
+      "command": "node",
+      "args": ["<repo-root>/bin/fremion-mcp.js"],
+      "env": {
+        "FREMION_WORKSPACE": "<repo-root>"
+      }
+    }
+  }
+}
+```
+
+Hoặc dùng CLI subcommand (hữu ích khi `fremion` đã được link trên `PATH`):
+
+```json
+{
+  "mcpServers": {
+    "fremion-studio": {
+      "command": "fremion",
+      "args": ["mcp", "--workspace", "<repo-root>"]
+    }
+  }
+}
+```
+
+| Công cụ AI | Vị trí cấu hình gợi ý |
+|---|---|
+| **Antigravity** | Bảng cấu hình MCP / `mcp_config.json` của workspace hoặc user profile |
+| **Claude Desktop** | `claude_desktop_config.json` (trong thư mục cấu hình Claude Desktop của hệ điều hành) |
+| **Cursor** | `.cursor/mcp.json` trong dự án hoặc cài đặt **Settings → MCP** |
+| **Codex** | Khai báo `[mcp_servers.fremion-studio]` trỏ tới `node <repo-root>/bin/fremion-mcp.js` |
+
+### 2.2 Tự động phát hiện phiên & bảo mật token
+
+Khi Studio chạy, phiên làm việc được đăng ký vào `~/.fremion/studio-sessions.json` (quyền `0o600` trên POSIX). `fremion-mcp.js` tự động tìm phiên đang hoạt động và xác thực bằng `x-fremion-agent-token` trên loopback `127.0.0.1`. Có thể chỉ định tường minh bằng `--url <url> --agent-token <token>`.
+
+### 2.3 Danh sách 18 công cụ MCP tiêu biểu
+
+- **Quan sát & điều khiển:** `studio_status`, `studio_get_scene`, `studio_seek_frame`, `studio_capture_frame`
+- **Cộng tác & ghi chú:** `studio_get_collab_state`, `studio_list_annotations`, `studio_add_annotation`, `studio_update_annotation`, `studio_reply_annotation`, `studio_post_message`, `studio_set_presence`
+- **Đề xuất & QA:** `studio_list_proposals`, `studio_propose_patch`, `studio_run_audit`, `studio_auto_repair_propose`
+- **Tài nguyên & xuất bản:** `studio_list_assets`, `studio_create_scene`, `studio_export_mp4`
+
+---
+
+## 3. Quy Trình Cộng Tác Người + AI (Human + AI Co-Creation Workflow)
+
+### 3.1 Dải Hiện Diện Trực Tiếp (Presence Strip)
+- Trên thanh lệnh trên cùng có **Presence Pill** hiển thị trạng thái cộng tác (`Chế độ đơn / Solo` hoặc số tác tử AI đang trực tuyến).
+- Nhấp vào cộng tác viên AI để **nhảy nhanh tới đúng frame** tác tử đang xem hoặc chỉnh sửa.
+- Sự kiện SSE `collab-seek` cho phép Studio đồng bộ playhead theo thời gian thực khi AI kiểm tra khung hình.
+
+### 3.2 Ghim Đánh Giá Trên Sân Khấu (Review Pins — Phím `P`)
+1. Nhấn **`P`** để bật chế độ đặt ghim (Pin Drop Mode).
+2. Nhấp trực tiếp lên vùng cần góp ý trên Stage (`1920×1080` world coordinates).
+3. Nhập nhận xét tiếng Việt hoặc tiếng Anh rồi lưu — ghim hiển thị ngay trên **Pin Overlay** và dưới dạng chấm đánh dấu trên **Timeline Waveform Track**.
+4. Tác tử AI đọc ghim qua `studio_list_annotations`, phản hồi trực tiếp qua `studio_reply_annotation`, và đánh dấu giải quyết khi hoàn tất.
+
+### 3.3 Hàng Đợi Đề Xuất & Diff Trước → Sau (Proposals Queue)
+1. AI gửi đề xuất chỉnh sửa qua `studio_propose_patch` (hoặc `studio_auto_repair_propose`).
+2. Mở tab **Cộng tác AI → Đề xuất (`Proposals`)** để xem bảng **Trước → Sau (Before → After)** từng thuộc tính (`x`, `y`, `opacity`, `color`, `duration`, ...).
+3. Nhấn **Xem trước (`Preview`)** để áp dụng thử không phá hủy ngay trên Stage.
+4. Nhấn **Phê duyệt (`Approve`)** để lưu vào sidecar + ghi vào lịch sử hoàn tác, hoặc **Từ chối (`Reject`)** để giữ nguyên.
+
+### 3.4 Luồng Trao Đổi Chung & Tự Sửa Lỗi QA (Shared Thread & Auto-Fix QA)
+- **Thread:** Trao đổi trực tiếp giữa Người và AI ngay trong tab **Luồng (`Thread`)**; nhấn `Ctrl+Enter` để gửi nhanh.
+- **Auto-Fix QA:** Nhấn nút **Auto-Fix QA** để Studio chạy kiểm tra hình học và tạo đề xuất sửa chồng lấn / lề an toàn / vùng trống âm (`>= 60%`) dưới dạng proposal có thể xem trước trước khi duyệt.
+
+### 3.5 Hoàn Tác / Làm Lại Giao Dịch (Transactional Undo/Redo)
+- Mọi thao tác chỉnh gizmo, phê duyệt proposal, và sửa layout đều được ghi vào `<scene>.collab.json` với `seq` đơn điệu (tối đa `100` bước lịch sử).
+- Dùng **`Ctrl+Z` / `Ctrl+Y`** (hoặc nút trên thanh công cụ / tab **Lịch sử (`History`)**). Nếu ghi đĩa thất bại, trạng thái tự động rollback an toàn.
+
+---
+
+## 4. Không Gian Làm Việc Studio v7 (Workspace Tour)
+
+### 4.1 Project Hub & Tạo Cảnh Mới Từ 5 Mẫu (Templates)
+Mở ngăn **Cảnh (`Scenes`)** bên thanh công cụ trái để tìm kiếm cảnh theo tên/đường dẫn, chuyển cảnh tức thời, hoặc nhấn **+ Tạo cảnh mới** (inline modal Obsidian, không dùng `window.prompt`):
+
+| Mẫu (`template`) | Mô tả |
+|---|---|
+| `blank` | Cảnh Obsidian `#060608` tối giản kèm tiêu đề, phụ đề và `TimelineRuler` |
+| `manim_proof` | Chứng minh toán học kiểu Manim với hình khối & phương trình KaTeX |
+| `calculus_riemann` | Hệ trục `Axes`, đường cong giải tích và tổng Riemann trực quan |
+| `multi_camera` | Bố cục chia đôi khung hình (`MultiCamera` + `MovingCamera` / `StaticCamera`) |
+| `mesh_3d` | Khối `Mesh3D` thuần Canvas2D (không cần WebGL) với chiếu sáng & xoay 3D |
+
+### 4.2 Cây Cấu Trúc Cảnh (Scene Outliner)
+- Mở ngăn **Cấu trúc (`Outliner`)** để duyệt cây node phân cấp, thu gọn/mở rộng container, và lọc nhanh theo ID hoặc loại node.
+- Nhấp node trong Outliner sẽ đồng bộ chọn trực tiếp với **Stage Gizmo** và ngược lại.
+
+### 4.3 Trình Duyệt Tài Nguyên / Foley / Tư Thế (Asset Browser)
+- Mở ngăn **Tài nguyên (`Assets`)** với 3 mục con:
+  - **Foley SFX:** Nghe thử tức thời bằng `WebAudio` xác định (`generateFoleySamples`) và sao chép đoạn code `audio.addSfx(...)`.
+  - **Tư thế / HĐ (`Poses / Actions`):** Duyệt thư viện Alan Becker (`32` tư thế, `18` hành động 60fps).
+  - **Media / SVG:** Duyệt bản đồ offline và bộ icon SVG kèm nút sao chép snippet.
+
+### 4.4 Trung Tâm Xuất Bản Hợp Nhất (Unified Export Center)
+Mở từ ngăn **Công cụ (`Tools`)** hoặc tab **QA & Xuất (`QA & Export`)**:
+- Xuất **MP4 (`1080p60` H.264/AAC)** toàn cảnh, theo **Section**, hoặc theo **Frame Range** (`startFrame`–`endFrame`).
+- Theo dõi tiến độ trực tiếp và nhấn **Hủy (`Cancel`)** bất kỳ lúc nào.
+- Xuất **PNG Thumbnail**, **Excalidraw v2 (`.excalidraw`)**, và **Timings (`.timings.json`)**.
+
+---
+
+## 5. Bảng Phím Tắt (Keyboard Shortcuts Cheat-Sheet)
+
+| Phím tắt | Chức năng / Action |
+|---|---|
+| `Ctrl+K` / `Cmd+K` | Mở / đóng Bảng lệnh (`Command Palette`, tìm kiếm mờ không dấu tiếng Việt) |
+| `Space` | Phát / Tạm dừng (Play / Pause) |
+| `←` / `→` | Lùi / Tiến 1 frame |
+| `Home` / `End` | Nhảy tới frame đầu / cuối |
+| `G` | Bật / tắt lưới vùng an toàn (`Safe Grid`) |
+| `Q` | Bật / tắt lớp kiểm định QA (`QA Overlay`) |
+| `P` | Bật / tắt chế độ đặt Ghim đánh giá (`Review Pin Mode`) |
+| `Ctrl+Z` / `Cmd+Z` | Hoàn tác (`Undo`) |
+| `Ctrl+Y` / `Ctrl+Shift+Z` | Làm lại (`Redo`) |
+| `Ctrl+Enter` | Gửi tin nhắn trong luồng trao đổi AI (`Thread`) |
+| `Esc` | Đóng modal / bảng lệnh / popover / thoát chế độ đặt ghim |
+
+---
+
+## 6. Xử Lý Sự Cố Thường Gặp (Troubleshooting)
+
+- **Thiếu `fremion-studio.exe` trên Windows:** Chạy `npm run build:studio-exe` (cần `.NET Framework 4.x csc.exe` tích hợp sẵn của Windows) hoặc thêm cờ `--build` khi gọi `fremion studio install`.
+- **Không tìm thấy trình duyệt desktop:** Cài Google Chrome, Microsoft Edge hoặc Chromium; có thể chỉ định thủ công qua biến môi trường `FREMION_DESKTOP_BROWSER`.
+- **Cảnh báo SHA-256 mismatch khi chạy `fremion studio status`:** Tệp launcher hoặc metadata đã bị chỉnh sửa sau khi cài. Chạy `fremion studio install --force` để khôi phục sạch.
+- **Không có âm thanh khi xem thử:** Kiểm tra nút **`Âm: Bật`** trên thanh Transport và đảm bảo bạn đã tương tác ít nhất một lần trên cửa sổ để trình duyệt mở khóa `AudioContext`.

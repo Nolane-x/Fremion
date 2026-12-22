@@ -90,7 +90,8 @@ const MIME_TYPES = {
   '.woff': 'font/woff',
   '.ttf': 'font/ttf',
   '.otf': 'font/otf',
-  '.svg': 'image/svg+xml',
+  '.svg': 'image/svg+xml; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
@@ -2876,6 +2877,10 @@ export async function startStudioServer(scenePath, opts = {}) {
         || pathname === '/character-panel.js'
         || pathname === '/collab-panel.js'
         || pathname === '/project-hub.js'
+        || pathname === '/manifest.webmanifest'
+        || pathname === '/icon.svg'
+        || pathname === '/app-icon-192.png'
+        || pathname === '/app-icon-512.png'
       )) {
         await serveStaticFile(res, path.join(UI_DIR, pathname.slice(1)), 'no-store');
         return;
