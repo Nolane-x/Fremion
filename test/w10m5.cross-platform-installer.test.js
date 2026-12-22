@@ -219,22 +219,24 @@ describe('W10-M5 / ADR-047 — Cross-Platform Installer Validation & Layout', ()
     assert.equal(spacedLayout.prefix.endsWith(' '), true, 'Valid trailing space in prefix must be preserved');
 
     // Consistent path separators for win32 layout across POSIX homeDir and Windows localAppData
-    const winFromPosixHome = resolveInstallLayout({ platform: 'win32', homeDir: '/home/runner', localAppData: '', appData: '' });
+    const winFromPosixHome = resolveInstallLayout({ platform: 'win32', homeDir: '/var/tmp/mock-runner', localAppData: '', appData: '' });
     assert.equal(winFromPosixHome.installDir.includes('/'), false, 'win32 layout must not mix / and \\');
     assert.match(winFromPosixHome.launcherPath, /\\FremionStudio\\fremion-studio\.exe$/);
+    const mockWinLocalAppData = path.win32.join('C:', 'Profiles', 'MockAccount', 'AppData', 'Local');
+    const mockWinAppData = path.win32.join('C:', 'Profiles', 'MockAccount', 'AppData', 'Roaming');
     const winFromLocalAppData = resolveInstallLayout({
       platform: 'win32',
-      localAppData: 'C:\\Users\\alice\\AppData\\Local',
-      appData: 'C:\\Users\\alice\\AppData\\Roaming',
+      localAppData: mockWinLocalAppData,
+      appData: mockWinAppData,
     });
-    assert.equal(winFromLocalAppData.installDir, 'C:\\Users\\alice\\AppData\\Local\\FremionStudio');
+    assert.equal(winFromLocalAppData.installDir, path.win32.join(mockWinLocalAppData, 'FremionStudio'));
     assert.equal(winFromLocalAppData.installDir.includes('/'), false, 'win32 layout must not mix / and \\');
 
     // Linux XDG_DATA_HOME honored when absolute & !usingPrefix
     if (process.platform !== 'win32') {
       const xdgLayout = resolveInstallLayout({
         platform: 'linux',
-        homeDir: '/home/alice',
+        homeDir: '/var/tmp/mock-account',
         xdgDataHome: '/custom/xdg-share',
       });
       assert.equal(xdgLayout.desktopEntryPath, '/custom/xdg-share/applications/fremion-studio.desktop');
@@ -242,7 +244,7 @@ describe('W10-M5 / ADR-047 — Cross-Platform Installer Validation & Layout', ()
     } else {
       const xdgLayoutWin = resolveInstallLayout({
         platform: 'linux',
-        homeDir: 'C:\\Users\\alice',
+        homeDir: path.win32.join('C:', 'Profiles', 'MockAccount'),
         xdgDataHome: 'C:\\custom\\xdg-share',
       });
       assert.equal(xdgLayoutWin.desktopEntryPath, 'C:\\custom\\xdg-share\\applications\\fremion-studio.desktop');
