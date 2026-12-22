@@ -632,7 +632,8 @@ jobs:
             test/w9m5.stats-geometry-tables.integration.test.js \
             test/w9m6.visual-regression.integration.test.js \
             test/studio.v3.test.js \
-            test/w10m2.studio-ui-v7.test.js
+            test/w10m2.studio-ui-v7.test.js \
+            test/w10m3.collab-ui.test.js
 
   windows-desktop:
     name: Windows Desktop Studio EXE (windows-latest / Node 22)

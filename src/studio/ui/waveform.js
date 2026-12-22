@@ -122,6 +122,7 @@ export class WaveformStripController {
     this.onMarkerStart = opts.onMarkerStart ?? (() => {});
     this.onMarkerDrag = opts.onMarkerDrag ?? (() => {});
     this.onMarkerCommit = opts.onMarkerCommit ?? (() => {});
+    this.onMarkersRendered = typeof opts.onMarkersRendered === 'function' ? opts.onMarkersRendered : null;
 
     this.peaks = null;
     this.markers = [];
@@ -294,6 +295,7 @@ export class WaveformStripController {
     }
 
     this.markerTrack.appendChild(frag);
+    this.onMarkersRendered?.();
   }
 
   _bindMarkerDrag(pill, name, initialTime, locked) {

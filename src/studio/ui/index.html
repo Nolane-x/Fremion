@@ -262,46 +262,9 @@
           </div>
         </div>
 
-        <!-- Tab 2: AI Co-Op -->
-        <div id="right-panel-collab" class="fm-dock-panel" role="tabpanel" aria-labelledby="right-tab-collab" data-right-panel="collab" hidden>
-          <div id="collab-dock-root" class="fm-collab-dock">
-            <div class="fm-panel-section">
-              <div class="fm-panel-heading-row">
-                <span class="fm-panel-heading" data-i18n="collab.title">Không gian Cộng tác AI</span>
-                <button id="collab-refresh-btn" type="button" class="fm-btn fm-btn-xs">
-                  <span data-i18n="collab.refresh">Làm mới</span>
-                </button>
-              </div>
-              <div class="fm-collab-actions">
-                <button id="review-pin-mode-btn" type="button" class="fm-btn fm-btn-block" aria-pressed="false">
-                  <span data-i18n="collab.pinMode">Chế độ ghim góp ý (P)</span>
-                </button>
-                <button id="collab-auto-repair-btn" type="button" class="fm-btn fm-btn-primary fm-btn-block">
-                  <span data-i18n="collab.autoRepair">Đề xuất tự sửa bố cục</span>
-                </button>
-              </div>
-            </div>
-
-            <div class="fm-panel-section">
-              <div class="fm-panel-heading" data-i18n="collab.summaryHeading">Tổng quan phiên làm việc</div>
-              <div id="collab-counts-row" class="fm-collab-counts"></div>
-            </div>
-
-            <div class="fm-panel-section">
-              <div class="fm-panel-heading" data-i18n="collab.presenceHeading">Thành viên trực tuyến</div>
-              <div id="collab-presence-list" class="fm-collab-list"></div>
-            </div>
-
-            <div class="fm-panel-section">
-              <div class="fm-panel-heading" data-i18n="collab.recentProposals">Đề xuất gần đây</div>
-              <div id="collab-proposals-list" class="fm-collab-list"></div>
-            </div>
-
-            <div class="fm-panel-section">
-              <div class="fm-panel-heading" data-i18n="collab.recentMessages">Trao đổi gần đây</div>
-              <div id="collab-messages-list" class="fm-collab-list"></div>
-            </div>
-          </div>
+        <!-- Tab 2: AI Co-Op (mounted by CollabPanelController in /collab-panel.js) -->
+        <div id="right-panel-collab" class="fm-dock-panel fm-dock-panel-collab" role="tabpanel" aria-labelledby="right-tab-collab" data-right-panel="collab" hidden>
+          <div id="collab-dock-root" class="fm-collab-dock"></div>
         </div>
 
         <!-- Tab 3: QA & Export -->

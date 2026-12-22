@@ -46,6 +46,15 @@ import {
 const STUDIO_DIR = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.join(STUDIO_DIR, 'ui');
 const REPO_ROOT = path.resolve(STUDIO_DIR, '..', '..');
+const MCP_ENTRY_PATH = path.join(REPO_ROOT, 'bin', 'fremion-mcp.js');
+
+const CLIENT_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+function readClientId(req) {
+  const raw = req?.headers?.['x-fremion-client-id'];
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return CLIENT_ID_RE.test(trimmed) ? trimmed : null;
+}
 
 const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
 const MAX_COLLAB_BYTES = 1024 * 1024;
@@ -1742,6 +1751,7 @@ export async function startStudioServer(scenePath, opts = {}) {
       csrfToken,
       desktopMode,
       sceneEpoch,
+      mcpEntryPath: MCP_ENTRY_PATH,
       relPath: isUnderDir(s.scenePath, realRepoRoot) ? toPosixRel(realRepoRoot, s.scenePath) : path.basename(s.scenePath),
       moduleUrl: `/api/scene-module?v=${s.version}`,
       version: s.version,
@@ -2142,10 +2152,16 @@ export async function startStudioServer(scenePath, opts = {}) {
         ? validateLayoutSidecar(restorePayload.layout, { stage: activeState.compCtx?.stage })
         : { version: 1, nodes: {}, waypoints: {} };
       const applied = await applyLayoutSidecarAtomically(targetLayout);
+      const prevForRollback = applied.prevLayoutSidecar
+        ? structuredClone(applied.prevLayoutSidecar)
+        : { version: 1, nodes: {}, waypoints: {} };
       return {
         kind: 'layout',
         layout: targetLayout,
         spatialWorld: applied.spatialWorld,
+        rollback: async () => {
+          await applyLayoutSidecarAtomically(prevForRollback);
+        },
         broadcasts: [
           ['sidecar-updated', {
             kind: 'layout',
@@ -2158,13 +2174,20 @@ export async function startStudioServer(scenePath, opts = {}) {
     }
     if (Object.hasOwn(restorePayload, 'timings')) {
       const tl = activeState?.compCtx?.timeline;
+      const prevTimingsBefore = validateTimingsSidecar(tl ? tl.exportTimings() : { version: 1 });
       const targetTimings = restorePayload.timings
         ? validateTimingsSidecar(restorePayload.timings)
-        : validateTimingsSidecar(tl ? tl.exportTimings() : { version: 1 });
+        : prevTimingsBefore;
       const applied = await applyTimingsSidecarAtomically(targetTimings);
+      const prevForRollback = applied.prevTimingsSidecar
+        ? structuredClone(applied.prevTimingsSidecar)
+        : prevTimingsBefore;
       return {
         kind: 'timings',
         timings: targetTimings,
+        rollback: async () => {
+          await applyTimingsSidecarAtomically(prevForRollback);
+        },
         broadcasts: [
           ['sidecar-updated', {
             kind: 'timings',
@@ -2834,6 +2857,7 @@ export async function startStudioServer(scenePath, opts = {}) {
         || pathname === '/dope-sheet.js'
         || pathname === '/spatial-minimap.js'
         || pathname === '/character-panel.js'
+        || pathname === '/collab-panel.js'
       )) {
         await serveStaticFile(res, path.join(UI_DIR, pathname.slice(1)), 'no-store');
         return;
@@ -3462,6 +3486,8 @@ export async function startStudioServer(scenePath, opts = {}) {
           return;
         }
 
+        const clientId = readClientId(req);
+        let historyEntry = null;
         try {
           const histEntry = collabStore.recordHistory({
             actor: {
@@ -3474,7 +3500,8 @@ export async function startStudioServer(scenePath, opts = {}) {
             after: { layout: validatedLayout },
           });
           await collabStore.save();
-          broadcastSse('collab-history', { action: 'recorded', entry: histEntry, history: collabStore.getHistory() });
+          historyEntry = histEntry;
+          broadcastSse('collab-history', { action: 'recorded', clientId, entry: histEntry, history: collabStore.getHistory() });
         } catch {
           // Do not fail primary /api/layout response if collab sidecar save encounters an error
         }
@@ -3496,6 +3523,7 @@ export async function startStudioServer(scenePath, opts = {}) {
           path: path.basename(sidecarPath),
           layout: validatedLayout,
           spatialWorld,
+          historyEntry,
         });
         return;
       }
@@ -3606,6 +3634,8 @@ export async function startStudioServer(scenePath, opts = {}) {
         activeState.timingsSidecar = validatedTimings;
         activeState.peakCache?.clear();
         activeState.version = stateVersion++;
+        const clientId = readClientId(req);
+        let historyEntry = null;
         try {
           const histEntry = collabStore.recordHistory({
             actor: {
@@ -3618,7 +3648,8 @@ export async function startStudioServer(scenePath, opts = {}) {
             after: { timings: validatedTimings },
           });
           await collabStore.save();
-          broadcastSse('collab-history', { action: 'recorded', entry: histEntry, history: collabStore.getHistory() });
+          historyEntry = histEntry;
+          broadcastSse('collab-history', { action: 'recorded', clientId, entry: histEntry, history: collabStore.getHistory() });
         } catch {
           // Do not fail primary /api/timings response if collab sidecar save encounters an error
         }
@@ -3655,6 +3686,7 @@ export async function startStudioServer(scenePath, opts = {}) {
           tweens: patch.tweens,
           voiceTracks: patch.voiceTracks,
           patch,
+          historyEntry,
         });
         return;
       }
@@ -4687,6 +4719,7 @@ export async function startStudioServer(scenePath, opts = {}) {
           ok: true,
           scenePath: activeState?.scenePath ?? null,
           sceneName: nfc(activeState?.sceneDef?.id || ''),
+          mcpEntryPath: MCP_ENTRY_PATH,
           ...collabStore.getState(),
         });
         return;
@@ -4717,11 +4750,17 @@ export async function startStudioServer(scenePath, opts = {}) {
           const resUndo = await collabStore.undo(async (restorePayload, entry) => {
             const outcome = await applyHistoryRestorePayload(restorePayload, entry);
             pendingBroadcasts = outcome?.broadcasts ?? [];
+            return outcome;
           });
+          if (!resUndo) {
+            sendJson(res, 409, { ok: false, error: 'Nothing to undo' });
+            return;
+          }
+          const clientId = readClientId(req);
           for (const [evName, evPayload] of pendingBroadcasts) {
             broadcastSse(evName, evPayload);
           }
-          broadcastSse('collab-history', { action: 'undo', entry: resUndo.entry, history: collabStore.getHistory() });
+          broadcastSse('collab-history', { action: 'undo', clientId, entry: resUndo.entry, history: collabStore.getHistory() });
           sendJson(res, 200, {
             ok: true,
             action: 'undo',
@@ -4751,11 +4790,17 @@ export async function startStudioServer(scenePath, opts = {}) {
           const resRedo = await collabStore.redo(async (restorePayload, entry) => {
             const outcome = await applyHistoryRestorePayload(restorePayload, entry);
             pendingBroadcasts = outcome?.broadcasts ?? [];
+            return outcome;
           });
+          if (!resRedo) {
+            sendJson(res, 409, { ok: false, error: 'Nothing to redo' });
+            return;
+          }
+          const clientId = readClientId(req);
           for (const [evName, evPayload] of pendingBroadcasts) {
             broadcastSse(evName, evPayload);
           }
-          broadcastSse('collab-history', { action: 'redo', entry: resRedo.entry, history: collabStore.getHistory() });
+          broadcastSse('collab-history', { action: 'redo', clientId, entry: resRedo.entry, history: collabStore.getHistory() });
           sendJson(res, 200, {
             ok: true,
             action: 'redo',

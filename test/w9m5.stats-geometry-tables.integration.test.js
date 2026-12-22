@@ -417,12 +417,13 @@ export default {
           });
           // Expected stage X: tblOrig.x=380, totalW=460 -> left=-230, cellPaddingX=18 -> leftEdge=960+380-230+18=1128, rightEdge=960+380+230-18=1552
           const alignF0 = await measureAlign();
+          // Linux FreeType renders KaTeX ~3.42px wider than Windows DirectWrite (still well below ~31px pre-fix bug).
           assert.ok(
-            Math.abs(alignF0.leftEdgeStageX - 1128) <= 3.0,
+            Math.abs(alignF0.leftEdgeStageX - 1128) <= 5.0,
             `Frame 0 left-aligned KaTeX fraction expected leftEdge=1128, got ${alignF0.leftEdgeStageX.toFixed(2)}`,
           );
           assert.ok(
-            Math.abs(alignF0.rightEdgeStageX - 1552) <= 3.0,
+            Math.abs(alignF0.rightEdgeStageX - 1552) <= 5.0,
             `Frame 0 right-aligned KaTeX fraction expected rightEdge=1552, got ${alignF0.rightEdgeStageX.toFixed(2)}`,
           );
 
@@ -435,11 +436,11 @@ export default {
           });
           const alignF5 = await measureAlign();
           assert.ok(
-            Math.abs(alignF5.leftEdgeStageX - 1128) <= 3.0,
+            Math.abs(alignF5.leftEdgeStageX - 1128) <= 5.0,
             `Frame 5 left-aligned KaTeX fraction drifted after Timeline reset: expected 1128, got ${alignF5.leftEdgeStageX.toFixed(2)}`,
           );
           assert.ok(
-            Math.abs(alignF5.rightEdgeStageX - 1552) <= 3.0,
+            Math.abs(alignF5.rightEdgeStageX - 1552) <= 5.0,
             `Frame 5 right-aligned KaTeX fraction drifted after Timeline reset: expected 1552, got ${alignF5.rightEdgeStageX.toFixed(2)}`,
           );
 

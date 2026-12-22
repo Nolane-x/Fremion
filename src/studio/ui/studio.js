@@ -36,6 +36,7 @@ import { CharacterPanelController, detectStickCharacterRigs } from '/character-p
 import { getLocale, setLocale, toggleLocale, t, applyI18nToDom } from '/i18n.js';
 import { CommandPaletteController, buildBilingualKeywords } from '/command-palette.js';
 import { createStudioPanelRegistry } from '/panel-registry.js';
+import { CollabPanelController } from '/collab-panel.js';
 
 function nfc(val) {
   if (val === undefined || val === null) return '';
@@ -114,13 +115,6 @@ const dom = {
   qaMountInspector: document.getElementById('qa-mount-inspector'),
   qaMountQa: document.getElementById('qa-mount-qa'),
   collabDockRoot: document.getElementById('collab-dock-root'),
-  collabRefreshBtn: document.getElementById('collab-refresh-btn'),
-  reviewPinModeBtn: document.getElementById('review-pin-mode-btn'),
-  collabAutoRepairBtn: document.getElementById('collab-auto-repair-btn'),
-  collabCountsRow: document.getElementById('collab-counts-row'),
-  collabPresenceList: document.getElementById('collab-presence-list'),
-  collabProposalsList: document.getElementById('collab-proposals-list'),
-  collabMessagesList: document.getElementById('collab-messages-list'),
   gizmoSnapBtn: document.getElementById('gizmo-snap-btn'),
   gizmoReadout: document.getElementById('gizmo-readout'),
   trackerSection: document.getElementById('tracker-section'),
@@ -167,10 +161,33 @@ function getDesktopToken() {
   return metaEl?.getAttribute('content') || '';
 }
 
+const FORBIDDEN_SIDECAR_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function getStudioClientId() {
+  if (state.collabPanel?.selfId) {
+    state.clientId = state.collabPanel.selfId;
+    return state.clientId;
+  }
+  if (state.clientId) return state.clientId;
+  let suffix = 'studio';
+  try {
+    if (typeof window.crypto?.getRandomValues === 'function') {
+      const buf = new Uint8Array(4);
+      window.crypto.getRandomValues(buf);
+      suffix = Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+  } catch {
+    suffix = 'studio';
+  }
+  state.clientId = `studio-client-${suffix}`;
+  return state.clientId;
+}
+
 function buildCreatorHeaders(extra = {}) {
   const headers = {
     'Content-Type': 'application/json',
     'X-Fremion-Token': getCsrfToken(),
+    'X-Fremion-Client-Id': getStudioClientId(),
     ...extra,
   };
   const desktopToken = getDesktopToken();
@@ -203,13 +220,16 @@ const state = {
   isPlaying: false,
   loopPlayback: false,
   muted: false,
-  reviewPinMode: false,
   activeLeftTab: null,
   activeRightTab: 'inspector',
   rightDockOpen: true,
   commandPalette: null,
   panelRegistry: null,
+  collabPanel: null,
   collabState: null,
+  clientId: null,
+  proposalPreview: null,
+  lastUndoSource: 'local',
   assetsCatalog: null,
   assetsError: null,
   assetsSeq: 0,
@@ -307,22 +327,52 @@ function captureEditSnapshot() {
   };
 }
 
+function getServerCollabHistory() {
+  const h = state.collabPanel?.getHistory?.() ?? state.collabState?.history;
+  if (!h || typeof h !== 'object') {
+    return { cursor: 0, total: 0, canUndo: false, canRedo: false, entries: [] };
+  }
+  return h;
+}
+
 function updateUndoRedoUi() {
-  const undoLen = state.history.undoStack.length;
-  const redoLen = state.history.redoStack.length;
+  const localUndoLen = state.history.undoStack.length;
+  const localRedoLen = state.history.redoStack.length;
+  const localOnlyUndoLen = state.history.undoStack.filter((e) => !e.serverSynced).length;
+  const localOnlyRedoLen = state.history.redoStack.filter((e) => !e.serverSynced).length;
+  const serverHist = getServerCollabHistory();
+  const canUseServerRedo = Boolean(serverHist.canRedo)
+    && (state.lastUndoSource === 'server' || (localUndoLen === 0 && localRedoLen === 0));
+  const canUndo = localUndoLen > 0 || Boolean(serverHist.canUndo);
+  const canRedo = localRedoLen > 0 || canUseServerRedo;
+  const serverUndoLen = serverHist.cursor || 0;
+  const undoCount = serverUndoLen > 0 ? localOnlyUndoLen + serverUndoLen : localUndoLen;
+  const serverRedoLen = canUseServerRedo ? Math.max(0, (serverHist.total || 0) - serverUndoLen) : 0;
+  const redoCount = serverRedoLen > 0 ? localOnlyRedoLen + serverRedoLen : localRedoLen;
   if (dom.undoBtn) {
-    dom.undoBtn.disabled = undoLen === 0 || state.history.isApplying;
-    dom.undoBtn.dataset.undoCount = String(undoLen);
+    dom.undoBtn.disabled = !canUndo || state.history.isApplying;
+    dom.undoBtn.dataset.undoCount = String(undoCount);
   }
   if (dom.redoBtn) {
-    dom.redoBtn.disabled = redoLen === 0 || state.history.isApplying;
-    dom.redoBtn.dataset.redoCount = String(redoLen);
+    dom.redoBtn.disabled = !canRedo || state.history.isApplying;
+    dom.redoBtn.dataset.redoCount = String(redoCount);
   }
+}
+
+function reconcileLocalStacksForServerTarget(target) {
+  if (!target) return;
+  const match = target === 'layout'
+    ? (e) => e.kind === 'layout'
+    : (target === 'timings' ? (e) => e.kind === 'timings' || e.kind === 'easing' || e.kind === 'marker' : null);
+  if (!match) return;
+  state.history.undoStack = state.history.undoStack.filter((e) => !match(e));
+  state.history.redoStack = state.history.redoStack.filter((e) => !match(e));
 }
 
 function clearUndoHistory() {
   state.history.undoStack.length = 0;
   state.history.redoStack.length = 0;
+  state.lastUndoSource = 'local';
   state.gizmoIkPreDragSnap = null;
   state.orbitPreDragSnap = null;
   state.markerDragEditBefore = null;
@@ -374,7 +424,7 @@ function recordFinishedRenderJob(jobId) {
   }
 }
 
-function pushUndoEntry(label, before, after, kind = 'edit') {
+function pushUndoEntry(label, before, after, kind = 'edit', meta = {}) {
   if (state.history.isApplying || !before || !after) return;
   if (JSON.stringify(before) === JSON.stringify(after)) return;
   state.history.undoStack.push({
@@ -382,11 +432,14 @@ function pushUndoEntry(label, before, after, kind = 'edit') {
     kind,
     before,
     after,
+    serverSynced: Boolean(meta?.serverSynced),
+    historyEntryId: meta?.historyEntryId || null,
   });
   while (state.history.undoStack.length > state.history.maxHistory) {
     state.history.undoStack.shift();
   }
   state.history.redoStack.length = 0;
+  state.lastUndoSource = 'local';
   updateUndoRedoUi();
 }
 
@@ -395,21 +448,44 @@ async function applyEditSnapshot(snapshot, kind = 'edit') {
   const tl = state.compCtx.timeline;
   const stage = state.compCtx.stage;
 
+  const hadPreview = Boolean(state.proposalPreview);
+  if (hadPreview) {
+    state.proposalPreview = null;
+    state.collabPanel?.clearPreview({ silent: true });
+  }
+  const restoreStageFromSidecar = () => {
+    if (state.baseLayoutDefaults) {
+      applyLayoutToStage(stage, tl, state.baseLayoutDefaults, { isBaseReset: true });
+    }
+    if (state.layoutSidecar) {
+      applyLayoutToStage(stage, tl, state.layoutSidecar);
+    }
+  };
+
   // 1. Persist layout sidecar FIRST when kind === 'layout' so server failure aborts cleanly without desyncing UI
   if (snapshot.layoutSidecar) {
     let nextLayout = clonePlainJson(snapshot.layoutSidecar);
     let nextSpatialWorld = null;
     if (kind === 'layout') {
-      const res = await fetch('/api/layout', {
-        method: 'POST',
-        headers: buildCreatorHeaders(),
-        body: JSON.stringify(nextLayout),
-      });
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.error || `Layout sync failed (HTTP ${res.status})`);
+      let data;
+      try {
+        const res = await fetch('/api/layout', {
+          method: 'POST',
+          headers: buildCreatorHeaders(),
+          body: JSON.stringify(nextLayout),
+        });
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({}));
+          throw new Error(errJson.error || `Layout sync failed (HTTP ${res.status})`);
+        }
+        data = await res.json();
+      } catch (err) {
+        if (hadPreview) {
+          restoreStageFromSidecar();
+          renderCurrentFrame();
+        }
+        throw err;
       }
-      const data = await res.json();
       state.lastLocalCommitVersion = data.version;
       state.sceneVersion = data.version;
       if (data.layout) nextLayout = data.layout;
@@ -423,6 +499,8 @@ async function applyEditSnapshot(snapshot, kind = 'edit') {
       applyLayoutToStage(stage, tl, state.baseLayoutDefaults, { isBaseReset: true });
     }
     applyLayoutToStage(stage, tl, state.layoutSidecar);
+  } else if (hadPreview) {
+    restoreStageFromSidecar();
   }
 
   // 2. Persist timings sidecar FIRST when kind === 'timings' | 'easing' | 'marker' so server failure aborts cleanly
@@ -522,8 +600,43 @@ async function applyEditSnapshot(snapshot, kind = 'edit') {
 }
 
 async function performUndo() {
-  if (state.history.isApplying || state.history.undoStack.length === 0) return;
+  if (state.history.isApplying) return;
+  const localCanUndo = state.history.undoStack.length > 0;
+  const serverCanUndo = Boolean(getServerCollabHistory().canUndo);
+  if (!localCanUndo && !serverCanUndo) return;
+
+  if ((state.lastUndoSource === 'server' && serverCanUndo) || (!localCanUndo && serverCanUndo)) {
+    state.history.isApplying = true;
+    updateUndoRedoUi();
+    try {
+      await state.collabPanel?.performServerUndo();
+    } finally {
+      state.history.isApplying = false;
+      updateUndoRedoUi();
+    }
+    return;
+  }
+
   const entry = state.history.undoStack[state.history.undoStack.length - 1];
+  const serverHist = getServerCollabHistory();
+  const topServer = serverHist.entries?.[serverHist.cursor - 1];
+  if (entry?.serverSynced && entry.historyEntryId && topServer?.id === entry.historyEntryId && state.collabPanel) {
+    state.history.isApplying = true;
+    updateUndoRedoUi();
+    try {
+      const ok = await state.collabPanel.performServerUndo({ skipLocalReconcile: true });
+      if (ok) {
+        state.history.undoStack.pop();
+        state.history.redoStack.push(entry);
+        state.lastUndoSource = 'local';
+      }
+    } finally {
+      state.history.isApplying = false;
+      updateUndoRedoUi();
+    }
+    return;
+  }
+
   state.history.isApplying = true;
   updateUndoRedoUi();
   try {
@@ -541,8 +654,45 @@ async function performUndo() {
 }
 
 async function performRedo() {
-  if (state.history.isApplying || state.history.redoStack.length === 0) return;
+  if (state.history.isApplying) return;
+  const localUndoLen = state.history.undoStack.length;
+  const localCanRedo = state.history.redoStack.length > 0;
+  const serverHist = getServerCollabHistory();
+  const serverCanRedo = Boolean(serverHist.canRedo);
+  const allowServerRedo = serverCanRedo && (state.lastUndoSource === 'server' || (localUndoLen === 0 && !localCanRedo));
+  if (!localCanRedo && !allowServerRedo) return;
+
+  if (allowServerRedo && (state.lastUndoSource === 'server' || !localCanRedo)) {
+    state.history.isApplying = true;
+    updateUndoRedoUi();
+    try {
+      await state.collabPanel?.performServerRedo();
+    } finally {
+      state.history.isApplying = false;
+      updateUndoRedoUi();
+    }
+    return;
+  }
+
   const entry = state.history.redoStack[state.history.redoStack.length - 1];
+  const nextServer = serverHist.entries?.[serverHist.cursor];
+  if (entry?.serverSynced && entry.historyEntryId && nextServer?.id === entry.historyEntryId && state.collabPanel) {
+    state.history.isApplying = true;
+    updateUndoRedoUi();
+    try {
+      const ok = await state.collabPanel.performServerRedo({ skipLocalReconcile: true });
+      if (ok) {
+        state.history.redoStack.pop();
+        state.history.undoStack.push(entry);
+        state.lastUndoSource = 'local';
+      }
+    } finally {
+      state.history.isApplying = false;
+      updateUndoRedoUi();
+    }
+    return;
+  }
+
   state.history.isApplying = true;
   updateUndoRedoUi();
   try {
@@ -1888,14 +2038,16 @@ function renderCurrentFrame() {
   state.waveform?.draw();
   state.gizmo?.render();
   state.minimap?.draw();
+  state.collabPanel?.renderCanvasPins();
   renderQaPass(frame);
 }
 
-function seekToFrame(targetFrame) {
+function seekToFrame(targetFrame, { emitPresence = true } = {}) {
   const maxFrame = Math.max(0, state.durationInFrames - 1);
   const clamped = clampInt(targetFrame, 0, maxFrame);
   state.currentFrame = clamped;
   renderCurrentFrame();
+  state.collabPanel?.onFrameChanged(clamped, { emitPresence, renderPins: false });
 
   if (state.player && !state.isPlaying && state.audioPreparedVersion === state.sceneVersion) {
     state.player.seek(clamped, { unit: 'frame', fps: state.fps, audition: false }).catch(() => {});
@@ -2278,151 +2430,93 @@ function setRightTab(tabName) {
   }
 }
 
+function mergeLayoutPatchForPreview(baseLayout, patch) {
+  const merged = {
+    version: 1,
+    nodes: clonePlainJson(baseLayout?.nodes ?? {}),
+    waypoints: clonePlainJson(baseLayout?.waypoints ?? {}),
+  };
+  if (patch?.nodes && typeof patch.nodes === 'object') {
+    for (const [id, val] of Object.entries(patch.nodes)) {
+      if (FORBIDDEN_SIDECAR_KEYS.has(id) || !val || typeof val !== 'object') continue;
+      const cur = merged.nodes[id] && typeof merged.nodes[id] === 'object' ? merged.nodes[id] : {};
+      const nextNode = { ...cur };
+      for (const [prop, pVal] of Object.entries(val)) {
+        if (FORBIDDEN_SIDECAR_KEYS.has(prop)) continue;
+        if (prop === 'camera3d' && pVal && typeof pVal === 'object') {
+          const nextCam = { ...(cur.camera3d || {}) };
+          for (const [cProp, cVal] of Object.entries(pVal)) {
+            if (!FORBIDDEN_SIDECAR_KEYS.has(cProp)) nextCam[cProp] = clonePlainJson(cVal);
+          }
+          nextNode.camera3d = nextCam;
+        } else {
+          nextNode[prop] = clonePlainJson(pVal);
+        }
+      }
+      merged.nodes[id] = nextNode;
+    }
+  }
+  if (patch?.waypoints && typeof patch.waypoints === 'object') {
+    for (const [id, val] of Object.entries(patch.waypoints)) {
+      if (FORBIDDEN_SIDECAR_KEYS.has(id) || !val || typeof val !== 'object') continue;
+      const cur = merged.waypoints[id] && typeof merged.waypoints[id] === 'object' ? merged.waypoints[id] : {};
+      const nextWp = { ...cur };
+      for (const [prop, pVal] of Object.entries(val)) {
+        if (!FORBIDDEN_SIDECAR_KEYS.has(prop)) nextWp[prop] = clonePlainJson(pVal);
+      }
+      merged.waypoints[id] = nextWp;
+    }
+  }
+  return merged;
+}
+
+function applyProposalPreview(proposal) {
+  const stage = state.compCtx?.stage;
+  const tl = state.compCtx?.timeline;
+  if (!stage) return;
+
+  if (!proposal || proposal.target !== 'layout' || !proposal.patch) {
+    if (!state.proposalPreview) return;
+    state.proposalPreview = null;
+    if (state.baseLayoutDefaults) {
+      applyLayoutToStage(stage, tl, state.baseLayoutDefaults, { isBaseReset: true });
+    }
+    if (state.layoutSidecar) {
+      applyLayoutToStage(stage, tl, state.layoutSidecar);
+    }
+    renderCurrentFrame();
+    return;
+  }
+
+  const mergedLayout = mergeLayoutPatchForPreview(state.layoutSidecar, proposal.patch);
+  state.proposalPreview = { proposalId: proposal.id, mergedLayout };
+  if (state.baseLayoutDefaults) {
+    applyLayoutToStage(stage, tl, state.baseLayoutDefaults, { isBaseReset: true });
+  }
+  applyLayoutToStage(stage, tl, mergedLayout);
+  renderCurrentFrame();
+}
+
 function renderCollabDock() {
-  const c = state.collabState;
-  const presence = Array.isArray(c?.presence) ? c.presence : [];
-  const annotations = Array.isArray(c?.annotations) ? c.annotations : [];
-  const proposals = Array.isArray(c?.proposals) ? c.proposals : [];
-  const messages = Array.isArray(c?.messages) ? c.messages : [];
-
-  const humans = presence.filter((p) => p.role === 'human').length;
-  const agents = presence.filter((p) => p.role === 'agent').length;
-  const openPins = annotations.filter((a) => a.status !== 'resolved').length;
-  const pendingProps = proposals.filter((p) => p.status === 'pending').length;
-  const attentionCount = openPins + pendingProps;
-
-  if (dom.collabPresencePill && dom.collabPresenceText) {
-    let pState = 'solo';
-    let label = t('presence.solo');
-    if (agents > 0) {
-      pState = 'agent';
-      label = humans > 0
-        ? `${humans} ${t('presence.human')} · ${agents} ${t('presence.ai')}`
-        : `${agents} ${t('presence.ai')}`;
-    } else if (humans > 0) {
-      pState = 'active';
-      label = `${humans} ${t('presence.human')} · ${t('presence.online')}`;
-    }
-    dom.collabPresencePill.dataset.collabState = pState;
-    dom.collabPresenceText.textContent = nfc(label);
-    dom.collabPresencePill.title = pState === 'solo'
-      ? t('presence.idle')
-      : nfc(`${label} · ${t('dock.collab')}`);
-  }
-
-  if (dom.collabBadge) {
-    dom.collabBadge.textContent = String(attentionCount);
-    dom.collabBadge.hidden = attentionCount === 0;
-  }
-
-  if (dom.collabCountsRow) {
-    dom.collabCountsRow.textContent = '';
-    const stats = [
-      [openPins, t('collab.annotationsLabel')],
-      [pendingProps, t('collab.proposalsLabel')],
-      [messages.length, t('collab.messagesLabel')],
-    ];
-    for (const [val, lbl] of stats) {
-      const box = document.createElement('div');
-      box.className = 'fm-collab-stat';
-      const vEl = document.createElement('span');
-      vEl.className = 'fm-collab-stat-val';
-      vEl.textContent = String(val);
-      const lEl = document.createElement('span');
-      lEl.className = 'fm-collab-stat-lbl';
-      lEl.textContent = nfc(lbl);
-      box.appendChild(vEl);
-      box.appendChild(lEl);
-      dom.collabCountsRow.appendChild(box);
-    }
-  }
-
-  if (dom.collabPresenceList) {
-    dom.collabPresenceList.textContent = '';
-    if (presence.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'fm-char-empty';
-      empty.textContent = t('collab.noPresence');
-      dom.collabPresenceList.appendChild(empty);
-    } else {
-      for (const p of presence) {
-        const card = document.createElement('div');
-        card.className = 'fm-collab-card';
-        const head = document.createElement('div');
-        head.className = 'fm-collab-card-head';
-        const role = document.createElement('span');
-        role.className = `fm-collab-role is-${p.role === 'agent' ? 'agent' : 'human'}`;
-        role.textContent = `${nfc(p.name)} (${p.role === 'agent' ? t('presence.ai') : t('presence.human')})`;
-        const meta = document.createElement('span');
-        meta.textContent = `${nfc(p.status || 'idle')} · f${Number.isInteger(p.activeFrame) ? p.activeFrame : 0}`;
-        head.appendChild(role);
-        head.appendChild(meta);
-        card.appendChild(head);
-        dom.collabPresenceList.appendChild(card);
-      }
-    }
-  }
-
-  if (dom.collabProposalsList) {
-    dom.collabProposalsList.textContent = '';
-    if (proposals.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'fm-char-empty';
-      empty.textContent = t('collab.noProposals');
-      dom.collabProposalsList.appendChild(empty);
-    } else {
-      for (const prop of proposals.slice(-4).reverse()) {
-        const card = document.createElement('div');
-        card.className = 'fm-collab-card';
-        const head = document.createElement('div');
-        head.className = 'fm-collab-card-head';
-        const title = document.createElement('span');
-        title.textContent = nfc(prop.title || prop.id);
-        const st = document.createElement('span');
-        st.textContent = nfc(prop.status || 'pending');
-        head.appendChild(title);
-        head.appendChild(st);
-        card.appendChild(head);
-        dom.collabProposalsList.appendChild(card);
-      }
-    }
-  }
-
-  if (dom.collabMessagesList) {
-    dom.collabMessagesList.textContent = '';
-    if (messages.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'fm-char-empty';
-      empty.textContent = t('collab.noMessages');
-      dom.collabMessagesList.appendChild(empty);
-    } else {
-      for (const msg of messages.slice(-5).reverse()) {
-        const card = document.createElement('div');
-        card.className = 'fm-collab-card';
-        const head = document.createElement('div');
-        head.className = 'fm-collab-card-head';
-        const who = document.createElement('span');
-        who.textContent = nfc(msg.author?.name || msg.author?.role || 'user');
-        head.appendChild(who);
-        const body = document.createElement('div');
-        body.textContent = nfc(msg.text || '');
-        card.appendChild(head);
-        card.appendChild(body);
-        dom.collabMessagesList.appendChild(card);
-      }
-    }
+  if (state.collabPanel) {
+    state.collabPanel.setState(state.collabState);
   }
 }
 
 async function refreshCollabState() {
+  if (state.collabPanel) {
+    const data = await state.collabPanel.refreshState();
+    if (data) state.collabState = data;
+    return data;
+  }
   try {
     const res = await fetch('/api/collab/state', { cache: 'no-store' });
-    if (!res.ok) return;
+    if (!res.ok) return null;
     const data = await res.json();
     state.collabState = data;
-    renderCollabDock();
+    return data;
   } catch {
-    // ignore transient collab fetch errors
+    return null;
   }
 }
 
@@ -2469,7 +2563,7 @@ function updateLanguageUi() {
   syncCharacterDirectorSectionUi(state.characterRigCount);
   state.characterPanel?.refreshI18n();
   state.dopeSheet?.refreshI18n();
-  renderCollabDock();
+  state.collabPanel?.refreshI18n();
   renderLeftScenes();
   renderLeftOutliner();
   renderLeftAssets();
@@ -2691,7 +2785,58 @@ function buildPaletteCommands() {
       label: t('cmd.togglePinMode'),
       keywords: buildBilingualKeywords('cmd.togglePinMode', 'review pin annotation'),
       shortcut: 'P',
-      run: () => dom.reviewPinModeBtn?.click(),
+      run: () => state.collabPanel?.togglePinMode(),
+    },
+    {
+      id: 'collab-tab-proposals',
+      groupLabel: gCollab,
+      label: t('cmd.collabTabProposals'),
+      keywords: buildBilingualKeywords('cmd.collabTabProposals', 'proposals queue diff ai'),
+      run: () => {
+        setRightTab('collab');
+        state.collabPanel?.setSubTab('proposals');
+      },
+    },
+    {
+      id: 'collab-tab-pins',
+      groupLabel: gCollab,
+      label: t('cmd.collabTabPins'),
+      keywords: buildBilingualKeywords('cmd.collabTabPins', 'review pins annotations'),
+      run: () => {
+        setRightTab('collab');
+        state.collabPanel?.setSubTab('pins');
+      },
+    },
+    {
+      id: 'collab-tab-thread',
+      groupLabel: gCollab,
+      label: t('cmd.collabTabThread'),
+      keywords: buildBilingualKeywords('cmd.collabTabThread', 'ai thread chat messages'),
+      run: () => {
+        setRightTab('collab');
+        state.collabPanel?.setSubTab('thread');
+      },
+    },
+    {
+      id: 'collab-copy-mcp',
+      groupLabel: gCollab,
+      label: t('cmd.collabCopyMcp'),
+      keywords: buildBilingualKeywords('cmd.collabCopyMcp', 'copy mcp config json'),
+      run: () => state.collabPanel?.copyMcpConfig(),
+    },
+    {
+      id: 'collab-undo',
+      groupLabel: gCollab,
+      label: t('cmd.collabUndo'),
+      keywords: buildBilingualKeywords('cmd.collabUndo', 'undo server collab history'),
+      run: () => state.collabPanel?.performServerUndo(),
+    },
+    {
+      id: 'collab-redo',
+      groupLabel: gCollab,
+      label: t('cmd.collabRedo'),
+      keywords: buildBilingualKeywords('cmd.collabRedo', 'redo server collab history'),
+      run: () => state.collabPanel?.performServerRedo(),
     },
     {
       id: 'run-full-audit',
@@ -2710,7 +2855,7 @@ function buildPaletteCommands() {
       keywords: buildBilingualKeywords('cmd.requestAutoRepair', 'auto repair ai proposal'),
       run: () => {
         setRightTab('collab');
-        dom.collabAutoRepairBtn?.click();
+        state.collabPanel?.requestAutoRepair();
       },
     },
     {
@@ -3264,7 +3409,16 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
   await refreshWaveformPeaks();
   if (loadSeq !== state.loadSeq) return;
 
+  state.proposalPreview = null;
+  if (!preserveFrame) {
+    state.collabPanel?.resetSceneState();
+    state.collabState = null;
+    refreshCollabState().catch(() => {});
+  } else {
+    state.collabPanel?.clearPreview({ silent: true });
+  }
   document.documentElement.dataset.fmReady = 'true';
+  state.collabPanel?.scheduleHumanPresence({ status: 'idle', immediate: true });
   setStatusKey('status.loadedScene', { id });
 }
 
@@ -3321,6 +3475,7 @@ function initStudioControllers() {
       getCurrentFrame: () => state.currentFrame,
       getDurationInFrames: () => state.durationInFrames,
       getRippleMode: () => state.rippleMode,
+      onMarkersRendered: () => state.collabPanel?.renderTimelinePins(),
       onSeek: (targetFrame) => {
         if (state.isPlaying) pausePlayback();
         if (targetFrame !== state.currentFrame) {
@@ -3531,6 +3686,7 @@ function initStudioControllers() {
           }
         }
         renderInspector();
+        state.collabPanel?.onSelectionChanged(sel?.kind === 'node' ? sel.id : null);
       },
       onPreviewCamera3D: ({ id, camera3d, cancelled }) => {
         if (!id || !state.compCtx?.stage) return;
@@ -3555,6 +3711,10 @@ function initStudioControllers() {
       },
       onCommitCamera3D: async ({ id, camera3d, reset }) => {
         if (!id || (!reset && !camera3d)) return;
+        if (state.proposalPreview) {
+          state.proposalPreview = null;
+          state.collabPanel?.clearPreview({ silent: true });
+        }
         const nid = nfc(id);
         const beforeSnap = state.orbitPreDragSnap ?? captureEditSnapshot();
         state.orbitPreDragSnap = null;
@@ -3610,7 +3770,13 @@ function initStudioControllers() {
             applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, state.baseLayoutDefaults, { isBaseReset: true });
           }
           applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, data.layout);
-          pushUndoEntry(reset ? `Reset Orbit 3D ${nid}` : `Orbit 3D ${nid}`, beforeSnap, captureEditSnapshot(), 'layout');
+          pushUndoEntry(
+            reset ? `Reset Orbit 3D ${nid}` : `Orbit 3D ${nid}`,
+            beforeSnap,
+            captureEditSnapshot(),
+            'layout',
+            { serverSynced: Boolean(data.historyEntry), historyEntryId: data.historyEntry?.id ?? null },
+          );
           renderCurrentFrame();
           setStatus(`${reset ? 'Reset' : 'Saved'} 3D orbit (${nid})`);
         } catch (err) {
@@ -3710,6 +3876,10 @@ function initStudioControllers() {
       },
       onCommitTransform: async ({ kind, id, patch }) => {
         if (!patch) return;
+        if (state.proposalPreview) {
+          state.proposalPreview = null;
+          state.collabPanel?.clearPreview({ silent: true });
+        }
         const beforeSnap = captureEditSnapshot();
         const nextLayout = {
           version: 1,
@@ -3735,6 +3905,11 @@ function initStudioControllers() {
           });
           if (!res.ok) {
             const errJson = await res.json().catch(() => ({}));
+            if (state.baseLayoutDefaults) {
+              applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, state.baseLayoutDefaults, { isBaseReset: true });
+            }
+            applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, state.layoutSidecar);
+            renderCurrentFrame();
             setStatus(`Layout save failed: ${errJson.error || res.status}`, true);
             return;
           }
@@ -3742,6 +3917,9 @@ function initStudioControllers() {
           state.lastLocalCommitVersion = data.version;
           state.sceneVersion = data.version;
           state.layoutSidecar = data.layout;
+          if (state.baseLayoutDefaults) {
+            applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, state.baseLayoutDefaults, { isBaseReset: true });
+          }
           applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, data.layout);
           if (data.spatialWorld) {
             state.spatialWorld = extractClientSpatialWorld(
@@ -3750,11 +3928,22 @@ function initStudioControllers() {
               data.spatialWorld,
             );
           }
-          pushUndoEntry(`Move ${kind}:${id}`, beforeSnap, captureEditSnapshot(), 'layout');
+          pushUndoEntry(
+            `Move ${kind}:${id}`,
+            beforeSnap,
+            captureEditSnapshot(),
+            'layout',
+            { serverSynced: Boolean(data.historyEntry), historyEntryId: data.historyEntry?.id ?? null },
+          );
           renderMarkers();
           renderCurrentFrame();
           setStatus(`Saved layout (${kind}:${id})`);
         } catch (err) {
+          if (state.baseLayoutDefaults) {
+            applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, state.baseLayoutDefaults, { isBaseReset: true });
+          }
+          applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, state.layoutSidecar);
+          renderCurrentFrame();
           setStatus(`Layout commit error: ${err?.message || 'error'}`, true);
         }
       },
@@ -3885,7 +4074,13 @@ function initStudioControllers() {
           const data = await res.json();
           state.lastLocalCommitVersion = data.version;
           state.sceneVersion = data.version;
-          pushUndoEntry(`Nudge ${nudge.kind}:${nudge.id}`, beforeSnap, captureEditSnapshot(), 'timings');
+          pushUndoEntry(
+            `Nudge ${nudge.kind}:${nudge.id}`,
+            beforeSnap,
+            captureEditSnapshot(),
+            'timings',
+            { serverSynced: Boolean(data.historyEntry), historyEntryId: data.historyEntry?.id ?? null },
+          );
           syncSceneDurationFromTimeline();
           renderMarkers();
           state.curveEditor?.refreshTweens();
@@ -4132,6 +4327,62 @@ function initStudioControllers() {
     syncCharacterDirectorSectionUi(0);
   }
 
+  if (dom.collabDockRoot && !state.collabPanel) {
+    state.collabPanel = new CollabPanelController({
+      rootEl: dom.collabDockRoot,
+      presencePillEl: dom.collabPresencePill,
+      presenceTextEl: dom.collabPresenceText,
+      badgeEl: dom.collabBadge,
+      pinOverlayEl: dom.pinOverlay,
+      timelinePinTrackEl: dom.waveformMarkerTrack,
+      panelRegistry: state.panelRegistry,
+      t,
+      buildHeaders: buildCreatorHeaders,
+      getSceneContext: () => ({
+        stage: state.compCtx?.stage ?? null,
+        timeline: state.compCtx?.timeline ?? null,
+        comp: state.comp ?? null,
+        compCtx: state.compCtx ?? null,
+        width: state.width,
+        height: state.height,
+        fps: state.fps,
+        durationInFrames: state.durationInFrames,
+        currentFrame: state.currentFrame,
+        layoutSidecar: state.layoutSidecar,
+        baseLayoutDefaults: state.baseLayoutDefaults,
+        spatialWorld: state.spatialWorld,
+        selectedNodeId: state.gizmo?.selected?.kind === 'node' ? state.gizmo.selected.id : null,
+        scenePath: state.sceneMeta?.scenePath ?? null,
+        sceneName: state.sceneMeta?.id ?? '',
+        mcpEntryPath: state.sceneMeta?.mcpEntryPath ?? '',
+      }),
+      onSeek: (targetFrame) => {
+        if (state.isPlaying) pausePlayback();
+        seekToFrame(targetFrame);
+      },
+      onSelectNode: (nodeId) => {
+        if (nodeId) state.gizmo?.selectNode(nodeId);
+      },
+      onPreviewLayout: (proposal) => {
+        applyProposalPreview(proposal);
+      },
+      onStatus: (msg, isError = false) => setStatus(msg, isError),
+      onOpenCollabTab: () => setRightTab('collab'),
+      onSyncHistoryUi: () => updateUndoRedoUi(),
+      onServerHistoryApplied: (_action, entry, opts) => {
+        state.lastUndoSource = 'server';
+        if (!opts?.skipLocalReconcile) {
+          reconcileLocalStacksForServerTarget(entry?.target);
+        }
+        updateUndoRedoUi();
+      },
+      onPinModeChanged: (active) => {
+        setStatusKey(active ? 'status.pinModeOn' : 'status.pinModeOff', { label: t('collab.pinMode') });
+        if (state.lastStatus) state.lastStatus.labelKey = 'collab.pinMode';
+      },
+    });
+  }
+
   if (!state.commandPalette) {
     state.commandPalette = new CommandPaletteController({
       getCommands: () => buildPaletteCommands(),
@@ -4324,43 +4575,6 @@ function bindEvents() {
     });
   }
 
-  dom.collabRefreshBtn?.addEventListener('click', () => {
-    refreshCollabState().catch(() => {});
-  });
-
-  dom.reviewPinModeBtn?.addEventListener('click', () => {
-    state.reviewPinMode = !state.reviewPinMode;
-    dom.reviewPinModeBtn.setAttribute('aria-pressed', String(state.reviewPinMode));
-    if (dom.pinOverlay) {
-      dom.pinOverlay.hidden = !state.reviewPinMode;
-    }
-    setStatusKey(state.reviewPinMode ? 'status.pinModeOn' : 'status.pinModeOff', { label: t('collab.pinMode') });
-    if (state.lastStatus) state.lastStatus.labelKey = 'collab.pinMode';
-  });
-
-  dom.collabAutoRepairBtn?.addEventListener('click', async () => {
-    dom.collabAutoRepairBtn.disabled = true;
-    try {
-      const res = await fetch('/api/collab/auto-repair', {
-        method: 'POST',
-        headers: buildCreatorHeaders(),
-        body: '{}',
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setStatusKey('status.autoRepairFailed', { error: data.error || res.status }, true);
-        return;
-      }
-      await refreshCollabState();
-      const count = Array.isArray(data.proposals) ? data.proposals.length : 0;
-      setStatusKey('status.autoRepairDone', { count });
-    } catch (err) {
-      setStatusKey('status.autoRepairFailed', { error: err?.message || 'error' }, true);
-    } finally {
-      if (dom.collabAutoRepairBtn) dom.collabAutoRepairBtn.disabled = false;
-    }
-  });
-
   if (dom.timelineResizer && dom.timelineBar) {
     const applyTimelineHeight = (nextH) => {
       const { minH, maxH } = getTimelineHeightBounds();
@@ -4427,6 +4641,14 @@ function bindEvents() {
     const rawKey = String(ev.key || '');
     const key = rawKey.toLowerCase();
 
+    if (state.collabPanel?.isMcpPopoverOpen) {
+      if (rawKey === 'Escape') {
+        ev.preventDefault();
+        state.collabPanel.closeMcpPopover();
+      }
+      return;
+    }
+
     if (mod && !ev.altKey && key === 'k') {
       ev.preventDefault();
       state.commandPalette?.toggle();
@@ -4442,8 +4664,19 @@ function bindEvents() {
     }
 
     if (rawKey === 'Escape') {
+      if (state.collabPanel?.isComposerOpen) {
+        state.collabPanel.handleEscape();
+        ev.preventDefault();
+        return;
+      }
       if (dom.curvePopover && !dom.curvePopover.hidden) {
+        ev.preventDefault();
         state.curveEditor?.close();
+        return;
+      }
+      if (state.collabPanel?.handleEscape()) {
+        ev.preventDefault();
+        return;
       }
       return;
     }
@@ -4521,7 +4754,7 @@ function bindEvents() {
       dom.qaOverlayBtn?.click();
     } else if (key === 'p') {
       ev.preventDefault();
-      dom.reviewPinModeBtn?.click();
+      state.collabPanel?.togglePinMode();
     }
   });
 
@@ -4848,6 +5081,8 @@ function bindEvents() {
     if (data.version === state.lastLocalCommitVersion) return;
 
     if (data.kind === 'layout' && data.layout) {
+      state.proposalPreview = null;
+      state.collabPanel?.clearPreview({ silent: true });
       state.layoutSidecar = data.layout;
       if (state.baseLayoutDefaults) {
         applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, state.baseLayoutDefaults, { isBaseReset: true });
@@ -4941,8 +5176,28 @@ function bindEvents() {
   es.addEventListener('scene-created', () => {
     refreshSceneList().catch(() => {});
   });
-  for (const collabEvt of ['collab-presence', 'collab-annotation', 'collab-proposal', 'collab-message', 'collab-history']) {
-    es.addEventListener(collabEvt, () => {
+  es.addEventListener('collab-presence', (ev) => {
+    let info = null;
+    try { info = JSON.parse(ev.data || '{}'); } catch { info = null; }
+    if (Array.isArray(info?.active) && state.collabPanel) {
+      state.collabPanel.setPresence(info.active);
+      return;
+    }
+    refreshCollabState().catch(() => {});
+  });
+  for (const collabEvt of ['collab-annotation', 'collab-proposal', 'collab-message', 'collab-history']) {
+    es.addEventListener(collabEvt, (ev) => {
+      if (collabEvt === 'collab-history') {
+        let info = null;
+        try { info = JSON.parse(ev.data || '{}'); } catch { info = null; }
+        const isSelfHistory = info?.clientId && info.clientId === getStudioClientId();
+        if (!isSelfHistory) {
+          state.lastUndoSource = 'server';
+          if ((info?.action === 'undo' || info?.action === 'redo') && !state.history.isApplying) {
+            reconcileLocalStacksForServerTarget(info?.entry?.target);
+          }
+        }
+      }
       refreshCollabState().catch(() => {});
     });
   }
@@ -4951,7 +5206,9 @@ function bindEvents() {
     try { info = JSON.parse(ev.data || '{}'); } catch { info = null; }
     if (Number.isInteger(info?.frame)) {
       if (state.isPlaying) pausePlayback();
-      seekToFrame(info.frame);
+      seekToFrame(info.frame, { emitPresence: false });
+      const actorName = nfc(info?.author?.name || t('presence.ai'));
+      setStatusKey('status.agentSeek', { name: actorName, frame: info.frame });
     }
   });
 
@@ -4960,6 +5217,10 @@ function bindEvents() {
     if (state.commandPalette) {
       state.commandPalette.dispose();
       state.commandPalette = null;
+    }
+    if (state.collabPanel) {
+      state.collabPanel.dispose();
+      state.collabPanel = null;
     }
     if (state.eventSource) {
       try {

@@ -478,6 +478,7 @@ export class CollabStore {
 
     this._writeSeq = 0;
     this._saveQueue = Promise.resolve();
+    this._historyLock = Promise.resolve();
   }
 
   _nextSeq() {
@@ -656,66 +657,102 @@ export class CollabStore {
     };
   }
 
-  undo(applyCallback = null) {
+  _runHistoryOp(fn) {
+    const run = this._historyLock.catch(() => {}).then(fn);
+    this._historyLock = run.catch(() => {});
+    return run;
+  }
+
+  undo(applyCallback = null, rollbackCallback = null) {
     if (applyCallback !== null && applyCallback !== undefined && typeof applyCallback !== 'function') {
       throw makeError(400, 'CollabStore.undo applyCallback must be a function');
     }
-    if (this.historyCursor <= 0) {
-      return typeof applyCallback === 'function' ? Promise.resolve(null) : null;
+    if (rollbackCallback !== null && rollbackCallback !== undefined && typeof rollbackCallback !== 'function') {
+      throw makeError(400, 'CollabStore.undo rollbackCallback must be a function');
     }
-
-    const prevCursor = this.historyCursor;
-    const entry = this.history[prevCursor - 1];
-    const restorePayload = cloneJson(entry.before);
-    const result = { entry: cloneJson(entry), restorePayload };
-
-    this.historyCursor = prevCursor - 1;
-
     if (typeof applyCallback !== 'function') {
-      return result;
+      if (this.historyCursor <= 0) return null;
+      const prevCursor = this.historyCursor;
+      const entry = this.history[prevCursor - 1];
+      const restorePayload = cloneJson(entry.before);
+      this.historyCursor = prevCursor - 1;
+      return { entry: cloneJson(entry), restorePayload };
     }
 
-    return (async () => {
+    return this._runHistoryOp(async () => {
+      if (this.historyCursor <= 0) return null;
+      const prevCursor = this.historyCursor;
+      const prevSeq = this.seq;
+      const prevAnnotations = cloneJson(this.annotations);
+      const prevProposals = cloneJson(this.proposals);
+      const entry = this.history[prevCursor - 1];
+      const restorePayload = cloneJson(entry.before);
+      const result = { entry: cloneJson(entry), restorePayload };
+      this.historyCursor = prevCursor - 1;
+      let outcome = null;
       try {
-        await applyCallback(restorePayload, cloneJson(entry), 'undo');
+        outcome = await applyCallback(restorePayload, cloneJson(entry), 'undo');
         await this.save();
         return result;
       } catch (err) {
         this.historyCursor = prevCursor;
+        this.seq = prevSeq;
+        this.annotations = prevAnnotations;
+        this.proposals = prevProposals;
+        if (typeof outcome?.rollback === 'function') {
+          try { await outcome.rollback(); } catch { /* preserve original error */ }
+        } else if (typeof rollbackCallback === 'function') {
+          try { await rollbackCallback(cloneJson(entry), 'undo'); } catch { /* preserve original error */ }
+        }
         throw err;
       }
-    })();
+    });
   }
 
-  redo(applyCallback = null) {
+  redo(applyCallback = null, rollbackCallback = null) {
     if (applyCallback !== null && applyCallback !== undefined && typeof applyCallback !== 'function') {
       throw makeError(400, 'CollabStore.redo applyCallback must be a function');
     }
-    if (this.historyCursor >= this.history.length) {
-      return typeof applyCallback === 'function' ? Promise.resolve(null) : null;
+    if (rollbackCallback !== null && rollbackCallback !== undefined && typeof rollbackCallback !== 'function') {
+      throw makeError(400, 'CollabStore.redo rollbackCallback must be a function');
     }
-
-    const prevCursor = this.historyCursor;
-    const entry = this.history[prevCursor];
-    const restorePayload = cloneJson(entry.after);
-    const result = { entry: cloneJson(entry), restorePayload };
-
-    this.historyCursor = prevCursor + 1;
-
     if (typeof applyCallback !== 'function') {
-      return result;
+      if (this.historyCursor >= this.history.length) return null;
+      const prevCursor = this.historyCursor;
+      const entry = this.history[prevCursor];
+      const restorePayload = cloneJson(entry.after);
+      this.historyCursor = prevCursor + 1;
+      return { entry: cloneJson(entry), restorePayload };
     }
 
-    return (async () => {
+    return this._runHistoryOp(async () => {
+      if (this.historyCursor >= this.history.length) return null;
+      const prevCursor = this.historyCursor;
+      const prevSeq = this.seq;
+      const prevAnnotations = cloneJson(this.annotations);
+      const prevProposals = cloneJson(this.proposals);
+      const entry = this.history[prevCursor];
+      const restorePayload = cloneJson(entry.after);
+      const result = { entry: cloneJson(entry), restorePayload };
+      this.historyCursor = prevCursor + 1;
+      let outcome = null;
       try {
-        await applyCallback(restorePayload, cloneJson(entry), 'redo');
+        outcome = await applyCallback(restorePayload, cloneJson(entry), 'redo');
         await this.save();
         return result;
       } catch (err) {
         this.historyCursor = prevCursor;
+        this.seq = prevSeq;
+        this.annotations = prevAnnotations;
+        this.proposals = prevProposals;
+        if (typeof outcome?.rollback === 'function') {
+          try { await outcome.rollback(); } catch { /* preserve original error */ }
+        } else if (typeof rollbackCallback === 'function') {
+          try { await rollbackCallback(cloneJson(entry), 'redo'); } catch { /* preserve original error */ }
+        }
         throw err;
       }
-    })();
+    });
   }
 
   addAnnotation(input) {
