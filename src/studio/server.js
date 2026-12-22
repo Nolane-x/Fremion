@@ -1852,6 +1852,7 @@ export async function startStudioServer(scenePath, opts = {}) {
       'Content-Type': getMimeType(filePath),
       'Content-Length': data.byteLength,
       'Cache-Control': cacheControl,
+      'X-Content-Type-Options': 'nosniff',
     });
     res.end(data);
   }
@@ -2813,13 +2814,19 @@ export async function startStudioServer(scenePath, opts = {}) {
         const injectedHtml = rawHtml.includes('</head>')
           ? rawHtml.replace('</head>', `  ${metaBlock}\n</head>`)
           : `${metaBlock}\n${rawHtml}`;
-        sendText(res, 200, injectedHtml, 'text/html; charset=utf-8', { 'Cache-Control': 'no-store' });
+        sendText(res, 200, injectedHtml, 'text/html; charset=utf-8', {
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
         return;
       }
 
       if (method === 'GET' && (
         pathname === '/studio.js'
         || pathname === '/studio.css'
+        || pathname === '/i18n.js'
+        || pathname === '/command-palette.js'
+        || pathname === '/panel-registry.js'
         || pathname === '/waveform.js'
         || pathname === '/curve-editor.js'
         || pathname === '/qa-overlay.js'
@@ -4663,6 +4670,7 @@ export async function startStudioServer(scenePath, opts = {}) {
           relPath,
           scenePath: targetSceneFile,
           selected: shouldSelect,
+          ...(shouldSelect ? { version: activeState.version } : {}),
         };
         broadcastSse('scene-created', createdPayload);
         sendJson(res, 201, { ok: true, ...createdPayload });

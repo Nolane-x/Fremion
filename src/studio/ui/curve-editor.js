@@ -252,6 +252,28 @@ export class CurveEditorPopover {
       });
     }
 
+    const tabList = this.popover.querySelector('.fm-tab-row[role="tablist"]');
+    tabList?.addEventListener('keydown', (ev) => {
+      const tabs = this.dom.modeTabs;
+      if (!tabs.length) return;
+      const curIdx = tabs.indexOf(ev.target);
+      const activeIdx = curIdx !== -1 ? curIdx : Math.max(0, tabs.findIndex((el) => el.dataset.curveMode === this.mode));
+      let nextIdx = -1;
+      if (ev.key === 'ArrowRight') nextIdx = (activeIdx + 1) % tabs.length;
+      else if (ev.key === 'ArrowLeft') nextIdx = (activeIdx - 1 + tabs.length) % tabs.length;
+      else if (ev.key === 'Home') nextIdx = 0;
+      else if (ev.key === 'End') nextIdx = tabs.length - 1;
+      else return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const targetTab = tabs[nextIdx];
+      const mode = targetTab?.dataset?.curveMode;
+      if (mode) {
+        this.setMode(mode, { apply: true, commit: true });
+        targetTab.focus();
+      }
+    });
+
     this.dom.presetSelect?.addEventListener('change', () => {
       this.presetName = this.dom.presetSelect.value;
       this.setMode('preset', { apply: true, commit: true });
@@ -501,6 +523,7 @@ export class CurveEditorPopover {
     for (const tab of this.dom.modeTabs) {
       const active = tab.dataset.curveMode === this.mode;
       tab.setAttribute('aria-selected', String(active));
+      tab.setAttribute('tabindex', active ? '0' : '-1');
       tab.classList.toggle('is-active', active);
     }
     if (this.dom.presetPanel) this.dom.presetPanel.hidden = this.mode !== 'preset';

@@ -158,14 +158,14 @@ function drawViolationLabel(ctx, x, y, text, accentColor) {
 /**
  * Render `#qa-summary` inspector panel (PASS/FAIL badge, negative space %, active accents, violations).
  */
-export function renderQaSummary(container, auditResult, enabled) {
+export function renderQaSummary(container, auditResult, enabled, opts = {}) {
   if (!container) return;
   container.textContent = '';
 
   if (!enabled || !auditResult) {
     const idle = document.createElement('div');
     idle.className = 'fm-qa-idle';
-    idle.textContent = 'QA Audit off';
+    idle.textContent = String(opts.offLabel || 'QA Audit off').normalize('NFC');
     container.appendChild(idle);
     return;
   }

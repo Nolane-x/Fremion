@@ -10,119 +10,333 @@
 </head>
 <body>
   <div class="fm-app">
-    <header class="fm-toolbar">
+    <!-- Zone 1: Top Command Bar -->
+    <header class="fm-toolbar" role="banner">
       <div class="fm-brand">
-        <span class="fm-brand-mark">FM</span>
+        <span class="fm-brand-mark" aria-hidden="true">FM</span>
         <span id="scene-title" class="fm-scene-title">Fremion Studio</span>
-        <select id="scene-switcher" class="fm-select fm-scene-switcher" aria-label="Switch Scene" title="Switch Workspace Scene"></select>
+        <select id="scene-switcher" class="fm-select fm-scene-switcher" aria-label="Chuyển cảnh làm việc" data-i18n-aria-label="toolbar.switchScene" data-i18n-title="toolbar.switchScene"></select>
         <span id="scene-meta" class="fm-scene-meta">1920×1080 · 60fps</span>
       </div>
 
+      <div class="fm-toolbar-center">
+        <button id="cmd-palette-btn" type="button" class="fm-pill-btn fm-cmd-trigger" data-i18n-title="toolbar.cmdPaletteTitle" data-i18n-aria-label="toolbar.cmdPaletteTitle">
+          <svg class="fm-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><line x1="10.4" y1="10.4" x2="13.8" y2="13.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span data-i18n="toolbar.cmdPalette">Bảng lệnh</span>
+          <kbd class="fm-kbd">Ctrl+K</kbd>
+        </button>
+        <button id="collab-presence-pill" type="button" class="fm-pill-btn fm-presence-pill" data-collab-state="solo" data-i18n-title="presence.idle" title="Chưa có cộng tác viên AI">
+          <span class="fm-presence-dot" aria-hidden="true"></span>
+          <span id="collab-presence-text" class="fm-presence-text">Chế độ đơn</span>
+        </button>
+      </div>
+
       <div class="fm-controls">
-        <button id="open-scene-btn" data-action="open-scene" type="button" class="fm-btn" aria-label="Open Scene" hidden>Open Scene…</button>
-        <button id="undo-btn" data-action="undo" type="button" class="fm-btn" aria-label="Undo (Ctrl+Z)" title="Undo (Ctrl+Z)" disabled>Undo</button>
-        <button id="redo-btn" data-action="redo" type="button" class="fm-btn" aria-label="Redo (Ctrl+Y)" title="Redo (Ctrl+Y)" disabled>Redo</button>
-        <button id="play-btn" data-action="toggle-play" type="button" class="fm-btn fm-btn-primary" aria-label="Play / Pause">Play</button>
-        <button id="audio-btn" data-action="toggle-audio" type="button" class="fm-btn" aria-label="Audio / Mute" aria-pressed="false">Audio: On</button>
-        <button id="safe-grid-btn" data-action="safe-grid" type="button" class="fm-btn" aria-label="Toggle Safe Grid" aria-pressed="false">Safe Grid</button>
-        <button id="ripple-mode-btn" data-action="toggle-ripple" type="button" class="fm-btn" aria-label="Toggle Ripple Edit Mode" aria-pressed="false">Ripple</button>
-        <button id="curve-editor-btn" data-action="toggle-curve-editor" type="button" class="fm-btn" aria-label="Toggle Curve Editor" aria-pressed="false">Curve Editor</button>
-        <button id="qa-overlay-btn" data-action="toggle-qa-overlay" type="button" class="fm-btn" aria-label="Toggle Visual QA Overlay" aria-pressed="false">QA Audit</button>
-        <label class="fm-proxy-wrap" for="proxy-scale-select" title="Proxy Live Scrubbing Resolution">
-          <span class="fm-proxy-label">Proxy</span>
-          <select id="proxy-scale-select" class="fm-select fm-proxy-select" aria-label="Proxy Scale">
-            <option value="1" selected>1.0x</option>
-            <option value="0.5">0.5x</option>
-            <option value="0.25">0.25x</option>
-          </select>
-        </label>
-        <button id="dope-sheet-toggle-btn" data-action="toggle-dope-sheet" type="button" class="fm-btn" aria-label="Toggle DopeSheet" aria-expanded="true">DopeSheet −</button>
-        <button id="render-thumb-btn" data-action="render-thumbnail" type="button" class="fm-btn" aria-label="Render PNG Thumbnail">Render PNG</button>
-        <button id="render-mp4-btn" data-action="render-mp4" type="button" class="fm-btn fm-btn-primary" aria-label="Export MP4">Export MP4</button>
-        <button id="render-cancel-btn" data-action="cancel-render" type="button" class="fm-btn" aria-label="Cancel Render" hidden>Cancel</button>
-        <button id="export-timings-btn" data-action="export-timings" type="button" class="fm-btn" aria-label="Export Timings">Export Timings</button>
-        <button id="export-excalidraw-btn" data-action="export-excalidraw" type="button" class="fm-btn" aria-label="Export Excalidraw">Export Excalidraw</button>
-        <button id="import-excalidraw-btn" data-action="import-excalidraw" type="button" class="fm-btn" aria-label="Import Excalidraw">Import Excalidraw</button>
-        <input id="import-excalidraw-file" type="file" accept=".excalidraw,.json" hidden>
+        <button id="open-scene-btn" data-action="open-scene" type="button" class="fm-btn" data-i18n-aria-label="toolbar.openScene" hidden>
+          <span data-i18n="toolbar.openScene">Mở cảnh…</span>
+        </button>
+        <button id="undo-btn" data-action="undo" type="button" class="fm-btn fm-btn-icon" data-i18n-aria-label="toolbar.undoTitle" data-i18n-title="toolbar.undoTitle" disabled>
+          <svg class="fm-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M5.5 4.5L2.5 7.5L5.5 10.5M3 7.5H10C12.2 7.5 13.5 8.8 13.5 10.8C13.5 12.2 12.4 13 11 13H8.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="fm-btn-label" data-i18n="toolbar.undo">Hoàn tác</span>
+        </button>
+        <button id="redo-btn" data-action="redo" type="button" class="fm-btn fm-btn-icon" data-i18n-aria-label="toolbar.redoTitle" data-i18n-title="toolbar.redoTitle" disabled>
+          <svg class="fm-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M10.5 4.5L13.5 7.5L10.5 10.5M13 7.5H6C3.8 7.5 2.5 8.8 2.5 10.8C2.5 12.2 3.6 13 5 13H7.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="fm-btn-label" data-i18n="toolbar.redo">Làm lại</span>
+        </button>
+        <button id="lang-toggle-btn" type="button" class="fm-btn fm-lang-btn" data-i18n-title="toolbar.langToggleTitle" data-i18n-aria-label="toolbar.langToggleTitle">VI</button>
+        <button id="render-thumb-btn" data-action="render-thumbnail" type="button" class="fm-btn" data-i18n-aria-label="toolbar.renderPngTitle" data-i18n-title="toolbar.renderPngTitle">
+          <span data-i18n="toolbar.renderPng">Xuất PNG</span>
+        </button>
+        <button id="render-mp4-btn" data-action="render-mp4" type="button" class="fm-btn fm-btn-primary" data-i18n-aria-label="toolbar.exportMp4Title" data-i18n-title="toolbar.exportMp4Title">
+          <span data-i18n="toolbar.exportMp4">Xuất MP4</span>
+        </button>
+        <button id="render-cancel-btn" data-action="cancel-render" type="button" class="fm-btn fm-btn-danger" data-i18n-aria-label="toolbar.cancelRenderTitle" data-i18n-title="toolbar.cancelRenderTitle" hidden>
+          <span data-i18n="toolbar.cancelRender">Hủy</span>
+        </button>
+        <button id="right-dock-toggle-btn" type="button" class="fm-btn fm-btn-icon fm-dock-toggle-btn" aria-pressed="true" data-i18n-title="dock.toggleTitle" data-i18n-aria-label="dock.toggleTitle">
+          <svg class="fm-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/><line x1="10" y1="2.5" x2="10" y2="13.5" stroke="currentColor" stroke-width="1.4"/></svg>
+        </button>
       </div>
     </header>
 
+    <!-- Middle 3-Zone Workspace: Left Rail+Drawer | Center Stage+Transport | Tabbed Right Dock -->
     <main class="fm-workspace">
-      <section id="stage-viewport" class="fm-stage-viewport" aria-label="Stage Viewport">
-        <div id="stage-scale-box" class="fm-stage-scale-box">
-          <canvas id="fm-stage" width="1920" height="1080"></canvas>
-          <div id="fm-math-layer"></div>
-          <canvas id="qa-overlay" class="fm-qa-overlay" width="1920" height="1080" aria-hidden="true" hidden></canvas>
-          <svg id="stage-gizmo-overlay" class="fm-stage-gizmo" viewBox="0 0 1920 1080" aria-label="Stage Gizmo Overlay"></svg>
-          <div id="fm-orbit-gizmo" class="fm-orbit-gizmo" aria-label="Viewport3D Orbital Gizmo" hidden></div>
-        </div>
-      </section>
+      <!-- Zone 2: Collapsible Left Rail + Drawer -->
+      <nav id="left-rail" class="fm-left-rail" aria-label="Workspace Rail" data-i18n-aria-label="aria.leftRail">
+        <button type="button" class="fm-rail-btn" data-left-tab="scenes" aria-pressed="false" data-i18n-title="rail.scenesTitle" data-i18n-aria-label="rail.scenes">
+          <svg class="fm-ico" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/><line x1="2" y1="6" x2="14" y2="6" stroke="currentColor" stroke-width="1.2"/><line x1="5.5" y1="3" x2="4" y2="6" stroke="currentColor" stroke-width="1.2"/><line x1="10.5" y1="3" x2="9" y2="6" stroke="currentColor" stroke-width="1.2"/></svg>
+          <span class="fm-rail-label" data-i18n="rail.scenes">Cảnh</span>
+        </button>
+        <button type="button" class="fm-rail-btn" data-left-tab="outliner" aria-pressed="false" data-i18n-title="rail.outlinerTitle" data-i18n-aria-label="rail.outliner">
+          <svg class="fm-ico" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><line x1="3" y1="4" x2="13" y2="4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><line x1="6" y1="8" x2="13" y2="8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><line x1="6" y1="12" x2="13" y2="12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="3.5" cy="8" r="1" fill="currentColor"/><circle cx="3.5" cy="12" r="1" fill="currentColor"/></svg>
+          <span class="fm-rail-label" data-i18n="rail.outliner">Cấu trúc</span>
+        </button>
+        <button type="button" class="fm-rail-btn" data-left-tab="assets" aria-pressed="false" data-i18n-title="rail.assetsTitle" data-i18n-aria-label="rail.assets">
+          <svg class="fm-ico" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2.5 5.5L8 2.5L13.5 5.5V10.5L8 13.5L2.5 10.5Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M2.5 5.5L8 8.5L13.5 5.5M8 8.5V13.5" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+          <span class="fm-rail-label" data-i18n="rail.assets">Tài nguyên</span>
+        </button>
+        <button type="button" class="fm-rail-btn" data-left-tab="tools" aria-pressed="false" data-i18n-title="rail.toolsTitle" data-i18n-aria-label="rail.tools">
+          <svg class="fm-ico" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4.5 11.5L11.5 4.5M10 3.5L12.5 6M3 13L5.5 12L4 10.5Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="fm-rail-label" data-i18n="rail.tools">Công cụ</span>
+        </button>
+      </nav>
 
-      <aside id="inspector-panel" class="fm-inspector" aria-label="Scene Inspector">
-        <div class="fm-panel-section">
-          <div class="fm-panel-heading">Timeline</div>
-          <div id="frame-readout" class="fm-readout">Frame 0 / 0 · 0.00s</div>
-          <div id="mastering-readout" class="fm-mastering-readout">Preview: -14.0 LUFS / -1.0 dBTP</div>
-          <div id="status-banner" class="fm-status" role="status" aria-live="polite"></div>
+      <aside id="left-drawer" class="fm-left-drawer" aria-label="Workspace Drawer" data-i18n-aria-label="aria.leftDrawer" hidden>
+        <div class="fm-drawer-header">
+          <span id="left-drawer-title" class="fm-drawer-title" data-i18n="left.scenesTitle">Cảnh trong dự án</span>
+          <button id="left-drawer-close-btn" type="button" class="fm-btn fm-btn-xs" data-i18n-title="rail.collapse" data-i18n-aria-label="rail.collapse">×</button>
         </div>
 
-        <div id="gizmo-section" class="fm-panel-section">
-          <div class="fm-panel-heading-row">
-            <span class="fm-panel-heading">Stage Gizmo</span>
-            <button id="gizmo-snap-btn" type="button" class="fm-btn fm-btn-xs" aria-pressed="false">Snap 10px</button>
+        <div id="left-panel-scenes" class="fm-drawer-panel" data-left-panel="scenes">
+          <button id="new-scene-slot-btn" type="button" class="fm-btn fm-btn-primary fm-btn-block" data-i18n-title="left.newSceneHint">
+            <span data-i18n="left.newScene">+ Tạo cảnh mới</span>
+          </button>
+          <div id="left-scenes-list" class="fm-drawer-list"></div>
+        </div>
+
+        <div id="left-panel-outliner" class="fm-drawer-panel" data-left-panel="outliner" hidden>
+          <div id="left-outliner-list" class="fm-drawer-list"></div>
+        </div>
+
+        <div id="left-panel-assets" class="fm-drawer-panel" data-left-panel="assets" hidden>
+          <div id="left-assets-list" class="fm-drawer-list"></div>
+        </div>
+
+        <div id="left-panel-tools" class="fm-drawer-panel" data-left-panel="tools" hidden>
+          <p class="fm-drawer-hint" data-i18n="left.toolsHint">Xuất hoặc nhập dữ liệu thời gian và bảng Excalidraw.</p>
+          <div class="fm-tools-stack">
+            <button id="export-timings-btn" data-action="export-timings" type="button" class="fm-btn fm-btn-block" data-i18n-aria-label="transport.exportTimings">
+              <span data-i18n="transport.exportTimings">Xuất Timings</span>
+            </button>
+            <button id="export-excalidraw-btn" data-action="export-excalidraw" type="button" class="fm-btn fm-btn-block" data-i18n-aria-label="transport.exportExcalidraw">
+              <span data-i18n="transport.exportExcalidraw">Xuất Excalidraw</span>
+            </button>
+            <button id="import-excalidraw-btn" data-action="import-excalidraw" type="button" class="fm-btn fm-btn-block" data-i18n-aria-label="transport.importExcalidraw">
+              <span data-i18n="transport.importExcalidraw">Nhập Excalidraw</span>
+            </button>
+            <input id="import-excalidraw-file" type="file" accept=".excalidraw,.json" hidden>
           </div>
-          <div id="gizmo-readout" class="fm-gizmo-readout">Click a stage node or waypoint</div>
         </div>
+      </aside>
 
-        <div id="tracker-section" class="fm-panel-section" hidden>
-          <div class="fm-panel-heading-row">
-            <span class="fm-panel-heading">ValueTrackers</span>
-            <button id="tracker-reset-all-btn" type="button" class="fm-btn fm-btn-xs">Reset All</button>
+      <!-- Zone 3: Dominant Center Stage Viewport + Sleek Transport Strip -->
+      <div class="fm-stage-column">
+        <section id="stage-viewport" class="fm-stage-viewport" aria-label="Stage Viewport" data-i18n-aria-label="aria.stageViewport">
+          <div id="stage-scale-box" class="fm-stage-scale-box">
+            <canvas id="fm-stage" width="1920" height="1080"></canvas>
+            <div id="fm-math-layer"></div>
+            <canvas id="qa-overlay" class="fm-qa-overlay" width="1920" height="1080" aria-hidden="true" hidden></canvas>
+            <svg id="stage-gizmo-overlay" class="fm-stage-gizmo" viewBox="0 0 1920 1080" aria-label="Stage Gizmo Overlay" data-i18n-aria-label="aria.stageGizmo"></svg>
+            <div id="pin-overlay" class="fm-pin-overlay" aria-label="Review Pins Overlay" data-i18n-aria-label="aria.pinOverlay" hidden></div>
+            <div id="fm-orbit-gizmo" class="fm-orbit-gizmo" aria-label="Viewport3D Orbital Gizmo" data-i18n-aria-label="aria.orbitGizmo" hidden></div>
           </div>
-          <div id="fm-tracker-panel" class="fm-tracker-panel"></div>
-        </div>
+        </section>
 
-        <div id="character-director-section" class="fm-panel-section">
-          <div class="fm-panel-heading">Character Director</div>
-          <div id="character-director-panel" class="fm-char-director"></div>
-        </div>
-
-        <div id="spatial-minimap-section" class="fm-panel-section">
-          <div class="fm-panel-heading-row">
-            <span class="fm-panel-heading">Spatial World</span>
-            <button id="spatial-minimap-toggle-btn" type="button" class="fm-btn fm-btn-xs" aria-expanded="true">Hide</button>
+        <div id="stage-transport-bar" class="fm-stage-transport" role="toolbar" aria-label="Stage Transport" data-i18n-aria-label="aria.stageTransport">
+          <div class="fm-transport-group">
+            <button id="step-back-btn" type="button" class="fm-btn fm-btn-icon" data-i18n-title="transport.stepBack" data-i18n-aria-label="transport.stepBack">
+              <svg class="fm-ico" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><line x1="3.5" y1="3.5" x2="3.5" y2="12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><polygon points="12.5,3.5 5.5,8 12.5,12.5" fill="currentColor"/></svg>
+            </button>
+            <button id="play-btn" data-action="toggle-play" type="button" class="fm-btn fm-btn-primary" aria-label="Play / Pause" data-i18n-aria-label="aria.playBtn" data-i18n-title="transport.playTitle" aria-pressed="false">Phát</button>
+            <button id="step-fwd-btn" type="button" class="fm-btn fm-btn-icon" data-i18n-title="transport.stepFwd" data-i18n-aria-label="transport.stepFwd">
+              <svg class="fm-ico" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><polygon points="3.5,3.5 10.5,8 3.5,12.5" fill="currentColor"/><line x1="12.5" y1="3.5" x2="12.5" y2="12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </button>
+            <button id="loop-btn" type="button" class="fm-btn fm-btn-icon" aria-pressed="false" data-i18n-title="transport.loopTitle" data-i18n-aria-label="transport.loop">
+              <svg class="fm-ico" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M11.5 3.5L13.5 5.5L11.5 7.5M4.5 12.5L2.5 10.5L4.5 8.5M13 5.5H5.5C3.8 5.5 2.5 6.8 2.5 8.5M3 10.5H10.5C12.2 10.5 13.5 9.2 13.5 7.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <button id="audio-btn" data-action="toggle-audio" type="button" class="fm-btn" aria-label="Audio / Mute" data-i18n-aria-label="aria.audioBtn" data-i18n-title="transport.audioTitle" aria-pressed="false">Âm: Bật</button>
           </div>
-          <canvas id="spatial-minimap-canvas" class="fm-minimap-canvas" width="260" height="148" aria-label="Spatial World Minimap"></canvas>
-        </div>
 
-        <div class="fm-panel-section">
-          <div class="fm-panel-heading">Chapters &amp; Beats</div>
-          <div id="markers-list" class="fm-markers-list"></div>
-        </div>
-
-        <div class="fm-panel-section">
-          <div class="fm-panel-heading-row">
-            <span class="fm-panel-heading">Visual QA</span>
-            <button id="run-full-audit-btn" data-action="run-full-audit" type="button" class="fm-btn fm-btn-xs" aria-label="Run Full 4-Auditor QA">4-Auditor QA</button>
+          <div class="fm-transport-readouts">
+            <div id="frame-readout" class="fm-readout">Frame 0 / 0 · 0.00s</div>
+            <div id="mastering-readout" class="fm-mastering-readout">-14.0 LUFS / -1.0 dBTP</div>
           </div>
-          <div id="qa-summary" class="fm-qa-summary">QA Audit off</div>
-          <div id="qa-full-report" class="fm-qa-full-report" aria-live="polite"></div>
+
+          <div class="fm-transport-tools">
+            <button id="safe-grid-btn" data-action="safe-grid" type="button" class="fm-btn" data-i18n-aria-label="transport.safeGridTitle" data-i18n-title="transport.safeGridTitle" aria-pressed="false">
+              <span data-i18n="transport.safeGrid">Lưới</span>
+            </button>
+            <button id="ripple-mode-btn" data-action="toggle-ripple" type="button" class="fm-btn" data-i18n-aria-label="transport.rippleTitle" data-i18n-title="transport.rippleTitle" aria-pressed="false">
+              <span data-i18n="transport.ripple">Ripple</span>
+            </button>
+            <button id="curve-editor-btn" data-action="toggle-curve-editor" type="button" class="fm-btn" data-i18n-aria-label="transport.curveEditorTitle" data-i18n-title="transport.curveEditorTitle" aria-pressed="false">
+              <span data-i18n="transport.curveEditor">Đ.cong</span>
+            </button>
+            <button id="qa-overlay-btn" data-action="toggle-qa-overlay" type="button" class="fm-btn" data-i18n-aria-label="transport.qaAuditTitle" data-i18n-title="transport.qaAuditTitle" aria-pressed="false">
+              <span data-i18n="transport.qaAudit">QA</span>
+            </button>
+            <label class="fm-proxy-wrap" for="proxy-scale-select" data-i18n-title="transport.proxyTitle">
+              <span class="fm-proxy-label" data-i18n="transport.proxy">Proxy</span>
+              <select id="proxy-scale-select" class="fm-select fm-proxy-select" aria-label="Proxy Scale" data-i18n-aria-label="aria.proxyScale">
+                <option value="1" selected>1.0x</option>
+                <option value="0.5">0.5x</option>
+                <option value="0.25">0.25x</option>
+              </select>
+            </label>
+            <button id="dope-sheet-toggle-btn" data-action="toggle-dope-sheet" type="button" class="fm-btn" aria-label="Toggle DopeSheet" data-i18n-aria-label="aria.dopeSheetToggle" aria-expanded="true">DopeSheet −</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Zone 4: Tabbed Right Dock -->
+      <aside id="inspector-panel" class="fm-inspector fm-right-dock" aria-label="Scene Inspector" data-i18n-aria-label="aria.inspectorPanel">
+        <div class="fm-dock-tabs" role="tablist" aria-label="Inspector Tabs" data-i18n-aria-label="aria.dockTabs">
+          <button id="right-tab-inspector" type="button" class="fm-dock-tab is-active" role="tab" aria-selected="true" aria-controls="right-panel-inspector" tabindex="0" data-right-tab="inspector">
+            <span data-i18n="dock.inspector">Thuộc tính</span>
+          </button>
+          <button id="right-tab-collab" type="button" class="fm-dock-tab" role="tab" aria-selected="false" aria-controls="right-panel-collab" tabindex="-1" data-right-tab="collab">
+            <span data-i18n="dock.collab">Cộng tác AI</span>
+            <span id="collab-badge" class="fm-tab-badge" hidden>0</span>
+          </button>
+          <button id="right-tab-qa" type="button" class="fm-dock-tab" role="tab" aria-selected="false" aria-controls="right-panel-qa" tabindex="-1" data-right-tab="qa">
+            <span data-i18n="dock.qa">QA &amp; Xuất</span>
+          </button>
         </div>
 
-        <div class="fm-panel-section fm-inspector-nodes">
-          <div class="fm-panel-heading">Bounds Inspector</div>
-          <div id="bounds-inspector" class="fm-bounds-list"></div>
+        <div id="status-banner" class="fm-status fm-dock-status" role="status" aria-live="polite"></div>
+
+        <!-- Tab 1: Inspector -->
+        <div id="right-panel-inspector" class="fm-dock-panel" role="tabpanel" aria-labelledby="right-tab-inspector" data-right-panel="inspector">
+          <div id="gizmo-section" class="fm-panel-section">
+            <div class="fm-panel-heading-row">
+              <span class="fm-panel-heading" data-i18n="inspector.gizmo">Điều khiển sân khấu</span>
+              <button id="gizmo-snap-btn" type="button" class="fm-btn fm-btn-xs" aria-pressed="false">
+                <span data-i18n="inspector.snap10px">Bắt lưới 10px</span>
+              </button>
+            </div>
+            <div id="gizmo-readout" class="fm-gizmo-readout" data-i18n="inspector.gizmoHint">Nhấn vào đối tượng hoặc điểm dừng camera</div>
+          </div>
+
+          <div id="tracker-section" class="fm-panel-section" hidden>
+            <div class="fm-panel-heading-row">
+              <span class="fm-panel-heading" data-i18n="inspector.trackers">ValueTrackers</span>
+              <button id="tracker-reset-all-btn" type="button" class="fm-btn fm-btn-xs">
+                <span data-i18n="inspector.resetAll">Đặt lại</span>
+              </button>
+            </div>
+            <div id="fm-tracker-panel" class="fm-tracker-panel"></div>
+          </div>
+
+          <div id="character-director-section" class="fm-panel-section is-collapsed" data-collapsed="true">
+            <div class="fm-panel-heading-row fm-section-header-row">
+              <button id="character-director-toggle-btn" type="button" class="fm-section-toggle" data-section-toggle="character-director-section" aria-expanded="false" aria-controls="character-director-body" data-i18n-aria-label="char.expandSection">
+                <span class="fm-section-chevron" aria-hidden="true">▸</span>
+                <span class="fm-panel-heading" data-i18n="inspector.characterDirector">Đạo diễn nhân vật</span>
+              </button>
+              <span id="character-rig-count-pill" class="fm-count-pill">0 rig</span>
+            </div>
+            <div id="character-director-body" data-section-body hidden>
+              <div id="character-director-panel" class="fm-char-director"></div>
+            </div>
+          </div>
+
+          <div id="spatial-minimap-section" class="fm-panel-section">
+            <div class="fm-panel-heading-row">
+              <span class="fm-panel-heading" data-i18n="inspector.spatialWorld">Không gian 2D</span>
+              <button id="spatial-minimap-toggle-btn" type="button" class="fm-btn fm-btn-xs" aria-expanded="true" data-i18n="inspector.hide">Ẩn</button>
+            </div>
+            <canvas id="spatial-minimap-canvas" class="fm-minimap-canvas" width="260" height="148" aria-label="Spatial World Minimap" data-i18n-aria-label="aria.spatialMinimap"></canvas>
+          </div>
+
+          <div class="fm-panel-section">
+            <div class="fm-panel-heading" data-i18n="inspector.chaptersBeats">Chương &amp; Nhịp</div>
+            <div id="markers-list" class="fm-markers-list"></div>
+          </div>
+
+          <div id="qa-mount-inspector">
+            <div id="qa-section" class="fm-panel-section">
+              <div class="fm-panel-heading-row">
+                <span class="fm-panel-heading" data-i18n="inspector.visualQa">Kiểm định hình ảnh</span>
+                <button id="run-full-audit-btn" data-action="run-full-audit" type="button" class="fm-btn fm-btn-xs" aria-label="Run Full 4-Auditor QA" data-i18n-aria-label="aria.runFullAudit">
+                  <span data-i18n="inspector.fullAuditBtn">QA 4 lớp</span>
+                </button>
+              </div>
+              <div id="qa-summary" class="fm-qa-summary" data-i18n="qa.auditOff">Chưa bật kiểm định QA</div>
+              <div id="qa-full-report" class="fm-qa-full-report" aria-live="polite"></div>
+            </div>
+          </div>
+
+          <div class="fm-panel-section fm-inspector-nodes">
+            <div class="fm-panel-heading" data-i18n="inspector.boundsInspector">Danh sách vùng bao</div>
+            <div id="bounds-inspector" class="fm-bounds-list"></div>
+          </div>
+        </div>
+
+        <!-- Tab 2: AI Co-Op -->
+        <div id="right-panel-collab" class="fm-dock-panel" role="tabpanel" aria-labelledby="right-tab-collab" data-right-panel="collab" hidden>
+          <div id="collab-dock-root" class="fm-collab-dock">
+            <div class="fm-panel-section">
+              <div class="fm-panel-heading-row">
+                <span class="fm-panel-heading" data-i18n="collab.title">Không gian Cộng tác AI</span>
+                <button id="collab-refresh-btn" type="button" class="fm-btn fm-btn-xs">
+                  <span data-i18n="collab.refresh">Làm mới</span>
+                </button>
+              </div>
+              <div class="fm-collab-actions">
+                <button id="review-pin-mode-btn" type="button" class="fm-btn fm-btn-block" aria-pressed="false">
+                  <span data-i18n="collab.pinMode">Chế độ ghim góp ý (P)</span>
+                </button>
+                <button id="collab-auto-repair-btn" type="button" class="fm-btn fm-btn-primary fm-btn-block">
+                  <span data-i18n="collab.autoRepair">Đề xuất tự sửa bố cục</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="fm-panel-section">
+              <div class="fm-panel-heading" data-i18n="collab.summaryHeading">Tổng quan phiên làm việc</div>
+              <div id="collab-counts-row" class="fm-collab-counts"></div>
+            </div>
+
+            <div class="fm-panel-section">
+              <div class="fm-panel-heading" data-i18n="collab.presenceHeading">Thành viên trực tuyến</div>
+              <div id="collab-presence-list" class="fm-collab-list"></div>
+            </div>
+
+            <div class="fm-panel-section">
+              <div class="fm-panel-heading" data-i18n="collab.recentProposals">Đề xuất gần đây</div>
+              <div id="collab-proposals-list" class="fm-collab-list"></div>
+            </div>
+
+            <div class="fm-panel-section">
+              <div class="fm-panel-heading" data-i18n="collab.recentMessages">Trao đổi gần đây</div>
+              <div id="collab-messages-list" class="fm-collab-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: QA & Export -->
+        <div id="right-panel-qa" class="fm-dock-panel" role="tabpanel" aria-labelledby="right-tab-qa" data-right-panel="qa" hidden>
+          <div id="qa-mount-qa"></div>
+          <div class="fm-panel-section">
+            <div class="fm-panel-heading" data-i18n="qa.exportTitle">Xuất bản &amp; Kết xuất</div>
+            <p class="fm-drawer-hint" data-i18n="qa.exportDesc">Xuất tệp thời gian, Excalidraw hoặc chạy kiểm định toàn diện 4 bộ kiểm tra.</p>
+            <div class="fm-tools-stack">
+              <button type="button" class="fm-btn fm-btn-block" data-mirror-click="render-thumb-btn"><span data-i18n="toolbar.renderPng">Xuất PNG</span></button>
+              <button type="button" class="fm-btn fm-btn-primary fm-btn-block" data-mirror-click="render-mp4-btn"><span data-i18n="toolbar.exportMp4">Xuất MP4</span></button>
+              <button type="button" class="fm-btn fm-btn-block" data-mirror-click="export-timings-btn"><span data-i18n="transport.exportTimings">Xuất Timings</span></button>
+              <button type="button" class="fm-btn fm-btn-block" data-mirror-click="export-excalidraw-btn"><span data-i18n="transport.exportExcalidraw">Xuất Excalidraw</span></button>
+              <button type="button" class="fm-btn fm-btn-block" data-mirror-click="import-excalidraw-btn"><span data-i18n="transport.importExcalidraw">Nhập Excalidraw</span></button>
+            </div>
+          </div>
         </div>
       </aside>
     </main>
 
-    <footer class="fm-timeline-bar">
-      <div class="fm-waveform-wrap">
-        <canvas id="waveform-canvas" class="fm-waveform-canvas" aria-label="Audio waveform"></canvas>
-        <div id="waveform-marker-track" class="fm-waveform-marker-track" aria-label="Draggable timeline markers"></div>
+    <!-- Zone 5: Bottom Multi-Track NLE Timeline -->
+    <footer id="timeline-bar" class="fm-timeline-bar">
+      <div id="timeline-resizer" class="fm-timeline-resizer" role="separator" aria-orientation="horizontal" aria-valuemin="120" aria-valuemax="420" aria-valuenow="180" tabindex="0" data-i18n-aria-label="timeline.resizerLabel" data-i18n-title="timeline.resizerLabel">
+        <span class="fm-resizer-grip" aria-hidden="true"></span>
       </div>
-      <div id="dope-sheet-panel" class="fm-dope-sheet">
-        <div id="dope-sheet-tracks" class="fm-ds-tracks"></div>
+      <div id="timeline-ruler-ticks" class="fm-timeline-ruler-ticks" aria-hidden="true"></div>
+      <div id="timeline-tracks-scroll" class="fm-timeline-tracks-scroll">
+        <div class="fm-waveform-wrap">
+          <canvas id="waveform-canvas" class="fm-waveform-canvas" data-i18n-aria-label="timeline.waveformLabel"></canvas>
+          <div id="waveform-marker-track" class="fm-waveform-marker-track" data-i18n-aria-label="timeline.markersTrackLabel"></div>
+        </div>
+        <div id="dope-sheet-panel" class="fm-dope-sheet">
+          <div id="dope-sheet-tracks" class="fm-ds-tracks"></div>
+        </div>
+        <div id="timeline-markers" class="fm-timeline-markers"></div>
       </div>
       <div class="fm-scrubber-row">
         <input
@@ -132,43 +346,45 @@
           max="0"
           step="1"
           value="0"
-          aria-label="Frame scrubber"
+          data-i18n-aria-label="timeline.scrubberLabel"
           data-testid="frame-scrubber"
         >
         <span id="scrubber-counter" class="fm-scrubber-counter">0 / 0</span>
       </div>
-      <div id="timeline-markers" class="fm-timeline-markers"></div>
     </footer>
 
-    <section id="curve-editor-popover" class="fm-popover" hidden aria-label="Easing Curve Editor">
+    <!-- Floating Curve Editor Popover -->
+    <section id="curve-editor-popover" class="fm-popover" hidden aria-label="Easing Curve Editor" data-i18n-aria-label="aria.curvePopover">
       <div class="fm-popover-header">
-        <span class="fm-panel-heading fm-popover-title">Curve Editor</span>
-        <button id="curve-close-btn" type="button" class="fm-btn fm-btn-xs" aria-label="Close Curve Editor">Close</button>
+        <span class="fm-panel-heading fm-popover-title" data-i18n="curve.title">Trình chỉnh Đường cong</span>
+        <button id="curve-close-btn" type="button" class="fm-btn fm-btn-xs" data-i18n-aria-label="curve.close">
+          <span data-i18n="curve.close">Đóng</span>
+        </button>
       </div>
 
       <label class="fm-field-row" for="curve-tween-select">
-        <span class="fm-field-label">Tween</span>
+        <span class="fm-field-label" data-i18n="curve.tween">Chuyển động</span>
         <select id="curve-tween-select" class="fm-select"></select>
       </label>
 
-      <div class="fm-tab-row" role="tablist" aria-label="Easing Mode">
-        <button type="button" class="fm-tab" data-curve-mode="preset" role="tab" aria-selected="false">Preset</button>
-        <button type="button" class="fm-tab is-active" data-curve-mode="cubicBezier" role="tab" aria-selected="true">Cubic-Bezier</button>
-        <button type="button" class="fm-tab" data-curve-mode="spring" role="tab" aria-selected="false">Spring</button>
+      <div class="fm-tab-row" role="tablist" aria-label="Easing Mode" data-i18n-aria-label="aria.curveTabs">
+        <button id="curve-tab-preset" type="button" class="fm-tab" data-curve-mode="preset" role="tab" aria-selected="false" aria-controls="curve-preset-panel" tabindex="-1" data-i18n="curve.preset">Mẫu sẵn</button>
+        <button id="curve-tab-bezier" type="button" class="fm-tab is-active" data-curve-mode="cubicBezier" role="tab" aria-selected="true" aria-controls="curve-bezier-panel" tabindex="0" data-i18n="curve.cubicBezier">Cubic-Bezier</button>
+        <button id="curve-tab-spring" type="button" class="fm-tab" data-curve-mode="spring" role="tab" aria-selected="false" aria-controls="curve-spring-panel" tabindex="-1" data-i18n="curve.spring">Lò xo</button>
       </div>
 
       <div class="fm-curve-svg-wrap">
-        <svg id="curve-editor-svg" class="fm-curve-svg" viewBox="0 0 240 240" aria-label="Easing curve preview"></svg>
+        <svg id="curve-editor-svg" class="fm-curve-svg" viewBox="0 0 240 240" aria-label="Easing curve preview" data-i18n-aria-label="aria.curveSvg"></svg>
       </div>
 
-      <div id="curve-preset-panel" class="fm-curve-panel" hidden>
+      <div id="curve-preset-panel" class="fm-curve-panel" role="tabpanel" aria-labelledby="curve-tab-preset" hidden>
         <label class="fm-field-row" for="curve-preset-select">
-          <span class="fm-field-label">Preset</span>
+          <span class="fm-field-label" data-i18n="curve.preset">Mẫu sẵn</span>
           <select id="curve-preset-select" class="fm-select"></select>
         </label>
       </div>
 
-      <div id="curve-bezier-panel" class="fm-curve-panel">
+      <div id="curve-bezier-panel" class="fm-curve-panel" role="tabpanel" aria-labelledby="curve-tab-bezier">
         <div class="fm-bezier-grid">
           <label class="fm-num-field"><span>x1</span><input id="curve-x1" type="number" min="0" max="1" step="0.01" value="0.42"></label>
           <label class="fm-num-field"><span>y1</span><input id="curve-y1" type="number" min="-2" max="3" step="0.01" value="0"></label>
@@ -177,31 +393,31 @@
         </div>
       </div>
 
-      <div id="curve-spring-panel" class="fm-curve-panel" hidden>
+      <div id="curve-spring-panel" class="fm-curve-panel" role="tabpanel" aria-labelledby="curve-tab-spring" hidden>
         <div class="fm-spring-row">
-          <label for="curve-stiffness">Stiffness</label>
+          <label for="curve-stiffness" data-i18n="curve.stiffness">Độ cứng</label>
           <input id="curve-stiffness" type="range" min="40" max="800" step="1" value="280">
           <input id="curve-stiffness-num" type="number" min="40" max="800" step="1" value="280">
         </div>
         <div class="fm-spring-row">
-          <label for="curve-damping">Damping</label>
+          <label for="curve-damping" data-i18n="curve.damping">Giảm chấn</label>
           <input id="curve-damping" type="range" min="4" max="80" step="0.5" value="20">
           <input id="curve-damping-num" type="number" min="4" max="80" step="0.5" value="20">
         </div>
         <div class="fm-spring-row">
-          <label for="curve-mass">Mass</label>
+          <label for="curve-mass" data-i18n="curve.mass">Khối lượng</label>
           <input id="curve-mass" type="range" min="0.2" max="5" step="0.1" value="1">
           <input id="curve-mass-num" type="number" min="0.2" max="5" step="0.1" value="1">
         </div>
         <div class="fm-spring-meta-row">
-          <label class="fm-check-label"><input id="curve-overshoot" type="checkbox"> Clamp overshoot</label>
+          <label class="fm-check-label"><input id="curve-overshoot" type="checkbox"> <span data-i18n="curve.clampOvershoot">Chặn vượt ngưỡng</span></label>
           <span id="curve-settle-badge" class="fm-settle-badge">Settling: 0.40s</span>
         </div>
       </div>
 
       <div class="fm-snippet-row">
         <code id="curve-snippet" class="fm-snippet">cubicBezier(0.42, 0, 0.2, 1)</code>
-        <button id="curve-copy-btn" type="button" class="fm-btn fm-btn-xs">Copy</button>
+        <button id="curve-copy-btn" type="button" class="fm-btn fm-btn-xs" data-i18n="curve.copy">Sao chép</button>
       </div>
     </section>
   </div>

@@ -14,6 +14,7 @@ import {
   applyPosePreset,
   playCharacterAction,
 } from '/src/index.js';
+import { t as studioT } from '/i18n.js';
 
 function nfc(val) {
   if (val === undefined || val === null) return '';
@@ -80,6 +81,7 @@ export class CharacterPanelController {
     this.onClearIk = opts.onClearIk ?? (() => {});
     this.onRender = opts.onRender ?? (() => {});
     this.onStatus = opts.onStatus ?? (() => {});
+    this._t = typeof opts.t === 'function' ? opts.t : studioT;
 
     this.library = opts.library ?? new PoseActionLibrary({
       baseUrl: opts.baseUrl ?? null,
@@ -115,12 +117,12 @@ export class CharacterPanelController {
 
     const rigLabel = document.createElement('label');
     rigLabel.className = 'fm-char-label';
-    rigLabel.textContent = 'Rig';
+    rigLabel.textContent = nfc(this._t('char.rig'));
 
     const rigSelect = document.createElement('select');
     rigSelect.className = 'fm-select fm-char-select';
     rigSelect.dataset.charControl = 'rig-select';
-    rigSelect.setAttribute('aria-label', 'Character Rig');
+    rigSelect.setAttribute('aria-label', nfc(this._t('char.rig')));
     rigSelect.addEventListener('change', () => {
       this._selectedRigId = nfc(rigSelect.value) || null;
       const rig = this.getSelectedRig();
@@ -132,7 +134,7 @@ export class CharacterPanelController {
     clearIkBtn.type = 'button';
     clearIkBtn.className = 'fm-btn fm-btn-xs';
     clearIkBtn.dataset.charControl = 'clear-ik';
-    clearIkBtn.textContent = 'Clear IK';
+    clearIkBtn.textContent = nfc(this._t('char.clearIk'));
     clearIkBtn.addEventListener('click', () => {
       const rig = this.getSelectedRig();
       if (!rig) return;
@@ -164,12 +166,12 @@ export class CharacterPanelController {
 
     const fpsLabel = document.createElement('span');
     fpsLabel.className = 'fm-char-label';
-    fpsLabel.textContent = 'FPS';
+    fpsLabel.textContent = nfc(this._t('char.fps'));
 
     const fpsGroup = document.createElement('div');
     fpsGroup.className = 'fm-char-fps-group';
     fpsGroup.setAttribute('role', 'group');
-    fpsGroup.setAttribute('aria-label', 'Character FPS');
+    fpsGroup.setAttribute('aria-label', nfc(this._t('char.fps')));
 
     const fpsButtons = new Map();
     for (const fpsVal of VALID_CHARACTER_FPS) {
@@ -207,12 +209,12 @@ export class CharacterPanelController {
 
     const exprLabel = document.createElement('label');
     exprLabel.className = 'fm-char-label';
-    exprLabel.textContent = 'Expr';
+    exprLabel.textContent = nfc(this._t('char.expr'));
 
     const exprSelect = document.createElement('select');
     exprSelect.className = 'fm-select fm-char-select';
     exprSelect.dataset.charControl = 'expression-select';
-    exprSelect.setAttribute('aria-label', 'Character Expression');
+    exprSelect.setAttribute('aria-label', nfc(this._t('char.expr')));
     for (const exprName of CHARACTER_EXPRESSIONS) {
       const opt = document.createElement('option');
       opt.value = exprName;
@@ -245,10 +247,10 @@ export class CharacterPanelController {
     const catSelect = document.createElement('select');
     catSelect.className = 'fm-select';
     catSelect.dataset.charControl = 'category-select';
-    catSelect.setAttribute('aria-label', 'Pose & Action Category');
+    catSelect.setAttribute('aria-label', nfc(this._t('char.allCategories')));
     const allOpt = document.createElement('option');
     allOpt.value = 'all';
-    allOpt.textContent = 'All categories'.normalize('NFC');
+    allOpt.textContent = nfc(this._t('char.allCategories'));
     catSelect.appendChild(allOpt);
     catSelect.addEventListener('change', () => {
       this._category = nfc(catSelect.value) || 'all';
@@ -259,8 +261,8 @@ export class CharacterPanelController {
     searchInput.type = 'search';
     searchInput.className = 'fm-input';
     searchInput.dataset.charControl = 'search-input';
-    searchInput.setAttribute('aria-label', 'Search Poses and Actions');
-    searchInput.placeholder = 'Tìm tư thế / hành động…'.normalize('NFC');
+    searchInput.setAttribute('aria-label', nfc(this._t('char.searchPlaceholder')));
+    searchInput.placeholder = nfc(this._t('char.searchPlaceholder'));
     searchInput.addEventListener('input', () => {
       this._query = nfc(searchInput.value);
       this._renderLibraryList();
@@ -274,7 +276,7 @@ export class CharacterPanelController {
     const emptyHint = document.createElement('div');
     emptyHint.className = 'fm-char-empty';
     emptyHint.dataset.charEmpty = 'true';
-    emptyHint.textContent = 'No StickCharacterRig in active scene';
+    emptyHint.textContent = nfc(this._t('char.noRigs'));
     emptyHint.hidden = true;
     root.appendChild(emptyHint);
 
@@ -287,15 +289,47 @@ export class CharacterPanelController {
 
     this._els = {
       root,
+      rigLabel,
       rigSelect,
       clearIkBtn,
+      fpsLabel,
+      fpsGroup,
       fpsButtons,
+      exprLabel,
       exprSelect,
       catSelect,
       searchInput,
       emptyHint,
       libraryDrawer,
     };
+  }
+
+  refreshI18n() {
+    if (this._destroyed || !this._els.root) return;
+    if (this._els.rigLabel) this._els.rigLabel.textContent = nfc(this._t('char.rig'));
+    if (this._els.rigSelect) this._els.rigSelect.setAttribute('aria-label', nfc(this._t('char.rig')));
+    if (this._els.clearIkBtn) this._els.clearIkBtn.textContent = nfc(this._t('char.clearIk'));
+    if (this._els.fpsLabel) this._els.fpsLabel.textContent = nfc(this._t('char.fps'));
+    if (this._els.fpsGroup) this._els.fpsGroup.setAttribute('aria-label', nfc(this._t('char.fps')));
+    if (this._els.exprLabel) this._els.exprLabel.textContent = nfc(this._t('char.expr'));
+    if (this._els.exprSelect) this._els.exprSelect.setAttribute('aria-label', nfc(this._t('char.expr')));
+    if (this._els.catSelect) {
+      this._els.catSelect.setAttribute('aria-label', nfc(this._t('char.allCategories')));
+      const firstOpt = this._els.catSelect.querySelector('option[value="all"]');
+      if (firstOpt) firstOpt.textContent = nfc(this._t('char.allCategories'));
+    }
+    if (this._els.searchInput) {
+      const ph = nfc(this._t('char.searchPlaceholder'));
+      this._els.searchInput.setAttribute('aria-label', ph);
+      this._els.searchInput.placeholder = ph;
+    }
+    if (this._els.emptyHint) {
+      this._els.emptyHint.textContent = nfc(this._t('char.noRigs'));
+    }
+    if (this._rigs.length === 0 && this._els.rigSelect?.options?.[0]?.value === '') {
+      this._els.rigSelect.options[0].textContent = nfc(this._t('char.none'));
+    }
+    this._renderLibraryList();
   }
 
   async loadLibrary({ verifySha256 = false } = {}) {
@@ -347,7 +381,7 @@ export class CharacterPanelController {
 
     const allOpt = document.createElement('option');
     allOpt.value = 'all';
-    allOpt.textContent = 'All categories'.normalize('NFC');
+    allOpt.textContent = nfc(this._t('char.allCategories'));
     catSelect.appendChild(allOpt);
 
     for (const cat of sorted) {
@@ -434,7 +468,7 @@ export class CharacterPanelController {
       if (this._rigs.length === 0) {
         const opt = document.createElement('option');
         opt.value = '';
-        opt.textContent = '(none)';
+        opt.textContent = nfc(this._t('char.none'));
         rigSelect.appendChild(opt);
         this._selectedRigId = null;
       } else {
@@ -477,7 +511,7 @@ export class CharacterPanelController {
     if (this._loadError) {
       const errEl = document.createElement('div');
       errEl.className = 'fm-char-empty';
-      errEl.textContent = nfc(this._loadError.message || 'Offline pose/action library failed to load');
+      errEl.textContent = nfc(this._loadError.message || this._t('char.loadError'));
       drawer.appendChild(errEl);
       return;
     }
@@ -485,7 +519,7 @@ export class CharacterPanelController {
     if (!this._loaded) {
       const loadingEl = document.createElement('div');
       loadingEl.className = 'fm-char-empty';
-      loadingEl.textContent = 'Loading offline pose & action library…'.normalize('NFC');
+      loadingEl.textContent = nfc(this._t('char.loading'));
       drawer.appendChild(loadingEl);
       return;
     }
@@ -501,7 +535,7 @@ export class CharacterPanelController {
       return h;
     };
 
-    frag.appendChild(makeSubheading('Poses', poses.length));
+    frag.appendChild(makeSubheading(this._t('char.poses'), poses.length));
     for (const pose of poses) {
       const card = document.createElement('div');
       card.className = 'fm-char-card';
@@ -524,7 +558,7 @@ export class CharacterPanelController {
       applyBtn.dataset.charAction = 'apply-pose';
       applyBtn.dataset.poseId = pose.id;
       applyBtn.disabled = !rig;
-      applyBtn.textContent = 'Apply Pose';
+      applyBtn.textContent = nfc(this._t('char.applyPose'));
       applyBtn.addEventListener('click', () => {
         if (this._destroyed) return;
         const activeRig = this.getSelectedRig();
@@ -544,7 +578,7 @@ export class CharacterPanelController {
       frag.appendChild(card);
     }
 
-    frag.appendChild(makeSubheading('Actions', actions.length));
+    frag.appendChild(makeSubheading(this._t('char.actions'), actions.length));
     for (const action of actions) {
       const card = document.createElement('div');
       card.className = 'fm-char-card';
@@ -567,7 +601,7 @@ export class CharacterPanelController {
       previewBtn.dataset.charAction = 'preview-action';
       previewBtn.dataset.actionId = action.id;
       previewBtn.disabled = !rig;
-      previewBtn.textContent = 'Preview Action';
+      previewBtn.textContent = nfc(this._t('char.previewAction'));
       previewBtn.addEventListener('click', () => {
         if (this._destroyed) return;
         const activeRig = this.getSelectedRig();
@@ -598,7 +632,7 @@ export class CharacterPanelController {
       scheduleBtn.dataset.charAction = 'schedule-action';
       scheduleBtn.dataset.actionId = action.id;
       scheduleBtn.disabled = !rig;
-      scheduleBtn.textContent = 'Schedule Action';
+      scheduleBtn.textContent = nfc(this._t('char.scheduleAction'));
       scheduleBtn.addEventListener('click', () => {
         if (this._destroyed) return;
         const activeRig = this.getSelectedRig();
@@ -631,7 +665,7 @@ export class CharacterPanelController {
     if (poses.length === 0 && actions.length === 0) {
       const emptyFilter = document.createElement('div');
       emptyFilter.className = 'fm-char-empty';
-      emptyFilter.textContent = 'No poses or actions match current filter'.normalize('NFC');
+      emptyFilter.textContent = nfc(this._t('char.noFilterMatch'));
       frag.appendChild(emptyFilter);
     }
 

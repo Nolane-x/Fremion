@@ -6,6 +6,8 @@
  * with click-to-seek and drag-to-nudge persistence to `<scene>.timings.json`.
  */
 
+import { t as studioT } from '/i18n.js';
+
 function nfc(val) {
   if (val === undefined || val === null) return '';
   return String(val).normalize('NFC');
@@ -40,6 +42,7 @@ export class DopeSheetController {
     this.onNudgeStart = opts.onNudgeStart ?? (() => {});
     this.onNudgePreview = opts.onNudgePreview ?? (() => {});
     this.onNudgeCommit = opts.onNudgeCommit ?? (async () => {});
+    this._t = typeof opts.t === 'function' ? opts.t : studioT;
 
     this.tweens = [];
     this.beats = [];
@@ -68,8 +71,15 @@ export class DopeSheetController {
     this.container.classList.toggle('is-collapsed', this.collapsed);
     if (this.toggleBtn) {
       this.toggleBtn.setAttribute('aria-expanded', String(!this.collapsed));
-      this.toggleBtn.textContent = this.collapsed ? 'DopeSheet +' : 'DopeSheet −';
+      this.toggleBtn.textContent = this.collapsed ? nfc(this._t('dope.toggleShow')) : nfc(this._t('dope.toggleHide'));
     }
+  }
+
+  refreshI18n() {
+    if (this.toggleBtn) {
+      this.toggleBtn.textContent = this.collapsed ? nfc(this._t('dope.toggleShow')) : nfc(this._t('dope.toggleHide'));
+    }
+    this.render();
   }
 
   setData({ tweens = [], beats = [], markers = [], waypoints = [], characterActions = [] } = {}) {
@@ -111,7 +121,7 @@ export class DopeSheetController {
     const frag = document.createDocumentFragment();
 
     // 1. Tweens row
-    const tweensRow = this._buildRow('Tweens', 'tweens');
+    const tweensRow = this._buildRow(this._t('dope.tweens'), 'tweens');
     for (const tw of this.tweens) {
       const s = Number.isFinite(tw?.start) ? tw.start : 0;
       const e = Number.isFinite(tw?.end) ? Math.max(s, tw.end) : s;
@@ -134,7 +144,7 @@ export class DopeSheetController {
     frag.appendChild(tweensRow.row);
 
     // 2. VO Beats & Markers row (supports click-to-seek + drag-to-nudge)
-    const beatsRow = this._buildRow('Beats', 'beats');
+    const beatsRow = this._buildRow(this._t('dope.beats'), 'beats');
     for (const b of this.beats) {
       const id = nfc(b?.id ?? '');
       if (!id) continue;
@@ -185,7 +195,7 @@ export class DopeSheetController {
     frag.appendChild(beatsRow.row);
 
     // 3. CameraJourney row
-    const camRow = this._buildRow('Camera', 'camera');
+    const camRow = this._buildRow(this._t('dope.camera'), 'camera');
     for (let i = 0; i < this.waypoints.length; i++) {
       const wp = this.waypoints[i];
       const next = this.waypoints[i + 1] ?? null;
@@ -235,7 +245,7 @@ export class DopeSheetController {
 
     // 4. Character Actions row (footLock ticks, expression beat indicators, drag-to-nudge)
     if (this.characterActions.length > 0) {
-      const actionsRow = this._buildRow('Actions', 'character-actions');
+      const actionsRow = this._buildRow(this._t('dope.actions'), 'character-actions');
       for (let i = 0; i < this.characterActions.length; i++) {
         const act = this.characterActions[i];
         const actId = nfc(act?.id || act?.label || `action_${i}`);
@@ -461,8 +471,8 @@ export class DopeSheetController {
     const maxFrame = Math.max(0, total - 1);
     const cur = clampInt(frameArg ?? this.getCurrentFrame(), 0, maxFrame);
     const pct = maxFrame > 0 ? (cur / maxFrame) * 100 : 0;
-    // Offset by label column (64px) -> CSS calc
-    this._playheadEl.style.left = `calc(64px + (100% - 64px) * ${(pct / 100).toFixed(4)})`;
+    // Offset by label column (--fm-ds-label-w) -> CSS calc
+    this._playheadEl.style.left = `calc(var(--fm-ds-label-w, 92px) + (100% - var(--fm-ds-label-w, 92px)) * ${(pct / 100).toFixed(4)})`;
   }
 
   dispose() {

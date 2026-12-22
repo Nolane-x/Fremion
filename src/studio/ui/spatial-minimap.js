@@ -30,6 +30,7 @@ export class SpatialMinimapController {
     this.getSpatialData = opts.getSpatialData ?? (() => ({ zones: [], waypoints: [], camera: null, width: 1920, height: 1080, fps: 60, durationInFrames: 1, currentFrame: 0 }));
     this.onSeek = opts.onSeek ?? (() => {});
     this.onSelectWaypoint = opts.onSelectWaypoint ?? (() => {});
+    this._t = typeof opts.t === 'function' ? opts.t : null;
 
     this.selectedWaypointId = null;
     this.collapsed = Boolean(opts.collapsed ?? false);
@@ -76,13 +77,22 @@ export class SpatialMinimapController {
     window.addEventListener('resize', this._onResize);
   }
 
+  _syncToggleButton() {
+    if (!this.toggleBtn) return;
+    this.toggleBtn.setAttribute('aria-expanded', String(!this.collapsed));
+    const key = this.collapsed ? 'inspector.show' : 'inspector.hide';
+    const fallback = this.collapsed ? 'Show' : 'Hide';
+    this.toggleBtn.textContent = nfc(this._t ? this._t(key) : fallback);
+  }
+
+  refreshI18n() {
+    this._syncToggleButton();
+  }
+
   setCollapsed(collapsed) {
     this.collapsed = Boolean(collapsed);
     this.canvas.hidden = this.collapsed;
-    if (this.toggleBtn) {
-      this.toggleBtn.setAttribute('aria-expanded', String(!this.collapsed));
-      this.toggleBtn.textContent = this.collapsed ? 'Show' : 'Hide';
-    }
+    this._syncToggleButton();
     if (!this.collapsed) {
       this.resize();
     }

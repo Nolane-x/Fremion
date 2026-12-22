@@ -158,6 +158,7 @@ export class StageGizmoController {
     this.resetBtn = opts.resetBtn ?? null;
     this.orbitOverlayEl = opts.orbitOverlayEl ?? null;
     this.getStageContext = opts.getStageContext ?? (() => ({}));
+    this.getEmptyHint = opts.getEmptyHint ?? (() => 'Click a stage node or waypoint');
     this.getBaseCamera3d = opts.getBaseCamera3d ?? (() => null);
     this.onPreviewTransform = opts.onPreviewTransform ?? (() => {});
     this.onCommitTransform = opts.onCommitTransform ?? (async () => {});
@@ -1131,7 +1132,7 @@ export class StageGizmoController {
     }
 
     this._syncOrbitOverlay(null);
-    this._updateReadout('Click a stage node or waypoint');
+    this._updateReadout(this.getEmptyHint());
   }
 
   _syncOrbitOverlay(vpNode, t = 0) {

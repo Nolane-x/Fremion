@@ -33,6 +33,9 @@ import { StageGizmoController } from '/stage-gizmo.js';
 import { DopeSheetController } from '/dope-sheet.js';
 import { SpatialMinimapController } from '/spatial-minimap.js';
 import { CharacterPanelController, detectStickCharacterRigs } from '/character-panel.js';
+import { getLocale, setLocale, toggleLocale, t, applyI18nToDom } from '/i18n.js';
+import { CommandPaletteController, buildBilingualKeywords } from '/command-palette.js';
+import { createStudioPanelRegistry } from '/panel-registry.js';
 
 function nfc(val) {
   if (val === undefined || val === null) return '';
@@ -57,10 +60,26 @@ const dom = {
   sceneTitle: document.getElementById('scene-title'),
   sceneSwitcher: document.getElementById('scene-switcher'),
   sceneMeta: document.getElementById('scene-meta'),
+  cmdPaletteBtn: document.getElementById('cmd-palette-btn'),
+  collabPresencePill: document.getElementById('collab-presence-pill'),
+  collabPresenceText: document.getElementById('collab-presence-text'),
   openSceneBtn: document.getElementById('open-scene-btn'),
   undoBtn: document.getElementById('undo-btn'),
   redoBtn: document.getElementById('redo-btn'),
+  langToggleBtn: document.getElementById('lang-toggle-btn'),
+  rightDockToggleBtn: document.getElementById('right-dock-toggle-btn'),
+  leftRail: document.getElementById('left-rail'),
+  leftDrawer: document.getElementById('left-drawer'),
+  leftDrawerTitle: document.getElementById('left-drawer-title'),
+  leftDrawerCloseBtn: document.getElementById('left-drawer-close-btn'),
+  leftScenesList: document.getElementById('left-scenes-list'),
+  newSceneSlotBtn: document.getElementById('new-scene-slot-btn'),
+  leftOutlinerList: document.getElementById('left-outliner-list'),
+  leftAssetsList: document.getElementById('left-assets-list'),
+  stepBackBtn: document.getElementById('step-back-btn'),
   playBtn: document.getElementById('play-btn'),
+  stepFwdBtn: document.getElementById('step-fwd-btn'),
+  loopBtn: document.getElementById('loop-btn'),
   audioBtn: document.getElementById('audio-btn'),
   safeGridBtn: document.getElementById('safe-grid-btn'),
   rippleModeBtn: document.getElementById('ripple-mode-btn'),
@@ -81,12 +100,35 @@ const dom = {
   mathLayer: document.getElementById('fm-math-layer'),
   qaOverlay: document.getElementById('qa-overlay'),
   gizmoSvg: document.getElementById('stage-gizmo-overlay'),
+  pinOverlay: document.getElementById('pin-overlay'),
   orbitGizmo: document.getElementById('fm-orbit-gizmo'),
+  inspectorPanel: document.getElementById('inspector-panel'),
+  rightTabInspector: document.getElementById('right-tab-inspector'),
+  rightTabCollab: document.getElementById('right-tab-collab'),
+  collabBadge: document.getElementById('collab-badge'),
+  rightTabQa: document.getElementById('right-tab-qa'),
+  rightPanelInspector: document.getElementById('right-panel-inspector'),
+  rightPanelCollab: document.getElementById('right-panel-collab'),
+  rightPanelQa: document.getElementById('right-panel-qa'),
+  qaSection: document.getElementById('qa-section'),
+  qaMountInspector: document.getElementById('qa-mount-inspector'),
+  qaMountQa: document.getElementById('qa-mount-qa'),
+  collabDockRoot: document.getElementById('collab-dock-root'),
+  collabRefreshBtn: document.getElementById('collab-refresh-btn'),
+  reviewPinModeBtn: document.getElementById('review-pin-mode-btn'),
+  collabAutoRepairBtn: document.getElementById('collab-auto-repair-btn'),
+  collabCountsRow: document.getElementById('collab-counts-row'),
+  collabPresenceList: document.getElementById('collab-presence-list'),
+  collabProposalsList: document.getElementById('collab-proposals-list'),
+  collabMessagesList: document.getElementById('collab-messages-list'),
   gizmoSnapBtn: document.getElementById('gizmo-snap-btn'),
   gizmoReadout: document.getElementById('gizmo-readout'),
   trackerSection: document.getElementById('tracker-section'),
   trackerPanel: document.getElementById('fm-tracker-panel'),
   trackerResetAllBtn: document.getElementById('tracker-reset-all-btn'),
+  characterDirectorSection: document.getElementById('character-director-section'),
+  characterDirectorToggleBtn: document.getElementById('character-director-toggle-btn'),
+  characterRigCountPill: document.getElementById('character-rig-count-pill'),
   characterDirectorPanel: document.getElementById('character-director-panel'),
   spatialMinimapSection: document.getElementById('spatial-minimap-section'),
   spatialMinimapToggleBtn: document.getElementById('spatial-minimap-toggle-btn'),
@@ -98,6 +140,9 @@ const dom = {
   qaFullReport: document.getElementById('qa-full-report'),
   waveformCanvas: document.getElementById('waveform-canvas'),
   waveformMarkerTrack: document.getElementById('waveform-marker-track'),
+  timelineBar: document.getElementById('timeline-bar'),
+  timelineResizer: document.getElementById('timeline-resizer'),
+  timelineRulerTicks: document.getElementById('timeline-ruler-ticks'),
   curvePopover: document.getElementById('curve-editor-popover'),
   scrubber: document.getElementById('frame-scrubber'),
   scrubberCounter: document.getElementById('scrubber-counter'),
@@ -156,7 +201,22 @@ const state = {
   rippleMode: false,
   showQaOverlay: false,
   isPlaying: false,
+  loopPlayback: false,
   muted: false,
+  reviewPinMode: false,
+  activeLeftTab: null,
+  activeRightTab: 'inspector',
+  rightDockOpen: true,
+  commandPalette: null,
+  panelRegistry: null,
+  collabState: null,
+  assetsCatalog: null,
+  assetsError: null,
+  assetsSeq: 0,
+  lastStatus: null,
+  characterRigCount: 0,
+  sceneList: [],
+  lastOutlinerNodes: [],
   playToken: 0,
   rafId: null,
   playStartPerfMs: 0,
@@ -470,7 +530,7 @@ async function performUndo() {
     await applyEditSnapshot(entry.before, entry.kind);
     state.history.undoStack.pop();
     state.history.redoStack.push(entry);
-    setStatus(`Undo: ${entry.label}`);
+    setStatusKey('status.undoDone', { label: entry.label });
   } catch (err) {
     setStatus(`Undo failed: ${err?.message || 'error'}`, true);
     throw err;
@@ -489,7 +549,7 @@ async function performRedo() {
     await applyEditSnapshot(entry.after, entry.kind);
     state.history.redoStack.pop();
     state.history.undoStack.push(entry);
-    setStatus(`Redo: ${entry.label}`);
+    setStatusKey('status.redoDone', { label: entry.label });
   } catch (err) {
     setStatus(`Redo failed: ${err?.message || 'error'}`, true);
     throw err;
@@ -525,6 +585,7 @@ async function refreshSceneList() {
     if (!res.ok) return;
     const data = await res.json();
     const scenes = Array.isArray(data.scenes) ? data.scenes : [];
+    state.sceneList = scenes;
     const activeRel = nfc(data.activeSceneRelPath || state.sceneMeta?.relPath || '');
     dom.sceneSwitcher.textContent = '';
     let hasActiveOption = false;
@@ -532,7 +593,8 @@ async function refreshSceneList() {
       const opt = document.createElement('option');
       opt.value = nfc(sc.relPath);
       opt.textContent = nfc(sc.name || sc.relPath);
-      if (sc.active || sc.relPath === activeRel) {
+      const isActive = activeRel ? sc.relPath === activeRel : Boolean(sc.active);
+      if (isActive) {
         opt.selected = true;
         hasActiveOption = true;
       }
@@ -545,18 +607,57 @@ async function refreshSceneList() {
       opt.selected = true;
       dom.sceneSwitcher.insertBefore(opt, dom.sceneSwitcher.firstChild);
     }
+    renderLeftScenes();
   } catch {
     // ignore scene list fetch errors
   }
 }
 
 function setStatus(message, isError = false) {
+  state.lastStatus = { key: null, vars: null, raw: nfc(message), isError: Boolean(isError) };
   if (!dom.statusBanner) return;
-  dom.statusBanner.textContent = nfc(message);
-  dom.statusBanner.classList.toggle('fm-status-error', Boolean(isError));
+  dom.statusBanner.textContent = state.lastStatus.raw;
+  dom.statusBanner.classList.toggle('fm-status-error', state.lastStatus.isError);
+}
+
+function setStatusKey(key, vars = {}, isError = false) {
+  state.lastStatus = { key, vars, raw: null, isError: Boolean(isError) };
+  if (!dom.statusBanner) return;
+  dom.statusBanner.textContent = t(key, vars);
+  dom.statusBanner.classList.toggle('fm-status-error', state.lastStatus.isError);
+}
+
+function getTimelineHeightBounds() {
+  const narrow = window.innerWidth <= 960;
+  const minH = narrow ? 92 : 120;
+  const overhead = narrow ? 410 : 300;
+  const maxH = Math.max(minH, Math.min(420, window.innerHeight - overhead));
+  return { minH, maxH };
 }
 
 function updateStageScale() {
+  if (dom.timelineBar) {
+    const { minH, maxH } = getTimelineHeightBounds();
+    if (dom.timelineResizer) {
+      dom.timelineResizer.setAttribute('aria-valuemin', String(minH));
+      dom.timelineResizer.setAttribute('aria-valuemax', String(maxH));
+    }
+    if (dom.timelineBar.style.height) {
+      const parsedH = parseInt(dom.timelineBar.style.height, 10);
+      if (Number.isFinite(parsedH) && (parsedH > maxH || parsedH < minH)) {
+        const clampedH = clampInt(parsedH, minH, maxH);
+        dom.timelineBar.style.height = `${clampedH}px`;
+        dom.timelineResizer?.setAttribute('aria-valuenow', String(clampedH));
+      } else if (Number.isFinite(parsedH)) {
+        dom.timelineResizer?.setAttribute('aria-valuenow', String(parsedH));
+      }
+    } else if (dom.timelineResizer) {
+      const actualH = Math.round(dom.timelineBar.getBoundingClientRect().height);
+      if (actualH > 0) {
+        dom.timelineResizer.setAttribute('aria-valuenow', String(clampInt(actualH, minH, maxH)));
+      }
+    }
+  }
   const rect = dom.stageViewport.getBoundingClientRect();
   const availW = Math.max(16, rect.width - 16);
   const availH = Math.max(16, rect.height - 16);
@@ -797,6 +898,8 @@ function renderInspector() {
     }
     dom.boundsInspector.appendChild(frag);
   }
+  state.lastOutlinerNodes = nodes;
+  renderLeftOutliner();
   state.dopeSheet?.updatePlayhead(frame, state.durationInFrames);
   updateMarkerActiveStates(t);
   renderTrackerPanel();
@@ -947,6 +1050,7 @@ function renderMarkers() {
 
   dom.markersList.appendChild(listFrag);
   dom.timelineMarkers.appendChild(chipFrag);
+  renderTimelineRulerTicks();
   state.waveform?.setMarkers({ markers, beats, chapters });
   const tweens = tl && typeof tl.exportTimings === 'function'
     ? tl.exportTimings().tweens
@@ -1156,7 +1260,7 @@ function renderQaPass(frame) {
   if (!dom.qaOverlay) return;
   if (!state.showQaOverlay || !state.compCtx) {
     dom.qaOverlay.hidden = true;
-    renderQaSummary(dom.qaSummary, null, false);
+    renderQaSummary(dom.qaSummary, null, false, { offLabel: t('qa.auditOff') });
     return;
   }
   dom.qaOverlay.hidden = false;
@@ -1817,7 +1921,7 @@ function ensurePlayerInGesture() {
 function updateMasteringReadout() {
   if (!dom.masteringReadout) return;
   if (!state.player) {
-    dom.masteringReadout.textContent = 'Preview: -14.0 LUFS / -1.0 dBTP';
+    dom.masteringReadout.textContent = '-14.0 LUFS / -1.0 dBTP';
     dom.masteringReadout.dataset.masteringActive = 'false';
     return;
   }
@@ -1826,7 +1930,7 @@ function updateMasteringReadout() {
   const gain = safeNum(ms.makeupGainDb, 1);
   const tLufs = Number.isFinite(ms.targetLufs) ? ms.targetLufs.toFixed(1) : '-14.0';
   const tpDb = Number.isFinite(ms.truePeakDb) ? ms.truePeakDb.toFixed(1) : '-1.0';
-  dom.masteringReadout.textContent = `Preview: ${tLufs} LUFS / ${tpDb} dBTP`;
+  dom.masteringReadout.textContent = `${tLufs} LUFS / ${tpDb} dBTP`;
   dom.masteringReadout.dataset.masteringActive = String(Boolean(ms.enabled));
   dom.masteringReadout.dataset.measuredLufs = meas;
   dom.masteringReadout.dataset.makeupGainDb = gain;
@@ -1878,13 +1982,806 @@ function ensureAudioGraphPrepared() {
 }
 
 function updatePlayButtonUi() {
-  dom.playBtn.textContent = state.isPlaying ? 'Pause' : 'Play';
+  dom.playBtn.textContent = state.isPlaying ? t('transport.pause') : t('transport.play');
   dom.playBtn.setAttribute('aria-pressed', String(state.isPlaying));
 }
 
 function updateAudioButtonUi() {
-  dom.audioBtn.textContent = state.muted ? 'Audio: Muted' : 'Audio: On';
+  dom.audioBtn.textContent = state.muted ? t('transport.audioMuted') : t('transport.audioOn');
   dom.audioBtn.setAttribute('aria-pressed', String(state.muted));
+}
+
+function updateLoopButtonUi() {
+  if (!dom.loopBtn) return;
+  dom.loopBtn.setAttribute('aria-pressed', String(state.loopPlayback));
+}
+
+function stepFrame(delta) {
+  if (state.isPlaying) {
+    pausePlayback();
+  }
+  seekToFrame(state.currentFrame + delta);
+}
+
+function renderTimelineRulerTicks() {
+  if (!dom.timelineRulerTicks) return;
+  dom.timelineRulerTicks.textContent = '';
+  const fps = state.fps > 0 ? state.fps : 60;
+  const durSec = Math.max(1 / fps, state.durationInFrames / fps);
+  const tiers = [1, 2, 5, 10, 15, 30, 60, 120, 300];
+  let stepSec = tiers[tiers.length - 1];
+  for (const tier of tiers) {
+    if (Math.floor(durSec / tier) + 1 <= 16) {
+      stepSec = tier;
+      break;
+    }
+  }
+  const frag = document.createDocumentFragment();
+  for (let s = 0; s <= durSec + 1e-6; s += stepSec) {
+    const pct = Math.min(98, (s / durSec) * 100);
+    const tick = document.createElement('span');
+    tick.className = 'fm-ruler-tick';
+    tick.style.left = `${pct}%`;
+    tick.textContent = `${s}s`;
+    frag.appendChild(tick);
+  }
+  dom.timelineRulerTicks.appendChild(frag);
+}
+
+function renderLeftScenes() {
+  if (!dom.leftScenesList) return;
+  dom.leftScenesList.textContent = '';
+  const activeRel = nfc(dom.sceneSwitcher?.value || state.sceneMeta?.relPath || '');
+  const list = Array.isArray(state.sceneList) ? state.sceneList : [];
+  if (list.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'fm-char-empty';
+    empty.textContent = nfc(activeRel || state.sceneMeta?.id || 'scene');
+    dom.leftScenesList.appendChild(empty);
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const sc of list) {
+    const rel = nfc(sc.relPath || '');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'fm-drawer-item';
+    if (rel === activeRel) {
+      btn.classList.add('is-active');
+    }
+    btn.dataset.sceneRel = rel;
+    const title = document.createElement('span');
+    title.textContent = nfc(sc.name || rel);
+    const sub = document.createElement('span');
+    sub.className = 'fm-drawer-item-sub';
+    sub.textContent = rel;
+    btn.appendChild(title);
+    btn.appendChild(sub);
+    btn.addEventListener('click', () => {
+      if (dom.sceneSwitcher && rel && dom.sceneSwitcher.value !== rel) {
+        dom.sceneSwitcher.value = rel;
+        dom.sceneSwitcher.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
+    frag.appendChild(btn);
+  }
+  dom.leftScenesList.appendChild(frag);
+}
+
+function renderLeftOutliner() {
+  if (!dom.leftOutlinerList) return;
+  if (state.activeLeftTab !== 'outliner' || dom.leftDrawer?.hidden) return;
+  dom.leftOutlinerList.textContent = '';
+  const nodes = Array.isArray(state.lastOutlinerNodes) ? state.lastOutlinerNodes : [];
+  if (nodes.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'fm-char-empty';
+    empty.textContent = t('left.outlinerEmpty');
+    dom.leftOutlinerList.appendChild(empty);
+    return;
+  }
+  const selectedId = state.gizmo?.selected?.kind === 'node' ? nfc(state.gizmo.selected.id) : null;
+  const frag = document.createDocumentFragment();
+  for (const item of nodes) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'fm-drawer-item';
+    if (selectedId === item.id) btn.classList.add('is-active');
+    btn.dataset.outlinerNodeId = item.id;
+    const title = document.createElement('span');
+    title.textContent = `${item.id} (${item.type})`;
+    const sub = document.createElement('span');
+    sub.className = 'fm-drawer-item-sub';
+    sub.textContent = `${item.layer} · op:${safeNum(item.opacity, 2)}`;
+    btn.appendChild(title);
+    btn.appendChild(sub);
+    btn.addEventListener('click', () => {
+      state.gizmo?.selectNode(item.id);
+    });
+    frag.appendChild(btn);
+  }
+  dom.leftOutlinerList.appendChild(frag);
+}
+
+function renderLeftAssets() {
+  if (!dom.leftAssetsList) return;
+  dom.leftAssetsList.textContent = '';
+  if (state.assetsError) {
+    const errWrap = document.createElement('div');
+    errWrap.className = 'fm-drawer-item';
+    const msg = document.createElement('span');
+    msg.className = 'fm-char-empty';
+    msg.textContent = `${t('left.assetsError')}: ${nfc(state.assetsError)}`;
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'fm-btn fm-btn-xs';
+    retryBtn.dataset.assetsRetry = 'true';
+    retryBtn.textContent = t('left.assetsRetry');
+    retryBtn.addEventListener('click', () => {
+      refreshAssetsCatalog().catch(() => {});
+    });
+    errWrap.appendChild(msg);
+    errWrap.appendChild(retryBtn);
+    dom.leftAssetsList.appendChild(errWrap);
+    return;
+  }
+  const cat = state.assetsCatalog;
+  if (!cat) {
+    const msg = document.createElement('div');
+    msg.className = 'fm-char-empty';
+    msg.textContent = t('left.assetsLoading');
+    dom.leftAssetsList.appendChild(msg);
+    return;
+  }
+  const fontsCount = Array.isArray(cat.fonts?.families)
+    ? cat.fonts.families.length
+    : (Array.isArray(cat.fonts) ? cat.fonts.length : 0);
+  const foleyCount = Array.isArray(cat.foleyPresets?.presets)
+    ? cat.foleyPresets.presets.length
+    : (Array.isArray(cat.foleyPresets) ? cat.foleyPresets.length : 0);
+  const posesCount = Array.isArray(cat.characterAssets?.poses)
+    ? cat.characterAssets.poses.length
+    : (Array.isArray(cat.poses) ? cat.poses.length : 0);
+  const actionsCount = Array.isArray(cat.characterAssets?.actions)
+    ? cat.characterAssets.actions.length
+    : (Array.isArray(cat.actions) ? cat.actions.length : 0);
+  const mapsCount = Array.isArray(cat.workspaceFiles?.maps)
+    ? cat.workspaceFiles.maps.length
+    : (Array.isArray(cat.maps) ? cat.maps.length : 0);
+  const iconsCount = Array.isArray(cat.workspaceFiles?.icons)
+    ? cat.workspaceFiles.icons.length
+    : (Array.isArray(cat.icons) ? cat.icons.length : 0);
+  const templatesCount = (Array.isArray(cat.templates?.projectTemplates) ? cat.templates.projectTemplates.length : 0)
+    + (Array.isArray(cat.templates?.manimTutorials) ? cat.templates.manimTutorials.length : 0)
+    + (Array.isArray(cat.templates) ? cat.templates.length : 0);
+  const groups = [
+    ['fonts', t('left.assetFonts'), fontsCount],
+    ['foley', t('left.assetFoley'), foleyCount],
+    ['poses', t('left.assetPoses'), posesCount],
+    ['actions', t('left.assetActions'), actionsCount],
+    ['mapsIcons', t('left.assetMapsIcons'), mapsCount + iconsCount],
+    ['templates', t('left.assetTemplates'), templatesCount],
+  ];
+  const frag = document.createDocumentFragment();
+  for (const [key, label, count] of groups) {
+    const card = document.createElement('div');
+    card.className = 'fm-drawer-item';
+    card.dataset.assetGroup = key;
+    card.dataset.assetCount = String(count);
+    const title = document.createElement('span');
+    title.textContent = `${label}: ${count}`;
+    card.appendChild(title);
+    frag.appendChild(card);
+  }
+  dom.leftAssetsList.appendChild(frag);
+}
+
+async function refreshAssetsCatalog() {
+  const seq = ++state.assetsSeq;
+  state.assetsError = null;
+  try {
+    const res = await fetch('/api/assets', { cache: 'no-store' });
+    if (seq !== state.assetsSeq) return;
+    if (!res.ok) {
+      state.assetsError = `HTTP ${res.status}`;
+      renderLeftAssets();
+      return;
+    }
+    const data = await res.json();
+    if (seq !== state.assetsSeq) return;
+    state.assetsCatalog = data;
+    state.assetsError = null;
+    renderLeftAssets();
+  } catch (err) {
+    if (seq !== state.assetsSeq) return;
+    state.assetsError = nfc(err?.message || 'network error');
+    renderLeftAssets();
+  }
+}
+
+function setLeftTab(tabName) {
+  const valid = new Set(['scenes', 'outliner', 'assets', 'tools']);
+  const shouldCollapse = !tabName || !valid.has(tabName) || (state.activeLeftTab === tabName && !dom.leftDrawer?.hidden);
+  state.activeLeftTab = shouldCollapse ? null : tabName;
+  if (dom.leftDrawer) {
+    dom.leftDrawer.hidden = shouldCollapse;
+  }
+  if (dom.leftRail) {
+    for (const btn of dom.leftRail.querySelectorAll('[data-left-tab]')) {
+      const active = !shouldCollapse && btn.dataset.leftTab === tabName;
+      btn.setAttribute('aria-pressed', String(active));
+    }
+  }
+  if (!shouldCollapse && dom.leftDrawer) {
+    for (const panel of dom.leftDrawer.querySelectorAll('[data-left-panel]')) {
+      panel.hidden = panel.dataset.leftPanel !== tabName;
+    }
+    if (dom.leftDrawerTitle) {
+      const titleKey = `left.${tabName}Title`;
+      dom.leftDrawerTitle.dataset.i18n = titleKey;
+      dom.leftDrawerTitle.textContent = t(titleKey);
+    }
+    if (tabName === 'scenes') renderLeftScenes();
+    if (tabName === 'outliner') renderLeftOutliner();
+    if (tabName === 'assets') {
+      renderLeftAssets();
+      if (!state.assetsCatalog) {
+        refreshAssetsCatalog().catch(() => {});
+      }
+    }
+  }
+  updateStageScale();
+}
+
+function setRightDockOpen(open) {
+  state.rightDockOpen = Boolean(open);
+  if (dom.inspectorPanel) {
+    dom.inspectorPanel.hidden = !state.rightDockOpen;
+  }
+  if (dom.rightDockToggleBtn) {
+    dom.rightDockToggleBtn.setAttribute('aria-pressed', String(state.rightDockOpen));
+  }
+  updateStageScale();
+}
+
+function setRightTab(tabName) {
+  const valid = new Set(['inspector', 'collab', 'qa']);
+  const next = valid.has(tabName) ? tabName : 'inspector';
+  state.activeRightTab = next;
+  if (!state.rightDockOpen) {
+    setRightDockOpen(true);
+  }
+  for (const btn of document.querySelectorAll('[data-right-tab]')) {
+    const isAct = btn.dataset.rightTab === next;
+    btn.classList.toggle('is-active', isAct);
+    btn.setAttribute('aria-selected', String(isAct));
+    btn.setAttribute('tabindex', isAct ? '0' : '-1');
+  }
+  if (dom.rightPanelInspector) dom.rightPanelInspector.hidden = next !== 'inspector';
+  if (dom.rightPanelCollab) dom.rightPanelCollab.hidden = next !== 'collab';
+  if (dom.rightPanelQa) dom.rightPanelQa.hidden = next !== 'qa';
+
+  // Keep #qa-section mounted in the active view without duplicating IDs
+  if (dom.qaSection) {
+    if (next === 'qa' && dom.qaMountQa) {
+      dom.qaMountQa.appendChild(dom.qaSection);
+    } else if (next === 'inspector' && dom.qaMountInspector) {
+      dom.qaMountInspector.appendChild(dom.qaSection);
+    }
+  }
+
+  if (next === 'inspector') {
+    state.minimap?.resize();
+    state.minimap?.draw();
+  } else if (next === 'collab') {
+    refreshCollabState().catch(() => {});
+  }
+}
+
+function renderCollabDock() {
+  const c = state.collabState;
+  const presence = Array.isArray(c?.presence) ? c.presence : [];
+  const annotations = Array.isArray(c?.annotations) ? c.annotations : [];
+  const proposals = Array.isArray(c?.proposals) ? c.proposals : [];
+  const messages = Array.isArray(c?.messages) ? c.messages : [];
+
+  const humans = presence.filter((p) => p.role === 'human').length;
+  const agents = presence.filter((p) => p.role === 'agent').length;
+  const openPins = annotations.filter((a) => a.status !== 'resolved').length;
+  const pendingProps = proposals.filter((p) => p.status === 'pending').length;
+  const attentionCount = openPins + pendingProps;
+
+  if (dom.collabPresencePill && dom.collabPresenceText) {
+    let pState = 'solo';
+    let label = t('presence.solo');
+    if (agents > 0) {
+      pState = 'agent';
+      label = humans > 0
+        ? `${humans} ${t('presence.human')} · ${agents} ${t('presence.ai')}`
+        : `${agents} ${t('presence.ai')}`;
+    } else if (humans > 0) {
+      pState = 'active';
+      label = `${humans} ${t('presence.human')} · ${t('presence.online')}`;
+    }
+    dom.collabPresencePill.dataset.collabState = pState;
+    dom.collabPresenceText.textContent = nfc(label);
+    dom.collabPresencePill.title = pState === 'solo'
+      ? t('presence.idle')
+      : nfc(`${label} · ${t('dock.collab')}`);
+  }
+
+  if (dom.collabBadge) {
+    dom.collabBadge.textContent = String(attentionCount);
+    dom.collabBadge.hidden = attentionCount === 0;
+  }
+
+  if (dom.collabCountsRow) {
+    dom.collabCountsRow.textContent = '';
+    const stats = [
+      [openPins, t('collab.annotationsLabel')],
+      [pendingProps, t('collab.proposalsLabel')],
+      [messages.length, t('collab.messagesLabel')],
+    ];
+    for (const [val, lbl] of stats) {
+      const box = document.createElement('div');
+      box.className = 'fm-collab-stat';
+      const vEl = document.createElement('span');
+      vEl.className = 'fm-collab-stat-val';
+      vEl.textContent = String(val);
+      const lEl = document.createElement('span');
+      lEl.className = 'fm-collab-stat-lbl';
+      lEl.textContent = nfc(lbl);
+      box.appendChild(vEl);
+      box.appendChild(lEl);
+      dom.collabCountsRow.appendChild(box);
+    }
+  }
+
+  if (dom.collabPresenceList) {
+    dom.collabPresenceList.textContent = '';
+    if (presence.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'fm-char-empty';
+      empty.textContent = t('collab.noPresence');
+      dom.collabPresenceList.appendChild(empty);
+    } else {
+      for (const p of presence) {
+        const card = document.createElement('div');
+        card.className = 'fm-collab-card';
+        const head = document.createElement('div');
+        head.className = 'fm-collab-card-head';
+        const role = document.createElement('span');
+        role.className = `fm-collab-role is-${p.role === 'agent' ? 'agent' : 'human'}`;
+        role.textContent = `${nfc(p.name)} (${p.role === 'agent' ? t('presence.ai') : t('presence.human')})`;
+        const meta = document.createElement('span');
+        meta.textContent = `${nfc(p.status || 'idle')} · f${Number.isInteger(p.activeFrame) ? p.activeFrame : 0}`;
+        head.appendChild(role);
+        head.appendChild(meta);
+        card.appendChild(head);
+        dom.collabPresenceList.appendChild(card);
+      }
+    }
+  }
+
+  if (dom.collabProposalsList) {
+    dom.collabProposalsList.textContent = '';
+    if (proposals.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'fm-char-empty';
+      empty.textContent = t('collab.noProposals');
+      dom.collabProposalsList.appendChild(empty);
+    } else {
+      for (const prop of proposals.slice(-4).reverse()) {
+        const card = document.createElement('div');
+        card.className = 'fm-collab-card';
+        const head = document.createElement('div');
+        head.className = 'fm-collab-card-head';
+        const title = document.createElement('span');
+        title.textContent = nfc(prop.title || prop.id);
+        const st = document.createElement('span');
+        st.textContent = nfc(prop.status || 'pending');
+        head.appendChild(title);
+        head.appendChild(st);
+        card.appendChild(head);
+        dom.collabProposalsList.appendChild(card);
+      }
+    }
+  }
+
+  if (dom.collabMessagesList) {
+    dom.collabMessagesList.textContent = '';
+    if (messages.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'fm-char-empty';
+      empty.textContent = t('collab.noMessages');
+      dom.collabMessagesList.appendChild(empty);
+    } else {
+      for (const msg of messages.slice(-5).reverse()) {
+        const card = document.createElement('div');
+        card.className = 'fm-collab-card';
+        const head = document.createElement('div');
+        head.className = 'fm-collab-card-head';
+        const who = document.createElement('span');
+        who.textContent = nfc(msg.author?.name || msg.author?.role || 'user');
+        head.appendChild(who);
+        const body = document.createElement('div');
+        body.textContent = nfc(msg.text || '');
+        card.appendChild(head);
+        card.appendChild(body);
+        dom.collabMessagesList.appendChild(card);
+      }
+    }
+  }
+}
+
+async function refreshCollabState() {
+  try {
+    const res = await fetch('/api/collab/state', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    state.collabState = data;
+    renderCollabDock();
+  } catch {
+    // ignore transient collab fetch errors
+  }
+}
+
+function syncCharacterDirectorSectionUi(rigCount, { resetOverrides = false } = {}) {
+  const safeCount = Math.max(0, Number.isFinite(Number(rigCount)) ? Math.round(Number(rigCount)) : 0);
+  state.characterRigCount = safeCount;
+  if (dom.characterRigCountPill) {
+    dom.characterRigCountPill.textContent = t('char.rigCount', { count: safeCount });
+    dom.characterRigCountPill.classList.toggle('has-items', safeCount > 0);
+  }
+  state.panelRegistry?.syncContextualVisibility({ rigCount: safeCount }, { resetOverrides });
+  if (dom.characterDirectorToggleBtn) {
+    const collapsed = state.panelRegistry?.isSectionCollapsed('character-director-section') ?? (safeCount === 0);
+    const ariaKey = collapsed ? 'char.expandSection' : 'char.collapseSection';
+    dom.characterDirectorToggleBtn.setAttribute('aria-expanded', String(!collapsed));
+    dom.characterDirectorToggleBtn.dataset.i18nAriaLabel = ariaKey;
+    dom.characterDirectorToggleBtn.setAttribute('aria-label', t(ariaKey));
+  }
+}
+
+function updateLanguageUi() {
+  const loc = getLocale();
+  if (dom.langToggleBtn) {
+    dom.langToggleBtn.textContent = loc === 'vi' ? 'VI' : 'EN';
+  }
+  applyI18nToDom(document);
+  updatePlayButtonUi();
+  updateAudioButtonUi();
+  updateLoopButtonUi();
+  state.minimap?.refreshI18n?.();
+  if (dom.gizmoReadout && !state.gizmo?.selected) {
+    dom.gizmoReadout.textContent = t('inspector.gizmoHint');
+  }
+  if (dom.qaSummary && !state.showQaOverlay) {
+    renderQaSummary(dom.qaSummary, null, false, { offLabel: t('qa.auditOff') });
+  }
+  if (state.lastStatus?.key && dom.statusBanner) {
+    const nextVars = state.lastStatus.labelKey
+      ? { ...state.lastStatus.vars, label: t(state.lastStatus.labelKey) }
+      : state.lastStatus.vars;
+    dom.statusBanner.textContent = t(state.lastStatus.key, nextVars);
+    dom.statusBanner.classList.toggle('fm-status-error', state.lastStatus.isError);
+  }
+  syncCharacterDirectorSectionUi(state.characterRigCount);
+  state.characterPanel?.refreshI18n();
+  state.dopeSheet?.refreshI18n();
+  renderCollabDock();
+  renderLeftScenes();
+  renderLeftOutliner();
+  renderLeftAssets();
+  state.commandPalette?.refreshI18n();
+}
+
+function buildPaletteCommands() {
+  const gTransport = t('palette.group.transport');
+  const gEdit = t('palette.group.edit');
+  const gCollab = t('palette.group.collab');
+  const gExport = t('palette.group.export');
+  const gScenes = t('palette.group.scenes');
+
+  const commands = [
+    {
+      id: 'play-pause',
+      groupLabel: gTransport,
+      label: t('cmd.playPause'),
+      keywords: buildBilingualKeywords('cmd.playPause', 'play pause space'),
+      shortcut: 'Space',
+      run: () => dom.playBtn?.click(),
+    },
+    {
+      id: 'step-back',
+      groupLabel: gTransport,
+      label: t('cmd.stepBack'),
+      keywords: buildBilingualKeywords('cmd.stepBack', 'frame back prev'),
+      shortcut: '←',
+      run: () => stepFrame(-1),
+    },
+    {
+      id: 'step-fwd',
+      groupLabel: gTransport,
+      label: t('cmd.stepFwd'),
+      keywords: buildBilingualKeywords('cmd.stepFwd', 'frame forward next'),
+      shortcut: '→',
+      run: () => stepFrame(1),
+    },
+    {
+      id: 'jump-start',
+      groupLabel: gTransport,
+      label: t('cmd.jumpStart'),
+      keywords: buildBilingualKeywords('cmd.jumpStart', 'home start 0'),
+      shortcut: 'Home',
+      run: () => {
+        if (state.isPlaying) pausePlayback();
+        seekToFrame(0);
+      },
+    },
+    {
+      id: 'jump-end',
+      groupLabel: gTransport,
+      label: t('cmd.jumpEnd'),
+      keywords: buildBilingualKeywords('cmd.jumpEnd', 'end last'),
+      shortcut: 'End',
+      run: () => {
+        if (state.isPlaying) pausePlayback();
+        seekToFrame(Math.max(0, state.durationInFrames - 1));
+      },
+    },
+    {
+      id: 'toggle-loop',
+      groupLabel: gTransport,
+      label: t('cmd.toggleLoop'),
+      keywords: buildBilingualKeywords('cmd.toggleLoop', 'loop repeat'),
+      run: () => dom.loopBtn?.click(),
+    },
+    {
+      id: 'toggle-audio',
+      groupLabel: gTransport,
+      label: t('cmd.toggleAudio'),
+      keywords: buildBilingualKeywords('cmd.toggleAudio', 'audio mute sound'),
+      run: () => dom.audioBtn?.click(),
+    },
+    {
+      id: 'toggle-safe-grid',
+      groupLabel: gTransport,
+      label: t('cmd.toggleSafeGrid'),
+      keywords: buildBilingualKeywords('cmd.toggleSafeGrid', 'safe grid layout'),
+      shortcut: 'G',
+      run: () => dom.safeGridBtn?.click(),
+    },
+    {
+      id: 'toggle-qa-overlay',
+      groupLabel: gTransport,
+      label: t('cmd.toggleQaOverlay'),
+      keywords: buildBilingualKeywords('cmd.toggleQaOverlay', 'qa audit overlay'),
+      shortcut: 'Q',
+      run: () => dom.qaOverlayBtn?.click(),
+    },
+    {
+      id: 'toggle-dope-sheet',
+      groupLabel: gTransport,
+      label: t('cmd.toggleDopeSheet'),
+      keywords: buildBilingualKeywords('cmd.toggleDopeSheet', 'dopesheet timeline'),
+      run: () => dom.dopeSheetToggleBtn?.click(),
+    },
+    {
+      id: 'toggle-left-rail',
+      groupLabel: gTransport,
+      label: t('cmd.toggleLeftRail'),
+      keywords: buildBilingualKeywords('cmd.toggleLeftRail', 'left rail drawer'),
+      run: () => setLeftTab(state.activeLeftTab || 'scenes'),
+    },
+    {
+      id: 'toggle-right-dock',
+      groupLabel: gTransport,
+      label: t('cmd.toggleRightDock'),
+      keywords: buildBilingualKeywords('cmd.toggleRightDock', 'right dock inspector'),
+      run: () => setRightDockOpen(!state.rightDockOpen),
+    },
+    {
+      id: 'proxy-1',
+      groupLabel: gTransport,
+      label: t('cmd.proxy1'),
+      keywords: buildBilingualKeywords('cmd.proxy1', 'proxy 1.0x'),
+      run: () => {
+        if (dom.proxyScaleSelect) {
+          dom.proxyScaleSelect.value = '1';
+          dom.proxyScaleSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      },
+    },
+    {
+      id: 'proxy-05',
+      groupLabel: gTransport,
+      label: t('cmd.proxy05'),
+      keywords: buildBilingualKeywords('cmd.proxy05', 'proxy 0.5x'),
+      run: () => {
+        if (dom.proxyScaleSelect) {
+          dom.proxyScaleSelect.value = '0.5';
+          dom.proxyScaleSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      },
+    },
+    {
+      id: 'proxy-025',
+      groupLabel: gTransport,
+      label: t('cmd.proxy025'),
+      keywords: buildBilingualKeywords('cmd.proxy025', 'proxy 0.25x'),
+      run: () => {
+        if (dom.proxyScaleSelect) {
+          dom.proxyScaleSelect.value = '0.25';
+          dom.proxyScaleSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      },
+    },
+    {
+      id: 'toggle-lang',
+      groupLabel: gTransport,
+      label: t('cmd.toggleLang'),
+      keywords: buildBilingualKeywords('cmd.toggleLang', 'language vi en english vietnamese'),
+      run: () => {
+        toggleLocale();
+        updateLanguageUi();
+      },
+    },
+    {
+      id: 'undo',
+      groupLabel: gEdit,
+      label: t('cmd.undo'),
+      keywords: buildBilingualKeywords('cmd.undo', 'undo history'),
+      shortcut: 'Ctrl+Z',
+      run: () => performUndo(),
+    },
+    {
+      id: 'redo',
+      groupLabel: gEdit,
+      label: t('cmd.redo'),
+      keywords: buildBilingualKeywords('cmd.redo', 'redo history'),
+      shortcut: 'Ctrl+Y',
+      run: () => performRedo(),
+    },
+    {
+      id: 'toggle-ripple',
+      groupLabel: gEdit,
+      label: t('cmd.toggleRipple'),
+      keywords: buildBilingualKeywords('cmd.toggleRipple', 'ripple'),
+      run: () => dom.rippleModeBtn?.click(),
+    },
+    {
+      id: 'toggle-curve',
+      groupLabel: gEdit,
+      label: t('cmd.toggleCurve'),
+      keywords: buildBilingualKeywords('cmd.toggleCurve', 'curve easing spring bezier'),
+      run: () => dom.curveEditorBtn?.click(),
+    },
+    {
+      id: 'toggle-snap',
+      groupLabel: gEdit,
+      label: t('cmd.toggleSnap'),
+      keywords: buildBilingualKeywords('cmd.toggleSnap', 'gizmo snap 10px'),
+      run: () => dom.gizmoSnapBtn?.click(),
+    },
+    {
+      id: 'tab-inspector',
+      groupLabel: gCollab,
+      label: t('cmd.tabInspector'),
+      keywords: buildBilingualKeywords('cmd.tabInspector', 'inspector tab'),
+      run: () => setRightTab('inspector'),
+    },
+    {
+      id: 'tab-collab',
+      groupLabel: gCollab,
+      label: t('cmd.tabCollab'),
+      keywords: buildBilingualKeywords('cmd.tabCollab', 'ai collab co-op'),
+      run: () => setRightTab('collab'),
+    },
+    {
+      id: 'tab-qa',
+      groupLabel: gCollab,
+      label: t('cmd.tabQa'),
+      keywords: buildBilingualKeywords('cmd.tabQa', 'qa export tab'),
+      run: () => setRightTab('qa'),
+    },
+    {
+      id: 'toggle-pin-mode',
+      groupLabel: gCollab,
+      label: t('cmd.togglePinMode'),
+      keywords: buildBilingualKeywords('cmd.togglePinMode', 'review pin annotation'),
+      shortcut: 'P',
+      run: () => dom.reviewPinModeBtn?.click(),
+    },
+    {
+      id: 'run-full-audit',
+      groupLabel: gCollab,
+      label: t('cmd.runFullAudit'),
+      keywords: buildBilingualKeywords('cmd.runFullAudit', 'audit 4-auditor qa'),
+      run: () => {
+        setRightTab('qa');
+        dom.runFullAuditBtn?.click();
+      },
+    },
+    {
+      id: 'auto-repair',
+      groupLabel: gCollab,
+      label: t('cmd.requestAutoRepair'),
+      keywords: buildBilingualKeywords('cmd.requestAutoRepair', 'auto repair ai proposal'),
+      run: () => {
+        setRightTab('collab');
+        dom.collabAutoRepairBtn?.click();
+      },
+    },
+    {
+      id: 'render-png',
+      groupLabel: gExport,
+      label: t('cmd.renderPng'),
+      keywords: buildBilingualKeywords('cmd.renderPng', 'render png thumbnail'),
+      run: () => dom.renderThumbBtn?.click(),
+    },
+    {
+      id: 'export-mp4',
+      groupLabel: gExport,
+      label: t('cmd.exportMp4'),
+      keywords: buildBilingualKeywords('cmd.exportMp4', 'export render mp4 video'),
+      run: () => dom.renderMp4Btn?.click(),
+    },
+    {
+      id: 'export-timings',
+      groupLabel: gExport,
+      label: t('cmd.exportTimings'),
+      keywords: buildBilingualKeywords('cmd.exportTimings', 'export timings json'),
+      run: () => dom.exportTimingsBtn?.click(),
+    },
+    {
+      id: 'export-excalidraw',
+      groupLabel: gExport,
+      label: t('cmd.exportExcalidraw'),
+      keywords: buildBilingualKeywords('cmd.exportExcalidraw', 'export excalidraw'),
+      run: () => dom.exportBtn?.click(),
+    },
+    {
+      id: 'import-excalidraw',
+      groupLabel: gExport,
+      label: t('cmd.importExcalidraw'),
+      keywords: buildBilingualKeywords('cmd.importExcalidraw', 'import excalidraw'),
+      run: () => dom.importBtn?.click(),
+    },
+  ];
+
+  if (getDesktopToken()) {
+    commands.push({
+      id: 'open-scene',
+      groupLabel: gExport,
+      label: t('cmd.openScene'),
+      keywords: buildBilingualKeywords('cmd.openScene', 'desktop open scene'),
+      run: () => dom.openSceneBtn?.click(),
+    });
+  }
+
+  if (dom.sceneSwitcher) {
+    for (const opt of Array.from(dom.sceneSwitcher.options || [])) {
+      const rel = nfc(opt.value || '');
+      const name = nfc(opt.textContent || rel);
+      if (!rel) continue;
+      commands.push({
+        id: `scene:${rel}`,
+        groupLabel: gScenes,
+        label: t('cmd.switchScene', { name }),
+        keywords: `scene switch ${name} ${rel}`,
+        badge: rel === dom.sceneSwitcher.value ? t('palette.activeBadge') : '',
+        run: () => {
+          if (dom.sceneSwitcher) {
+            dom.sceneSwitcher.value = rel;
+            dom.sceneSwitcher.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        },
+      });
+    }
+  }
+
+  return commands;
 }
 
 function pausePlayback() {
@@ -1976,6 +2873,21 @@ function startPlayback() {
     }
 
     if (nextFrame >= maxFrame) {
+      if (state.loopPlayback) {
+        state.playStartFrame = 0;
+        state.playStartPerfMs = now;
+        state.currentFrame = 0;
+        renderCurrentFrame();
+        if (state.player && state.audioPreparedVersion === targetSceneVersion) {
+          try {
+            state.player.play(0, { unit: 'frame', fps: tickFps });
+          } catch {
+            // ignore audio loop restart failure
+          }
+        }
+        state.rafId = requestAnimationFrame(tick);
+        return;
+      }
       pausePlayback();
       return;
     }
@@ -2261,6 +3173,9 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
   state.compCtx = compCtx;
   if (!preserveFrame) {
     state.gizmo?.clearSelection?.();
+    if (dom.gizmoReadout && !state.gizmo?.selected) {
+      dom.gizmoReadout.textContent = t('inspector.gizmoHint');
+    }
   }
   state.characterOverrides.clear();
   state.trackerOverrides.clear();
@@ -2325,6 +3240,9 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
     if (loadSeq !== state.loadSeq) return;
     state.characterPanel.refresh({ stage: compCtx.stage, timeline });
   }
+  syncCharacterDirectorSectionUi(detectStickCharacterRigs(compCtx.stage).length, {
+    resetOverrides: !preserveFrame,
+  });
 
   renderMarkers();
   renderCurrentFrame();
@@ -2347,7 +3265,7 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
   if (loadSeq !== state.loadSeq) return;
 
   document.documentElement.dataset.fmReady = 'true';
-  setStatus(`Loaded ${id}`);
+  setStatusKey('status.loadedScene', { id });
 }
 
 function applyTimelineMetaUpdate(meta) {
@@ -2590,6 +3508,7 @@ function initStudioControllers() {
       readoutEl: dom.gizmoReadout,
       snapBtn: dom.gizmoSnapBtn,
       orbitOverlayEl: dom.orbitGizmo,
+      getEmptyHint: () => t('inspector.gizmoHint'),
       getStageContext: () => ({
         stage: state.compCtx?.stage ?? null,
         camera: state.compCtx?.stage?.camera ?? state.compCtx?.camera ?? null,
@@ -2601,7 +3520,9 @@ function initStudioControllers() {
       }),
       getBaseCamera3d: (nodeId) => state.baseLayoutDefaults?.nodes?.[nfc(nodeId)]?.camera3d ?? null,
       onSelectTarget: (sel) => {
-        if (sel?.kind === 'waypoint') {
+        if (!sel && dom.gizmoReadout) {
+          dom.gizmoReadout.textContent = t('inspector.gizmoHint');
+        } else if (sel?.kind === 'waypoint') {
           state.minimap?.setSelectedWaypoint(sel.id);
         } else if (sel?.kind === 'node') {
           state.characterPanel?.setSelectedRig(sel.id);
@@ -2845,6 +3766,7 @@ function initStudioControllers() {
       container: dom.dopeSheetPanel,
       tracksEl: dom.dopeSheetTracks,
       toggleBtn: dom.dopeSheetToggleBtn,
+      t,
       getDurationSec: () => Math.max(1e-6, state.compCtx?.timeline?.getDuration?.() ?? (state.durationInFrames / Math.max(1, state.fps))),
       getFps: () => state.fps,
       getCurrentFrame: () => state.currentFrame,
@@ -3017,6 +3939,7 @@ function initStudioControllers() {
   if (dom.characterDirectorPanel && !state.characterPanel) {
     state.characterPanel = new CharacterPanelController({
       container: dom.characterDirectorPanel,
+      t,
       getStage: () => state.compCtx?.stage ?? null,
       getTimeline: () => state.compCtx?.timeline ?? null,
       getCurrentTime: () => state.currentFrame / (state.fps > 0 ? state.fps : 60),
@@ -3149,6 +4072,7 @@ function initStudioControllers() {
       canvas: dom.spatialMinimapCanvas,
       sectionEl: dom.spatialMinimapSection,
       toggleBtn: dom.spatialMinimapToggleBtn,
+      t,
       getSpatialData: () => ({
         zones: state.spatialWorld?.zones ?? [],
         waypoints: state.spatialWorld?.waypoints ?? [],
@@ -3167,6 +4091,52 @@ function initStudioControllers() {
         if (wp?.id) {
           state.gizmo?.selectWaypoint(wp.id);
         }
+      },
+    });
+  }
+
+  if (!state.panelRegistry) {
+    state.panelRegistry = createStudioPanelRegistry();
+    for (const [idx, tabId] of ['scenes', 'outliner', 'assets', 'tools'].entries()) {
+      state.panelRegistry.register({
+        id: `left-${tabId}`,
+        slot: 'left-rail',
+        labelKey: `rail.${tabId}`,
+        order: (idx + 1) * 10,
+        element: document.getElementById(`left-panel-${tabId}`),
+        tabButton: dom.leftRail?.querySelector(`[data-left-tab="${tabId}"]`) ?? null,
+      });
+    }
+    for (const [idx, tabId] of ['inspector', 'collab', 'qa'].entries()) {
+      state.panelRegistry.register({
+        id: `right-${tabId}`,
+        slot: 'right-dock',
+        labelKey: `dock.${tabId}`,
+        order: (idx + 1) * 10,
+        element: document.getElementById(`right-panel-${tabId}`),
+        tabButton: document.getElementById(`right-tab-${tabId}`),
+      });
+    }
+    if (dom.characterDirectorSection) {
+      state.panelRegistry.register({
+        id: 'character-director-section',
+        slot: 'inspector-section',
+        labelKey: 'inspector.characterDirector',
+        order: 30,
+        element: dom.characterDirectorSection,
+        collapsible: true,
+        defaultCollapsed: true,
+        shouldExpand: (ctx) => Number(ctx?.rigCount) > 0,
+      });
+    }
+    syncCharacterDirectorSectionUi(0);
+  }
+
+  if (!state.commandPalette) {
+    state.commandPalette = new CommandPaletteController({
+      getCommands: () => buildPaletteCommands(),
+      onError: (_cmd, err) => {
+        setStatusKey('status.paletteCmdFailed', { error: err?.message || String(err || 'error') }, true);
       },
     });
   }
@@ -3223,7 +4193,7 @@ function bindEvents() {
   dom.rippleModeBtn?.addEventListener('click', () => {
     state.rippleMode = !state.rippleMode;
     dom.rippleModeBtn.setAttribute('aria-pressed', String(state.rippleMode));
-    setStatus(`Ripple mode ${state.rippleMode ? 'enabled' : 'disabled'}`);
+    setStatusKey(state.rippleMode ? 'status.rippleOn' : 'status.rippleOff');
   });
 
   dom.qaOverlayBtn?.addEventListener('click', () => {
@@ -3240,32 +4210,318 @@ function bindEvents() {
     performRedo().catch((err) => setStatus(`Redo failed: ${err?.message || 'error'}`, true));
   });
 
+  dom.stepBackBtn?.addEventListener('click', () => stepFrame(-1));
+  dom.stepFwdBtn?.addEventListener('click', () => stepFrame(1));
+
+  dom.loopBtn?.addEventListener('click', () => {
+    state.loopPlayback = !state.loopPlayback;
+    updateLoopButtonUi();
+  });
+
+  dom.cmdPaletteBtn?.addEventListener('click', () => {
+    state.commandPalette?.toggle();
+  });
+
+  dom.langToggleBtn?.addEventListener('click', () => {
+    toggleLocale();
+    updateLanguageUi();
+  });
+
+  dom.rightDockToggleBtn?.addEventListener('click', () => {
+    setRightDockOpen(!state.rightDockOpen);
+  });
+
+  dom.collabPresencePill?.addEventListener('click', () => {
+    setRightTab('collab');
+  });
+
+  dom.leftRail?.addEventListener('click', (ev) => {
+    const btn = ev.target?.closest?.('[data-left-tab]');
+    if (!btn) return;
+    setLeftTab(btn.dataset.leftTab);
+  });
+
+  dom.leftDrawerCloseBtn?.addEventListener('click', () => {
+    setLeftTab(null);
+  });
+
+  dom.newSceneSlotBtn?.addEventListener('click', async () => {
+    const rawName = typeof window.prompt === 'function'
+      ? window.prompt(t('status.newScenePrompt'), '')
+      : '';
+    const cleanName = nfc(rawName || '').trim();
+    if (!cleanName) return;
+    dom.newSceneSlotBtn.disabled = true;
+    try {
+      const res = await fetch('/api/project/create', {
+        method: 'POST',
+        headers: buildCreatorHeaders(),
+        body: JSON.stringify({ name: cleanName, template: 'blank', select: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setStatusKey('status.newSceneFailed', { error: data.error || res.status }, true);
+        return;
+      }
+      clearUndoHistory();
+      renderFullAuditReport(dom.qaFullReport, null);
+      if (data.version != null) {
+        state.lastOpenedSceneVersion = data.version;
+      }
+      await loadActiveScene({ preserveFrame: false });
+      await refreshSceneList();
+      setStatusKey('status.newSceneCreated', { path: nfc(data.relPath || cleanName) });
+    } catch (err) {
+      setStatusKey('status.newSceneFailed', { error: err?.message || 'error' }, true);
+    } finally {
+      if (dom.newSceneSlotBtn) dom.newSceneSlotBtn.disabled = false;
+    }
+  });
+
+  dom.characterDirectorToggleBtn?.addEventListener('click', () => {
+    if (!state.panelRegistry) return;
+    const collapsed = state.panelRegistry.toggleSection('character-director-section');
+    const ariaKey = collapsed ? 'char.expandSection' : 'char.collapseSection';
+    dom.characterDirectorToggleBtn.setAttribute('aria-expanded', String(!collapsed));
+    dom.characterDirectorToggleBtn.dataset.i18nAriaLabel = ariaKey;
+    dom.characterDirectorToggleBtn.setAttribute('aria-label', t(ariaKey));
+  });
+
+  const rightDockTabList = dom.inspectorPanel?.querySelector('.fm-dock-tabs[role="tablist"]');
+  rightDockTabList?.addEventListener('keydown', (ev) => {
+    const tabs = Array.from(rightDockTabList.querySelectorAll('[data-right-tab]'));
+    if (!tabs.length) return;
+    const curIdx = tabs.indexOf(ev.target);
+    const activeIdx = curIdx !== -1 ? curIdx : Math.max(0, tabs.findIndex((el) => el.dataset.rightTab === state.activeRightTab));
+    let nextIdx = -1;
+    if (ev.key === 'ArrowRight') nextIdx = (activeIdx + 1) % tabs.length;
+    else if (ev.key === 'ArrowLeft') nextIdx = (activeIdx - 1 + tabs.length) % tabs.length;
+    else if (ev.key === 'Home') nextIdx = 0;
+    else if (ev.key === 'End') nextIdx = tabs.length - 1;
+    else return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const targetTab = tabs[nextIdx];
+    const nextName = targetTab?.dataset?.rightTab;
+    if (nextName) {
+      setRightTab(nextName);
+      targetTab.focus();
+    }
+  });
+
+  for (const tabBtn of document.querySelectorAll('[data-right-tab]')) {
+    tabBtn.addEventListener('click', () => {
+      setRightTab(tabBtn.dataset.rightTab);
+    });
+  }
+
+  for (const mirrorBtn of document.querySelectorAll('[data-mirror-click]')) {
+    mirrorBtn.addEventListener('click', () => {
+      const targetId = mirrorBtn.getAttribute('data-mirror-click');
+      if (targetId) {
+        document.getElementById(targetId)?.click();
+      }
+    });
+  }
+
+  dom.collabRefreshBtn?.addEventListener('click', () => {
+    refreshCollabState().catch(() => {});
+  });
+
+  dom.reviewPinModeBtn?.addEventListener('click', () => {
+    state.reviewPinMode = !state.reviewPinMode;
+    dom.reviewPinModeBtn.setAttribute('aria-pressed', String(state.reviewPinMode));
+    if (dom.pinOverlay) {
+      dom.pinOverlay.hidden = !state.reviewPinMode;
+    }
+    setStatusKey(state.reviewPinMode ? 'status.pinModeOn' : 'status.pinModeOff', { label: t('collab.pinMode') });
+    if (state.lastStatus) state.lastStatus.labelKey = 'collab.pinMode';
+  });
+
+  dom.collabAutoRepairBtn?.addEventListener('click', async () => {
+    dom.collabAutoRepairBtn.disabled = true;
+    try {
+      const res = await fetch('/api/collab/auto-repair', {
+        method: 'POST',
+        headers: buildCreatorHeaders(),
+        body: '{}',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setStatusKey('status.autoRepairFailed', { error: data.error || res.status }, true);
+        return;
+      }
+      await refreshCollabState();
+      const count = Array.isArray(data.proposals) ? data.proposals.length : 0;
+      setStatusKey('status.autoRepairDone', { count });
+    } catch (err) {
+      setStatusKey('status.autoRepairFailed', { error: err?.message || 'error' }, true);
+    } finally {
+      if (dom.collabAutoRepairBtn) dom.collabAutoRepairBtn.disabled = false;
+    }
+  });
+
+  if (dom.timelineResizer && dom.timelineBar) {
+    const applyTimelineHeight = (nextH) => {
+      const { minH, maxH } = getTimelineHeightBounds();
+      const clamped = clampInt(nextH, minH, maxH);
+      dom.timelineBar.style.height = `${clamped}px`;
+      dom.timelineResizer.setAttribute('aria-valuemin', String(minH));
+      dom.timelineResizer.setAttribute('aria-valuemax', String(maxH));
+      dom.timelineResizer.setAttribute('aria-valuenow', String(clamped));
+      updateStageScale();
+      state.waveform?.resize();
+    };
+
+    dom.timelineResizer.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== undefined && ev.button !== 0) return;
+      ev.preventDefault();
+      const startY = ev.clientY;
+      const startH = dom.timelineBar.getBoundingClientRect().height || 180;
+      const pid = ev.pointerId;
+      try {
+        dom.timelineResizer.setPointerCapture?.(pid);
+      } catch {
+        // synthetic PointerEvent fallback
+      }
+      const onMove = (moveEv) => {
+        applyTimelineHeight(startH + (startY - moveEv.clientY));
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        dom.timelineResizer.removeEventListener('lostpointercapture', onUp);
+        try {
+          if (pid !== undefined && dom.timelineResizer.hasPointerCapture?.(pid)) {
+            dom.timelineResizer.releasePointerCapture?.(pid);
+          }
+        } catch {
+          // ignore
+        }
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+      dom.timelineResizer.addEventListener('lostpointercapture', onUp);
+    });
+
+    dom.timelineResizer.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown') return;
+      ev.preventDefault();
+      const step = ev.shiftKey ? 36 : 12;
+      const curH = dom.timelineBar.getBoundingClientRect().height || 180;
+      applyTimelineHeight(curH + (ev.key === 'ArrowUp' ? step : -step));
+    });
+  }
+
   dom.trackerResetAllBtn?.addEventListener('click', () => {
     if (state.trackerOverrides.size === 0) return;
     state.trackerOverrides.clear();
     renderCurrentFrame();
-    setStatus('Restored all ValueTrackers to timeline');
+    setStatusKey('status.restoreTrackers');
   });
 
   window.addEventListener('keydown', (ev) => {
+    const mod = ev.ctrlKey || ev.metaKey;
+    const rawKey = String(ev.key || '');
+    const key = rawKey.toLowerCase();
+
+    if (mod && !ev.altKey && key === 'k') {
+      ev.preventDefault();
+      state.commandPalette?.toggle();
+      return;
+    }
+
+    if (state.commandPalette?.isOpen) {
+      if (rawKey === 'Escape') {
+        ev.preventDefault();
+        state.commandPalette.close();
+      }
+      return;
+    }
+
+    if (rawKey === 'Escape') {
+      if (dom.curvePopover && !dom.curvePopover.hidden) {
+        state.curveEditor?.close();
+      }
+      return;
+    }
+
     const target = ev.target;
     const tag = (target?.tagName || '').toLowerCase();
+    const role = typeof target?.getAttribute === 'function' ? String(target.getAttribute('role') || '').toLowerCase() : '';
     const inputType = tag === 'input' ? String(target?.type || 'text').toLowerCase() : '';
     const isTextInput = tag === 'textarea'
       || Boolean(target?.isContentEditable)
-      || (tag === 'input' && /^(text|search|url|tel|email|password|number)$/.test(inputType));
+      || (tag === 'input' && /^(text|search|url|tel|email|password|number|date|time|datetime-local|month|week|color)$/.test(inputType));
     if (isTextInput) {
       return;
     }
-    const mod = ev.ctrlKey || ev.metaKey;
-    if (!mod || ev.altKey) return;
-    const key = String(ev.key || '').toLowerCase();
-    if (key === 'z' && !ev.shiftKey) {
+
+    if (role === 'tab' && (rawKey === 'ArrowLeft' || rawKey === 'ArrowRight' || rawKey === 'Home' || rawKey === 'End' || rawKey === ' ')) {
+      return;
+    }
+
+    if (mod && !ev.altKey) {
+      if (key === 'z' && !ev.shiftKey) {
+        ev.preventDefault();
+        performUndo().catch((err) => setStatus(`Undo failed: ${err?.message || 'error'}`, true));
+      } else if (key === 'y' || (key === 'z' && ev.shiftKey)) {
+        ev.preventDefault();
+        performRedo().catch((err) => setStatus(`Redo failed: ${err?.message || 'error'}`, true));
+      }
+      return;
+    }
+
+    if (ev.altKey || tag === 'select') {
+      return;
+    }
+
+    const isRangeInput = tag === 'input' && inputType === 'range';
+    const isToggleInput = tag === 'input' && (inputType === 'checkbox' || inputType === 'radio');
+
+    if (rawKey === ' ') {
+      if (tag === 'button' || tag === 'a' || isToggleInput || role === 'button' || role === 'tab' || role === 'menuitem') return;
       ev.preventDefault();
-      performUndo().catch((err) => setStatus(`Undo failed: ${err?.message || 'error'}`, true));
-    } else if (key === 'y' || (key === 'z' && ev.shiftKey)) {
+      if (state.isPlaying) pausePlayback();
+      else startPlayback();
+    } else if (rawKey === 'ArrowLeft') {
+      if (isRangeInput) return;
       ev.preventDefault();
-      performRedo().catch((err) => setStatus(`Redo failed: ${err?.message || 'error'}`, true));
+      stepFrame(ev.shiftKey ? -10 : -1);
+    } else if (rawKey === 'ArrowRight') {
+      if (isRangeInput) return;
+      ev.preventDefault();
+      stepFrame(ev.shiftKey ? 10 : 1);
+    } else if (rawKey === 'Home') {
+      if (isRangeInput) return;
+      ev.preventDefault();
+      if (state.isPlaying) pausePlayback();
+      seekToFrame(0);
+    } else if (rawKey === 'End') {
+      if (isRangeInput) return;
+      ev.preventDefault();
+      if (state.isPlaying) pausePlayback();
+      seekToFrame(Math.max(0, state.durationInFrames - 1));
+    } else if (key === 'j') {
+      ev.preventDefault();
+      stepFrame(-1);
+    } else if (key === 'k') {
+      ev.preventDefault();
+      pausePlayback();
+    } else if (key === 'l') {
+      ev.preventDefault();
+      if (!state.isPlaying) startPlayback();
+    } else if (key === 'g') {
+      ev.preventDefault();
+      dom.safeGridBtn?.click();
+    } else if (key === 'q') {
+      ev.preventDefault();
+      dom.qaOverlayBtn?.click();
+    } else if (key === 'p') {
+      ev.preventDefault();
+      dom.reviewPinModeBtn?.click();
     }
   });
 
@@ -3682,9 +4938,29 @@ function bindEvents() {
       // ignore transient SSE update errors
     }
   });
+  es.addEventListener('scene-created', () => {
+    refreshSceneList().catch(() => {});
+  });
+  for (const collabEvt of ['collab-presence', 'collab-annotation', 'collab-proposal', 'collab-message', 'collab-history']) {
+    es.addEventListener(collabEvt, () => {
+      refreshCollabState().catch(() => {});
+    });
+  }
+  es.addEventListener('collab-seek', (ev) => {
+    let info = null;
+    try { info = JSON.parse(ev.data || '{}'); } catch { info = null; }
+    if (Number.isInteger(info?.frame)) {
+      if (state.isPlaying) pausePlayback();
+      seekToFrame(info.frame);
+    }
+  });
 
   const cleanup = () => {
     pausePlayback();
+    if (state.commandPalette) {
+      state.commandPalette.dispose();
+      state.commandPalette = null;
+    }
     if (state.eventSource) {
       try {
         state.eventSource.close();
@@ -3731,8 +5007,7 @@ function bindEvents() {
 
 bindEvents();
 initStudioControllers();
-updatePlayButtonUi();
-updateAudioButtonUi();
+updateLanguageUi();
 updateDesktopControlsUi();
 updateUndoRedoUi();
 updateRenderControlsUi();
@@ -3741,6 +5016,7 @@ try {
   await loadActiveScene({ preserveFrame: false });
   await refreshSceneList();
   await hydrateRenderStatus();
+  await refreshCollabState();
 } catch (err) {
   setStatus(`Studio init error: ${err?.message || 'unknown'}`, true);
 }
