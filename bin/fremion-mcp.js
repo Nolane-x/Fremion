@@ -15,7 +15,7 @@ import { discoverStudioSession } from '../src/studio/session-discovery.js';
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
 export const MCP_SERVER_INFO = Object.freeze({
   name: 'fremion-studio-mcp',
-  version: '1.0.0',
+  version: '1.10.0',
 });
 
 export const MCP_RESOURCES = Object.freeze([

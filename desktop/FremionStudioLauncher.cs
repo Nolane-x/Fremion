@@ -18,7 +18,7 @@ namespace Fremion.Desktop
     internal static class Program
     {
         private const string AppName = "fremion-studio";
-        private const string AppVersion = "1.0.0";
+        private const string AppVersion = "1.10.0";
         private const int ATTACH_PARENT_PROCESS = -1;
         private const int JobObjectExtendedLimitInformation = 9;
         private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;

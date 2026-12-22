@@ -1,14 +1,14 @@
-# Fremion Studio — Multi-Phase Development Roadmap (Wave 1 → Wave 9)
+# Fremion Studio — Multi-Phase Development Roadmap (Wave 1 → Wave 10)
 
-**Document Status:** Wave 1 (`M1`–`M7`) through **Wave 9 (`W9-M1`–`W9-M6`)** Shipped & Verified
+**Document Status:** Wave 1 (`M1`–`M7`) through **Wave 10 (`W10-M1`–`W10-M6`)** Shipped & Verified
 **Governance:** Controlled Scope Progression (R5) — Zero Hollow Shells, Contract-Locked Core, Anti-Bloat Entry Gates
-**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`042`) for locked contracts covering Wave 2 → Wave 9; Wave 6 (`ADR-021`–`ADR-025`) specified in [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md).
+**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`048`) for locked contracts covering Wave 2 → Wave 10; Wave 6 (`ADR-021`–`ADR-025`) specified in [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md).
 
 ---
 
 ## 1. Roadmap Architecture & Contract Stability
 
-Fremion Studio scales across eight sequential **Waves**:
+Fremion Studio scales across ten sequential **Waves**:
 
 - **Wave 1 (`M1`–`M7`, Completed):** Establishes the immutable core contracts (`Composition`, `AudioEventGraph` & `VoiceoverAdapter`, `ExcalidrawCodec`, `VisualAuditReport`, `CLI & Studio`), bundles offline Vietnamese/KaTeX fonts, implements domain-native Math/Physics primitives, ships Studio + Headless 1080p60 MP4 export + 2-pass `VisualAuditor`, and proves the entire pipeline end-to-end with `scenes/wave1-physics-math/`.
 - **Wave 2 (Completed — Chemistry, Wave Optics, 3D Conics & Autonomous Self-Repair):** Adds specialized STEM visualization modules (`Molecule2D`, `VectorField2D`, `WaveOptics`, expanded `Iso3D`), closes the automated AI Director self-repair loop (`repairSceneBlueprint()` in `src/director/director-pipeline.js`) atop Wave 1 contracts, and ships `scenes/wave2-stem/`.
@@ -21,7 +21,9 @@ Fremion Studio scales across eight sequential **Waves**:
 - **Wave 8 (Completed — Manim Mastery, Pure Canvas2D 3D Math, Geometry Booleans, Graphs, Calculus, Studio v6, Director v5 & Flagship Manim Masterpiece, `W8-M1`–`W8-M6`):** Ships Manim reactivity (`ValueTracker`, `AlwaysRedraw`, global-priority updaters), 10 rate functions, Manim animation library, and `MathExpr` / `TransformMatchingMath` v2 (`ADR-031`, `W8-M1`); adds `LinearTransformGrid` v2 (polar decomposition, eigenvectors, determinant area), `ComplexPlane` (pole-safe conformal maps), and `MatrixNode` (dot-product & RREF row ops) (`ADR-032`, `W8-M2`); builds a pure Canvas2D 3D math engine (`Camera3D`, `Viewport3D`, `ThreeDAxes`, `TangentPlane3D`, `ParametricSurface3D`, RK4 `ParametricCurve3D`, `Polyhedron3D`, `pinNodeTo3D`) with zero WebGL (`ADR-033`, `W8-M3`); adds `NumberLine`/`UnitInterval`, `GeometryKit` (snapped planar-arrangement 2D booleans & `Cutout`), `MathGraph`/`DiGraph` + live adjacency matrix sync, `CalculusKit` (`FourierEpicycles`, `TaylorApproximation`, `SecantSlopeGroup`), and 3Blue1Brown `SampleSpace` (`ADR-034`, `W8-M4`); integrates Wave 8 across `ExcalidrawCodec`, AI Director v5 (4 STEM Manim presets + 7 archetypes), and Browser Studio v6 (`#fm-tracker-panel`, `REACTIVE` badge, `#fm-orbit-gizmo`) (`ADR-035`, `W8-M5`); and culminates in the 55-second (`3,300`-frame @ `1080p60`) 5-Act Flagship Manim Masterpiece `scenes/wave8-manim-masterpiece/` with rendered & full-audited `output.mp4`, CI-wired `test/w8m6.flagship-manim.test.js`, and Tier 4 E2E `s17-wave8-manim.e2e.mjs` (`ADR-036`, `W8-M6`).
 - **Wave 9 (Completed — Full Manim CE v0.22.1 Parity, Extensibility & 4-Layer Verification, `W9-M1`–`W9-M6`):** Elevates the core `Node`/`Group`/`Stage` scene graph with general Mobject tree operations, deep copy isolation, unified `zIndex`, and gradients (`ADR-037`, `W9-M1`); delivers the first-class `Animation` hierarchy, `node.animate` builder, `Scene` lifecycle & partial/section CLI rendering (`ADR-038`, `W9-M2`); adds `MovingCamera`/`MultiCamera` + `#fm-math-layer` per-viewport clipping & `Camera3D` parity (`ADR-039`, `W9-M3`); ships pure-Canvas2D indexed `Mesh3D` (subdivision, extrude, revolve, shaders/textures) & secure pure-JS `SvgMobject` (`ADR-040`, `W9-M4`); adds analytical probability distributions, `DistributionPlot`/`BoxPlot`/`ViolinPlot`, `Axes.getArea`/`getRiemannRectangles`, reactive Euclidean `GeometryKit` & KaTeX `MathTable` (`ADR-041`, `W9-M5`); and completes Wave 9 with extensible `PluginRegistry`, Manim CE ergonomics layer (`manim-compat.js`), 6 QA-audited tutorial scenes (`scenes/examples/manim/01..06*.js`), zero-dependency pure-JS Visual Regression Harness (`test/lib/visual-regression.mjs`), authoritative 120-row [Manim Parity Matrix](MANIM_PARITY_MATRIX.md) & [Migration Guide](MANIM_MIGRATION_GUIDE.md), and Tier 4 E2E `s18-wave9-manim-parity.e2e.mjs` (`ADR-042`, `W9-M6`, **`88`** browser-safe barrel modules).
 
-**Dependency DAG:** `M1 -> M2 -> { M3, M4 } -> M5 -> M6 -> M7 -> Wave 2 -> Wave 3 -> Wave 4 -> Wave 5 -> Wave 6 -> Wave 7 -> Wave 8 -> Wave 9`.
+- **Wave 10 (Completed — Human + AI Co-Creation, Studio UI v7, MCP, Cross-Platform Installer, Web PWA & `v1.10.0` Release, `W10-M1` → `W10-M6`):** Ships atomic `CollabStore`, local session auto-discovery & pure-Node stdio MCP server `fremion mcp` (`18` tools, `5` resources; `ADR-043`, `W10-M1`); Studio UI v7 5-zone Obsidian NLE workspace with bilingual `VI`/`EN` & `Ctrl+K` Command Palette (`ADR-044`, `W10-M2`); interactive AI Co-Op UI with live presence, Canvas/Timeline Review Pins (`P`), Before → After proposal diff preview/approve/reject/undo & Copy MCP Config (`ADR-045`, `W10-M3`); Project Hub, `#new-scene-modal`, hierarchical Scene Outliner, searchable Asset/Foley/Pose Browser & Unified Export Center (`ADR-046`, `W10-M4`); cross-platform desktop installer (`fremion studio install|status|uninstall` for Windows `< 200 KB` `.exe`, macOS `.app`, Linux XDG), offline Web PWA & deterministic release packager (`ADR-047`, `W10-M5`); and final visual audit, hardened Tier 4 E2E `S19`, `v1.10.0` version parity & docs sync (`ADR-048`, `W10-M6`).
+
+**Dependency DAG:** `M1 -> M2 -> { M3, M4 } -> M5 -> M6 -> M7 -> Wave 2 -> Wave 3 -> Wave 4 -> Wave 5 -> Wave 6 -> Wave 7 -> Wave 8 -> Wave 9 -> Wave 10`.
 
 ---
 
@@ -138,7 +140,7 @@ Full research, tooling probe, and R5 gate analysis are specified in [docs/WAVE6_
 
 ---
 
-## 10. Wave 10 (In Progress) — Human + AI Co-Creation Core, Studio UI v7, MCP & Cross-Platform Installer (`W10-M1` → `W10-M5`)
+## 10. Wave 10 (Completed) — Human + AI Co-Creation Core, Studio UI v7, MCP, Cross-Platform Installer & Release E2E (`W10-M1` → `W10-M6`)
 
 | Milestone | ADR | Status | Core Deliverables | Dependencies | Primary Exit Criteria |
 |---|---|---|---|---|---|
@@ -147,12 +149,13 @@ Full research, tooling probe, and R5 gate analysis are specified in [docs/WAVE6_
 | **`W10-M3`** | [ADR-045](adr/045-wave10-human-ai-co-creation-ui.md) | **Completed** | **Interactive Human + AI Co-Creation UI (`CollabPanelController`):** Live presence strip with jump-to-frame & debounced human presence updates (`performance.now()` + `rAF`); 1-click Copy MCP Config with accessible `<pre>` fallback popover; 4 crisp sub-tabs (`Proposals`, `Pins`, `Thread`, `History`) inside `AI Co-Op` dock; structured Before → After property diff table with non-destructive live Stage Preview, Approve/Reject & Auto-Fix QA; interactive Canvas Review Pins (`#pin-overlay`, `P` mode, world-coord hit-testing, inline composer) & Timeline Pin dots (`#waveform-marker-track`); shared Human ↔ AI thread (`Ctrl+Enter`); server-side Undo/Redo history synced with top-bar `#undo-btn`/`#redo-btn`; SSE `collab-seek` live playhead follow + toast. | `W10-M2` | `test/w10m3.collab-ui.test.js` (`linux-integration` Chrome CDP covering live AI agent SSE presence/seek/proposal, Pin Drop Mode, Preview/Approve/Undo persistence, Thread, Copy MCP Config, XSS safety, and zero console/leak errors) passes 100%. |
 | **`W10-M4`** | [ADR-046](adr/046-wave10-project-hub-asset-browser-export.md) | **Completed** | **Project Hub, Interactive Scene Outliner, Searchable Asset/Foley/Pose Browser & Unified Export Center (`ProjectHubController`):** Registered via `StudioPanelRegistry`; searchable `/api/scenes` metadata cards; inline Obsidian New Scene Modal (`#new-scene-modal`) replacing `window.prompt()` with all 5 real templates (`blank`, `manim_proof`, `calculus_riemann`, `multi_camera`, `mesh_3d`), live filename validation & NFC title; hierarchical Scene Outliner (`#panel-outliner`) with container chevrons, `MultiPlaneMedia` planes, search filtering, bidirectional `StageGizmo` selection sync & memoized non-thrashing renders; searchable Asset/Foley/Pose Browser (`#panel-assets`) with deterministic WebAudio Foley audition (`generateFoleySamples`) & snippet copy fallback; Unified Export Center Modal (`#export-center-modal`) supporting MP4, Section, Frame Range, PNG, Excalidraw & Timings with live progress & strict `POST /api/render` backend validation. | `W10-M3` | `test/w10m4.project-hub-export.test.js` (`linux-integration` Chrome CDP) covers hygiene, New Scene creation/validation, shortcut blocking, Outliner sync & DOM memoization, Asset/Foley audition & copy fallback, Export Center validation & exports, and responsive screenshots across `1440×900`, `1280×720`, `800×600`. |
 | **`W10-M5`** | [ADR-047](adr/047-wave10-cross-platform-installer-pwa.md) | **Completed** | **Cross-Platform Desktop Installer, Web PWA Manifest, Release Packager & `docs/STUDIO_GUIDE.md`:** Zero-dependency `src/studio/installer.js` (`resolveInstallLayout`, `installStudio`, `getStudioInstallStatus`, `uninstallStudio`) supporting `win32` (`<LOCALAPPDATA>\FremionStudio` + `< 200 KB` `.exe` + Unicode `IShellLinkW`/`IPersistFile` `.lnk` shortcuts), `darwin` (`Fremion Studio.app` XML `Info.plist`, `0o755` LF launcher, icons), and `linux` (`~/.local` XDG v1.5 `.desktop`, `0o755` LF launcher, hicolor SVG/PNG icons) with SHA-256 verification and containment-checked uninstall; CLI `fremion studio install|uninstall|status`; offline PWA `manifest.webmanifest` + deterministic `icon.svg`/`app-icon-192.png`/`app-icon-512.png` served with `nosniff`/`no-store`; deterministic pure-Node ustar `.tar.gz` release packager `scripts/package-studio-release.mjs` (`npm run package:studio-release`); bilingual manual `docs/STUDIO_GUIDE.md`. | `W10-M4` | `test/w10m5.cross-platform-installer.test.js` (`unit-matrix`), `test/w7m1.ci-hygiene.test.js`, `test/w6m2.desktop-studio.test.js`, `test/index.barrel.test.js`, `test/w10m2.studio-ui-v7.test.js`, and `test/w10m3.collab-ui.test.js` pass 100%; `dist/` stays untracked and `dist/fremion-studio.exe < 204,800` bytes. |
+| **`W10-M6`** | [ADR-048](adr/048-wave10-studio-release-e2e.md) | **Completed** | **Full Visual Design Audit, Tier 4 E2E `S19`, Documentation Sync & `v1.10.0` Release Readiness:** Auto-discovered `test/e2e/tier4/s19-wave10-studio-coop.e2e.mjs` verifying cross-platform CLI installer lifecycle (`install|status|uninstall --json` in temp prefix), offline Web PWA endpoints, and live `bin/fremion-mcp.js` stdio ↔ Studio HTTP/SSE ↔ Headless Chrome UI co-creation (`Preview`/`Approve`/`Undo` with `#fm-math-layer` shift & revert + `.collab.json` status, `#new-scene-modal`, `#export-center-modal`, zero console errors/warnings); rendered visual design audit across `1440×900`, `1280×720`, and `800×600` (`VI`/`EN`) with targeted `studio.css` polish (single-line presence chip metadata, compact `800×600` pin/dock/timeline spacing so proposal title & rationale stay unclipped, `inline-block` ellipsis truncation on Outliner type badges); full documentation sync across `README.md`, `docs/ROADMAP.md`, and `docs/adr/README.md`. | `W10-M5` | `S19`, `S14`, and `S18` Tier 4 E2E suites pass 100%; `w7m1.ci-hygiene`, `index.barrel`, `w10m1`–`w10m5`, and Studio UI regression suites pass 100%; zero Chrome/temp leaks and `dist/` untracked. |
 
 ---
 
 ## 11. R5 Anti-Bloat Entry Gates (Mandatory for All Wave 2 → Wave 10 Features)
 
-Before any Wave 2–8 module enters implementation, it must pass **all six** R5 architectural gates:
+Before any Wave 2–10 module enters implementation, it must pass **all six** R5 architectural gates:
 
 | Gate | Requirement | Rejection Criterion |
 |---|---|---|
@@ -165,7 +168,7 @@ Before any Wave 2–8 module enters implementation, it must pass **all six** R5 
 
 ---
 
-## 10. Hardware & Environment Risk Matrix
+## 12. Hardware & Environment Risk Matrix
 
 | Verified Host Risk | Empirical Constraint | Engine Mitigation Built Into Roadmap |
 |---|---|---|

@@ -1,6 +1,6 @@
 {
   "name": "fremion",
-  "version": "1.0.0",
+  "version": "1.10.0",
   "description": "Fremion — Deterministic code-first 2D educational & explainer video engine with integer-frame timelines, dual-layer Canvas2D + KaTeX math, Alan Becker kinetic FX, motion-coupled 48kHz audio, bidirectional Excalidraw v2 storyboards, and Chrome CDP + FFmpeg 1080p60 export.",
   "type": "module",
   "bin": {
@@ -13,6 +13,7 @@
     "thumbnail": "node ./bin/fremion.js thumbnail",
     "new": "node ./bin/fremion.js new",
     "storyboard": "node ./bin/fremion.js storyboard",
+    "mcp": "node ./bin/fremion-mcp.js",
     "build:studio-exe": "node ./scripts/build-studio-exe.mjs",
     "package:studio-release": "node ./scripts/package-studio-release.mjs",
     "test": "node --test --test-concurrency=2 \"./test/**/*.test.{js,mjs}\"",

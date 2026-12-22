@@ -1,4 +1,4 @@
-# Fremion Architecture Decision Records (ADRs) — Wave 2 → Wave 9
+# Fremion Architecture Decision Records (ADRs) — Wave 2 → Wave 10
 
 **Status:** Authoritative Design Specifications (Milestone M1)  
 **Parent Research:** [`../RESEARCH_COMPARISON.md`](../RESEARCH_COMPARISON.md)  
@@ -59,6 +59,7 @@
 | [ADR-045](./045-wave10-human-ai-co-creation-ui.md) | Interactive Human + AI Co-Creation UI, Live Presence, Canvas Review Pins, Proposal Diff Preview & MCP Config (`W10-M3`) | Wave 10 (M3) | `src/studio/server.js`, `src/studio/ui/{collab-panel.js,index.html,studio.css,studio.js,i18n.js,waveform.js}`, `test/w10m3.collab-ui.test.js`, `.github/workflows/ci.yml` | Accepted |
 | [ADR-046](./046-wave10-project-hub-asset-browser-export.md) | Project Hub, Interactive Scene Outliner, Searchable Asset/Foley/Pose Browser & Unified Export Center (`W10-M4`) | Wave 10 (M4) | `src/studio/server.js`, `src/studio/ui/{project-hub.js,index.html,studio.css,studio.js,i18n.js}`, `test/w10m4.project-hub-export.test.js`, `.github/workflows/ci.yml` | Accepted |
 | [ADR-047](./047-wave10-cross-platform-installer-pwa.md) | Cross-Platform Desktop Installer (`win32`, `darwin`, `linux`), Web PWA Manifest & Offline Icons, Release Packager & `docs/STUDIO_GUIDE.md` (`W10-M5`) | Wave 10 (M5) | `src/studio/{installer,server}.js`, `src/studio/ui/{icon.svg,app-icon-192.png,app-icon-512.png,manifest.webmanifest,index.html}`, `bin/fremion.js`, `scripts/{build-studio-exe,package-studio-release}.mjs`, `package.json`, `docs/STUDIO_GUIDE.md`, `test/w10m5.cross-platform-installer.test.js`, `.github/workflows/ci.yml` | Accepted |
+| [ADR-048](./048-wave10-studio-release-e2e.md) | Full Visual Design Audit (`1440×900` / `1280×720` / `800×600`), Tier 4 E2E `S19`, Documentation Sync & `v1.10.0` Release Readiness (`W10-M6`) | Wave 10 (M6) | `test/e2e/tier4/s19-wave10-studio-coop.e2e.mjs`, `src/studio/ui/studio.css`, `package.json`, `package-lock.json`, `desktop/FremionStudioLauncher.cs`, `bin/fremion-mcp.js`, `docs/adr/{048-wave10-studio-release-e2e,README}.md`, `docs/ROADMAP.md`, `README.md` | Accepted |
 
 ---
 

@@ -1108,6 +1108,8 @@ body {
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   max-width: 100%;
+  min-width: 0;
+  white-space: nowrap;
 }
 
 .fm-presence-chip:hover {
@@ -1144,10 +1146,14 @@ body {
 
 .fm-presence-chip-status {
   color: var(--fm-ink-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .fm-presence-chip-frame {
   color: var(--fm-amber);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .fm-presence-chip.is-agent .fm-presence-chip-frame {
@@ -2968,16 +2974,26 @@ body {
     box-shadow: 0 10px 24px rgba(0, 0, 0, 0.65);
   }
 
+  .fm-stage-viewport {
+    padding: 4px 8px;
+  }
+
   .fm-stage-transport {
     flex-wrap: wrap;
-    gap: 4px;
-    padding: 3px 6px;
+    gap: 3px 4px;
+    padding: 2px 6px;
   }
 
   .fm-transport-readouts {
     order: 3;
     width: 100%;
     justify-content: space-between;
+  }
+
+  .fm-canvas-pin {
+    width: 16px;
+    height: 16px;
+    font-size: 9px;
   }
 
   .fm-inspector,
@@ -2995,13 +3011,13 @@ body {
   }
 
   .fm-dock-tab {
-    padding: 4px 8px;
+    padding: 2px 8px;
   }
 
   .fm-dock-status {
     display: block;
-    min-height: 18px;
-    padding: 2px 8px;
+    min-height: 16px;
+    padding: 1px 8px;
     font-size: 10px;
   }
 
@@ -3009,18 +3025,18 @@ body {
     flex-direction: column;
     flex-wrap: nowrap;
     overflow-y: auto;
-    padding: 5px 8px;
-    gap: 8px;
+    padding: 4px 8px;
+    gap: 6px;
   }
 
   .fm-dock-panel-collab {
-    padding: 4px 6px;
-    gap: 4px;
+    padding: 2px 6px;
+    gap: 2px;
     overflow: hidden;
   }
 
   .fm-collab-dock {
-    gap: 4px;
+    gap: 2px;
     flex: 1 1 auto;
     min-height: 0;
     overflow: hidden;
@@ -3030,24 +3046,30 @@ body {
     flex-direction: row;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px;
+    gap: 2px 4px;
   }
 
   .fm-collab-top .fm-panel-heading-row {
     flex: 0 1 auto;
-    gap: 4px;
+    gap: 3px;
+  }
+
+  .fm-collab-top .fm-btn-xs {
+    padding: 1px 5px;
+    font-size: 10px;
+    line-height: 1.25;
   }
 
   .fm-collab-top .fm-action-grid,
   .fm-collab-action-grid {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 3px;
   }
 
   .fm-collab-presence-strip {
     min-height: 0;
-    max-height: 22px;
+    max-height: 19px;
     flex-wrap: nowrap;
     overflow-x: auto;
     overflow-y: hidden;
@@ -3055,11 +3077,20 @@ body {
 
   .fm-collab-preview-banner {
     flex: 1 1 100%;
-    padding: 3px 6px;
+    padding: 2px 6px;
   }
 
   .fm-collab-subtab {
-    padding: 4px 2px;
+    padding: 2px 2px;
+  }
+
+  .fm-collab-filters {
+    gap: 3px;
+  }
+
+  .fm-collab-filters .fm-btn-xs {
+    padding: 1px 5px;
+    font-size: 10px;
   }
 
   .fm-collab-subpanels {
@@ -3083,14 +3114,14 @@ body {
   }
 
   .fm-timeline-bar {
-    padding: 3px 8px 4px;
-    gap: 3px;
+    padding: 2px 8px 3px;
+    gap: 2px;
     min-height: 92px;
   }
 
   .fm-timeline-resizer {
-    height: 5px;
-    margin: -3px -8px 0;
+    height: 4px;
+    margin: -2px -8px 0;
   }
 
   .fm-timeline-ruler-ticks {
@@ -3098,11 +3129,11 @@ body {
   }
 
   .fm-timeline-tracks-scroll {
-    gap: 3px;
+    gap: 2px;
   }
 
   .fm-waveform-canvas {
-    height: 24px;
+    height: 18px;
   }
 
   .fm-waveform-marker-track {
@@ -3111,18 +3142,19 @@ body {
 
   .fm-wf-pin,
   .fm-wf-marker {
-    height: 15px;
-    line-height: 13px;
+    top: 0;
+    height: 16px;
+    line-height: 14px;
   }
 
   .fm-ds-row {
-    height: 13px;
+    height: 15px;
   }
 
   .fm-ds-block {
     top: 1px;
-    height: 11px;
-    line-height: 9px;
+    height: 13px;
+    line-height: 11px;
   }
 
   .fm-timeline-markers {
@@ -3312,6 +3344,16 @@ body {
   align-items: center;
   gap: 3px;
   flex-shrink: 0;
+}
+
+.fm-outliner-badges .fm-hub-badge {
+  display: inline-block;
+  max-width: 84px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.3;
+  vertical-align: middle;
 }
 
 .fm-outliner-vis {

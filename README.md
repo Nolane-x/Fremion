@@ -1,6 +1,6 @@
 # Fremion
 
-**A deterministic, code-first 2D educational & explainer video engine in Pure JavaScript** — uniting **3Blue1Brown/Manim** mathematical mastery (reactivity, polar linear algebra, pole-safe complex planes, pure Canvas2D 3D surfaces/attractors/polyhedra, Fourier/Taylor/Dijkstra/Bayes & planar-arrangement 2D booleans), integer-frame reproducibility (**Remotion**), kinetic physical weight (`12–60fps` **Alan Becker** character kinematics & pose/action library), cinema-grade offline cartography (**Natural Earth** world & **Vietnam Sovereignty Atlas** with **Quần đảo Hoàng Sa** & **Quần đảo Trường Sa**), and obsidian editorial restraint with motion-coupled broadcast audio (**Median-Lab**), complete with an interactive **Browser Studio v6** Creator Loop (`#fm-tracker-panel`, `REACTIVE` badges, `#fm-orbit-gizmo`), a `< 200 KB` **Windows Desktop Studio `.exe`** & cross-platform `--desktop` mode, bidirectional **Excalidraw v2** (Wave 8 + `SimWorld` + rich-text) storyboards, an autonomous **AI Director v5**, and a **4-Auditor Automated QA Suite**.
+**A deterministic, code-first 2D educational & explainer video engine in Pure JavaScript** — uniting **3Blue1Brown/Manim** mathematical mastery (reactivity, polar linear algebra, pole-safe complex planes, pure Canvas2D 3D surfaces/attractors/polyhedra, Fourier/Taylor/Dijkstra/Bayes & planar-arrangement 2D booleans), integer-frame reproducibility (**Remotion**), kinetic physical weight (`12–60fps` **Alan Becker** character kinematics & pose/action library), cinema-grade offline cartography (**Natural Earth** world & **Vietnam Sovereignty Atlas** with **Quần đảo Hoàng Sa** & **Quần đảo Trường Sa**), and obsidian editorial restraint with motion-coupled broadcast audio (**Median-Lab**), complete with **Browser Studio v7** (bilingual `VI`/`EN`, `Ctrl+K` Command Palette, Project Hub, Scene Outliner, Asset/Foley Browser, Unified Export Center, **Human + AI Co-Creation** via zero-dependency **MCP server `fremion mcp`**, live presence, review pins & diff previews), a **Cross-Platform Desktop Installer** (`fremion studio install` for Windows `< 200 KB` `.exe`, macOS `.app`, Linux XDG) + **Offline Web PWA**, bidirectional **Excalidraw v2** storyboards, an autonomous **AI Director v5**, and a **4-Auditor Automated QA Suite**.
 
 > Zero Python · Zero Manim/TeXLive · Zero WebGL/Three.js · Zero 300 MB Chromium / Electron downloads · Zero React/Webpack build bloat · **`88` browser-safe ESM modules** (expanded from `66` in Wave 6, `68` in Wave 7, and `80` in Wave 8) · `252` SHA-256 verified offline assets (expanded from `249` in Wave 6) · 6/6 Multi-OS CI · Resilient 1080p60 MP4 export via local Chrome/Edge CDP + FFmpeg.
 
@@ -26,14 +26,14 @@ Generated directly from [scenes/wave2-stem/scene.js](scenes/wave2-stem/scene.js)
 | **Wave 3 — Offline Silk Road Map & Archival Portrait** | **Wave 3 — Pure 2D Stick Character Rig** |
 | ![GeoMap2D & ArchivalMedia](docs/assets/wave3-hist-geomap.png) | ![StickCharacterRig & Math](docs/assets/wave3-story-rig.png) |
 
-### Wave 4 → Wave 8 Flagship Showcases
+### Wave 4 → Wave 10 Flagship Showcases
 - **Wave 4 — Hyper-Cinema & AI Director v2 ([scenes/wave4-cinema-showcase/](scenes/wave4-cinema-showcase/scene.js)):** `60s` (`3,600` frames @ `1080p60`) continuous 2D `SpatialWorld` canvas combining `TransformMatchingMath`, variable-width `InkStroke`, `ZoomedLens`, `VectorField2D`, Flubber `MorphShape`, Patience Diff `CodeBlock`, `TransitionSeries`, voice-locked generator choreography (`timeline.choreograph`), and ITU-R BS.1770-4 `-14 LUFS` spatial audio + convolution reverb.
 - **Wave 5 — 90-Second Living Explainer ([scenes/wave5-living-explainer/](scenes/wave5-living-explainer/scene.js)):** `90s` (`5,400` frames @ `1080p60`) pre-baked simulation showcase (`PhysicsWorld2D`, `AgentSim2D`, `AlgoTrace`, `NeuralNetViz`, `LiveHistogram`), offline SHA-256 `AssetRegistry`, `GeoMap2D.fitBounds()`, `EditorialKit`, `SubtitleTrack`, and `AmbientScore`, verified by all 4 automated QA auditors (`VisualAuditor`, `AudioAuditor`, `SimAuditor`, `AssetAuditor`).
 - **Wave 6 — 60fps Alan Becker Character Showcase ([scenes/wave6-character-showcase/](scenes/wave6-character-showcase/scene.js)):** `30s` (`1,800` frames @ `1080p60`) 4-act kinetic showcase contrasting `12fps` vs `60fps` `characterFps` cadences, anti-skate `footLock` 2-bone IK interacting with `#fm-math-layer` KaTeX equations, `PhysicsWorld2D` + `VectorField2D` choreography, `32` offline poses & `18` Alan Becker action clips, and resilient chunked rendering (`--chunks --recycle-every 8 --cdp-timeout 45000`).
 - **Wave 7 — Bilingual Documentary World & Vietnam Sovereignty Atlas ([scenes/wave7-vietnam-world-atlas/](scenes/wave7-vietnam-world-atlas/scene.js)):** `45s` (`2,700` frames @ `1080p60`) 4-act flagship cartography showcase combining a 3D rotating `orthographic` Earth globe (`world-countries-50m.topojson`) with circular `Node.clipShape` aperture reveals (Canvas2D + `#fm-math-layer` CSS `clip-path`), Asia-Pacific `naturalEarth` SLERP maritime trade routes with a 60fps Alan Becker stick narrator (`footLock`), high-detail **`vietnam-sovereignty-hd.topojson`** (`1:10m` S-curve mainland, 8-region choropleth, collision-free Pole-of-Inaccessibility labels, rivers, cities, Phú Quốc & Côn Đảo) with dedicated zoomed **`createVietnamSovereigntyInsets()`** panels for **Quần đảo Hoàng Sa** (`15` named islands/reefs) & **Quần đảo Trường Sa** (`21` named islands/atolls) and `flyTo()` glides, inline rich-text Vietnamese spans (`TextNode` `richText: true`), and `-14.0 LUFS / <= -1.0 dBTP` broadcast mastering.
 - **Wave 8 — 3Blue1Brown-Caliber Manim Masterpiece ([scenes/wave8-manim-masterpiece/](scenes/wave8-manim-masterpiece/scene.js), [`output.mp4`](scenes/wave8-manim-masterpiece/output.mp4)):** `55s` (`3,300` frames @ `1080p60`) 5-act bilingual Vietnamese/Math showcase uniting `ValueTracker` (`det_t`, `theta_z`) + `AlwaysRedraw`, `LinearTransformGrid` v2 (polar decomposition, eigenvectors, determinant area), `TransformMatchingMath` v2 & `MathExpr` v2 (`substringsToIsolate`, `write`, `indicatePart`, `circumscribePart`), `MatrixNode` dot-product & Gauss–Jordan RREF, `ComplexPlane` conformal maps (`w = z²`, pole-safe `w = 1/z`) & Euler's Identity, dual pure-Canvas2D `Viewport3D` (`saddle` + gliding `TangentPlane3D` + `pinNodeTo3D` KaTeX, RK4 `lorenzAttractor` + orbiting/exploding `truncatedIcosahedron` $V - E + F = 2$), `FourierEpicycles`, `TaylorApproximation` + `SecantSlopeGroup`, `DiGraph` Dijkstra live-synced to `MatrixNode`, 3Blue1Brown `SampleSpace` Bayes + `UnitInterval`, Euclidean circumcircle + planar-arrangement 2D booleans/`Cutout(2 holes)`, and `-14.0 LUFS / <= -1.0 dBTP` broadcast mastering (`0` `AudioAuditor` warnings, `0` errors across all `3,300` frames).
-
 - **Wave 9 — Full Manim CE v0.22.1 Parity, Extensibility & Tutorials ([scenes/examples/manim/](scenes/examples/manim/)):** Delivers general Mobject tree operations & gradients (`W9-M1`), first-class `Animation` hierarchy + `node.animate` + `Scene` lifecycle + `--section`/`--start-frame`/`--end-frame` partial rendering (`W9-M2`), `MovingCamera`/`MultiCamera` + `Camera3D` parity (`W9-M3`), pure-Canvas2D indexed `Mesh3D` (Loop/Catmull-Clark subdivision, `extrude2D`, `revolve2D`, shaders/textures) & pure-JS `SvgMobject` (`W9-M4`), analytical probability distributions + `DistributionPlot`/`BoxPlot`/`ViolinPlot` + `Axes.getArea`/`getRiemannRectangles` + reactive `GeometryKit` + KaTeX `MathTable` (`W9-M5`), and extensible `PluginRegistry` + Manim CE ergonomics layer (`Circle`, `Square`, `VGroup`, `MathTex`, `MarkupText`, `BulletedList`, `Title`, `Paragraph`, `rateFuncs`) + 6 QA-audited tutorial scenes + pure-JS Visual Regression Harness (`W9-M6`). See [Manim CE v0.22.1 Parity Matrix](docs/MANIM_PARITY_MATRIX.md) (120/120 verified) & [Migration Guide](docs/MANIM_MIGRATION_GUIDE.md).
+- **Wave 10 — Human + AI Co-Creation, Studio UI v7, MCP Server, Cross-Platform Installer & Web PWA ([docs/STUDIO_GUIDE.md](docs/STUDIO_GUIDE.md)):** Delivers atomic `CollabStore` + local session auto-discovery + pure-Node stdio **MCP server** (`fremion mcp`, 18 tools & 5 resources, `W10-M1`), **Studio UI v7** 5-zone Obsidian NLE workspace with bilingual `VI`/`EN` and `Ctrl+K` Command Palette (`W10-M2`), interactive **AI Co-Op** (live presence, Canvas & Timeline Review Pins `P`, Before → After diff preview/approve/reject/undo, thread & Copy MCP Config, `W10-M3`), **Project Hub**, hierarchical **Scene Outliner**, searchable **Asset/Foley/Pose Browser**, and **Unified Export Center** (`W10-M4`), **Official Cross-Platform Studio Installer** (`fremion studio install|status|uninstall` for Windows `< 200 KB` `fremion-studio.exe`, macOS `.app`, Linux XDG), **Offline Web PWA** (`manifest.webmanifest` + deterministic icons), and reproducible release packager (`npm run package:studio-release`, `W10-M5`), verified end-to-end by Tier 4 opaque-box E2E `S19` (`W10-M6`, `ADR-048`).
 
 ---
 
@@ -47,7 +47,7 @@ General-purpose programmatic video tools often turn into lifeless PowerPoint sli
 4. **Taint-Free Dual-Layer Stage, Inline Rich-Text, `Node.clipShape` & `252` Verified Offline Assets:** `<canvas id="fm-stage">` renders obsidian geometry while camera-synced `<div id="fm-math-layer">` renders locally bundled KaTeX + CSS `clip-path` + 5 Vietnamese-complete WOFF2 editorial font families (`Be Vietnam Pro`, `Inter`, `JetBrains Mono`, `Newsreader`, `Playpen Sans`, zero `Georgia`) backed by `assets/manifest.json` (`252` SHA-256 verified offline files: `88` fonts, `72` SVG icons, `23` KaTeX assets, `32` poses, `18` actions, `6` archival plates, `8` maps, `5` SFX).
 5. **High-FPS (`12–60fps`) Character Kinematics & Alan Becker Library:** `StickCharacterRig` + `stick-kinematics.js` + `stick-action-library.js` support selectable `12 | 24 | 30 | 45 | 60` `characterFps` cadences, Cubic Hermite & Centripetal Catmull-Rom splines, anti-skate `footLock` world pinning via `solveTwoBoneIK`, volume-preserving squash/stretch, velocity-triggered `SwingSmear`, `7` Obsidian expressions, and `32` offline poses + `18` composable Alan Becker actions.
 6. **Motion-Coupled 48kHz Broadcast Audio Parity:** A single `AudioEventGraph` drives both Node's Pure-JS `OfflineMixer` + `WavEncoder` (28 procedural `FOLEY_PRESETS`, `AmbientScore`, FFmpeg-decoded `SampleBank`, auto-spatial panning, convolution reverb, BGM sidechain ducking, and ITU-R BS.1770-4 `-14 LUFS` / `<= -1.0 dBTP` true-peak safety mastering) and Browser Studio's live `WebAudioPlayer`, alongside pluggable `VoiceoverAdapter`s.
-7. **Studio v6 Creator Loop, AI Director v5, `< 200 KB` Windows Desktop `.exe` & 4-Auditor Automated QA:** Author visually in **Browser Studio v6** (`#fm-tracker-panel` `ValueTracker` live sliders, `AlwaysRedraw` `REACTIVE` badges, `Viewport3D` `#fm-orbit-gizmo` + sidecar persistence, Scene Switcher, In-App Render + Cancel, Full 4-Auditor QA, bounded Undo/Redo `Ctrl+Z`/`Ctrl+Y`, Character Director UI, `StageGizmo` IK handles, `DopeSheet`, `SpatialMinimap`, Excalidraw v2 Wave 8 + `SimWorld` round-trip) or launch natively with `fremion studio --desktop` / `dist/fremion-studio.exe` (`< 200 KB` native C# launcher, zero Electron bloat). Generate full scenes automatically with **AI Director v5** (4 STEM Manim presets & 7 Manim shot archetypes) and validate via `fremion audit --full`.
+7. **Studio v7 Creator Loop, Human-AI Co-Creation, AI Director v5, Cross-Platform Desktop & `< 200 KB` Windows `.exe`:** Author visually in **Browser Studio v7** (5-zone Obsidian NLE, `AI Co-Op` MCP presence/review pins/proposal diffs, `Project Hub`, Scene Outliner, Asset/Foley Browser, Unified Export Center, VI/EN `i18n`, `Ctrl+K` Command Palette, `#fm-tracker-panel` `ValueTracker` live sliders, `AlwaysRedraw` `REACTIVE` badges, `Viewport3D` `#fm-orbit-gizmo` + sidecar persistence, In-App Render + Cancel, Full 4-Auditor QA, bounded Undo/Redo `Ctrl+Z`/`Ctrl+Y`, Character Director UI, `StageGizmo` IK handles, `DopeSheet`, `SpatialMinimap`, Excalidraw v2 Wave 8 + `SimWorld` round-trip) or launch natively with `fremion studio install` / `fremion studio --desktop` / `dist/fremion-studio.exe` (`< 200 KB` native C# launcher, zero Electron bloat) and Web PWA. Generate full scenes automatically with **AI Director v5** (4 STEM Manim presets & 7 Manim shot archetypes) and validate via `fremion audit --full`.
 
 ---
 
@@ -58,7 +58,7 @@ flowchart LR
     subgraph Authoring["Authoring & Interactive Direction"]
         BRIEF["AI Director v5<br/>Topic → STEM Manim Archetypes + Layout + SimWorld + GeoMap2D v2"]
         EXCAL["HITL Mode<br/>Bidirectional .excalidraw v2 + Wave 8 & SimWorld Round-Trip"]
-        STUDIO["Browser Studio v6 & --desktop<br/>ValueTrackers, Orbit Gizmo, In-App Render, 4-Auditor QA, <200KB .exe"]
+        STUDIO["Browser Studio v7 & --desktop<br/>AI Co-Op MCP, Project Hub, ValueTrackers, Orbit Gizmo, <200KB .exe"]
     end
     subgraph Core["Fremion Deterministic Core (88 Browser-Safe Modules)"]
         TIMELINE["Timeline, Choreography, Reactivity & SimWorld<br/>Integer frame + ValueTracker/AlwaysRedraw + 12-60fps Kinematics"]
@@ -102,35 +102,42 @@ npm install
 
 ## CLI & Quick Start
 
-Fremion ships 6 CLI subcommands via `bin/fremion.js` (also mapped in `npm run ...`):
+Fremion ships 7 CLI subcommands via `bin/fremion.js` (also mapped in `npm run ...`):
 
 ```bash
-# 1. Interactive Browser Studio v6 (ValueTracker Panel, 3D Orbit Gizmo, In-App Render, 4-Auditor QA, Undo/Redo)
+# 1. Interactive Browser Studio v7 (AI Co-Op, Project Hub, Outliner, Asset Browser, Export Center, VI/EN, Ctrl+K)
 node bin/fremion.js studio scenes/wave8-manim-masterpiece/scene.js --port 4173
 
-# 2. Launch isolated Desktop Studio app window (cross-platform Edge/Chrome --app= mode)
+# 2. Install Desktop Studio cross-platform (Windows .exe/.lnk, macOS .app, Linux XDG) & check status
+node bin/fremion.js studio install
+node bin/fremion.js studio status
+
+# 3. Launch isolated Desktop Studio app window
 node bin/fremion.js studio scenes/wave8-manim-masterpiece/scene.js --desktop
 
-# 3. Build lightweight < 200 KB Windows Desktop Studio launcher (Windows only)
+# 4. Run zero-dependency Human+AI MCP server over stdio
+node bin/fremion.js mcp
+
+# 5. Build lightweight < 200 KB Windows Desktop Studio launcher (Windows only)
 npm run build:studio-exe
 
-# 4. Resilient 1920x1080 @ 60fps chunked MP4 render with worker recycling & CDP timeout control
+# 6. Resilient 1920x1080 @ 60fps chunked MP4 render with worker recycling & CDP timeout control
 node bin/fremion.js render scenes/wave8-manim-masterpiece/scene.js \
   --out scenes/wave8-manim-masterpiece/output.mp4 \
   --crf 22 --concurrency 1 --chunks --chunk-frames 180 --recycle-every 8 --cdp-timeout 45000
 
-# 5. Full 4-auditor QA suite (VisualAuditor + AudioAuditor + SimAuditor + AssetAuditor)
+# 7. Full 4-auditor QA suite (VisualAuditor + AudioAuditor + SimAuditor + AssetAuditor)
 node bin/fremion.js audit scenes/wave8-manim-masterpiece/scene.js --full
 node bin/fremion.js audit scenes/wave8-manim-masterpiece/scene.js --full --mp4 scenes/wave8-manim-masterpiece/output.mp4
 
-# 6. Bidirectional Excalidraw v2 storyboard conversion (with PhysicsWorld2D SimWorld & rich-text preservation)
+# 8. Bidirectional Excalidraw v2 storyboard conversion (with PhysicsWorld2D SimWorld & rich-text preservation)
 node bin/fremion.js storyboard scenes/wave1-physics-math/scene.js --out scenes/wave1-physics-math/storyboard.excalidraw
 node bin/fremion.js storyboard scenes/wave1-physics-math/storyboard.excalidraw --out generated-scene.js
 
-# 7. Capture a deterministic keyframe PNG at integer frame N
+# 9. Capture a deterministic keyframe PNG at integer frame N
 node bin/fremion.js thumbnail scenes/wave7-vietnam-world-atlas/scene.js --frame 1920 --out thumb.png
 
-# 8. Scaffold a new Fremion scene project
+# 10. Scaffold a new Fremion scene project
 node bin/fremion.js new my-explainer-video
 ```
 
@@ -150,8 +157,8 @@ Spoken narration enters strictly through `VoiceoverAdapter` (`src/audio/voiceove
 ## Verification & 6/6 Multi-OS CI
 
 GitHub Actions (`.github/workflows/ci.yml`) continuously verifies Fremion across **3 jobs (6/6 matrix runs)**:
-- **`unit-matrix`** (`ubuntu-latest` Node 22 & 24, `windows-latest` Node 22, `macos-latest` Node 22): `node --check` syntax across `src/`, `bin/`, `scenes/`, `scripts/`, `test/`; constitutional determinism / zero-`Georgia` / browser-safe `src/index.js` / privacy checks; `252`-asset SHA-256 & Vietnamese WOFF2 cmap coverage checks; and all pure-Node unit suites.
-- **`linux-integration`** (`ubuntu-latest` Node 22, `CI=true`): Chrome + FFmpeg integration suites covering cartography (`GeoMap2D` v2 & Natural Earth / Vietnam Sovereignty Atlas), resilient chunked rendering, 60fps character kinematics, pose/action library, Studio v3/v4/v5/v6, AI Director v4/v5, Excalidraw Wave 8 + `SimWorld` round-trip, the Wave 7 Flagship Atlas Showcase (`test/w7m5.flagship-atlas.test.js`), and the Wave 8 Flagship Manim Masterpiece (`test/w8m6.flagship-manim.test.js`).
+- **`unit-matrix`** (`ubuntu-latest` Node 22 & 24, `windows-latest` Node 22, `macos-latest` Node 22): `node --check` syntax across `src/`, `bin/`, `scenes/`, `scripts/`, `test/`; constitutional determinism / zero-`Georgia` / browser-safe `src/index.js` / privacy checks; `252`-asset SHA-256 & Vietnamese WOFF2 cmap coverage checks; and all pure-Node unit suites (including Wave 9 `w9m1`–`w9m6` and Wave 10 `w10m1`, `w10m5`).
+- **`linux-integration`** (`ubuntu-latest` Node 22, `CI=true`): Chrome + FFmpeg integration suites covering cartography (`GeoMap2D` v2 & Natural Earth / Vietnam Sovereignty Atlas), resilient chunked rendering, 60fps character kinematics, pose/action library, Studio v3/v4/v5/v6/v7 (`w10m2`–`w10m4`), Wave 9 parity (`w9m2`–`w9m6`), AI Director v4/v5, Excalidraw Wave 8 + `SimWorld` round-trip, the Wave 7 Flagship Atlas Showcase (`test/w7m5.flagship-atlas.test.js`), and the Wave 8 Flagship Manim Masterpiece (`test/w8m6.flagship-manim.test.js`).
 - **`windows-desktop`** (`windows-latest` Node 22): builds `dist/fremion-studio.exe`, asserts `< 200 KB`, and executes `test/w6m2.desktop-studio.test.js`.
 
 ```bash
@@ -164,7 +171,7 @@ node --test test/w8m6.flagship-manim.test.js test/w7m1.ci-hygiene.test.js test/i
 # Opaque-box E2E harness self-tests
 node test/e2e/harness.self.mjs
 
-# Full 4-tier opaque-box E2E verification (including Tier 4 S16 Wave 7 Atlas & S17 Wave 8 Manim)
+# Full 4-tier opaque-box E2E verification (including Tier 4 S16 Wave 7 Atlas, S17 Wave 8 Manim, S18 Wave 9 Parity & S19 Wave 10 Studio Co-Op)
 npm run test:e2e
 ```
 
@@ -175,12 +182,13 @@ npm run test:e2e
 - [North-Star Goal & Constitutional Laws](docs/NORTH_STAR.md)
 - [Deep Research Comparison (Remotion, Manim, Median-Lab Clockwork, Alan Becker)](docs/RESEARCH_COMPARISON.md)
 - [Technical Architecture Specification & Interface Contracts](docs/ARCHITECTURE.md)
-- [Architecture Decision Records (`ADR-001` → `ADR-042`)](docs/adr/README.md)
+- [Fremion Studio v7, Cross-Platform Installer & Human+AI MCP Guide (`VI`/`EN`)](docs/STUDIO_GUIDE.md)
+- [Architecture Decision Records (`ADR-001` → `ADR-048`)](docs/adr/README.md)
 - [Manim CE v0.22.1 Authoritative Parity Matrix (120/120 Verified)](docs/MANIM_PARITY_MATRIX.md)
 - [Manim CE (Python) → Fremion (JS ESM) Migration Guide](docs/MANIM_MIGRATION_GUIDE.md)
 - [Runnable Manim-Style Tutorials (`01`–`06`)](scenes/examples/manim/)
 - [AI Director & Human-in-the-Loop Authoring Guide](docs/AI_DIRECTOR_GUIDE.md)
-- [Multi-Phase Development Roadmap (Wave 1 → Wave 9)](docs/ROADMAP.md)
+- [Multi-Phase Development Roadmap (Wave 1 → Wave 10)](docs/ROADMAP.md)
 - [AI Agent Operating Manual](AGENTS.md) & [Contributing Guide](CONTRIBUTING.md)
 
 ## License
