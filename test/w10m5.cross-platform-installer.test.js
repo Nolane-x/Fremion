@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -430,11 +431,13 @@ describe('W10-M5 / ADR-047 — Cross-Platform Installer Validation & Layout', ()
       assert.equal(installed.shortcuts.length, 2);
       for (const sc of installed.shortcuts) {
         const info = readWindowsLnkUnicode(sc.path);
-        assert.equal(info.target, installed.launcherPath);
+        // IShellLinkW.GetPath() expands Windows 8.3 short paths (e.g., RUNNER~1 -> runneradmin).
+        const normWinPath = (p) => fsSync.realpathSync.native(p).normalize('NFC');
+        assert.equal(normWinPath(info.target), normWinPath(installed.launcherPath));
         assert.equal(info.args, sc.args);
-        assert.equal(info.workDir, REPO_ROOT);
+        assert.equal(normWinPath(info.workDir), normWinPath(REPO_ROOT));
         assert.equal(info.desc, 'Fremion Studio \u2014 Deterministic Educational Video & Human-AI Co-Creation'.normalize('NFC'));
-        assert.equal(info.iconPath, installed.launcherPath);
+        assert.equal(normWinPath(info.iconPath), normWinPath(installed.launcherPath));
         assert.equal(info.iconIdx, 0);
       }
       const un = await uninstallStudio({ platform: 'win32', prefix });
