@@ -49,6 +49,12 @@ export const MCP_RESOURCES = Object.freeze([
     description: 'Offline fonts, Foley presets, character poses/actions, maps, archival media, and templates.',
     mimeType: 'application/json',
   },
+  {
+    uri: 'fremion://board',
+    name: 'Storyboard Board',
+    description: 'Active scene Excalidraw v2 storyboard board (board.excalidraw), frames, draft count, and undo/redo state.',
+    mimeType: 'application/json',
+  },
 ]);
 
 export const MCP_TOOLS = Object.freeze([
@@ -297,6 +303,70 @@ export const MCP_TOOLS = Object.freeze([
       additionalProperties: false,
     },
   },
+  {
+    name: 'studio_board_get',
+    description: 'Get the active scene storyboard board (board.excalidraw), frame list, draft count, and undo/redo state.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_board_draw',
+    description: 'Add/update/delete elements or add a 16:9 frame on board.excalidraw. Defaults draft=true for AI agent review.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        elements: { type: 'array', items: { type: 'object' }, description: 'Excalidraw v2 elements to upsert.' },
+        deleteIds: { type: 'array', items: { type: 'string' }, description: 'Element IDs to delete from board.' },
+        addFrame: {
+          description: 'Set true or provide frame options ({ id, name, x, y, width, height, note }) to create a 16:9 frame card.',
+          oneOf: [{ type: 'boolean' }, { type: 'object' }],
+        },
+        draft: { type: 'boolean', default: true, description: 'Mark created/updated elements as AI draft awaiting human approval.' },
+        authorName: { type: 'string', default: 'fremion-mcp-agent' },
+        note: { type: 'string', maxLength: 2000 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_board_capture_png',
+    description: 'Render board.excalidraw (all frames or a single frame id/index) to a PNG image via shared pure-Canvas2D renderer.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        frame: {
+          description: 'Target frame selector: "all", frame id, or 0-based frame index.',
+          oneOf: [{ type: 'string' }, { type: 'integer', minimum: 0 }],
+          default: 'all',
+        },
+        width: { type: 'integer', minimum: 160, maximum: 3840, default: 1280 },
+        height: { type: 'integer', minimum: 90, maximum: 2160, default: 720 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_board_compile',
+    description: 'Compile board.excalidraw 1-way into a runnable ESM scene module strictly inside workspace scenes/.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        outPath: { type: 'string', minLength: 1, description: 'Target .js path under scenes/ (e.g. "scenes/my-board/scene.js").' },
+        overwrite: { type: 'boolean', default: false },
+        includeDrafts: { type: 'boolean', default: true, description: 'Set false to refuse compiling while unapproved AI drafts remain.' },
+        id: { type: 'string' },
+        fps: { type: 'integer', minimum: 1, maximum: 120 },
+        width: { type: 'integer', minimum: 160, maximum: 7680 },
+        height: { type: 'integer', minimum: 90, maximum: 4320 },
+        durationInFrames: { type: 'integer', minimum: 1 },
+      },
+      required: ['outPath'],
+      additionalProperties: false,
+    },
+  },
 ]);
 
 export function parseMcpCliArgs(argv = []) {
@@ -335,6 +405,112 @@ export function parseMcpCliArgs(argv = []) {
     }
   }
   return opts;
+}
+
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function isPlainObject(val) {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+export function validateToolArgsAgainstSchema(value, schema, label = 'arguments') {
+  if (!schema || typeof schema !== 'object') return null;
+
+  if (Array.isArray(schema.oneOf)) {
+    const errors = [];
+    for (const branch of schema.oneOf) {
+      const err = validateToolArgsAgainstSchema(value, branch, label);
+      if (!err) return null;
+      errors.push(err);
+    }
+    return `${label} does not match any allowed schema (${errors.join('; ')})`;
+  }
+
+  if (schema.type === 'object') {
+    if (!isPlainObject(value)) {
+      return `${label} must be an object`;
+    }
+    const props = schema.properties || {};
+    if (Array.isArray(schema.required)) {
+      for (const reqKey of schema.required) {
+        if (!Object.hasOwn(value, reqKey) || value[reqKey] === undefined) {
+          return `${label}.${reqKey} is required`;
+        }
+      }
+    }
+    for (const key of Object.getOwnPropertyNames(value)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        return `${label} contains forbidden key "${key}"`;
+      }
+      if (!Object.hasOwn(props, key)) {
+        if (schema.additionalProperties === false) {
+          return `Unknown argument "${key}" in ${label}`;
+        }
+        continue;
+      }
+      if (value[key] === undefined) continue;
+      const err = validateToolArgsAgainstSchema(value[key], props[key], `${label}.${key}`);
+      if (err) return err;
+    }
+    return null;
+  }
+
+  if (schema.type === 'array') {
+    if (!Array.isArray(value)) {
+      return `${label} must be an array`;
+    }
+    if (schema.items) {
+      for (let i = 0; i < value.length; i++) {
+        const err = validateToolArgsAgainstSchema(value[i], schema.items, `${label}[${i}]`);
+        if (err) return err;
+      }
+    }
+    return null;
+  }
+
+  if (schema.type === 'boolean') {
+    if (typeof value !== 'boolean') {
+      return `${label} must be a boolean, got ${typeof value}`;
+    }
+  } else if (schema.type === 'string') {
+    if (typeof value !== 'string') {
+      return `${label} must be a string, got ${typeof value}`;
+    }
+    if (schema.minLength !== undefined && value.length < schema.minLength) {
+      return `${label} must have length >= ${schema.minLength}`;
+    }
+    if (schema.maxLength !== undefined && value.length > schema.maxLength) {
+      return `${label} must have length <= ${schema.maxLength}`;
+    }
+  } else if (schema.type === 'integer') {
+    if (typeof value !== 'number' || !Number.isInteger(value)) {
+      return `${label} must be an integer, got ${typeof value === 'number' ? value : typeof value}`;
+    }
+    if (schema.minimum !== undefined && value < schema.minimum) {
+      return `${label} must be >= ${schema.minimum}, got ${value}`;
+    }
+    if (schema.maximum !== undefined && value > schema.maximum) {
+      return `${label} must be <= ${schema.maximum}, got ${value}`;
+    }
+  } else if (schema.type === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      return `${label} must be a finite number, got ${typeof value === 'number' ? value : typeof value}`;
+    }
+    if (schema.minimum !== undefined && value < schema.minimum) {
+      return `${label} must be >= ${schema.minimum}, got ${value}`;
+    }
+    if (schema.maximum !== undefined && value > schema.maximum) {
+      return `${label} must be <= ${schema.maximum}, got ${value}`;
+    }
+  }
+
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
+    return `${label} must be one of ${JSON.stringify(schema.enum)}, got ${JSON.stringify(value)}`;
+  }
+
+  return null;
 }
 
 export function createMcpDispatcher(cliOpts = {}) {
@@ -397,8 +573,17 @@ export function createMcpDispatcher(cliOpts = {}) {
         const text = await res.text();
         throw new Error(`HTTP ${res.status} ${apiPath}: ${text}`);
       }
+      const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+      const mediaType = contentType.split(';')[0].trim();
+      if (mediaType !== 'image/png') {
+        throw new Error(`Expected image/png response from ${apiPath}, got "${contentType || 'missing'}"`);
+      }
       const arr = await res.arrayBuffer();
-      return Buffer.from(arr);
+      const buf = Buffer.from(arr);
+      if (buf.byteLength < PNG_MAGIC.byteLength || !buf.subarray(0, PNG_MAGIC.byteLength).equals(PNG_MAGIC)) {
+        throw new Error(`Response from ${apiPath} is not a valid PNG image (invalid magic bytes)`);
+      }
+      return buf;
     }
 
     const text = await res.text();
@@ -560,7 +745,7 @@ export function createMcpDispatcher(cliOpts = {}) {
       case 'studio_auto_repair_propose': {
         const data = await studioRequest('POST', '/api/collab/auto-repair', {
           ...(a.frames !== undefined ? { frames: a.frames } : {}),
-          autoApply: Boolean(a.autoApply),
+          autoApply: a.autoApply ?? false,
           author: { role: 'agent', name: a.authorName || 'fremion-auto-repair' },
         });
         return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
@@ -578,8 +763,8 @@ export function createMcpDispatcher(cliOpts = {}) {
           ...(a.title !== undefined ? { title: a.title } : {}),
           ...(a.subdir !== undefined ? { subdir: a.subdir } : {}),
           ...(a.relPath !== undefined ? { relPath: a.relPath } : {}),
-          overwrite: Boolean(a.overwrite),
-          select: Boolean(a.select),
+          overwrite: a.overwrite ?? false,
+          select: a.select ?? false,
         });
         return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
       }
@@ -591,6 +776,57 @@ export function createMcpDispatcher(cliOpts = {}) {
           ...(a.crf !== undefined ? { crf: a.crf } : {}),
           ...(a.proxy !== undefined ? { proxy: a.proxy } : {}),
           ...(a.chunks !== undefined ? { chunks: a.chunks } : {}),
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_board_get': {
+        const data = await studioRequest('GET', '/api/board');
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_board_draw': {
+        const data = await studioRequest('POST', '/api/board/draw', {
+          elements: a.elements ?? [],
+          ...(a.deleteIds !== undefined ? { deleteIds: a.deleteIds } : {}),
+          ...(a.addFrame !== undefined ? { addFrame: a.addFrame } : {}),
+          draft: a.draft ?? true,
+          author: { role: 'agent', name: a.authorName || 'fremion-mcp-agent' },
+          ...(a.note !== undefined ? { note: a.note } : {}),
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_board_capture_png': {
+        const frame = a.frame !== undefined && a.frame !== null ? String(a.frame) : 'all';
+        const qs = new URLSearchParams({ frame });
+        if (a.width !== undefined) qs.set('width', String(a.width));
+        if (a.height !== undefined) qs.set('height', String(a.height));
+        const png = await studioRequest('GET', `/api/board/capture.png?${qs.toString()}`, null, {
+          expectBinary: true,
+        });
+        return {
+          content: [
+            { type: 'image', data: png.toString('base64'), mimeType: 'image/png' },
+            {
+              type: 'text',
+              text: `Captured storyboard frame "${frame}" (${png.byteLength} bytes PNG${a.width && a.height ? `, ${a.width}x${a.height}` : ''})`,
+            },
+          ],
+        };
+      }
+
+      case 'studio_board_compile': {
+        if (!a.outPath) throw new Error('studio_board_compile requires "outPath"');
+        const data = await studioRequest('POST', '/api/board/compile', {
+          outPath: a.outPath,
+          overwrite: a.overwrite ?? false,
+          ...(a.includeDrafts !== undefined ? { includeDrafts: a.includeDrafts } : {}),
+          ...(a.id !== undefined ? { id: a.id } : {}),
+          ...(a.fps !== undefined ? { fps: a.fps } : {}),
+          ...(a.width !== undefined ? { width: a.width } : {}),
+          ...(a.height !== undefined ? { height: a.height } : {}),
+          ...(a.durationInFrames !== undefined ? { durationInFrames: a.durationInFrames } : {}),
         });
         return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
       }
@@ -615,6 +851,8 @@ export function createMcpDispatcher(cliOpts = {}) {
         return await studioRequest('GET', '/api/collab/proposals');
       case 'fremion://assets':
         return await studioRequest('GET', '/api/assets');
+      case 'fremion://board':
+        return await studioRequest('GET', '/api/board');
       default: {
         const err = new Error(`Unknown resource URI "${uri}"`);
         err.code = -32002;
@@ -693,12 +931,20 @@ export function createMcpDispatcher(cliOpts = {}) {
             error: { code: -32602, message: 'tools/call requires string "name"' },
           };
         }
-        const known = MCP_TOOLS.some((t) => t.name === toolName);
-        if (!known) {
+        const toolDef = MCP_TOOLS.find((t) => t.name === toolName);
+        if (!toolDef) {
           return {
             jsonrpc: '2.0',
             id,
             error: { code: -32601, message: `Unknown tool "${toolName}"` },
+          };
+        }
+        const validationErr = validateToolArgsAgainstSchema(toolArgs, toolDef.inputSchema, 'arguments');
+        if (validationErr) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32602, message: `Invalid arguments for "${toolName}": ${validationErr}` },
           };
         }
         try {

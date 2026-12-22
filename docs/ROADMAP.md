@@ -153,6 +153,19 @@ Full research, tooling probe, and R5 gate analysis are specified in [docs/WAVE6_
 
 ---
 
+## 10.5. Wave 11 (In Progress) — Collaborative Storyboard Board (`board.excalidraw`) & 1-Way Scene Compilation (`W11-M1` → `W11-M6`)
+
+| Milestone | ADR | Status | Core Deliverables | Dependencies | Primary Exit Criteria |
+|---|---|---|---|---|---|
+| **`W11-M1`** | [ADR-049](adr/049-wave11-board-core-mcp-codec.md) | **Completed** | **Storyboard Board Core, Shared Renderer, REST/SSE & MCP Tools:** `src/studio/board-store.js` (strict Excalidraw v2 `<sceneDir>/board.excalidraw`, all 9 element types, NFC Vietnamese, deterministic Mulberry32 IDs/seeds, max-100 independent Undo/Redo, Windows containment, 1-way `compileBoardToScene`), `src/studio/ui/board-renderer.js` (100% browser-safe Canvas2D renderer with AI draft pill & selection overlay hooks), 8 `/api/board/*` routes + `/__board-capture.html` + `GET /api/board/capture.png` (CDP Headless Chrome), and MCP `fremion://board` (`6` resources) + `studio_board_{get,draw,capture_png,compile}` (`22` tools). | `W10-M6` | `test/w11m1.board-core-mcp.test.js`, `test/w10m1.collab-mcp.test.js`, `test/w7m1.ci-hygiene.test.js`, `test/index.barrel.test.js`, `test/bridge.excalidraw-codec.test.js`, and real Headless Chrome `capture.png` pass 100%. |
+| **`W11-M2`** | TBD | Planned | **Interactive Storyboard Canvas UI:** Mount `board-renderer.js` inside Studio with pan/zoom, tool palette, selection/resize handles, frame creator, AI draft accept banner, and live SSE `board-updated` sync. | `W11-M1` | Interactive browser CDP tests & responsive visual audit across `1440×900`, `1280×720`, `800×600`. |
+| **`W11-M3`** | TBD | Planned | **Shot-to-Scene Bridge & Compile Center:** Guided 1-way compile dialog from board frames to runnable scene modules with overwrite confirmation & instant scene switching. | `W11-M2` | End-to-end board → compile → Studio load → geometry audit pass. |
+| **`W11-M4`** | TBD | Planned | **AI Storyboard Director & Visual Feedback Loop:** Multi-turn MCP sketch/capture/refine loop using `studio_board_draw` + `studio_board_capture_png`. | `W11-M2` | Automated multi-frame draft review loop verified via stdio MCP. |
+| **`W11-M5`** | TBD | Planned | **Image Attachment & Board Polish:** Safe local image file embedding/decoding in `board.excalidraw` & `board-renderer.js`, keyboard shortcuts, bilingual `VI`/`EN` polish. | `W11-M3`, `W11-M4` | Zero XSS/remote URL leaks; crisp offline rendering with Vietnamese NFC. |
+| **`W11-M6`** | TBD | Planned | **Wave 11 Tier 4 E2E, Visual Audit & Release Sync:** Full Tier 4 E2E scenario, documentation sync & version bump. | `W11-M5` | All CI jobs & Tier 4 E2E pass 100%. |
+
+---
+
 ## 11. R5 Anti-Bloat Entry Gates (Mandatory for All Wave 2 → Wave 10 Features)
 
 Before any Wave 2–10 module enters implementation, it must pass **all six** R5 architectural gates:

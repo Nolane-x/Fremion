@@ -29,6 +29,8 @@ import { auditSimulations } from '../qa/sim-auditor.js';
 import { auditAssets } from '../qa/asset-auditor.js';
 import { computeWaveformPeaks } from './ui/waveform.js';
 import { CollabStore } from './collab-store.js';
+import { BoardStore, resolveBoardPath } from './board-store.js';
+import { computeFrameBounds } from './ui/board-renderer.js';
 import { registerStudioSession, unregisterStudioSession } from './session-discovery.js';
 import {
   PROJECT_TEMPLATES,
@@ -1464,6 +1466,11 @@ export async function startStudioServer(scenePath, opts = {}) {
   let activeState = null;
   const collabStore = new CollabStore(initial.absScenePath);
   await collabStore.load();
+  const boardStore = new BoardStore(initial.absScenePath, {
+    repoRoot: realRepoRoot,
+    scenesRoot: realScenesDir,
+  });
+  await boardStore.load();
   let sessionRegistered = false;
   let registeredUrl = null;
   let sessionStartedAt = null;
@@ -2025,6 +2032,19 @@ export async function startStudioServer(scenePath, opts = {}) {
     }
     return { ok: true, actorType: 'human' };
   }
+
+  function _verifyHumanMutation(req) {
+    const check = _verifyCreatorMutation(req);
+    if (!check.ok) {
+      return check;
+    }
+    if (check.actorType === 'agent') {
+      return { ok: false, status: 403, error: 'This action requires human Studio authorization' };
+    }
+    return check;
+  }
+
+  let activeBoardCaptures = 0;
 
   function _verifyCollabRead(req) {
     const hostOriginCheck = _verifyHostAndOrigin(req);
@@ -2877,6 +2897,7 @@ export async function startStudioServer(scenePath, opts = {}) {
         || pathname === '/character-panel.js'
         || pathname === '/collab-panel.js'
         || pathname === '/project-hub.js'
+        || pathname === '/board-renderer.js'
         || pathname === '/manifest.webmanifest'
         || pathname === '/icon.svg'
         || pathname === '/app-icon-192.png'
@@ -3844,9 +3865,18 @@ export async function startStudioServer(scenePath, opts = {}) {
           return;
         }
 
+        try {
+          resolveBoardPath(nextState.scenePath, boardStore.boardFileName);
+        } catch (err) {
+          sendJson(res, err?.statusCode || 403, { ok: false, error: err?.message || 'Invalid storyboard board path' });
+          return;
+        }
+
         sceneEpoch += 1;
         activeState = nextState;
         await collabStore.switchScene(activeState.scenePath).catch(() => {});
+        const boardSwitch = await boardStore.switchScene(activeState.scenePath);
+        const boardError = boardSwitch?.loadError ?? boardStore.loadError ?? null;
         await syncRegisteredSession().catch(() => {});
         armWatchersForScene(validated);
 
@@ -3855,6 +3885,7 @@ export async function startStudioServer(scenePath, opts = {}) {
           id: activeState.sceneDef.id,
           durationInFrames: activeState.sceneDef.durationInFrames,
           scenePath: activeState.scenePath,
+          boardError,
         });
 
         sendJson(res, 200, {
@@ -3864,6 +3895,7 @@ export async function startStudioServer(scenePath, opts = {}) {
           id: nfc(activeState.sceneDef.id),
           durationInFrames: activeState.sceneDef.durationInFrames,
           version: activeState.version,
+          boardError,
         });
         return;
       }
@@ -4003,9 +4035,18 @@ export async function startStudioServer(scenePath, opts = {}) {
           return;
         }
 
+        try {
+          resolveBoardPath(nextState.scenePath, boardStore.boardFileName);
+        } catch (err) {
+          sendJson(res, err?.statusCode || 403, { ok: false, error: err?.message || 'Invalid storyboard board path' });
+          return;
+        }
+
         sceneEpoch += 1;
         activeState = nextState;
         await collabStore.switchScene(activeState.scenePath).catch(() => {});
+        const boardSwitch = await boardStore.switchScene(activeState.scenePath);
+        const boardError = boardSwitch?.loadError ?? boardStore.loadError ?? null;
         await syncRegisteredSession().catch(() => {});
         armWatchersForScene(validated);
 
@@ -4017,6 +4058,7 @@ export async function startStudioServer(scenePath, opts = {}) {
           scenePath: activeState.scenePath,
           relPath,
           sceneEpoch,
+          boardError,
         };
         broadcastSse('scene-switched', switchPayload);
         sendJson(res, 200, { ok: true, ...switchPayload });
@@ -4839,10 +4881,19 @@ export async function startStudioServer(scenePath, opts = {}) {
 
         const relPath = nfc(toPosixRel(realRepoRoot, targetSceneFile));
         const shouldSelect = body.select === true;
+        let boardError = null;
         if (shouldSelect) {
+          try {
+            resolveBoardPath(nextState.scenePath, boardStore.boardFileName);
+          } catch (err) {
+            sendJson(res, err?.statusCode || 403, { ok: false, error: err?.message || 'Invalid storyboard board path' });
+            return;
+          }
           sceneEpoch += 1;
           activeState = nextState;
           await collabStore.switchScene(activeState.scenePath).catch(() => {});
+          const boardSwitch = await boardStore.switchScene(activeState.scenePath);
+          boardError = boardSwitch?.loadError ?? boardStore.loadError ?? null;
           await syncRegisteredSession().catch(() => {});
           armWatchersForScene(validated);
           broadcastSse('scene-switched', {
@@ -4852,6 +4903,7 @@ export async function startStudioServer(scenePath, opts = {}) {
             scenePath: activeState.scenePath,
             relPath,
             sceneEpoch,
+            boardError,
           });
         }
 
@@ -4861,7 +4913,7 @@ export async function startStudioServer(scenePath, opts = {}) {
           relPath,
           scenePath: targetSceneFile,
           selected: shouldSelect,
-          ...(shouldSelect ? { version: activeState.version } : {}),
+          ...(shouldSelect ? { version: activeState.version, boardError } : {}),
         };
         broadcastSse('scene-created', createdPayload);
         sendJson(res, 201, { ok: true, ...createdPayload });
@@ -5599,6 +5651,590 @@ export async function startStudioServer(scenePath, opts = {}) {
         return;
       }
 
+      if (method === 'GET' && pathname === '/__board-capture.html') {
+        const hostCheck = _verifyHostAndOrigin(req);
+        if (!hostCheck.ok) {
+          sendJson(res, hostCheck.status, { ok: false, error: hostCheck.error });
+          return;
+        }
+        const captureHtml = `<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Fremion Board Capture</title>
+<link rel="stylesheet" href="/assets/fonts/fonts.css">
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #060608; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="fm-board-capture"></canvas>
+<script type="module">
+  import { renderBoardCanvas } from '/board-renderer.js';
+  window.__fmBoardReady = (async () => {
+    await document.fonts.ready;
+    return true;
+  })();
+  window.__renderFremionBoard = async (doc, opts) => {
+    await document.fonts.ready;
+    const canvas = document.getElementById('fm-board-capture');
+    const w = Math.max(1, Math.round(Number(opts?.width) || 1280));
+    const h = Math.max(1, Math.round(Number(opts?.height) || 720));
+    canvas.width = w;
+    canvas.height = h;
+    canvas.style.width = w + 'px';
+    canvas.style.height = h + 'px';
+    const ctx = canvas.getContext('2d');
+    const info = renderBoardCanvas(ctx, doc, { ...opts, width: w, height: h });
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return info;
+  };
+</script>
+</body>
+</html>`;
+        sendText(res, 200, captureHtml, 'text/html; charset=utf-8', {
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'",
+        });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/board') {
+        const authCheck = _verifyCollabRead(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        if (boardStore.loadError !== null) {
+          sendJson(res, 500, { ok: false, error: boardStore.loadError, corrupted: true });
+          return;
+        }
+        try {
+          sendJson(res, 200, { ok: true, ...boardStore.getSnapshot() });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Failed to read storyboard board' });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/board/save') {
+        const authCheck = _verifyHumanMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        let rawBody;
+        try {
+          rawBody = await readRequestBody(req, MAX_IMPORT_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+          return;
+        }
+        if (!isPlainObject(body)) {
+          sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+          return;
+        }
+        try {
+          let docPayload = body;
+          let recover = false;
+          if (Object.hasOwn(body, 'board')) {
+            assertAllowedObjectKeys(body, new Set(['board', 'recover']), 'board save request');
+            if (body.recover !== undefined && typeof body.recover !== 'boolean') {
+              throw makeHttpError(400, 'recover must be a boolean');
+            }
+            docPayload = body.board;
+            recover = body.recover === true;
+          }
+          const snap = await boardStore.saveDocument(docPayload, {
+            author: 'human',
+            recover,
+          });
+          broadcastSse('board-updated', {
+            reason: 'save',
+            seq: snap.seq,
+            draftCount: snap.draftCount,
+            frameCount: snap.frames.length,
+            canUndo: snap.canUndo,
+            canRedo: snap.canRedo,
+          });
+          sendJson(res, 200, { ok: true, ...snap });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Failed to save storyboard board' });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/board/draw') {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        let rawBody;
+        try {
+          rawBody = await readRequestBody(req, MAX_IMPORT_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let body;
+        try {
+          body = JSON.parse(rawBody);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+          return;
+        }
+        if (!isPlainObject(body)) {
+          sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+          return;
+        }
+        try {
+          assertAllowedObjectKeys(
+            body,
+            new Set(['elements', 'deleteIds', 'addFrame', 'draft', 'author', 'authorName', 'note']),
+            'board draw request',
+          );
+          const isAgentActor = authCheck.actorType === 'agent';
+          let authorRole = isAgentActor ? 'agent' : 'human';
+          let authorName = isAgentActor ? 'fremion-agent' : 'studio-user';
+          if (body.author !== undefined && body.author !== null) {
+            if (typeof body.author === 'string') {
+              const roleStr = nfc(body.author).trim();
+              if (roleStr !== 'agent' && roleStr !== 'human') {
+                throw makeHttpError(400, 'author must be "agent" or "human"');
+              }
+              if (isAgentActor && roleStr === 'human') {
+                throw makeHttpError(403, 'Agent token cannot impersonate author role "human"');
+              }
+              authorRole = roleStr;
+            } else if (isPlainObject(body.author)) {
+              assertAllowedObjectKeys(body.author, new Set(['role', 'name']), 'board draw author');
+              if (body.author.role !== undefined) {
+                if (typeof body.author.role !== 'string') {
+                  throw makeHttpError(400, 'author.role must be "agent" or "human"');
+                }
+                const roleStr = nfc(body.author.role).trim();
+                if (roleStr !== 'agent' && roleStr !== 'human') {
+                  throw makeHttpError(400, 'author.role must be "agent" or "human"');
+                }
+                if (isAgentActor && roleStr === 'human') {
+                  throw makeHttpError(403, 'Agent token cannot impersonate author role "human"');
+                }
+                authorRole = roleStr;
+              }
+              if (body.author.name !== undefined) {
+                if (typeof body.author.name !== 'string') {
+                  throw makeHttpError(400, 'author.name must be a string');
+                }
+                authorName = nfc(body.author.name).trim() || authorName;
+              }
+            } else {
+              throw makeHttpError(400, 'author must be "agent", "human", or { role, name }');
+            }
+          }
+          if (body.authorName !== undefined && body.authorName !== null) {
+            if (typeof body.authorName !== 'string') {
+              throw makeHttpError(400, 'authorName must be a string');
+            }
+            authorName = nfc(body.authorName).trim() || authorName;
+          }
+          if (body.note !== undefined && typeof body.note !== 'string') {
+            throw makeHttpError(400, 'note must be a string');
+          }
+          const elements = body.elements === undefined ? [] : body.elements;
+          if (!Array.isArray(elements)) {
+            throw makeHttpError(400, 'elements must be an array');
+          }
+          const draft = body.draft !== undefined ? body.draft : (isAgentActor || authorRole === 'agent');
+          if (typeof draft !== 'boolean') {
+            throw makeHttpError(400, 'draft must be a boolean');
+          }
+          if (isAgentActor) {
+            if (body.draft === false) {
+              throw makeHttpError(403, 'Agent token cannot set draft: false');
+            }
+            if (isPlainObject(body.addFrame)) {
+              if (body.addFrame.draft === false) {
+                throw makeHttpError(403, 'Agent token cannot set addFrame.draft: false');
+              }
+              if (typeof body.addFrame.author === 'string' && nfc(body.addFrame.author).trim() === 'human') {
+                throw makeHttpError(403, 'Agent token cannot set addFrame.author to "human"');
+              }
+            }
+            for (let i = 0; i < elements.length; i++) {
+              const elMeta = elements[i]?.customData?.fremionBoard;
+              if (isPlainObject(elMeta)) {
+                if (typeof elMeta.author === 'string' && nfc(elMeta.author).trim() === 'human') {
+                  throw makeHttpError(403, `Agent token cannot set customData.fremionBoard.author to "human" on elements[${i}]`);
+                }
+                if (elMeta.draft === false) {
+                  throw makeHttpError(403, `Agent token cannot set customData.fremionBoard.draft to false on elements[${i}]`);
+                }
+              }
+            }
+          }
+          const snap = await boardStore.upsertElements(elements, {
+            deleteIds: body.deleteIds,
+            addFrame: body.addFrame,
+            draft: isAgentActor ? true : draft,
+            author: isAgentActor ? 'agent' : authorRole,
+            authorName,
+            note: body.note ?? '',
+            ...(isAgentActor ? { forceAuthor: 'agent', forceDraft: true } : {}),
+          });
+          broadcastSse('board-updated', {
+            reason: 'draw',
+            seq: snap.seq,
+            added: snap.added,
+            updated: snap.updated,
+            deleted: snap.deleted,
+            draftCount: snap.draftCount,
+            frameCount: snap.frames.length,
+            canUndo: snap.canUndo,
+            canRedo: snap.canRedo,
+          });
+          sendJson(res, 200, { ok: true, ...snap });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Failed to update storyboard board' });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/board/undo') {
+        const authCheck = _verifyHumanMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        if (boardStore.loadError !== null) {
+          sendJson(res, 409, { ok: false, error: `Storyboard board is corrupted and read-only: ${boardStore.loadError}`, corrupted: true });
+          return;
+        }
+        if (!boardStore.canUndo) {
+          sendJson(res, 409, { ok: false, error: 'Nothing to undo on storyboard board' });
+          return;
+        }
+        try {
+          const snap = await boardStore.undo();
+          if (!snap) {
+            sendJson(res, 409, { ok: false, error: 'Nothing to undo on storyboard board' });
+            return;
+          }
+          broadcastSse('board-updated', {
+            reason: 'undo',
+            seq: snap.seq,
+            draftCount: snap.draftCount,
+            frameCount: snap.frames.length,
+            canUndo: snap.canUndo,
+            canRedo: snap.canRedo,
+          });
+          sendJson(res, 200, { ok: true, ...snap });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Failed to undo storyboard board' });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/board/redo') {
+        const authCheck = _verifyHumanMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        if (boardStore.loadError !== null) {
+          sendJson(res, 409, { ok: false, error: `Storyboard board is corrupted and read-only: ${boardStore.loadError}`, corrupted: true });
+          return;
+        }
+        if (!boardStore.canRedo) {
+          sendJson(res, 409, { ok: false, error: 'Nothing to redo on storyboard board' });
+          return;
+        }
+        try {
+          const snap = await boardStore.redo();
+          if (!snap) {
+            sendJson(res, 409, { ok: false, error: 'Nothing to redo on storyboard board' });
+            return;
+          }
+          broadcastSse('board-updated', {
+            reason: 'redo',
+            seq: snap.seq,
+            draftCount: snap.draftCount,
+            frameCount: snap.frames.length,
+            canUndo: snap.canUndo,
+            canRedo: snap.canRedo,
+          });
+          sendJson(res, 200, { ok: true, ...snap });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Failed to redo storyboard board' });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/board/accept-drafts') {
+        const authCheck = _verifyHumanMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        let rawBody = '';
+        try {
+          rawBody = await readRequestBody(req, MAX_COLLAB_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let body = {};
+        if (rawBody && rawBody.trim()) {
+          try {
+            body = JSON.parse(rawBody);
+          } catch (err) {
+            sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+            return;
+          }
+          if (!isPlainObject(body)) {
+            sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+            return;
+          }
+        }
+        try {
+          assertAllowedObjectKeys(body, new Set(['ids', 'note']), 'accept-drafts request');
+          const snap = await boardStore.acceptDrafts(body.ids ?? null, {
+            ...(body.note !== undefined ? { note: body.note } : {}),
+          });
+          broadcastSse('board-updated', {
+            reason: 'accept-drafts',
+            seq: snap.seq,
+            acceptedCount: snap.acceptedCount,
+            acceptedIds: snap.acceptedIds,
+            draftCount: snap.draftCount,
+            frameCount: snap.frames.length,
+            canUndo: snap.canUndo,
+            canRedo: snap.canRedo,
+          });
+          sendJson(res, 200, { ok: true, ...snap });
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Failed to accept drafts' });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/board/compile') {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        let rawBody = '';
+        try {
+          rawBody = await readRequestBody(req, MAX_COLLAB_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let body = {};
+        if (rawBody && rawBody.trim()) {
+          try {
+            body = JSON.parse(rawBody);
+          } catch (err) {
+            sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+            return;
+          }
+          if (!isPlainObject(body)) {
+            sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+            return;
+          }
+        }
+        try {
+          assertAllowedObjectKeys(
+            body,
+            new Set(['outPath', 'overwrite', 'includeDrafts', 'id', 'fps', 'width', 'height', 'durationInFrames']),
+            'board compile request',
+          );
+          if (body.overwrite !== undefined && typeof body.overwrite !== 'boolean') {
+            throw makeHttpError(400, 'overwrite must be a boolean');
+          }
+          if (authCheck.actorType === 'agent' && body.overwrite === true) {
+            throw makeHttpError(403, 'Agent token cannot overwrite an existing scene during board compile');
+          }
+          const result = await boardStore.compileBoardToScene({
+            outPath: body.outPath,
+            ...(body.overwrite !== undefined ? { overwrite: body.overwrite } : {}),
+            ...(body.includeDrafts !== undefined ? { includeDrafts: body.includeDrafts } : {}),
+            ...(body.id !== undefined ? { id: body.id } : {}),
+            ...(body.fps !== undefined ? { fps: body.fps } : {}),
+            ...(body.width !== undefined ? { width: body.width } : {}),
+            ...(body.height !== undefined ? { height: body.height } : {}),
+            ...(body.durationInFrames !== undefined ? { durationInFrames: body.durationInFrames } : {}),
+            repoRoot: realRepoRoot,
+            scenesRoot: realScenesDir,
+          });
+          broadcastSse('board-updated', {
+            reason: 'compile',
+            seq: boardStore.seq,
+            relPath: result.relPath,
+            sceneId: result.sceneId,
+            elementCount: result.elementCount,
+            frameCount: result.frameCount,
+            durationInFrames: result.durationInFrames,
+            draftCount: result.draftCount,
+            compiledDraftIds: result.compiledDraftIds,
+            warning: result.warning,
+          });
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Failed to compile board to scene' });
+        }
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/board/capture.png') {
+        const authCheck = _verifyCollabRead(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        if (boardStore.loadError !== null) {
+          sendJson(res, 500, { ok: false, error: boardStore.loadError, corrupted: true });
+          return;
+        }
+        const rawFrame = parsedUrl.searchParams.get('frame');
+        const frameRef = rawFrame === null || rawFrame === '' ? 'all' : nfc(rawFrame).trim();
+        const rawWidth = parsedUrl.searchParams.get('width');
+        const rawHeight = parsedUrl.searchParams.get('height');
+
+        let width = 1280;
+        let height = 720;
+        if (rawWidth !== null && rawWidth !== '') {
+          if (!/^\d+$/.test(rawWidth)) {
+            sendJson(res, 400, { ok: false, error: `Invalid width parameter "${rawWidth}"` });
+            return;
+          }
+          width = Number(rawWidth);
+          if (!Number.isInteger(width) || width < 160 || width > 3840) {
+            sendJson(res, 400, { ok: false, error: `width must be an integer in [160, 3840], got ${rawWidth}` });
+            return;
+          }
+        }
+        if (rawHeight !== null && rawHeight !== '') {
+          if (!/^\d+$/.test(rawHeight)) {
+            sendJson(res, 400, { ok: false, error: `Invalid height parameter "${rawHeight}"` });
+            return;
+          }
+          height = Number(rawHeight);
+          if (!Number.isInteger(height) || height < 90 || height > 2160) {
+            sendJson(res, 400, { ok: false, error: `height must be an integer in [90, 2160], got ${rawHeight}` });
+            return;
+          }
+        }
+
+        const snap = boardStore.getSnapshot();
+        if (frameRef !== 'all') {
+          const fb = computeFrameBounds(snap.board, frameRef);
+          if (!fb) {
+            sendJson(res, 404, { ok: false, error: `Storyboard frame "${frameRef}" not found` });
+            return;
+          }
+        }
+
+        if (activeBoardCaptures >= 1) {
+          res.setHeader('Retry-After', '1');
+          sendJson(res, 503, { ok: false, error: 'Storyboard capture already in progress; retry shortly' });
+          return;
+        }
+        activeBoardCaptures += 1;
+
+        let clientAborted = false;
+        let activeClient = null;
+        const onClientClose = () => {
+          if (!res.writableEnded) {
+            clientAborted = true;
+            if (activeClient) {
+              activeClient.close().catch(() => {});
+            }
+          }
+        };
+        res.on('close', onClientClose);
+
+        try {
+          const { launchCdpBrowser } = await import('../render/cdp-client.js');
+          const captureHost = listenHost === '0.0.0.0'
+            ? '127.0.0.1'
+            : ((listenHost === '::' || listenHost === '[::]') ? '[::1]' : urlHost);
+          const captureUrl = `http://${captureHost}:${actualPort}/__board-capture.html`;
+          // Strip binary files payload before sending to CDP (not rendered directly until image loading is enabled)
+          const captureDoc = { ...snap.board, files: {} };
+
+          const client = await launchCdpBrowser({
+            width,
+            height,
+            deviceScaleFactor: 1,
+            workspacePrefix: 'fremion-board-capture-',
+            slotWaitTimeoutMs: 15_000,
+          });
+          activeClient = client;
+          if (clientAborted) {
+            await client.close().catch(() => {});
+            return;
+          }
+          let pngBytes;
+          try {
+            await client.navigate(captureUrl);
+            if (clientAborted) return;
+            await client.evaluate('window.__fmBoardReady');
+            if (clientAborted) return;
+            const padding = Math.min(40, Math.floor(Math.min(width, height) * 0.08));
+            const renderOpts = {
+              width,
+              height,
+              frameRef,
+              padding,
+              showGrid: true,
+              showSafeMargins: true,
+              showDraftBadges: true,
+              showSelectionOverlay: false,
+            };
+            const expr = `window.__renderFremionBoard(${JSON.stringify(captureDoc)}, ${JSON.stringify(renderOpts)})`;
+            await client.evaluate(expr);
+            if (clientAborted) return;
+            pngBytes = await client.captureScreenshot({ format: 'png' });
+          } finally {
+            activeClient = null;
+            await client.close().catch(() => {});
+          }
+          if (clientAborted || res.writableEnded || res.destroyed) return;
+          if (!pngBytes || pngBytes.byteLength < 8) {
+            throw makeHttpError(500, 'Board capture returned empty PNG data');
+          }
+          res.writeHead(200, {
+            'Content-Type': 'image/png',
+            'Content-Length': pngBytes.byteLength,
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          });
+          res.end(pngBytes);
+        } catch (err) {
+          if (!clientAborted && !res.writableEnded && !res.destroyed) {
+            sendJson(res, err?.statusCode || 500, {
+              ok: false,
+              error: err?.message || 'Failed to capture storyboard PNG',
+            });
+          }
+        } finally {
+          res.off('close', onClientClose);
+          activeBoardCaptures = Math.max(0, activeBoardCaptures - 1);
+        }
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/events') {
         if (desktopMode || LOOPBACK_HOSTS.has(listenHost.toLowerCase())) {
           const hostCheck = _verifyHostAndOrigin(req);
@@ -5821,6 +6457,7 @@ export async function startStudioServer(scenePath, opts = {}) {
     csrfToken,
     agentToken,
     collabStore,
+    boardStore,
     desktopMode,
     desktopToken,
     close,

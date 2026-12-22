@@ -895,7 +895,7 @@ describe('W10-M1: Pure-Node stdio MCP Server (`bin/fremion-mcp.js`) E2E', () => 
         assert.deepEqual(pingRes.result, {});
 
         const toolsList = await rpc('tools/list');
-        assert.equal(toolsList.result.tools.length, 18);
+        assert.equal(toolsList.result.tools.length, 22);
         const toolNames = new Set(toolsList.result.tools.map((t) => t.name));
         for (const reqTool of [
           'studio_status', 'studio_get_scene', 'studio_seek_frame', 'studio_capture_frame',
@@ -904,12 +904,13 @@ describe('W10-M1: Pure-Node stdio MCP Server (`bin/fremion-mcp.js`) E2E', () => 
           'studio_propose_patch', 'studio_post_message', 'studio_set_presence',
           'studio_run_audit', 'studio_auto_repair_propose', 'studio_list_assets',
           'studio_create_scene', 'studio_export_mp4',
+          'studio_board_get', 'studio_board_draw', 'studio_board_capture_png', 'studio_board_compile',
         ]) {
           assert.ok(toolNames.has(reqTool), `Missing MCP tool ${reqTool}`);
         }
 
         const resList = await rpc('resources/list');
-        assert.equal(resList.result.resources.length, 5);
+        assert.equal(resList.result.resources.length, 6);
 
         const readScene = await rpc('resources/read', { uri: 'fremion://scene' });
         const sceneJson = JSON.parse(readScene.result.contents[0].text);

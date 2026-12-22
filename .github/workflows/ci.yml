@@ -561,7 +561,8 @@ jobs:
             test/w9m5.stats-geometry-tables.test.js \
             test/w9m6.compat-plugin-parity.test.js \
             test/w10m1.collab-mcp.test.js \
-            test/w10m5.cross-platform-installer.test.js
+            test/w10m5.cross-platform-installer.test.js \
+            test/w11m1.board-core-mcp.test.js
 
   linux-integration:
     name: Linux Chrome + FFmpeg Integration (ubuntu-latest / Node 22)
