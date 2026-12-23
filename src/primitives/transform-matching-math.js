@@ -13,7 +13,7 @@ import katexEsm from '../../assets/katex/katex.mjs';
 import { Node, deepClone, invertMatrix, transformPoint } from '../core/node.js';
 import { PALETTE } from '../core/palette.js';
 import { clamp, lerp, thereAndBack } from '../core/easing.js';
-import { MathExpr, instrumentLatex } from './math-expr.js';
+import { MathExpr, fremionKatexTrust, instrumentLatex } from './math-expr.js';
 import { CircumscribeRing } from './manim-animations.js';
 
 const AUTO_GROUP_RE = /^(?:fm_g|auto_|iso_)\d+(?:_\d+)?$/;
@@ -1120,7 +1120,7 @@ export class TransformMatchingMath extends Node {
       try {
         katexLib.__renderToHTMLTree(candidate, {
           displayMode,
-          trust: true,
+          trust: fremionKatexTrust,
           strict: false,
           throwOnError: true,
           macros,

@@ -14,6 +14,9 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+import { resolveEasing } from '../core/easing.js';
+import { validateContentSidecar } from './content-sidecar.js';
+
 export const COLLAB_SIDECAR_VERSION = 1;
 export const COLLAB_CATEGORIES = Object.freeze([
   'layout',
@@ -31,6 +34,7 @@ export const COLLAB_ANNOTATION_STATUSES = Object.freeze([
 export const COLLAB_PROPOSAL_TARGETS = Object.freeze([
   'layout',
   'timings',
+  'content',
   'annotation',
 ]);
 export const COLLAB_PROPOSAL_STATUSES = Object.freeze([
@@ -272,7 +276,21 @@ function validateTimingsPatch(patch) {
     throw makeError(400, 'Timings proposal patch must be a plain object');
   }
   assertNoForbiddenKeys(patch, 'proposal.patch');
-  const allowedTop = new Set(['version', 'fps', 'markers', 'beats', 'chapters', 'tweens', 'voiceTracks']);
+  const allowedTop = new Set([
+    'version',
+    'fps',
+    'markers',
+    'beats',
+    'chapters',
+    'tweens',
+    'voiceTracks',
+    'deletedMarkers',
+    'deletedBeats',
+    'deletedChapters',
+    'replaceMarkers',
+    'replaceBeats',
+    'replaceChapters',
+  ]);
   assertAllowedKeys(patch, allowedTop, 'timings proposal patch');
   if (patch.version !== undefined && patch.version !== 1) {
     throw makeError(400, `Timings patch version must be 1, got ${patch.version}`);
@@ -280,17 +298,50 @@ function validateTimingsPatch(patch) {
   if (patch.fps !== undefined && (typeof patch.fps !== 'number' || !Number.isFinite(patch.fps) || patch.fps <= 0)) {
     throw makeError(400, 'Timings patch fps must be a positive finite number');
   }
+  for (const flag of ['replaceMarkers', 'replaceBeats', 'replaceChapters']) {
+    if (patch[flag] !== undefined && typeof patch[flag] !== 'boolean') {
+      throw makeError(400, `Timings patch "${flag}" must be a boolean`);
+    }
+  }
+  const MAX_TIMING_DELETE_IDS = 500;
+  for (const delKey of ['deletedMarkers', 'deletedBeats', 'deletedChapters']) {
+    if (patch[delKey] !== undefined) {
+      if (!Array.isArray(patch[delKey])) {
+        throw makeError(400, `Timings patch "${delKey}" must be an array of non-empty strings`);
+      }
+      if (patch[delKey].length > MAX_TIMING_DELETE_IDS) {
+        throw makeError(400, `Timings patch "${delKey}" exceeds maximum of ${MAX_TIMING_DELETE_IDS} entries`);
+      }
+      if (patch[delKey].some((v) => typeof v !== 'string' || !v.trim())) {
+        throw makeError(400, `Timings patch "${delKey}" must be an array of non-empty strings`);
+      }
+    }
+  }
+  const effectiveFps = typeof patch.fps === 'number' && Number.isFinite(patch.fps) && patch.fps > 0
+    ? patch.fps
+    : 60;
   if (patch.markers !== undefined) {
     if (Array.isArray(patch.markers)) {
       for (const m of patch.markers) {
-        if (!isPlainObject(m) || typeof m.name !== 'string' || !m.name.trim() || typeof m.time !== 'number' || !Number.isFinite(m.time) || m.time < 0) {
+        const nameOk = isPlainObject(m) && (
+          (typeof m.name === 'string' && m.name.trim())
+          || (typeof m.label === 'string' && m.label.trim())
+        );
+        const tVal = m?.time ?? m?.timeSec;
+        const hasTime = (typeof tVal === 'number' && Number.isFinite(tVal) && tVal >= 0)
+          || (typeof m?.frame === 'number' && Number.isFinite(m.frame) && m.frame >= 0);
+        if (!nameOk || !hasTime) {
           throw makeError(400, 'Invalid marker entry in timings proposal patch');
         }
       }
     } else if (isPlainObject(patch.markers)) {
       for (const [k, v] of Object.entries(patch.markers)) {
-        const t = typeof v === 'number' ? v : v?.time;
-        if (!k.trim() || typeof t !== 'number' || !Number.isFinite(t) || t < 0) {
+        const isObj = isPlainObject(v);
+        const t = typeof v === 'number' ? v : (isObj ? (v.time ?? v.timeSec) : undefined);
+        const fr = isObj ? v.frame : undefined;
+        const hasTime = (typeof t === 'number' && Number.isFinite(t) && t >= 0)
+          || (typeof fr === 'number' && Number.isFinite(fr) && fr >= 0);
+        if (!k.trim() || !hasTime) {
           throw makeError(400, `Invalid marker "${k}" in timings proposal patch`);
         }
       }
@@ -303,17 +354,44 @@ function validateTimingsPatch(patch) {
       throw makeError(400, 'Timings patch "beats" must be an array');
     }
     for (const b of patch.beats) {
-      if (!isPlainObject(b) || b.id == null) {
+      if (!isPlainObject(b)) {
         throw makeError(400, 'Invalid beat entry in timings proposal patch');
       }
-      if (b.start !== undefined && (typeof b.start !== 'number' || !Number.isFinite(b.start) || b.start < 0)) {
+      const rawId = b.id !== undefined && b.id !== null
+        ? b.id
+        : (typeof b.name === 'string' && b.name.trim() ? b.name : null);
+      const idOk = (typeof rawId === 'string' && rawId.trim().length > 0)
+        || (typeof rawId === 'number' && Number.isFinite(rawId));
+      if (!idOk) {
+        throw makeError(400, 'Invalid beat entry in timings proposal patch');
+      }
+      const startVal = b.start ?? b.startSec;
+      const endVal = b.end ?? b.endSec;
+      const durVal = b.duration ?? b.durationSec;
+      if (startVal !== undefined && (typeof startVal !== 'number' || !Number.isFinite(startVal) || startVal < 0)) {
         throw makeError(400, 'Invalid beat start in timings proposal patch');
       }
-      if (b.end !== undefined && (typeof b.end !== 'number' || !Number.isFinite(b.end) || b.end < 0)) {
+      if (b.startFrame !== undefined && (typeof b.startFrame !== 'number' || !Number.isFinite(b.startFrame) || b.startFrame < 0)) {
+        throw makeError(400, 'Invalid beat startFrame in timings proposal patch');
+      }
+      if (endVal !== undefined && (typeof endVal !== 'number' || !Number.isFinite(endVal) || endVal < 0)) {
         throw makeError(400, 'Invalid beat end in timings proposal patch');
       }
-      if (b.start !== undefined && b.end !== undefined && b.end < b.start) {
-        throw makeError(400, 'Timings patch beat end must be >= start');
+      if (durVal !== undefined && (typeof durVal !== 'number' || !Number.isFinite(durVal) || durVal <= 0)) {
+        throw makeError(400, 'Invalid beat duration in timings proposal patch: must be > 0');
+      }
+      const resolvedStart = startVal !== undefined
+        ? startVal
+        : (b.startFrame !== undefined ? b.startFrame / effectiveFps : undefined);
+      if (resolvedStart !== undefined && endVal !== undefined && endVal <= resolvedStart) {
+        throw makeError(400, 'Timings patch beat end must be > start');
+      }
+      if (b.ease !== undefined && b.ease !== null) {
+        try {
+          resolveEasing(b.ease);
+        } catch (err) {
+          throw makeError(400, `Invalid beat ease in timings proposal patch: ${err.message}`);
+        }
       }
     }
   }
@@ -322,8 +400,27 @@ function validateTimingsPatch(patch) {
       throw makeError(400, 'Timings patch "chapters" must be an array');
     }
     for (const ch of patch.chapters) {
-      if (!isPlainObject(ch) || typeof ch.title !== 'string' || typeof ch.time !== 'number' || !Number.isFinite(ch.time) || ch.time < 0) {
+      const titleOk = isPlainObject(ch) && (
+        (typeof ch.title === 'string' && ch.title.trim())
+        || (typeof ch.label === 'string' && ch.label.trim())
+      );
+      const tVal = ch?.time ?? ch?.startSec;
+      const hasTime = (typeof tVal === 'number' && Number.isFinite(tVal) && tVal >= 0)
+        || (typeof ch?.startFrame === 'number' && Number.isFinite(ch.startFrame) && ch.startFrame >= 0);
+      if (!titleOk || !hasTime) {
         throw makeError(400, 'Invalid chapter entry in timings proposal patch');
+      }
+      const endVal = ch.end ?? ch.endSec;
+      const durVal = ch.duration ?? ch.durationSec;
+      if (endVal !== undefined && (typeof endVal !== 'number' || !Number.isFinite(endVal) || endVal < 0)) {
+        throw makeError(400, 'Invalid chapter end in timings proposal patch');
+      }
+      if (durVal !== undefined && (typeof durVal !== 'number' || !Number.isFinite(durVal) || durVal <= 0)) {
+        throw makeError(400, 'Invalid chapter duration in timings proposal patch: must be > 0');
+      }
+      const resolvedStart = typeof tVal === 'number' ? tVal : ch.startFrame / effectiveFps;
+      if (endVal !== undefined && endVal <= resolvedStart) {
+        throw makeError(400, 'Timings patch chapter end must be > start');
       }
     }
   }
@@ -638,6 +735,21 @@ export class CollabStore {
     }
     this.historyCursor = this.history.length;
     return cloneJson(entry);
+  }
+
+  captureHistorySnapshot() {
+    return {
+      seq: this.seq,
+      historyCursor: this.historyCursor,
+      history: cloneJson(this.history),
+    };
+  }
+
+  restoreHistorySnapshot(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') return;
+    this.seq = snapshot.seq;
+    this.historyCursor = snapshot.historyCursor;
+    this.history = cloneJson(snapshot.history);
   }
 
   getHistory() {
@@ -1020,6 +1132,7 @@ export class CollabStore {
     let cleanPatch;
     if (target === 'layout') cleanPatch = validateLayoutPatch(input.patch);
     else if (target === 'timings') cleanPatch = validateTimingsPatch(input.patch);
+    else if (target === 'content') cleanPatch = validateContentSidecar(input.patch);
     else cleanPatch = validateAnnotationPatch(input.patch);
 
     let annotationId = null;

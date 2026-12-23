@@ -39,6 +39,45 @@ import { createStudioPanelRegistry } from '/panel-registry.js';
 import { CollabPanelController } from '/collab-panel.js';
 import { ProjectHubController } from '/project-hub.js';
 import { BoardCanvasController } from '/board-canvas.js';
+import { applyContentSidecar, createEmptyContentSidecar } from '/src/studio/content-sidecar.js';
+
+const MAX_CONTENT_SVG_BYTES = 200_000;
+
+async function preloadBrowserContentSvgs(contentSidecar) {
+  const out = {};
+  if (!contentSidecar || !Array.isArray(contentSidecar.addedNodes)) return out;
+  const enc = new TextEncoder();
+  const tasks = [];
+  for (const spec of contentSidecar.addedNodes) {
+    if (!spec || spec.kind !== 'svg' || !spec.src || spec.svgXml) continue;
+    if (!spec.src.startsWith('/assets/') && !spec.src.startsWith('/__scene_dir/')) continue;
+    if (Object.hasOwn(out, spec.src)) continue;
+    out[spec.src] = null;
+    tasks.push(
+      (async () => {
+        const res = await fetch(spec.src, { cache: 'no-store' });
+        if (!res.ok) {
+          throw new Error(`Local SVG asset load failed (HTTP ${res.status}): "${spec.src}"`);
+        }
+        const lenHeader = Number(res.headers?.get?.('content-length'));
+        if (Number.isFinite(lenHeader) && lenHeader > MAX_CONTENT_SVG_BYTES) {
+          throw new Error(`SVG asset "${spec.src}" (${lenHeader} bytes) exceeds maximum allowed size (${MAX_CONTENT_SVG_BYTES} bytes)`);
+        }
+        const txt = await res.text();
+        if (!txt) {
+          throw new Error(`Local SVG asset is empty: "${spec.src}"`);
+        }
+        const byteLen = enc.encode(txt).byteLength;
+        if (byteLen > MAX_CONTENT_SVG_BYTES) {
+          throw new Error(`SVG asset "${spec.src}" (${byteLen} bytes) exceeds maximum allowed size (${MAX_CONTENT_SVG_BYTES} bytes)`);
+        }
+        out[spec.src] = txt;
+      })(),
+    );
+  }
+  if (tasks.length > 0) await Promise.all(tasks);
+  return out;
+}
 
 function nfc(val) {
   if (val === undefined || val === null) return '';
@@ -278,6 +317,9 @@ const state = {
   orbitPreDragSnap: null,
   dopeDragSnapshot: null,
   layoutSidecar: { version: 1, nodes: {}, waypoints: {} },
+  contentSidecar: null,
+  contentSvgXmlBySrc: {},
+  editability: null,
   spatialWorld: { zones: [], waypoints: [], overviewCamera: null },
   audioPreparedVersion: null,
   audioPreparingVersion: 0,
@@ -3522,8 +3564,8 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
   if (meta.timingsSidecar) {
     try {
       timeline.loadTimings(meta.timingsSidecar);
-    } catch {
-      // ignore invalid remote timings patch
+    } catch (err) {
+      setStatus(`Timings sidecar error: ${err?.message || 'invalid'}`, true);
     }
   }
 
@@ -3542,7 +3584,7 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
   state.previewCharacterSlot = null;
   state.discoveredTrackers = discoverValueTrackers(compCtx.stage, timeline, compCtx, comp);
   state.spatialWorld = extractClientSpatialWorld(compCtx.stage, timeline, meta.spatialWorld);
-  // Capture pristine pre-sidecar transforms so Undo back to empty sidecar restores exact initial coordinates
+  // Capture pristine pre-content, pre-layout transforms (canonical order: timings -> content -> layout)
   const baseNodes = {};
   const walkBase = (n, seen = new WeakSet()) => {
     if (!n || seen.has(n)) return;
@@ -3587,6 +3629,21 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
     }
   }
   state.baseLayoutDefaults = { version: 1, nodes: baseNodes, waypoints: baseWaypoints };
+
+  state.contentSidecar = meta.contentSidecar ?? null;
+  state.contentSvgXmlBySrc = {};
+  state.editability = meta.editability ?? null;
+  if (state.contentSidecar) {
+    try {
+      const svgXmlBySrc = await preloadBrowserContentSvgs(state.contentSidecar);
+      if (loadSeq !== state.loadSeq) return;
+      state.contentSvgXmlBySrc = svgXmlBySrc;
+      applyContentSidecar(compCtx.stage, timeline, state.contentSidecar, { svgXmlBySrc });
+    } catch (err) {
+      setStatus(`Content sidecar error: ${err?.message || 'invalid'}`, true);
+    }
+  }
+
   applyLayoutToStage(compCtx.stage, timeline, state.layoutSidecar);
 
   const maxFrame = Math.max(0, durationInFrames - 1);
@@ -3672,6 +3729,9 @@ function applyTimelineMetaUpdate(meta) {
       }
       tl.loadTimings({
         ...(Number.isFinite(meta.fps) && meta.fps > 0 ? { fps: meta.fps } : {}),
+        ...(Array.isArray(meta.markers) ? { replaceMarkers: true } : {}),
+        ...(Array.isArray(meta.beats) ? { replaceBeats: true } : {}),
+        ...(Array.isArray(meta.chapters) ? { replaceChapters: true } : {}),
         markers: meta.markers ?? [],
         beats: meta.beats ?? [],
         chapters: meta.chapters ?? [],
@@ -5464,6 +5524,15 @@ function bindEvents() {
       if (state.baseLayoutDefaults) {
         applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, state.baseLayoutDefaults, { isBaseReset: true });
       }
+      if (state.contentSidecar && state.compCtx?.stage) {
+        try {
+          applyContentSidecar(state.compCtx.stage, state.compCtx.timeline, state.contentSidecar, {
+            svgXmlBySrc: state.contentSvgXmlBySrc ?? {},
+          });
+        } catch (err) {
+          setStatus(`Content sidecar error: ${err?.message || 'invalid'}`, true);
+        }
+      }
       applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, data.layout);
       if (data.spatialWorld) {
         state.spatialWorld = extractClientSpatialWorld(
@@ -5478,6 +5547,34 @@ function bindEvents() {
     } else if (data.kind === 'timings') {
       applyTimelineMetaUpdate(data);
       setStatus('Applied timings sidecar');
+    } else if (data.kind === 'content') {
+      const nextContent = data.content ?? createEmptyContentSidecar();
+      state.contentSidecar = nextContent;
+      if (data.editability) {
+        state.editability = data.editability;
+      }
+      preloadBrowserContentSvgs(nextContent)
+        .then((svgXmlBySrc) => {
+          if (state.contentSidecar !== nextContent) return;
+          state.contentSvgXmlBySrc = svgXmlBySrc;
+          if (state.compCtx?.stage) {
+            if (state.baseLayoutDefaults) {
+              applyLayoutToStage(state.compCtx.stage, state.compCtx.timeline, state.baseLayoutDefaults, { isBaseReset: true });
+            }
+            applyContentSidecar(state.compCtx.stage, state.compCtx.timeline, nextContent, { svgXmlBySrc });
+            if (state.layoutSidecar) {
+              applyLayoutToStage(state.compCtx.stage, state.compCtx.timeline, state.layoutSidecar);
+            }
+          }
+          state.audioPreparedVersion = null;
+          refreshWaveformPeaks();
+          renderMarkers();
+          renderCurrentFrame();
+          setStatus('Applied content sidecar');
+        })
+        .catch((err) => {
+          setStatus(`Content sidecar error: ${err?.message || 'failed'}`, true);
+        });
     }
   });
   es.addEventListener('scene-switched', (ev) => {

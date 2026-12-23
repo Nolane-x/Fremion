@@ -1897,18 +1897,29 @@ export class Timeline {
       version: 1,
       fps: this.fps,
       markers: this.listMarkers(),
-      beats: [...this.beats.values()].map((b) => ({
-        id: b.id,
-        start: b.start,
-        end: b.end,
-        duration: b.duration,
-        text: b.text,
-        chapter: b.chapter,
-      })),
-      chapters: this.chapters.map((ch) => ({
-        title: ch.title,
-        time: ch.time,
-      })),
+      beats: [...this.beats.values()].map((b) => {
+        const out = {
+          id: b.id,
+          start: b.start,
+          end: b.end,
+          duration: b.duration,
+          text: b.text,
+          chapter: b.chapter,
+        };
+        if (typeof b.label === 'string') out.label = b.label;
+        if (b.ease !== undefined && b.ease !== null) out.ease = b.ease;
+        return out;
+      }),
+      chapters: this.chapters.map((ch) => {
+        const out = {
+          title: ch.title,
+          time: ch.time,
+        };
+        if (typeof ch.id === 'string') out.id = ch.id;
+        if (Number.isFinite(ch.duration)) out.duration = ch.duration;
+        if (Number.isFinite(ch.end)) out.end = ch.end;
+        return out;
+      }),
       tweens: this.tweens.map((tw) => ({
         order: tw._order,
         choreoKey: tw._choreoKey ?? null,
@@ -1934,18 +1945,20 @@ export class Timeline {
   }
 
   /**
-   * Deterministically apply a timings patch (fps, markers, beats, chapters, tween easings, voiceTracks), recompile & bake.
+   * Deterministically apply a timings patch (fps, markers, beats, chapters, tween easings, voiceTracks),
+   * including full add/rename/edit/delete CRUD for markers, beats, and chapters, then recompile & bake.
    */
   loadTimings(patch) {
     if (!patch || typeof patch !== 'object') {
       throw new TypeError('Timeline.loadTimings requires a timings patch object');
     }
 
+    const MAX_TIMING_DELETE_IDS = 500;
+    const nextFps = patch.fps !== undefined ? patch.fps : this.fps;
     if (patch.fps !== undefined) {
       if (typeof patch.fps !== 'number' || !Number.isFinite(patch.fps) || patch.fps <= 0) {
         throw new RangeError(`Timeline.loadTimings fps must be a positive finite number, got ${patch.fps}`);
       }
-      this.fps = patch.fps;
     }
 
     if (patch.voiceTracks !== undefined) {
@@ -1972,51 +1985,241 @@ export class Timeline {
       }
     }
 
+    for (const delKey of ['deletedMarkers', 'deletedBeats', 'deletedChapters']) {
+      if (patch[delKey] !== undefined) {
+        if (!Array.isArray(patch[delKey])) {
+          throw new TypeError(`Timeline.loadTimings ${delKey} must be an array`);
+        }
+        if (patch[delKey].length > MAX_TIMING_DELETE_IDS) {
+          throw new RangeError(`Timeline.loadTimings ${delKey} exceeds maximum of ${MAX_TIMING_DELETE_IDS} entries`);
+        }
+      }
+    }
+
+    const resolveTimeVal = (timeVal, frameVal, fallback = undefined) => {
+      if (Number.isFinite(timeVal)) return Math.max(0, timeVal);
+      if (Number.isFinite(frameVal)) return Math.max(0, frameVal / nextFps);
+      return fallback;
+    };
+
+    const isValidTimingId = (v) => (
+      (typeof v === 'string' && v.trim().length > 0)
+      || (typeof v === 'number' && Number.isFinite(v))
+    );
+
+    // --- Atomic Pre-Validation Pass (zero mutation to `this` until ALL entries pass) ---
     if (Array.isArray(patch.markers)) {
       for (const m of patch.markers) {
-        if (!m || typeof m.name !== 'string') continue;
-        this.updateMarker(m.name, m.time, {
-          upsert: true,
-          ripple: false,
-          recompile: false,
-          locked: m.locked,
-          source: m.source,
-          metadata: m.metadata,
-        });
+        if (!m || typeof m !== 'object') {
+          throw new TypeError('Timeline.loadTimings marker entry must be an object');
+        }
+        const rawTime = m.time ?? m.timeSec;
+        if (rawTime !== undefined && (typeof rawTime !== 'number' || !Number.isFinite(rawTime) || rawTime < 0)) {
+          throw new RangeError(`Timeline.loadTimings marker time must be a finite number >= 0, got ${rawTime}`);
+        }
+        if (m.frame !== undefined && (typeof m.frame !== 'number' || !Number.isFinite(m.frame) || m.frame < 0)) {
+          throw new RangeError(`Timeline.loadTimings marker frame must be a finite number >= 0, got ${m.frame}`);
+        }
       }
-    } else if (patch.markers && typeof patch.markers === 'object') {
+    } else if (patch.markers !== undefined && patch.markers !== null && typeof patch.markers === 'object') {
       for (const [name, val] of Object.entries(patch.markers)) {
-        const t = typeof val === 'number' ? val : val?.time;
-        this.updateMarker(name, t, { upsert: true, ripple: false, recompile: false });
+        if (!name.trim()) continue;
+        const isObj = val && typeof val === 'object';
+        const rawTime = typeof val === 'number' ? val : (isObj ? (val.time ?? val.timeSec) : undefined);
+        const rawFrame = isObj ? val.frame : undefined;
+        if (rawTime !== undefined && (typeof rawTime !== 'number' || !Number.isFinite(rawTime) || rawTime < 0)) {
+          throw new RangeError(`Timeline.loadTimings marker "${name}" time must be a finite number >= 0, got ${rawTime}`);
+        }
+        if (rawFrame !== undefined && (typeof rawFrame !== 'number' || !Number.isFinite(rawFrame) || rawFrame < 0)) {
+          throw new RangeError(`Timeline.loadTimings marker "${name}" frame must be a finite number >= 0, got ${rawFrame}`);
+        }
       }
     }
 
+    const validatedBeats = [];
     if (Array.isArray(patch.beats)) {
-      for (const pb of patch.beats) {
-        if (!pb || pb.id == null) continue;
-        const key = typeof pb.id === 'string' ? pb.id.normalize('NFC') : pb.id;
-        const existing = this.beats.get(key);
-        if (existing) {
-          if (Number.isFinite(pb.start)) existing.start = Math.max(0, pb.start);
-          if (Number.isFinite(pb.end)) existing.end = Math.max(existing.start, pb.end);
-          existing.duration = Math.max(0.05, existing.end - existing.start);
+      const simBeats = new Map();
+      if (patch.replaceBeats !== true) {
+        for (const [k, v] of this.beats.entries()) {
+          simBeats.set(k, v);
         }
+      }
+      if (Array.isArray(patch.deletedBeats)) {
+        for (const delId of patch.deletedBeats) {
+          if (delId == null) continue;
+          const normDel = typeof delId === 'string' ? delId.normalize('NFC').trim() : delId;
+          simBeats.delete(normDel);
+        }
+      }
+      for (let i = 0; i < patch.beats.length; i++) {
+        const pb = patch.beats[i];
+        if (!pb || typeof pb !== 'object') {
+          throw new TypeError(`Timeline.loadTimings beats[${i}] must be an object`);
+        }
+        const rawId = pb.id !== undefined && pb.id !== null
+          ? pb.id
+          : (typeof pb.name === 'string' && pb.name.trim() ? pb.name : null);
+        if (rawId === null) {
+          throw new TypeError(`Timeline.loadTimings beats[${i}] requires a string or finite numeric id`);
+        }
+        if (!isValidTimingId(rawId)) {
+          throw new TypeError(`Timeline.loadTimings beats[${i}].id must be a non-empty string or finite number`);
+        }
+        const key = typeof rawId === 'string' ? rawId.normalize('NFC').trim() : rawId;
+        const prevKey = typeof pb.previousId === 'string' && pb.previousId.trim()
+          ? pb.previousId.normalize('NFC').trim()
+          : null;
+
+        let validatedEase = undefined;
+        if (pb.ease !== undefined && pb.ease !== null) {
+          resolveEasing(pb.ease);
+          validatedEase = typeof pb.ease === 'string' ? pb.ease.normalize('NFC').trim() : deepClone(pb.ease);
+        }
+
+        const existingPrev = prevKey && prevKey !== key ? simBeats.get(prevKey) : null;
+        const existing = simBeats.get(key) ?? existingPrev;
+
+        const rawStart = pb.start ?? pb.startSec;
+        if (rawStart !== undefined && (typeof rawStart !== 'number' || !Number.isFinite(rawStart) || rawStart < 0)) {
+          throw new RangeError(`Timeline.loadTimings beat "${key}" start must be a finite number >= 0, got ${rawStart}`);
+        }
+        if (pb.startFrame !== undefined && (typeof pb.startFrame !== 'number' || !Number.isFinite(pb.startFrame) || pb.startFrame < 0)) {
+          throw new RangeError(`Timeline.loadTimings beat "${key}" startFrame must be a finite number >= 0, got ${pb.startFrame}`);
+        }
+        const nextStart = resolveTimeVal(rawStart, pb.startFrame, existing?.start ?? 0);
+
+        const rawEnd = pb.end !== undefined ? pb.end : pb.endSec;
+        const rawDur = pb.duration !== undefined ? pb.duration : pb.durationSec;
+        if (rawEnd !== undefined && (typeof rawEnd !== 'number' || !Number.isFinite(rawEnd) || rawEnd < 0)) {
+          throw new RangeError(`Timeline.loadTimings beat "${key}" end must be a finite number >= 0, got ${rawEnd}`);
+        }
+        if (rawDur !== undefined && (typeof rawDur !== 'number' || !Number.isFinite(rawDur) || rawDur <= 0)) {
+          throw new RangeError(`Timeline.loadTimings beat "${key}" duration must be > 0, got ${rawDur}`);
+        }
+
+        let nextEnd;
+        if (rawEnd !== undefined) {
+          if (rawEnd <= nextStart) {
+            throw new RangeError(`Timeline.loadTimings beat "${key}" end (${rawEnd}) must be > start (${nextStart})`);
+          }
+          nextEnd = rawEnd;
+        } else if (rawDur !== undefined) {
+          nextEnd = nextStart + rawDur;
+        } else if (existing) {
+          const prevDur = Number.isFinite(existing.end - existing.start) && (existing.end - existing.start) > 0
+            ? (existing.end - existing.start)
+            : (Number.isFinite(existing.duration) && existing.duration > 0 ? existing.duration : 1.0);
+          nextEnd = nextStart + prevDur;
+        } else {
+          nextEnd = nextStart + 1.0;
+        }
+        const nextDuration = nextEnd - nextStart;
+
+        const simRecord = existing ? { ...existing } : {
+          id: key,
+          start: nextStart,
+          end: nextEnd,
+          duration: nextDuration,
+          text: '',
+          chapter: null,
+        };
+        simRecord.id = key;
+        simRecord.start = nextStart;
+        simRecord.end = nextEnd;
+        simRecord.duration = nextDuration;
+        if (typeof pb.text === 'string') simRecord.text = pb.text.normalize('NFC');
+        else if (typeof pb.narration === 'string') simRecord.text = pb.narration.normalize('NFC');
+        if (typeof pb.label === 'string') simRecord.label = pb.label.normalize('NFC');
+        else if (typeof pb.name === 'string' && pb.id != null) simRecord.label = pb.name.normalize('NFC');
+        if (pb.chapter !== undefined) {
+          simRecord.chapter = pb.chapter != null ? String(pb.chapter).normalize('NFC') : null;
+        }
+        if (validatedEase !== undefined) {
+          simRecord.ease = validatedEase;
+        } else if (pb.ease === null) {
+          delete simRecord.ease;
+        }
+        if (existingPrev) simBeats.delete(prevKey);
+        simBeats.set(key, simRecord);
+        validatedBeats.push({ key, prevKey, hasPrev: Boolean(existingPrev), record: simRecord });
       }
     }
 
+    const validatedChapters = [];
     if (Array.isArray(patch.chapters)) {
-      for (const pc of patch.chapters) {
-        if (!pc || typeof pc.title !== 'string' || !Number.isFinite(pc.time)) continue;
-        const normTitle = pc.title.normalize('NFC');
-        const existing = this.chapters.find((c) => c.title === normTitle && c._choreoId == null)
-          ?? this.chapters.find((c) => c.title === normTitle);
-        if (existing) {
-          existing.time = Math.max(0, pc.time);
+      const simChapters = patch.replaceChapters === true ? [] : this.chapters.map((c) => ({ ...c }));
+      if (Array.isArray(patch.deletedChapters) && patch.deletedChapters.length > 0) {
+        const delSet = new Set(
+          patch.deletedChapters
+            .filter((d) => typeof d === 'string' && d.trim())
+            .map((d) => d.normalize('NFC').trim()),
+        );
+        for (let i = simChapters.length - 1; i >= 0; i--) {
+          const c = simChapters[i];
+          if (delSet.has(c.title) || (c.id && delSet.has(c.id))) {
+            simChapters.splice(i, 1);
+          }
         }
       }
-      this.chapters.sort((a, b) => a.time - b.time);
+      for (let i = 0; i < patch.chapters.length; i++) {
+        const pc = patch.chapters[i];
+        if (!pc || typeof pc !== 'object') {
+          throw new TypeError(`Timeline.loadTimings chapters[${i}] must be an object`);
+        }
+        const rawTitle = typeof pc.title === 'string' && pc.title.trim()
+          ? pc.title
+          : (typeof pc.label === 'string' && pc.label.trim() ? pc.label : null);
+        if (!rawTitle) continue;
+        const normTitle = rawTitle.normalize('NFC').trim();
+        const prevTitle = typeof pc.previousTitle === 'string' && pc.previousTitle.trim()
+          ? pc.previousTitle.normalize('NFC').trim()
+          : null;
+        const normId = typeof pc.id === 'string' && pc.id.trim()
+          ? pc.id.normalize('NFC').trim()
+          : null;
+
+        const matchSim = (targetTitle) => (
+          simChapters.find((c) => c.title === targetTitle && c._choreoId == null)
+          ?? simChapters.find((c) => c.title === targetTitle)
+        );
+        const existing = (normId ? simChapters.find((c) => c.id === normId) : null)
+          ?? (prevTitle ? matchSim(prevTitle) : null)
+          ?? matchSim(normTitle);
+
+        const rawTime = pc.time ?? pc.startSec;
+        if (rawTime !== undefined && (typeof rawTime !== 'number' || !Number.isFinite(rawTime) || rawTime < 0)) {
+          throw new RangeError(`Timeline.loadTimings chapter "${normTitle}" start must be a finite number >= 0, got ${rawTime}`);
+        }
+        if (pc.startFrame !== undefined && (typeof pc.startFrame !== 'number' || !Number.isFinite(pc.startFrame) || pc.startFrame < 0)) {
+          throw new RangeError(`Timeline.loadTimings chapter "${normTitle}" startFrame must be a finite number >= 0, got ${pc.startFrame}`);
+        }
+        const nextTime = resolveTimeVal(rawTime, pc.startFrame, existing?.time);
+        if (!Number.isFinite(nextTime)) continue;
+
+        const rawEnd = pc.end !== undefined ? pc.end : pc.endSec;
+        const rawDur = pc.duration !== undefined ? pc.duration : pc.durationSec;
+        if (rawEnd !== undefined && (typeof rawEnd !== 'number' || !Number.isFinite(rawEnd) || rawEnd < 0)) {
+          throw new RangeError(`Timeline.loadTimings chapter "${normTitle}" end must be a finite number >= 0, got ${rawEnd}`);
+        }
+        if (rawDur !== undefined && (typeof rawDur !== 'number' || !Number.isFinite(rawDur) || rawDur <= 0)) {
+          throw new RangeError(`Timeline.loadTimings chapter "${normTitle}" duration must be > 0, got ${rawDur}`);
+        }
+
+        let nextEnd = rawEnd;
+        let nextDur = rawDur;
+        if (rawEnd !== undefined) {
+          if (rawEnd <= nextTime) {
+            throw new RangeError(`Timeline.loadTimings chapter "${normTitle}" end (${rawEnd}) must be > start (${nextTime})`);
+          }
+          nextDur = rawEnd - nextTime;
+        } else if (rawDur !== undefined) {
+          nextEnd = nextTime + rawDur;
+        }
+        validatedChapters.push({ normTitle, prevTitle, normId, nextTime, nextEnd, nextDur });
+      }
     }
 
+    const validatedTweens = [];
     if (Array.isArray(patch.tweens)) {
       for (const pt of patch.tweens) {
         if (!pt) continue;
@@ -2028,19 +2231,151 @@ export class Timeline {
         const rawEase = typeof easeInput === 'string' ? easeInput : null;
         const easeSpec = describeEasing(easeFn, rawEase);
         const easeName = easeSpec.kind === 'custom' && typeof easeInput !== 'string' ? 'custom' : easeSpec.name;
-        if (pt.choreoKey != null) {
-          this._choreoEasingOverrides.set(pt.choreoKey, { easeFn, easeName, easeSpec });
-          const tw = this.tweens.find((t) => t._choreoKey === pt.choreoKey);
-          if (tw) {
-            tw.easeFn = easeFn;
-            tw.easeName = easeName;
+        validatedTweens.push({ pt, easeFn, easeSpec, easeName });
+      }
+    }
+
+    // --- Commit Phase (all validations passed) ---
+    this.fps = nextFps;
+
+    // --- Markers CRUD (replace / delete / rename / upsert) ---
+    if (patch.replaceMarkers === true) {
+      this.markers.clear();
+    }
+    if (Array.isArray(patch.deletedMarkers)) {
+      for (const delName of patch.deletedMarkers) {
+        if (typeof delName !== 'string') continue;
+        const normDel = delName.normalize('NFC').trim();
+        if (normDel) this.markers.delete(normDel);
+      }
+    }
+    if (Array.isArray(patch.markers)) {
+      for (const m of patch.markers) {
+        if (!m || typeof m !== 'object') continue;
+        const rawName = typeof m.name === 'string' && m.name.trim()
+          ? m.name
+          : (typeof m.label === 'string' && m.label.trim() ? m.label : null);
+        if (!rawName) continue;
+        const normName = rawName.normalize('NFC').trim();
+        const prevName = typeof m.previousName === 'string' && m.previousName.trim()
+          ? m.previousName.normalize('NFC').trim()
+          : null;
+        const existingPrev = prevName && prevName !== normName ? this.markers.get(prevName) : null;
+        if (existingPrev) {
+          this.markers.delete(prevName);
+        }
+        const t = resolveTimeVal(m.time ?? m.timeSec, m.frame, existingPrev?.time ?? this.markers.get(normName)?.time);
+        if (!Number.isFinite(t)) continue;
+        this.updateMarker(normName, t, {
+          upsert: true,
+          ripple: false,
+          recompile: false,
+          locked: m.locked !== undefined ? m.locked : existingPrev?.locked,
+          source: m.source !== undefined ? m.source : existingPrev?.source,
+          metadata: m.metadata !== undefined ? m.metadata : existingPrev?.metadata,
+        });
+        const entry = this.markers.get(normName);
+        if (entry) {
+          if (typeof m.color === 'string') entry.color = m.color.normalize('NFC').trim();
+          else if (m.color === null) delete entry.color;
+          else if (existingPrev?.color && entry.color === undefined) entry.color = existingPrev.color;
+          if (typeof m.note === 'string') entry.note = m.note.normalize('NFC');
+          else if (m.note === null) delete entry.note;
+          else if (existingPrev?.note && entry.note === undefined) entry.note = existingPrev.note;
+          if (typeof m.label === 'string' && m.label.trim()) entry.label = m.label.normalize('NFC').trim();
+          if (typeof m.id === 'string' && m.id.trim()) entry.id = m.id.normalize('NFC').trim();
+        }
+      }
+    } else if (patch.markers && typeof patch.markers === 'object') {
+      for (const [name, val] of Object.entries(patch.markers)) {
+        const isObj = val && typeof val === 'object';
+        const t = resolveTimeVal(
+          typeof val === 'number' ? val : (isObj ? (val.time ?? val.timeSec) : undefined),
+          isObj ? val.frame : undefined,
+        );
+        if (!Number.isFinite(t)) continue;
+        this.updateMarker(name, t, { upsert: true, ripple: false, recompile: false });
+        if (isObj) {
+          const entry = this.markers.get(name.normalize('NFC').trim());
+          if (entry) {
+            if (typeof val.color === 'string') entry.color = val.color.normalize('NFC').trim();
+            if (typeof val.note === 'string') entry.note = val.note.normalize('NFC');
+            if (typeof val.label === 'string' && val.label.trim()) entry.label = val.label.normalize('NFC').trim();
           }
-        } else if (pt.order != null) {
-          const tw = this.tweens.find((t) => t._order === pt.order);
-          if (tw) {
-            tw.easeFn = easeFn;
-            tw.easeName = easeName;
-          }
+        }
+      }
+    }
+
+    // --- Beats CRUD ---
+    if (patch.replaceBeats === true) {
+      this.beats.clear();
+    }
+    if (Array.isArray(patch.deletedBeats)) {
+      for (const delId of patch.deletedBeats) {
+        if (delId == null) continue;
+        const normDel = typeof delId === 'string' ? delId.normalize('NFC').trim() : delId;
+        this.beats.delete(normDel);
+      }
+    }
+    for (const vb of validatedBeats) {
+      if (vb.hasPrev) this.beats.delete(vb.prevKey);
+      this.beats.set(vb.key, vb.record);
+    }
+
+    // --- Chapters CRUD ---
+    if (patch.replaceChapters === true) {
+      this.chapters = [];
+    }
+    if (Array.isArray(patch.deletedChapters) && patch.deletedChapters.length > 0) {
+      const delSet = new Set(
+        patch.deletedChapters
+          .filter((d) => typeof d === 'string' && d.trim())
+          .map((d) => d.normalize('NFC').trim()),
+      );
+      if (delSet.size > 0) {
+        this.chapters = this.chapters.filter((c) => !delSet.has(c.title) && !(c.id && delSet.has(c.id)));
+      }
+    }
+    if (validatedChapters.length > 0) {
+      for (const vc of validatedChapters) {
+        const matchFn = (targetTitle) => (
+          this.chapters.find((c) => c.title === targetTitle && c._choreoId == null)
+          ?? this.chapters.find((c) => c.title === targetTitle)
+        );
+        const existing = (vc.normId ? this.chapters.find((c) => c.id === vc.normId) : null)
+          ?? (vc.prevTitle ? matchFn(vc.prevTitle) : null)
+          ?? matchFn(vc.normTitle);
+        if (existing) {
+          existing.title = vc.normTitle;
+          existing.time = vc.nextTime;
+          if (vc.normId) existing.id = vc.normId;
+          if (vc.nextDur !== undefined) existing.duration = vc.nextDur;
+          if (vc.nextEnd !== undefined) existing.end = vc.nextEnd;
+        } else {
+          const newCh = { title: vc.normTitle, time: vc.nextTime };
+          if (vc.normId) newCh.id = vc.normId;
+          if (vc.nextDur !== undefined) newCh.duration = vc.nextDur;
+          if (vc.nextEnd !== undefined) newCh.end = vc.nextEnd;
+          this.chapters.push(newCh);
+        }
+      }
+      this.chapters.sort((a, b) => a.time - b.time);
+    }
+
+    for (const vt of validatedTweens) {
+      const { pt, easeFn, easeSpec, easeName } = vt;
+      if (pt.choreoKey != null) {
+        this._choreoEasingOverrides.set(pt.choreoKey, { easeFn, easeName, easeSpec });
+        const tw = this.tweens.find((t) => t._choreoKey === pt.choreoKey);
+        if (tw) {
+          tw.easeFn = easeFn;
+          tw.easeName = easeName;
+        }
+      } else if (pt.order != null) {
+        const tw = this.tweens.find((t) => t._order === pt.order);
+        if (tw) {
+          tw.easeFn = easeFn;
+          tw.easeName = easeName;
         }
       }
     }

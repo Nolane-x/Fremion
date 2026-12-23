@@ -1173,6 +1173,7 @@ async function cmdAudit(args) {
       ...(absMp4Path ? { mp4Path: absMp4Path } : {}),
       layoutSidecar: sidecars.layout,
       timingsSidecar: sidecars.timings,
+      contentSidecar: sidecars.content,
     });
 
     if (parsed.options.out !== undefined) {
@@ -1229,6 +1230,8 @@ async function cmdAudit(args) {
   applySidecarsToScene(compCtx.stage, compCtx.timeline, {
     layout: sidecars.layout,
     timings: sidecars.timings,
+    content: sidecars.content,
+    contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
   });
   comp.evaluate(0, compCtx);
 
@@ -1238,6 +1241,7 @@ async function cmdAudit(args) {
       ...(absMp4Path ? { mp4Path: absMp4Path } : {}),
       layoutSidecar: sidecars.layout,
       timingsSidecar: sidecars.timings,
+      contentSidecar: sidecars.content,
       includeSpatialPan: true,
     });
     visual = {
@@ -1391,6 +1395,7 @@ async function cmdAudit(args) {
     sidecars: {
       layoutApplied: Boolean(sidecars.layout),
       timingsApplied: Boolean(sidecars.timings),
+      contentApplied: Boolean(sidecars.content),
     },
     visual,
     audio,

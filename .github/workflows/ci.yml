@@ -562,7 +562,8 @@ jobs:
             test/w9m6.compat-plugin-parity.test.js \
             test/w10m1.collab-mcp.test.js \
             test/w10m5.cross-platform-installer.test.js \
-            test/w11m1.board-core-mcp.test.js
+            test/w11m1.board-core-mcp.test.js \
+            test/w11m3.content-sidecar-timings.test.js
 
   linux-integration:
     name: Linux Chrome + FFmpeg Integration (ubuntu-latest / Node 22)
@@ -637,7 +638,8 @@ jobs:
             test/w10m2.studio-ui-v7.test.js \
             test/w10m3.collab-ui.test.js \
             test/w10m4.project-hub-export.test.js \
-            test/w11m2.board-canvas.test.js
+            test/w11m2.board-canvas.test.js \
+            test/w11m3.content-render.integration.test.js
 
   windows-desktop:
     name: Windows Desktop Studio EXE (windows-latest / Node 22)

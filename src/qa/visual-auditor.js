@@ -6028,18 +6028,26 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
   let timingsSidecar = opts.timingsSidecar !== undefined
     ? opts.timingsSidecar
     : (opts.timings !== undefined ? opts.timings : undefined);
+  let contentSidecar = opts.contentSidecar !== undefined
+    ? opts.contentSidecar
+    : (opts.content !== undefined ? opts.content : undefined);
+  let contentSvgXmlBySrc = {};
 
   if (
     scenePath
     && (
       layoutSidecar === undefined
       || timingsSidecar === undefined
+      || contentSidecar === undefined
       || typeof layoutSidecar === 'string'
       || typeof timingsSidecar === 'string'
+      || typeof contentSidecar === 'string'
       || (layoutSidecar && typeof layoutSidecar === 'object')
       || (timingsSidecar && typeof timingsSidecar === 'object')
+      || (contentSidecar && typeof contentSidecar === 'object')
       || opts.layoutPath
       || opts.timingsPath
+      || opts.contentPath
     )
   ) {
     const { resolveSceneSidecars } = await import('../render/headless-renderer.js');
@@ -6048,10 +6056,14 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       layoutPath: opts.layoutPath,
       timings: timingsSidecar,
       timingsPath: opts.timingsPath,
+      content: contentSidecar,
+      contentPath: opts.contentPath,
       deferNearClip: true,
     });
     layoutSidecar = resolvedSidecars.layout;
     timingsSidecar = resolvedSidecars.timings;
+    contentSidecar = resolvedSidecars.content;
+    contentSvgXmlBySrc = resolvedSidecars.contentSvgXmlBySrc ?? {};
   } else {
     if (layoutSidecar && typeof layoutSidecar === 'object') {
       const { validateLayoutSidecar } = await import('../studio/server.js');
@@ -6064,6 +6076,12 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       timingsSidecar = validateTimingsSidecar(timingsSidecar);
     } else if (timingsSidecar === false) {
       timingsSidecar = null;
+    }
+    if (contentSidecar && typeof contentSidecar === 'object') {
+      const { validateContentSidecar } = await import('../studio/content-sidecar.js');
+      contentSidecar = validateContentSidecar(contentSidecar);
+    } else if (contentSidecar === false) {
+      contentSidecar = null;
     }
   }
 
@@ -6393,7 +6411,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
     };
 
     // Setup Composition inside real Chrome DOM + preload scene-relevant fonts
-    await evalInPage(async (inputProps, resolvedMeta, activeLayout, activeTimings) => {
+    await evalInPage(async (inputProps, resolvedMeta, activeLayout, activeTimings, activeContent, activeContentSvgXml) => {
       const [{ Composition, normalizeSceneModule }, { auditSceneGeometry, auditVisualMomentum, auditSpatialPanWindows }, sceneMod] = await Promise.all([
         import('/src/core/composition.js'),
         import('/src/qa/visual-auditor.js'),
@@ -6425,6 +6443,13 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
 
       if (activeTimings && ctx.timeline && typeof ctx.timeline.loadTimings === 'function') {
         ctx.timeline.loadTimings(activeTimings);
+      }
+      if (activeContent && ctx.stage) {
+        const contentMod = await import('/src/studio/content-sidecar.js');
+        contentMod.applyContentSidecar(ctx.stage, ctx.timeline, activeContent, {
+          renderGate: ctx.renderGate,
+          svgXmlBySrc: activeContentSvgXml || {},
+        });
       }
       const applyActiveLayoutPatch = () => {
         if (!activeLayout || !ctx.stage) return;
@@ -6632,7 +6657,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       const canvasCtx = canvas.getContext('2d');
 
       window.__cwAudit = { comp, ctx, canvasCtx, auditSceneGeometry, auditVisualMomentum, auditSpatialPanWindows, applyActiveLayoutPatch };
-    }, opts.inputProps || opts.props || {}, sceneMeta, layoutSidecar ?? null, timingsSidecar ?? null);
+    }, opts.inputProps || opts.props || {}, sceneMeta, layoutSidecar ?? null, timingsSidecar ?? null, contentSidecar ?? null, contentSvgXmlBySrc ?? {});
 
     const pass1Combined = {
       passed: true,

@@ -31,6 +31,11 @@ import {
   validateTimingsSidecar,
 } from '../studio/server.js';
 import {
+  applyContentSidecar,
+  validateContentSidecar,
+} from '../studio/content-sidecar.js';
+import { canonicalizePath } from '../studio/board-store.js';
+import {
   CHROME_SLOT_PORTS,
   DEFAULT_CDP_COMMAND_TIMEOUT_MS,
   launchCdpBrowser,
@@ -101,8 +106,8 @@ function resolveSafeChildPath(baseDir, rawRel) {
 }
 
 async function assertRealContainment(filePath, baseDir) {
-  const realBase = await fs.realpath(baseDir);
-  const realFile = await fs.realpath(filePath);
+  const realBase = canonicalizePath(baseDir);
+  const realFile = canonicalizePath(filePath);
   if (!isPathInside(realBase, realFile)) {
     return null;
   }
@@ -575,6 +580,19 @@ export async function startRenderHarnessServer({ sceneDef, rawSource, repoRoot =
         return;
       }
 
+      if (pathname === '/content-sidecar.js') {
+        const shim = "export * from '/src/studio/content-sidecar.js';\nexport { default } from '/src/studio/content-sidecar.js';\n";
+        const scData = Buffer.from(shim, 'utf8');
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Content-Length': scData.byteLength,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(scData);
+        return;
+      }
+
       if (pathname.startsWith('/__render_dep/')) {
         const rest = pathname.slice('/__render_dep/'.length);
         const slashIdx = rest.indexOf('/');
@@ -700,6 +718,75 @@ export async function startRenderHarnessServer({ sceneDef, rawSource, repoRoot =
   return { server, port: addr.port, baseUrl, close };
 }
 
+const MAX_CONTENT_SVG_BYTES = 200_000;
+
+async function preloadContentSvgXmlMap(contentSidecar, { sceneDir, repoRoot = REPO_ROOT } = {}) {
+  const out = {};
+  if (!contentSidecar || !Array.isArray(contentSidecar.addedNodes)) return out;
+  const assetsRoot = path.join(repoRoot, 'assets');
+  for (const nodeSpec of contentSidecar.addedNodes) {
+    if (!nodeSpec || nodeSpec.kind !== 'svg' || !nodeSpec.src || nodeSpec.svgXml) continue;
+    if (Object.hasOwn(out, nodeSpec.src)) continue;
+    let baseDir = null;
+    let rel = null;
+    if (nodeSpec.src.startsWith('/assets/')) {
+      baseDir = assetsRoot;
+      rel = nodeSpec.src.slice('/assets/'.length);
+    } else if (nodeSpec.src.startsWith('/__scene_dir/') && sceneDir) {
+      baseDir = sceneDir;
+      rel = nodeSpec.src.slice('/__scene_dir/'.length);
+    }
+    if (!baseDir || !rel) {
+      throw new Error(`Invalid local SVG src "${nodeSpec.src}" on node "${nodeSpec.id}"`);
+    }
+    if (rel.includes('\0') || /%(?:00|2f|5c)/i.test(rel)) {
+      throw new Error(`Forbidden encoded character in SVG src "${nodeSpec.src}" on node "${nodeSpec.id}"`);
+    }
+    let decodedRel;
+    try {
+      decodedRel = decodeURIComponent(rel);
+    } catch {
+      throw new Error(`Malformed URI encoding in SVG src "${nodeSpec.src}" on node "${nodeSpec.id}"`);
+    }
+    if (
+      decodedRel.includes('\0')
+      || decodedRel.includes('\\')
+      || decodedRel.includes('//')
+      || /(?:^|\/)\.\.(?:\/|$)/.test(decodedRel)
+      || /(?:^|\/)\.(?:\/|$)/.test(decodedRel)
+    ) {
+      throw new Error(`Forbidden path traversal in SVG src "${nodeSpec.src}" on node "${nodeSpec.id}"`);
+    }
+    const candidate = resolveSafeChildPath(baseDir, decodedRel);
+    if (!candidate) {
+      throw new Error(`SVG src "${nodeSpec.src}" escapes allowed directory on node "${nodeSpec.id}"`);
+    }
+    let realFile;
+    try {
+      realFile = await assertRealContainment(candidate, baseDir);
+    } catch (err) {
+      throw new Error(
+        `Local SVG asset not found (${err?.code || 'ENOENT'}): "${nodeSpec.src}" on node "${nodeSpec.id}"`,
+        { cause: err },
+      );
+    }
+    if (!realFile || path.extname(realFile).toLowerCase() !== '.svg') {
+      throw new Error(`Invalid or escaping SVG asset "${nodeSpec.src}" on node "${nodeSpec.id}"`);
+    }
+    const st = await fs.stat(realFile);
+    if (!st.isFile()) {
+      throw new Error(`SVG asset "${nodeSpec.src}" is not a regular file on node "${nodeSpec.id}"`);
+    }
+    if (st.size > MAX_CONTENT_SVG_BYTES) {
+      throw new Error(
+        `SVG asset "${nodeSpec.src}" (${st.size} bytes) exceeds maximum allowed size (${MAX_CONTENT_SVG_BYTES} bytes)`,
+      );
+    }
+    out[nodeSpec.src] = await fs.readFile(realFile, 'utf8');
+  }
+  return out;
+}
+
 async function readAndValidateSidecarFile(filePath, kind, label = `${kind} sidecar`, opts = {}) {
   const rawBytes = await fs.readFile(filePath);
   const rawText = rawBytes.toString('utf8');
@@ -709,16 +796,22 @@ async function readAndValidateSidecarFile(filePath, kind, label = `${kind} sidec
   } catch (err) {
     throw new SyntaxError(`Malformed JSON in ${label} "${filePath}": ${err?.message || err}`);
   }
-  const validated = kind === 'layout'
-    ? validateLayoutSidecar(parsed, opts)
-    : validateTimingsSidecar(parsed);
+  let validated;
+  if (kind === 'layout') validated = validateLayoutSidecar(parsed, opts);
+  else if (kind === 'content') validated = validateContentSidecar(parsed, opts);
+  else validated = validateTimingsSidecar(parsed);
   const sha256 = crypto.createHash('sha256').update(rawBytes).digest('hex');
   return { path: filePath, data: validated, sha256 };
 }
 
 /**
- * Resolve explicit or auto-discovered `<stem>.layout.json` and `<stem>.timings.json` sidecars.
+ * Resolve explicit or auto-discovered `<stem>.layout.json`, `<stem>.timings.json`, and `<stem>.content.json` sidecars.
  * Auto-discovery enforces canonical containment inside `sceneDir` via `resolveSidecarPath()`.
+ *
+ * Partial auto-discovery semantics: each sidecar kind (`layout`, `timings`, `content`) is resolved
+ * independently — missing files resolve to `{ source: 'none', data: null }`, an explicit object/path
+ * overrides only that kind without disabling auto-discovery of the other kinds, and passing `false`
+ * explicitly disables auto-discovery only for that kind.
  */
 export async function resolveSceneSidecars(scenePath, opts = {}) {
   if (typeof scenePath !== 'string' || !scenePath.trim() || scenePath.includes('\0')) {
@@ -729,11 +822,14 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
   }
   const options = opts ?? {};
   const absScenePath = path.resolve(scenePath);
+  const sceneDir = path.dirname(absScenePath);
 
   const layoutValidationOpts = {
     ...(options.stage ? { stage: options.stage } : {}),
     ...(options.deferNearClip === true ? { deferNearClip: true } : {}),
   };
+
+  const kindLabel = (k) => (k === 'layout' ? 'Layout' : (k === 'content' ? 'Content' : 'Timings'));
 
   const resolveSingle = async (kind) => {
     const explicitOpt = options[kind];
@@ -753,9 +849,10 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     }
 
     if (explicitOpt !== undefined && explicitOpt !== null && typeof explicitOpt === 'object') {
-      const validated = kind === 'layout'
-        ? validateLayoutSidecar(explicitOpt, layoutValidationOpts)
-        : validateTimingsSidecar(explicitOpt);
+      let validated;
+      if (kind === 'layout') validated = validateLayoutSidecar(explicitOpt, layoutValidationOpts);
+      else if (kind === 'content') validated = validateContentSidecar(explicitOpt);
+      else validated = validateTimingsSidecar(explicitOpt);
       const sha256 = crypto.createHash('sha256').update(JSON.stringify(validated)).digest('hex');
       return { path: null, data: validated, sha256, source: 'inline' };
     }
@@ -780,12 +877,12 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
         st = await fs.stat(absExplicit);
       } catch (err) {
         throw new Error(
-          `${kind === 'layout' ? 'Layout' : 'Timings'} sidecar not found (${err?.code || 'ENOENT'}): "${absExplicit}"`,
+          `${kindLabel(kind)} sidecar not found (${err?.code || 'ENOENT'}): "${absExplicit}"`,
           { cause: err },
         );
       }
       if (!st.isFile()) {
-        throw new Error(`${kind === 'layout' ? 'Layout' : 'Timings'} sidecar "${absExplicit}" is not a regular file`);
+        throw new Error(`${kindLabel(kind)} sidecar "${absExplicit}" is not a regular file`);
       }
       const loaded = await readAndValidateSidecarFile(absExplicit, kind, `explicit ${kind} sidecar`, layoutValidationOpts);
       return { ...loaded, source: 'explicit' };
@@ -804,10 +901,15 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     return { ...loaded, source: 'auto' };
   };
 
-  const [layoutRes, timingsRes] = await Promise.all([
+  const [layoutRes, timingsRes, contentRes] = await Promise.all([
     resolveSingle('layout'),
     resolveSingle('timings'),
+    resolveSingle('content'),
   ]);
+
+  const contentSvgXmlBySrc = contentRes.data
+    ? await preloadContentSvgXmlMap(contentRes.data, { sceneDir, repoRoot: options.repoRoot ?? REPO_ROOT })
+    : {};
 
   return {
     layout: layoutRes.data,
@@ -818,16 +920,24 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     timingsPath: timingsRes.path,
     timingsSha256: timingsRes.sha256,
     timingsSource: timingsRes.source,
+    content: contentRes.data,
+    contentPath: contentRes.path,
+    contentSha256: contentRes.sha256,
+    contentSource: contentRes.source,
+    contentSvgXmlBySrc,
   };
 }
 
 /**
- * Apply validated timings and layout sidecar overrides to an evaluated Stage & Timeline.
+ * Apply validated timings, content, and layout sidecar overrides to an evaluated Stage & Timeline.
+ * Order: timings -> content -> layout (so content sees final fps and layout positions both scene and studio-added nodes).
  */
 export function applySidecarsToScene(stage, timeline, sidecars = {}) {
   const opts = sidecars && typeof sidecars === 'object' ? sidecars : {};
   const rawTimings = opts.timingsSidecar ?? opts.timings ?? null;
+  const rawContent = opts.contentSidecar ?? opts.content ?? null;
   const rawLayout = opts.layoutSidecar ?? opts.layout ?? null;
+  const svgXmlBySrc = opts.contentSvgXmlBySrc ?? opts.svgXmlBySrc ?? {};
 
   let appliedTimings = null;
   if (rawTimings && typeof rawTimings === 'object') {
@@ -837,16 +947,31 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
     }
   }
 
+  let appliedContent = null;
+  if (rawContent && typeof rawContent === 'object') {
+    appliedContent = validateContentSidecar(rawContent);
+    if (stage) {
+      applyContentSidecar(stage, timeline, appliedContent, { svgXmlBySrc });
+    }
+  }
+
   let appliedLayout = null;
   if (rawLayout && typeof rawLayout === 'object') {
     appliedLayout = validateLayoutSidecar(rawLayout, { stage });
     applyLayoutSidecar(stage, timeline, appliedLayout);
   }
 
-  return { layout: appliedLayout, timings: appliedTimings };
+  return { layout: appliedLayout, timings: appliedTimings, content: appliedContent };
 }
 
-async function initializeHarnessInPage(cdp, { sceneDef, props, layoutSidecar = null, timingsSidecar = null }) {
+async function initializeHarnessInPage(cdp, {
+  sceneDef,
+  props,
+  layoutSidecar = null,
+  timingsSidecar = null,
+  contentSidecar = null,
+  contentSvgXmlBySrc = null,
+}) {
   await cdp.evaluate(
     async (
       inputProps,
@@ -858,12 +983,15 @@ async function initializeHarnessInPage(cdp, { sceneDef, props, layoutSidecar = n
       fallbackId,
       activeLayout,
       activeTimings,
+      activeContent,
+      activeContentSvgXml,
     ) => {
-      const [{ Composition, normalizeSceneModule }, { Timeline }, { createTimelineAudioBridge }, { quantizeFrame }, sceneMod] = await Promise.all([
+      const [{ Composition, normalizeSceneModule }, { Timeline }, { createTimelineAudioBridge }, { quantizeFrame }, contentMod, sceneMod] = await Promise.all([
         import('/src/core/composition.js'),
         import('/src/core/timeline.js'),
         import('/src/audio/offline-mixer.js'),
         import('/src/core/node.js'),
+        import('/src/studio/content-sidecar.js'),
         import('/__render_scene.js'),
       ]);
 
@@ -897,6 +1025,12 @@ async function initializeHarnessInPage(cdp, { sceneDef, props, layoutSidecar = n
 
       if (activeTimings && ctx.timeline && typeof ctx.timeline.loadTimings === 'function') {
         ctx.timeline.loadTimings(activeTimings);
+      }
+      if (activeContent && ctx.stage) {
+        contentMod.applyContentSidecar(ctx.stage, ctx.timeline, activeContent, {
+          renderGate: ctx.renderGate,
+          svgXmlBySrc: activeContentSvgXml || {},
+        });
       }
       if (activeLayout && ctx.stage) {
         const nfcStr = (v) => (v === undefined || v === null ? '' : String(v).normalize('NFC'));
@@ -1498,6 +1632,8 @@ async function initializeHarnessInPage(cdp, { sceneDef, props, layoutSidecar = n
     sceneDef.id,
     layoutSidecar ?? null,
     timingsSidecar ?? null,
+    contentSidecar ?? null,
+    contentSvgXmlBySrc ?? null,
   );
 }
 
@@ -1576,6 +1712,8 @@ async function withSceneCdpHarness(sceneDef, opts, fn) {
       props: opts.props ?? sceneDef.props,
       layoutSidecar: opts.layoutSidecar ?? null,
       timingsSidecar: opts.timingsSidecar ?? null,
+      contentSidecar: opts.contentSidecar ?? null,
+      contentSvgXmlBySrc: opts.contentSvgXmlBySrc ?? null,
     });
     assertNoPageExceptions(cdp, 'scene setup');
 
@@ -1602,6 +1740,8 @@ async function mixSceneAudioToWav(sceneDef, props, mixWavPath, range = null, aud
   applySidecarsToScene(ctx.stage, ctx.timeline, {
     layout: audioOpts.layout ?? null,
     timings: audioOpts.timings ?? null,
+    content: audioOpts.content ?? null,
+    contentSvgXmlBySrc: audioOpts.contentSvgXmlBySrc ?? {},
   });
   comp.evaluate(0, ctx);
 
@@ -1678,18 +1818,22 @@ export async function captureSceneFrames(scenePath, opts = {}) {
     }
   }
 
-  const sidecars = (options.layoutSidecar !== undefined || options.timingsSidecar !== undefined)
-    ? {
-        layout: options.layoutSidecar ?? null,
-        timings: options.timingsSidecar ?? null,
-      }
-    : await resolveSceneSidecars(sceneDef.scenePath, {
-        layout: options.layout,
-        layoutPath: options.layoutPath,
-        timings: options.timings,
-        timingsPath: options.timingsPath,
-        deferNearClip: true,
-      });
+  const resolvedSidecars = await resolveSceneSidecars(sceneDef.scenePath, {
+    layout: options.layoutSidecar !== undefined ? options.layoutSidecar : options.layout,
+    layoutPath: options.layoutPath,
+    timings: options.timingsSidecar !== undefined ? options.timingsSidecar : options.timings,
+    timingsPath: options.timingsPath,
+    content: options.contentSidecar !== undefined ? options.contentSidecar : options.content,
+    contentPath: options.contentPath,
+    deferNearClip: true,
+    repoRoot: options.repoRoot ?? REPO_ROOT,
+  });
+  const sidecars = {
+    layout: resolvedSidecars.layout,
+    timings: resolvedSidecars.timings,
+    content: resolvedSidecars.content,
+    contentSvgXmlBySrc: options.contentSvgXmlBySrc ?? resolvedSidecars.contentSvgXmlBySrc ?? {},
+  };
 
   const rawCdpTimeoutMs = options.cdpTimeoutMs !== undefined
     ? options.cdpTimeoutMs
@@ -1703,6 +1847,8 @@ export async function captureSceneFrames(scenePath, opts = {}) {
       commandTimeoutMs: cdpTimeoutMs,
       layoutSidecar: sidecars.layout,
       timingsSidecar: sidecars.timings,
+      contentSidecar: sidecars.content,
+      contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
     },
     async (cdp) => {
     const captured = [];
@@ -2243,7 +2389,10 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
     layoutPath: params?.layoutPath ?? opts?.layoutPath,
     timings: params?.timings ?? opts?.timings,
     timingsPath: params?.timingsPath ?? opts?.timingsPath,
+    content: params?.content ?? opts?.content,
+    contentPath: params?.contentPath ?? opts?.contentPath,
     deferNearClip: true,
+    repoRoot,
   });
 
   const hash = crypto.createHash('sha256');
@@ -2271,6 +2420,21 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
       props: props ?? null,
       layoutSidecarSha256: sidecars.layoutSha256 ?? null,
       timingsSidecarSha256: sidecars.timingsSha256 ?? null,
+      contentSidecarSha256: sidecars.contentSha256 ?? null,
+      contentSvgXmlSha256: (() => {
+        const map = sidecars.contentSvgXmlBySrc;
+        if (!map || typeof map !== 'object') return null;
+        const keys = Object.keys(map).sort();
+        if (keys.length === 0) return null;
+        const svgHash = crypto.createHash('sha256');
+        for (const k of keys) {
+          svgHash.update(k);
+          svgHash.update('\0');
+          svgHash.update(String(map[k]));
+          svgHash.update('\0');
+        }
+        return svgHash.digest('hex');
+      })(),
     }),
   );
 
@@ -2594,7 +2758,10 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     layoutPath: options.layoutPath,
     timings: options.timings,
     timingsPath: options.timingsPath,
+    content: options.content,
+    contentPath: options.contentPath,
     deferNearClip: true,
+    repoRoot: options.repoRoot ?? REPO_ROOT,
   });
   const proxyDims = computeProxyDimensions(sceneDef.width, sceneDef.height, proxy);
   const outWidth = proxyDims.width;
@@ -2624,6 +2791,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
       reverb,
       layout: sidecars.layout,
       timings: sidecars.timings,
+      content: sidecars.content,
+      contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
     });
 
     if (!chunks) {
@@ -2636,6 +2805,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
           proxy,
           layoutSidecar: sidecars.layout,
           timingsSidecar: sidecars.timings,
+          contentSidecar: sidecars.content,
+          contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
         },
         async (cdp) => {
         const mux = await startFfmpegMux({
@@ -2733,8 +2904,11 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
         layoutPath: options.layoutPath,
         timings: options.timings,
         timingsPath: options.timingsPath,
+        content: options.content,
+        contentPath: options.contentPath,
       },
       effectiveProps,
+      { repoRoot: options.repoRoot ?? REPO_ROOT },
     );
     const chunkDir = path.join(path.resolve(cacheDir), sceneCacheKey);
     await fs.mkdir(chunkDir, { recursive: true });
@@ -2830,6 +3004,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
                 proxy,
                 layoutSidecar: sidecars.layout,
                 timingsSidecar: sidecars.timings,
+                contentSidecar: sidecars.content,
+                contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
               },
               async (cdp) => {
                 let batchRendered = 0;

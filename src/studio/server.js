@@ -16,6 +16,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { LAYOUT } from '../core/palette.js';
+import { resolveEasing } from '../core/easing.js';
 import { mulMatrix, transformPoint } from '../core/node.js';
 import { createDefaultAssetRegistry } from '../core/asset-registry.js';
 import { Composition, normalizeSceneModule, resolveSceneMetadata } from '../core/composition.js';
@@ -29,7 +30,13 @@ import { auditSimulations } from '../qa/sim-auditor.js';
 import { auditAssets } from '../qa/asset-auditor.js';
 import { computeWaveformPeaks } from './ui/waveform.js';
 import { CollabStore } from './collab-store.js';
-import { BoardStore, resolveBoardPath } from './board-store.js';
+import { BoardStore, canonicalizePath, resolveBoardPath } from './board-store.js';
+import {
+  analyzeNodeEditability,
+  applyContentSidecar,
+  createEmptyContentSidecar,
+  validateContentSidecar,
+} from './content-sidecar.js';
 import { computeFrameBounds } from './ui/board-renderer.js';
 import { registerStudioSession, unregisterStudioSession } from './session-discovery.js';
 import {
@@ -238,30 +245,43 @@ function safeDecodePathParam(raw) {
   }
 }
 
+const WINDOWS_RESERVED_BASENAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\s*\.|\s*$)/i;
+
+function isDefaultSidecarPath(sidecarPath, scenePath, kind) {
+  return normalizePathKey(sidecarPath) === normalizePathKey(resolveSidecarPath(scenePath, kind));
+}
+
 /**
- * Canonical same-directory sidecar resolver for `<scene>.layout.json` & `<scene>.timings.json`.
- * Rejects null bytes, `..` traversal, untrusted paths outside `sceneDir`, and escaping symlinks.
+ * Canonical same-directory sidecar resolver for `<scene>.layout.json`, `<scene>.timings.json` & `<scene>.content.json`.
+ * Rejects null bytes, `..` traversal, Windows reserved names in any segment, trailing dot/space segments,
+ * drive-relative paths, NTFS ADS, cross-kind/non-`.<kind>.json` names, untrusted paths outside `sceneDir`,
+ * any symbolic link (intermediate or final, default or custom), and hardlinks (`nlink > 1`).
  */
 export function resolveSidecarPath(scenePath, kind, customPath = null) {
   if (typeof scenePath !== 'string' || !scenePath.trim() || scenePath.includes('\0')) {
     throw makeHttpError(400, 'Invalid scenePath for sidecar resolution');
   }
-  if (kind !== 'layout' && kind !== 'timings') {
-    throw new RangeError(`Sidecar kind must be "layout" or "timings", got ${String(kind)}`);
+  if (kind !== 'layout' && kind !== 'timings' && kind !== 'content') {
+    throw new RangeError(`Sidecar kind must be "layout", "timings", or "content", got ${String(kind)}`);
   }
 
+  const requiredSuffix = `.${kind}.json`;
   const absScenePath = path.resolve(scenePath);
   const rawSceneDir = path.dirname(absScenePath);
-  let realSceneDir;
   try {
-    realSceneDir = fsSync.realpathSync(rawSceneDir);
+    const dirStat = fsSync.statSync(rawSceneDir);
+    if (!dirStat.isDirectory()) {
+      throw makeHttpError(404, `Scene directory is not a directory: ${rawSceneDir}`);
+    }
   } catch (err) {
+    if (err?.statusCode) throw err;
     throw makeHttpError(404, `Scene directory not found: ${err?.message || rawSceneDir}`);
   }
+  const realSceneDir = canonicalizePath(rawSceneDir);
 
   const ext = path.extname(absScenePath);
   const stem = path.basename(absScenePath, ext);
-  const defaultPath = path.join(realSceneDir, `${stem}.${kind}.json`);
+  const defaultPath = path.join(realSceneDir, `${stem}${requiredSuffix}`);
 
   let candidate = defaultPath;
   if (customPath !== undefined && customPath !== null && customPath !== '') {
@@ -274,18 +294,52 @@ export function resolveSidecarPath(scenePath, kind, customPath = null) {
     } catch {
       throw makeHttpError(400, 'Malformed sidecar path encoding');
     }
-    if (decoded.includes('\0') || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(decoded) || /%2e%2e/i.test(customPath)) {
+    if (
+      decoded.includes('\0')
+      || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(decoded)
+      || /%(?:2e|252e)/i.test(customPath)
+      || /%(?:2e|2f|5c|00)/i.test(decoded)
+    ) {
       throw makeHttpError(403, 'Forbidden path traversal in sidecar path');
     }
 
+    // Reject drive-relative paths like `C:foo.json` and NTFS ADS streams anywhere in the path
+    if (/^[a-zA-Z]:(?![\\/])/.test(decoded)) {
+      throw makeHttpError(403, 'Forbidden drive-relative sidecar path');
+    }
+    const withoutDriveRoot = decoded.replace(/^[a-zA-Z]:[\\/]/, '');
+    if (withoutDriveRoot.includes(':')) {
+      throw makeHttpError(403, 'Forbidden NTFS alternate data stream in sidecar path');
+    }
+
+    // Inspect EVERY path segment (intermediate AND final) for Windows reserved names or trailing dot/space
+    const rawSegments = withoutDriveRoot.split(/[\\/]+/);
+    for (const seg of rawSegments) {
+      if (!seg) continue;
+      if (seg === '..') {
+        throw makeHttpError(403, 'Forbidden path traversal in sidecar path');
+      }
+      if (WINDOWS_RESERVED_BASENAME_RE.test(seg)) {
+        throw makeHttpError(403, `Forbidden reserved filename segment "${seg}" in sidecar path`);
+      }
+      if (seg !== '.' && (seg.endsWith('.') || seg.endsWith(' '))) {
+        throw makeHttpError(403, `Forbidden trailing dot or space in path segment "${seg}"`);
+      }
+    }
+
+    const isWinDriveAbs = /^[a-zA-Z]:[\\/]/.test(decoded);
+    if (isWinDriveAbs && process.platform !== 'win32') {
+      throw makeHttpError(403, 'Sidecar path must reside inside active scene directory');
+    }
     const resolvedCustom = path.isAbsolute(decoded)
       ? path.resolve(decoded)
       : path.resolve(realSceneDir, decoded);
     if (!isUnderDir(resolvedCustom, realSceneDir)) {
       throw makeHttpError(403, 'Sidecar path must reside inside active scene directory');
     }
-    if (path.extname(resolvedCustom).toLowerCase() !== '.json') {
-      throw makeHttpError(400, 'Sidecar path must have .json extension');
+    const baseName = path.basename(resolvedCustom).toLowerCase();
+    if (!baseName.endsWith(requiredSuffix) || baseName.length <= requiredSuffix.length) {
+      throw makeHttpError(400, `Sidecar path for "${kind}" must end with "${requiredSuffix}"`);
     }
     candidate = resolvedCustom;
   }
@@ -294,51 +348,38 @@ export function resolveSidecarPath(scenePath, kind, customPath = null) {
     throw makeHttpError(403, 'Sidecar path escapes scene directory');
   }
 
-  // Verify nearest existing ancestor does not escape realSceneDir via symlink
-  let probe = path.dirname(candidate);
-  const realSceneCmp = process.platform === 'win32' ? realSceneDir.toLowerCase() : realSceneDir;
-  while (true) {
-    if (fsSync.existsSync(probe)) {
-      const realProbe = fsSync.realpathSync(probe);
-      const realProbeCmp = process.platform === 'win32' ? realProbe.toLowerCase() : realProbe;
-      if (realProbeCmp !== realSceneCmp && !isUnderDir(realProbe, realSceneDir)) {
-        throw makeHttpError(403, 'Sidecar directory symlink escapes scene directory');
-      }
-      break;
+  // Reject ANY symbolic link on intermediate directories OR the final target (default AND custom paths),
+  // and reject hardlinked target files (`nlink > 1`) as defense-in-depth.
+  const relToScene = path.relative(realSceneDir, candidate);
+  const relSegments = relToScene.split(path.sep).filter(Boolean);
+  let walkPath = realSceneDir;
+  for (let i = 0; i < relSegments.length; i++) {
+    walkPath = path.join(walkPath, relSegments[i]);
+    let lst;
+    try {
+      lst = fsSync.lstatSync(walkPath);
+    } catch (err) {
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') break;
+      throw err;
     }
-    const parent = path.dirname(probe);
-    if (parent === probe) break;
-    probe = parent;
-  }
-
-  // Check lstatSync so dangling symlinks cannot escape either
-  try {
-    const lst = fsSync.lstatSync(candidate);
     if (lst.isSymbolicLink()) {
-      let realCandidate;
-      try {
-        realCandidate = fsSync.realpathSync(candidate);
-      } catch {
-        throw makeHttpError(403, 'Forbidden dangling symlink for sidecar path');
-      }
-      if (!isUnderDir(realCandidate, realSceneDir)) {
-        throw makeHttpError(403, 'Sidecar symlink escapes scene directory');
-      }
-      return realCandidate;
+      throw makeHttpError(403, `Forbidden symbolic link in sidecar path: "${relSegments[i]}"`);
     }
-  } catch (err) {
-    if (err?.statusCode) throw err;
+    if (i === relSegments.length - 1 && lst.isFile() && lst.nlink > 1) {
+      throw makeHttpError(403, 'Forbidden hardlinked sidecar file (nlink > 1)');
+    }
   }
 
-  if (fsSync.existsSync(candidate)) {
-    const realCandidate = fsSync.realpathSync(candidate);
-    if (!isUnderDir(realCandidate, realSceneDir)) {
-      throw makeHttpError(403, 'Sidecar symlink escapes scene directory');
-    }
-    return realCandidate;
+  const canonicalCandidate = canonicalizePath(candidate);
+  if (!isUnderDir(canonicalCandidate, realSceneDir)) {
+    throw makeHttpError(403, 'Sidecar canonical path escapes scene directory');
+  }
+  const canonicalBase = path.basename(canonicalCandidate).toLowerCase();
+  if (!canonicalBase.endsWith(requiredSuffix) || canonicalBase.length <= requiredSuffix.length) {
+    throw makeHttpError(400, `Sidecar path for "${kind}" must end with "${requiredSuffix}"`);
   }
 
-  return candidate;
+  return canonicalCandidate;
 }
 
 const FORBIDDEN_SIDECAR_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -486,7 +527,22 @@ export function validateTimingsSidecar(payload) {
   if (!isPlainObject(payload)) {
     throw makeHttpError(400, 'Timings sidecar must be a JSON object');
   }
-  const allowedTop = new Set(['version', 'fps', 'markers', 'beats', 'chapters', 'tweens', 'voiceTracks']);
+  assertNoForbiddenObjectKeys(payload, 'timings sidecar');
+  const allowedTop = new Set([
+    'version',
+    'fps',
+    'markers',
+    'beats',
+    'chapters',
+    'tweens',
+    'voiceTracks',
+    'deletedMarkers',
+    'deletedBeats',
+    'deletedChapters',
+    'replaceMarkers',
+    'replaceBeats',
+    'replaceChapters',
+  ]);
   for (const key of Object.keys(payload)) {
     if (!allowedTop.has(key)) {
       throw makeHttpError(400, `Unknown top-level field in timings sidecar: "${key}"`);
@@ -498,18 +554,57 @@ export function validateTimingsSidecar(payload) {
   if (payload.fps !== undefined && (typeof payload.fps !== 'number' || !Number.isFinite(payload.fps) || payload.fps <= 0)) {
     throw makeHttpError(400, `Timings sidecar fps must be a positive finite number, got ${payload.fps}`);
   }
+  for (const flag of ['replaceMarkers', 'replaceBeats', 'replaceChapters']) {
+    if (payload[flag] !== undefined && typeof payload[flag] !== 'boolean') {
+      throw makeHttpError(400, `Timings sidecar "${flag}" must be a boolean`);
+    }
+  }
+  const MAX_TIMING_DELETE_IDS = 500;
+  for (const delKey of ['deletedMarkers', 'deletedBeats', 'deletedChapters']) {
+    if (payload[delKey] !== undefined) {
+      if (!Array.isArray(payload[delKey])) {
+        throw makeHttpError(400, `Timings sidecar "${delKey}" must be an array`);
+      }
+      if (payload[delKey].length > MAX_TIMING_DELETE_IDS) {
+        throw makeHttpError(400, `Timings sidecar "${delKey}" exceeds maximum of ${MAX_TIMING_DELETE_IDS} entries`);
+      }
+      for (const item of payload[delKey]) {
+        if (typeof item !== 'string' || !item.trim()) {
+          throw makeHttpError(400, `Invalid entry in timings sidecar "${delKey}"`);
+        }
+      }
+    }
+  }
+
+  const effectiveFps = typeof payload.fps === 'number' && Number.isFinite(payload.fps) && payload.fps > 0
+    ? payload.fps
+    : 60;
 
   if (payload.markers !== undefined) {
     if (Array.isArray(payload.markers)) {
       for (const m of payload.markers) {
-        if (!isPlainObject(m) || typeof m.name !== 'string' || !m.name.trim() || typeof m.time !== 'number' || !Number.isFinite(m.time) || m.time < 0) {
+        const nameOk = isPlainObject(m) && (
+          (typeof m.name === 'string' && m.name.trim())
+          || (typeof m.label === 'string' && m.label.trim())
+        );
+        const tVal = m?.time ?? m?.timeSec;
+        const hasTime = (typeof tVal === 'number' && Number.isFinite(tVal) && tVal >= 0)
+          || (typeof m?.frame === 'number' && Number.isFinite(m.frame) && m.frame >= 0);
+        if (!nameOk || !hasTime) {
           throw makeHttpError(400, 'Invalid marker entry in timings sidecar');
+        }
+        if (m.previousName !== undefined && (typeof m.previousName !== 'string' || !m.previousName.trim())) {
+          throw makeHttpError(400, 'Invalid marker previousName in timings sidecar');
         }
       }
     } else if (isPlainObject(payload.markers)) {
       for (const [k, v] of Object.entries(payload.markers)) {
-        const t = typeof v === 'number' ? v : v?.time;
-        if (!k.trim() || typeof t !== 'number' || !Number.isFinite(t) || t < 0) {
+        const isObj = isPlainObject(v);
+        const t = typeof v === 'number' ? v : (isObj ? (v.time ?? v.timeSec) : undefined);
+        const fr = isObj ? v.frame : undefined;
+        const hasTime = (typeof t === 'number' && Number.isFinite(t) && t >= 0)
+          || (typeof fr === 'number' && Number.isFinite(fr) && fr >= 0);
+        if (!k.trim() || !hasTime) {
           throw makeHttpError(400, `Invalid marker entry "${k}" in timings sidecar`);
         }
       }
@@ -523,17 +618,47 @@ export function validateTimingsSidecar(payload) {
       throw makeHttpError(400, 'Timings sidecar "beats" must be an array');
     }
     for (const b of payload.beats) {
-      if (!isPlainObject(b) || b.id == null) {
+      if (!isPlainObject(b)) {
         throw makeHttpError(400, 'Invalid beat entry in timings sidecar');
       }
-      if (b.start !== undefined && (typeof b.start !== 'number' || !Number.isFinite(b.start) || b.start < 0)) {
-        throw makeHttpError(400, `Invalid beat start on "${b.id}"`);
+      const rawId = b.id !== undefined && b.id !== null
+        ? b.id
+        : (typeof b.name === 'string' && b.name.trim() ? b.name : null);
+      const idOk = (typeof rawId === 'string' && rawId.trim().length > 0)
+        || (typeof rawId === 'number' && Number.isFinite(rawId));
+      if (!idOk) {
+        throw makeHttpError(400, 'Invalid beat entry in timings sidecar');
       }
-      if (b.end !== undefined && (typeof b.end !== 'number' || !Number.isFinite(b.end) || b.end < 0)) {
-        throw makeHttpError(400, `Invalid beat end on "${b.id}"`);
+      const startVal = b.start ?? b.startSec;
+      const endVal = b.end ?? b.endSec;
+      const durVal = b.duration ?? b.durationSec;
+      if (startVal !== undefined && (typeof startVal !== 'number' || !Number.isFinite(startVal) || startVal < 0)) {
+        throw makeHttpError(400, `Invalid beat start on "${rawId}"`);
       }
-      if (b.start !== undefined && b.end !== undefined && b.end < b.start) {
-        throw makeHttpError(400, `Beat "${b.id}" end (${b.end}) must be >= start (${b.start})`);
+      if (b.startFrame !== undefined && (typeof b.startFrame !== 'number' || !Number.isFinite(b.startFrame) || b.startFrame < 0)) {
+        throw makeHttpError(400, `Invalid beat startFrame on "${rawId}"`);
+      }
+      if (endVal !== undefined && (typeof endVal !== 'number' || !Number.isFinite(endVal) || endVal < 0)) {
+        throw makeHttpError(400, `Invalid beat end on "${rawId}"`);
+      }
+      if (durVal !== undefined && (typeof durVal !== 'number' || !Number.isFinite(durVal) || durVal <= 0)) {
+        throw makeHttpError(400, `Invalid beat duration on "${rawId}": must be > 0`);
+      }
+      const resolvedStart = startVal !== undefined
+        ? startVal
+        : (b.startFrame !== undefined ? b.startFrame / effectiveFps : undefined);
+      if (resolvedStart !== undefined && endVal !== undefined && endVal <= resolvedStart) {
+        throw makeHttpError(400, `Beat "${rawId}" end (${endVal}) must be > start (${resolvedStart})`);
+      }
+      if (b.ease !== undefined && b.ease !== null) {
+        try {
+          resolveEasing(b.ease);
+        } catch (err) {
+          throw makeHttpError(400, `Invalid beat ease on "${rawId}": ${err?.message || String(b.ease)}`);
+        }
+      }
+      if (b.previousId !== undefined && (typeof b.previousId !== 'string' || !b.previousId.trim())) {
+        throw makeHttpError(400, 'Invalid beat previousId in timings sidecar');
       }
     }
   }
@@ -543,8 +668,30 @@ export function validateTimingsSidecar(payload) {
       throw makeHttpError(400, 'Timings sidecar "chapters" must be an array');
     }
     for (const ch of payload.chapters) {
-      if (!isPlainObject(ch) || typeof ch.title !== 'string' || typeof ch.time !== 'number' || !Number.isFinite(ch.time) || ch.time < 0) {
+      const titleOk = isPlainObject(ch) && (
+        (typeof ch.title === 'string' && ch.title.trim())
+        || (typeof ch.label === 'string' && ch.label.trim())
+      );
+      const tVal = ch?.time ?? ch?.startSec;
+      const hasTime = (typeof tVal === 'number' && Number.isFinite(tVal) && tVal >= 0)
+        || (typeof ch?.startFrame === 'number' && Number.isFinite(ch.startFrame) && ch.startFrame >= 0);
+      if (!titleOk || !hasTime) {
         throw makeHttpError(400, 'Invalid chapter entry in timings sidecar');
+      }
+      const endVal = ch.end ?? ch.endSec;
+      const durVal = ch.duration ?? ch.durationSec;
+      if (endVal !== undefined && (typeof endVal !== 'number' || !Number.isFinite(endVal) || endVal < 0)) {
+        throw makeHttpError(400, 'Invalid chapter end in timings sidecar');
+      }
+      if (durVal !== undefined && (typeof durVal !== 'number' || !Number.isFinite(durVal) || durVal <= 0)) {
+        throw makeHttpError(400, 'Invalid chapter duration in timings sidecar: must be > 0');
+      }
+      const resolvedStart = typeof tVal === 'number' ? tVal : ch.startFrame / effectiveFps;
+      if (endVal !== undefined && endVal <= resolvedStart) {
+        throw makeHttpError(400, `Chapter "${ch.title ?? ch.label}" end (${endVal}) must be > start (${resolvedStart})`);
+      }
+      if (ch.previousTitle !== undefined && (typeof ch.previousTitle !== 'string' || !ch.previousTitle.trim())) {
+        throw makeHttpError(400, 'Invalid chapter previousTitle in timings sidecar');
       }
     }
   }
@@ -1498,6 +1645,80 @@ export async function startStudioServer(scenePath, opts = {}) {
     sessionRegistered = true;
   }
 
+  const MAX_CONTENT_SVG_BYTES = 200_000;
+
+  async function preloadContentSvgXmlMap(contentSidecar, sceneDir) {
+    const out = {};
+    if (!contentSidecar || !Array.isArray(contentSidecar.addedNodes)) return out;
+    const assetsRoot = path.join(REPO_ROOT, 'assets');
+    for (const nodeSpec of contentSidecar.addedNodes) {
+      if (!nodeSpec || nodeSpec.kind !== 'svg' || !nodeSpec.src || nodeSpec.svgXml) continue;
+      if (Object.hasOwn(out, nodeSpec.src)) continue;
+      let resolved = null;
+      let baseDir = null;
+      if (nodeSpec.src.startsWith('/assets/')) {
+        resolved = resolveContainedPath(assetsRoot, nodeSpec.src.slice('/assets/'.length));
+        baseDir = assetsRoot;
+      } else if (nodeSpec.src.startsWith('/__scene_dir/') && sceneDir) {
+        resolved = resolveContainedPath(sceneDir, nodeSpec.src.slice('/__scene_dir/'.length));
+        baseDir = sceneDir;
+      }
+      if (!resolved || resolved.error || !baseDir) {
+        throw makeHttpError(403, `Forbidden or invalid SVG src "${nodeSpec.src}" on node "${nodeSpec.id}"`);
+      }
+      const realBase = canonicalizePath(baseDir);
+      const realFile = canonicalizePath(resolved.path);
+      if (!isUnderDir(realFile, realBase) || path.extname(realFile).toLowerCase() !== '.svg') {
+        throw makeHttpError(403, `Invalid or escaping SVG asset "${nodeSpec.src}" on node "${nodeSpec.id}"`);
+      }
+      let st;
+      try {
+        st = await fs.stat(realFile);
+      } catch (err) {
+        throw makeHttpError(
+          err?.code === 'ENOENT' ? 404 : 400,
+          `Local SVG asset not found (${err?.code || 'ENOENT'}): "${nodeSpec.src}" on node "${nodeSpec.id}"`,
+        );
+      }
+      if (!st.isFile()) {
+        throw makeHttpError(400, `SVG asset "${nodeSpec.src}" is not a regular file`);
+      }
+      if (st.size > MAX_CONTENT_SVG_BYTES) {
+        throw makeHttpError(
+          400,
+          `SVG asset "${nodeSpec.src}" (${st.size} bytes) exceeds maximum allowed size (${MAX_CONTENT_SVG_BYTES} bytes)`,
+        );
+      }
+      out[nodeSpec.src] = await fs.readFile(realFile, 'utf8');
+    }
+    return out;
+  }
+
+  function buildEditabilityMap(stage, contentSidecar) {
+    const map = {};
+    if (!stage) return map;
+    const visited = new WeakSet();
+    const walk = (node) => {
+      if (!node || visited.has(node)) return;
+      visited.add(node);
+      if (node.id && node.id !== 'stage_root' && node.id !== 'stage_hud') {
+        const key = nfc(node.meta?.fremion?.nodeId ?? node.id);
+        if (key && !Object.hasOwn(map, key)) {
+          map[key] = analyzeNodeEditability(node, contentSidecar);
+        }
+      }
+      if (node._planeNodes instanceof Map) {
+        for (const pn of node._planeNodes.values()) walk(pn);
+      }
+      if (Array.isArray(node.children)) {
+        for (const ch of node.children) walk(ch);
+      }
+    };
+    walk(stage.root);
+    walk(stage.hud);
+    return map;
+  }
+
   async function readSidecarIfExists(absScenePath, kind, opts = {}) {
     const filePath = resolveSidecarPath(absScenePath, kind);
     let raw;
@@ -1508,7 +1729,9 @@ export async function startStudioServer(scenePath, opts = {}) {
       throw err;
     }
     const parsed = JSON.parse(raw);
-    return kind === 'layout' ? validateLayoutSidecar(parsed, opts) : validateTimingsSidecar(parsed);
+    if (kind === 'layout') return validateLayoutSidecar(parsed, opts);
+    if (kind === 'content') return validateContentSidecar(parsed, opts);
+    return validateTimingsSidecar(parsed);
   }
 
   async function writeSidecarAtomic(filePath, dataObj) {
@@ -1579,20 +1802,34 @@ export async function startStudioServer(scenePath, opts = {}) {
     });
 
     const timingsSidecar = await readSidecarIfExists(validated.absScenePath, 'timings');
+    const contentSidecar = await readSidecarIfExists(validated.absScenePath, 'content');
+    const contentSvgXmlBySrc = contentSidecar
+      ? await preloadContentSvgXmlMap(contentSidecar, validated.sceneDir)
+      : {};
 
     let comp = null;
     let compCtx = null;
     let baseLayoutSnapshot = null;
+    let baseTimingsSnapshot = null;
     let nodeEvalError = null;
     try {
       const evaluated = await evaluateSceneInNode(validated.sceneDef);
       comp = evaluated.comp;
       compCtx = evaluated.compCtx;
+      if (compCtx?.timeline) {
+        baseTimingsSnapshot = compCtx.timeline.captureTimingSnapshot();
+      }
       if (timingsSidecar && compCtx?.timeline) {
         compCtx.timeline.loadTimings(timingsSidecar);
       }
+      // Capture pristine baseLayoutSnapshot BEFORE applyContentSidecar (canonical order: timings -> content -> layout)
       if (compCtx?.stage) {
         baseLayoutSnapshot = captureStageLayoutSnapshot(compCtx.stage, compCtx.timeline);
+      }
+      if (contentSidecar && compCtx?.stage) {
+        applyContentSidecar(compCtx.stage, compCtx.timeline, contentSidecar, {
+          svgXmlBySrc: contentSvgXmlBySrc,
+        });
       }
     } catch (err) {
       nodeEvalError = err;
@@ -1625,11 +1862,14 @@ export async function startStudioServer(scenePath, opts = {}) {
       comp,
       compCtx,
       baseLayoutSnapshot,
+      baseTimingsSnapshot,
       nodeEvalError,
       allowedSceneDeps,
       allowedLocalAudio,
       layoutSidecar,
       timingsSidecar,
+      contentSidecar,
+      contentSvgXmlBySrc,
       peakCache: new Map(),
     };
   }
@@ -1756,6 +1996,8 @@ export async function startStudioServer(scenePath, opts = {}) {
       spatialWorld,
       layoutSidecar: s.layoutSidecar ?? null,
       timingsSidecar: s.timingsSidecar ?? null,
+      contentSidecar: s.contentSidecar ?? null,
+      editability: buildEditabilityMap(s.compCtx?.stage, s.contentSidecar ?? null),
       boardError: boardStore.loadError ?? null,
       csrfToken,
       desktopMode,
@@ -2114,6 +2356,11 @@ export async function startStudioServer(scenePath, opts = {}) {
         if (activeState.baseLayoutSnapshot) {
           restoreStageLayoutSnapshot(activeState.baseLayoutSnapshot, activeState.compCtx.timeline);
         }
+        if (activeState.contentSidecar) {
+          applyContentSidecar(activeState.compCtx.stage, activeState.compCtx.timeline, activeState.contentSidecar, {
+            svgXmlBySrc: activeState.contentSvgXmlBySrc ?? {},
+          });
+        }
         applyLayoutSidecar(activeState.compCtx.stage, activeState.compCtx.timeline, validatedLayout);
         activeState.comp?.evaluate(0, activeState.compCtx);
       }
@@ -2127,7 +2374,25 @@ export async function startStudioServer(scenePath, opts = {}) {
       );
       return { sidecarPath, prevLayoutSidecar, layoutSnapshot, spatialWorld };
     } catch (err) {
-      restoreStageLayoutSnapshot(layoutSnapshot, activeState.compCtx?.timeline);
+      if (activeState.compCtx?.stage) {
+        if (activeState.baseLayoutSnapshot) {
+          restoreStageLayoutSnapshot(activeState.baseLayoutSnapshot, activeState.compCtx.timeline);
+          if (activeState.contentSidecar) {
+            try {
+              applyContentSidecar(activeState.compCtx.stage, activeState.compCtx.timeline, activeState.contentSidecar, {
+                svgXmlBySrc: activeState.contentSvgXmlBySrc ?? {},
+              });
+            } catch { /* ignore rollback content re-apply error */ }
+          }
+          if (prevLayoutSidecar) {
+            try {
+              applyLayoutSidecar(activeState.compCtx.stage, activeState.compCtx.timeline, prevLayoutSidecar);
+            } catch { /* ignore rollback layout re-apply error */ }
+          }
+        } else {
+          restoreStageLayoutSnapshot(layoutSnapshot, activeState.compCtx?.timeline);
+        }
+      }
       activeState.layoutSidecar = prevLayoutSidecar;
       if (activeState.compCtx) {
         try { activeState.comp?.evaluate(0, activeState.compCtx); } catch { /* ignore */ }
@@ -2145,11 +2410,34 @@ export async function startStudioServer(scenePath, opts = {}) {
     const snapshot = tl.captureTimingSnapshot();
     const prevTimingsSidecar = activeState.timingsSidecar;
     try {
+      if (activeState.baseTimingsSnapshot) {
+        tl.restoreTimingSnapshot(activeState.baseTimingsSnapshot);
+      }
       tl.loadTimings(validatedTimings);
+      if (activeState.contentSidecar && activeState.compCtx?.stage) {
+        applyContentSidecar(activeState.compCtx.stage, tl, activeState.contentSidecar, {
+          svgXmlBySrc: activeState.contentSvgXmlBySrc ?? {},
+        });
+      }
+      if (activeState.layoutSidecar && activeState.compCtx?.stage) {
+        applyLayoutSidecar(activeState.compCtx.stage, tl, activeState.layoutSidecar);
+      }
       activeState.comp?.evaluate(0, activeState.compCtx);
       await writeSidecarAtomic(sidecarPath, validatedTimings);
     } catch (err) {
       tl.restoreTimingSnapshot(snapshot);
+      if (activeState.contentSidecar && activeState.compCtx?.stage) {
+        try {
+          applyContentSidecar(activeState.compCtx.stage, tl, activeState.contentSidecar, {
+            svgXmlBySrc: activeState.contentSvgXmlBySrc ?? {},
+          });
+        } catch { /* ignore */ }
+      }
+      if (activeState.layoutSidecar && activeState.compCtx?.stage) {
+        try {
+          applyLayoutSidecar(activeState.compCtx.stage, tl, activeState.layoutSidecar);
+        } catch { /* ignore */ }
+      }
       tl.bake();
       activeState.comp?.evaluate(0, activeState.compCtx);
       activeState.timingsSidecar = prevTimingsSidecar;
@@ -2163,6 +2451,48 @@ export async function startStudioServer(scenePath, opts = {}) {
     const nextDurationSec = Math.max(1 / effFps, tl.getDuration());
     const nextDurationInFrames = Math.max(1, Math.round(nextDurationSec * effFps));
     return { sidecarPath, prevTimingsSidecar, tlSnapshot: snapshot, patch, nextDurationSec, nextDurationInFrames };
+  }
+
+  async function applyContentSidecarAtomically(validatedContent, customPath = null) {
+    const sidecarPath = resolveSidecarPath(activeState.scenePath, 'content', customPath);
+    const prevContentSidecar = activeState.contentSidecar
+      ? structuredClone(activeState.contentSidecar)
+      : null;
+    const prevSvgXmlBySrc = activeState.contentSvgXmlBySrc ?? {};
+    const nextSvgXmlBySrc = await preloadContentSvgXmlMap(validatedContent, activeState.sceneDir);
+    const stage = activeState.compCtx?.stage;
+    const tl = activeState.compCtx?.timeline;
+    try {
+      if (stage) {
+        applyContentSidecar(stage, tl, validatedContent, { svgXmlBySrc: nextSvgXmlBySrc });
+        if (activeState.layoutSidecar) {
+          applyLayoutSidecar(stage, tl, activeState.layoutSidecar);
+        }
+        activeState.comp?.evaluate(0, activeState.compCtx);
+      }
+      await writeSidecarAtomic(sidecarPath, validatedContent);
+    } catch (err) {
+      if (stage) {
+        try {
+          applyContentSidecar(stage, tl, prevContentSidecar ?? createEmptyContentSidecar(), {
+            svgXmlBySrc: prevSvgXmlBySrc,
+          });
+          if (activeState.layoutSidecar) {
+            applyLayoutSidecar(stage, tl, activeState.layoutSidecar);
+          }
+          activeState.comp?.evaluate(0, activeState.compCtx);
+        } catch { /* ignore */ }
+      }
+      activeState.contentSidecar = prevContentSidecar;
+      activeState.contentSvgXmlBySrc = prevSvgXmlBySrc;
+      throw err;
+    }
+    activeState.contentSidecar = validatedContent;
+    activeState.contentSvgXmlBySrc = nextSvgXmlBySrc;
+    activeState.peakCache?.clear();
+    activeState.version = stateVersion++;
+    const editability = buildEditabilityMap(stage, validatedContent);
+    return { sidecarPath, prevContentSidecar, editability, svgXmlBySrc: nextSvgXmlBySrc };
   }
 
   async function applyHistoryRestorePayload(restorePayload, entry) {
@@ -2225,6 +2555,107 @@ export async function startStudioServer(scenePath, opts = {}) {
             voiceTracks: applied.patch.voiceTracks,
           }],
         ],
+      };
+    }
+    if (Object.hasOwn(restorePayload, 'content')) {
+      const targetCustomPath = typeof restorePayload.path === 'string' && restorePayload.path.length > 0
+        ? restorePayload.path
+        : null;
+      const targetSidecarPath = resolveSidecarPath(activeState.scenePath, 'content', targetCustomPath);
+      const isDefaultTarget = isDefaultSidecarPath(targetSidecarPath, activeState.scenePath, 'content');
+      const relTargetPath = toPosixRel(activeState.sceneDir, targetSidecarPath);
+      const targetExisted = restorePayload.existed !== false;
+      const prevDiskExists = fsSync.existsSync(targetSidecarPath);
+      let prevDiskContent = createEmptyContentSidecar();
+      if (isDefaultTarget) {
+        prevDiskContent = activeState.contentSidecar
+          ? structuredClone(activeState.contentSidecar)
+          : createEmptyContentSidecar();
+      } else if (prevDiskExists) {
+        try {
+          prevDiskContent = validateContentSidecar(JSON.parse(await fs.readFile(targetSidecarPath, 'utf8')));
+        } catch {
+          prevDiskContent = createEmptyContentSidecar();
+        }
+      }
+
+      if (!targetExisted) {
+        if (isDefaultTarget) {
+          await applyContentSidecarAtomically(createEmptyContentSidecar());
+          await fs.unlink(targetSidecarPath).catch((e) => { if (e?.code !== 'ENOENT') throw e; });
+          activeState.contentSidecar = null;
+          const editability = buildEditabilityMap(activeState.compCtx?.stage, null);
+          return {
+            kind: 'content',
+            content: createEmptyContentSidecar(),
+            editability,
+            rollback: async () => {
+              if (prevDiskExists) await applyContentSidecarAtomically(prevDiskContent);
+            },
+            broadcasts: [
+              ['sidecar-updated', {
+                kind: 'content',
+                version: activeState.version,
+                content: createEmptyContentSidecar(),
+                editability,
+              }],
+            ],
+          };
+        }
+        await fs.unlink(targetSidecarPath).catch((e) => { if (e?.code !== 'ENOENT') throw e; });
+        return {
+          kind: 'content',
+          path: relTargetPath,
+          content: null,
+          rollback: async () => {
+            if (prevDiskExists) await writeSidecarAtomic(targetSidecarPath, prevDiskContent);
+          },
+          broadcasts: [],
+        };
+      }
+
+      const targetContent = restorePayload.content
+        ? validateContentSidecar(restorePayload.content)
+        : createEmptyContentSidecar();
+      if (isDefaultTarget) {
+        const applied = await applyContentSidecarAtomically(targetContent);
+        const prevForRollback = prevDiskContent;
+        return {
+          kind: 'content',
+          content: targetContent,
+          editability: applied.editability,
+          rollback: async () => {
+            if (prevDiskExists) {
+              await applyContentSidecarAtomically(prevForRollback);
+            } else {
+              await applyContentSidecarAtomically(createEmptyContentSidecar());
+              await fs.unlink(targetSidecarPath).catch((e) => { if (e?.code !== 'ENOENT') throw e; });
+              activeState.contentSidecar = null;
+            }
+          },
+          broadcasts: [
+            ['sidecar-updated', {
+              kind: 'content',
+              version: activeState.version,
+              content: targetContent,
+              editability: applied.editability,
+            }],
+          ],
+        };
+      }
+      await writeSidecarAtomic(targetSidecarPath, targetContent);
+      return {
+        kind: 'content',
+        path: relTargetPath,
+        content: targetContent,
+        rollback: async () => {
+          if (prevDiskExists) {
+            await writeSidecarAtomic(targetSidecarPath, prevDiskContent);
+          } else {
+            await fs.unlink(targetSidecarPath).catch((e) => { if (e?.code !== 'ENOENT') throw e; });
+          }
+        },
+        broadcasts: [],
       };
     }
     if (Object.hasOwn(restorePayload, 'annotation')) {
@@ -2341,6 +2772,26 @@ export async function startStudioServer(scenePath, opts = {}) {
       rollbackSidecar = async () => {
         await applyTimingsSidecarAtomically(prevTimings).catch(() => {});
       };
+    } else if (existing.target === 'content') {
+      const prevContent = activeState.contentSidecar
+        ? structuredClone(activeState.contentSidecar)
+        : createEmptyContentSidecar();
+      const validatedContent = validateContentSidecar(existing.patch);
+      const prevContentFile = resolveSidecarPath(activeState.scenePath, 'content');
+      const hadPrevContentFile = fsSync.existsSync(prevContentFile);
+      const applied = await applyContentSidecarAtomically(validatedContent);
+      beforeSnapshot = { content: prevContent };
+      afterSnapshot = { content: validatedContent };
+      sidecarApplied = { kind: 'content', ...applied, content: validatedContent };
+      rollbackSidecar = async () => {
+        if (hadPrevContentFile) {
+          await applyContentSidecarAtomically(prevContent).catch(() => {});
+        } else {
+          await applyContentSidecarAtomically(createEmptyContentSidecar()).catch(() => {});
+          await fs.unlink(prevContentFile).catch(() => {});
+          activeState.contentSidecar = null;
+        }
+      };
     } else if (existing.target === 'annotation') {
       const targetAnnId = existing.patch?.annotationId || existing.annotationId;
       if (targetAnnId && collabStore.getAnnotation(targetAnnId)) {
@@ -2412,6 +2863,13 @@ export async function startStudioServer(scenePath, opts = {}) {
           chapters: sidecarApplied.patch.chapters,
           tweens: sidecarApplied.patch.tweens,
           voiceTracks: sidecarApplied.patch.voiceTracks,
+        });
+      } else if (sidecarApplied?.kind === 'content') {
+        broadcastSse('sidecar-updated', {
+          kind: 'content',
+          version: activeState.version,
+          content: sidecarApplied.content,
+          editability: sidecarApplied.editability,
         });
       }
 
@@ -2727,6 +3185,11 @@ export async function startStudioServer(scenePath, opts = {}) {
     if (s.timingsSidecar && compCtx.timeline) {
       compCtx.timeline.loadTimings(s.timingsSidecar);
     }
+    if (s.contentSidecar && compCtx.stage) {
+      applyContentSidecar(compCtx.stage, compCtx.timeline, s.contentSidecar, {
+        svgXmlBySrc: s.contentSvgXmlBySrc ?? {},
+      });
+    }
     if (s.layoutSidecar && compCtx.stage) {
       applyLayoutSidecar(compCtx.stage, compCtx.timeline, s.layoutSidecar);
     }
@@ -2743,6 +3206,7 @@ export async function startStudioServer(scenePath, opts = {}) {
         : await runVisualAudit(s.scenePath, {
             layoutSidecar: s.layoutSidecar,
             timingsSidecar: s.timingsSidecar,
+            contentSidecar: s.contentSidecar,
             includeSpatialPan: true,
             signal,
           });
@@ -2877,6 +3341,15 @@ export async function startStudioServer(scenePath, opts = {}) {
           ? rawHtml.replace('</head>', `  ${metaBlock}\n</head>`)
           : `${metaBlock}\n${rawHtml}`;
         sendText(res, 200, injectedHtml, 'text/html; charset=utf-8', {
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/content-sidecar.js') {
+        const shim = "export * from '/src/studio/content-sidecar.js';\nexport { default } from '/src/studio/content-sidecar.js';\n";
+        sendText(res, 200, shim, 'application/javascript; charset=utf-8', {
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',
         });
@@ -3516,6 +3989,11 @@ export async function startStudioServer(scenePath, opts = {}) {
             if (activeState.baseLayoutSnapshot) {
               restoreStageLayoutSnapshot(activeState.baseLayoutSnapshot, activeState.compCtx.timeline);
             }
+            if (activeState.contentSidecar) {
+              applyContentSidecar(activeState.compCtx.stage, activeState.compCtx.timeline, activeState.contentSidecar, {
+                svgXmlBySrc: activeState.contentSvgXmlBySrc ?? {},
+              });
+            }
             applyLayoutSidecar(activeState.compCtx.stage, activeState.compCtx.timeline, validatedLayout);
             activeState.comp?.evaluate(0, activeState.compCtx);
           }
@@ -3523,7 +4001,25 @@ export async function startStudioServer(scenePath, opts = {}) {
           activeState.layoutSidecar = validatedLayout;
           activeState.version = stateVersion++;
         } catch (err) {
-          restoreStageLayoutSnapshot(layoutSnapshot, activeState.compCtx?.timeline);
+          if (activeState.compCtx?.stage) {
+            if (activeState.baseLayoutSnapshot) {
+              restoreStageLayoutSnapshot(activeState.baseLayoutSnapshot, activeState.compCtx.timeline);
+              if (activeState.contentSidecar) {
+                try {
+                  applyContentSidecar(activeState.compCtx.stage, activeState.compCtx.timeline, activeState.contentSidecar, {
+                    svgXmlBySrc: activeState.contentSvgXmlBySrc ?? {},
+                  });
+                } catch { /* ignore rollback content re-apply error */ }
+              }
+              if (prevLayoutSidecar) {
+                try {
+                  applyLayoutSidecar(activeState.compCtx.stage, activeState.compCtx.timeline, prevLayoutSidecar);
+                } catch { /* ignore rollback layout re-apply error */ }
+              }
+            } else {
+              restoreStageLayoutSnapshot(layoutSnapshot, activeState.compCtx?.timeline);
+            }
+          }
           activeState.layoutSidecar = prevLayoutSidecar;
           if (activeState.compCtx) {
             try { activeState.comp?.evaluate(0, activeState.compCtx); } catch { /* ignore */ }
@@ -3534,6 +4030,7 @@ export async function startStudioServer(scenePath, opts = {}) {
 
         const clientId = readClientId(req);
         let historyEntry = null;
+        const prevLayoutHistSnap = collabStore.captureHistorySnapshot();
         try {
           const histEntry = collabStore.recordHistory({
             actor: {
@@ -3549,6 +4046,7 @@ export async function startStudioServer(scenePath, opts = {}) {
           historyEntry = histEntry;
           broadcastSse('collab-history', { action: 'recorded', clientId, entry: histEntry, history: collabStore.getHistory() });
         } catch {
+          collabStore.restoreHistorySnapshot(prevLayoutHistSnap);
           // Do not fail primary /api/layout response if collab sidecar save encounters an error
         }
 
@@ -3667,11 +4165,34 @@ export async function startStudioServer(scenePath, opts = {}) {
           ? structuredClone(activeState.timingsSidecar)
           : validateTimingsSidecar(tl.exportTimings());
         try {
+          if (activeState.baseTimingsSnapshot) {
+            tl.restoreTimingSnapshot(activeState.baseTimingsSnapshot);
+          }
           tl.loadTimings(validatedTimings);
+          if (activeState.contentSidecar && activeState.compCtx?.stage) {
+            applyContentSidecar(activeState.compCtx.stage, tl, activeState.contentSidecar, {
+              svgXmlBySrc: activeState.contentSvgXmlBySrc ?? {},
+            });
+          }
+          if (activeState.layoutSidecar && activeState.compCtx?.stage) {
+            applyLayoutSidecar(activeState.compCtx.stage, tl, activeState.layoutSidecar);
+          }
           activeState.comp?.evaluate(0, activeState.compCtx);
           await writeSidecarAtomic(sidecarPath, validatedTimings);
         } catch (err) {
           tl.restoreTimingSnapshot(snapshot);
+          if (activeState.contentSidecar && activeState.compCtx?.stage) {
+            try {
+              applyContentSidecar(activeState.compCtx.stage, tl, activeState.contentSidecar, {
+                svgXmlBySrc: activeState.contentSvgXmlBySrc ?? {},
+              });
+            } catch { /* ignore */ }
+          }
+          if (activeState.layoutSidecar && activeState.compCtx?.stage) {
+            try {
+              applyLayoutSidecar(activeState.compCtx.stage, tl, activeState.layoutSidecar);
+            } catch { /* ignore */ }
+          }
           tl.bake();
           activeState.comp?.evaluate(0, activeState.compCtx);
           sendJson(res, err?.statusCode || 400, { ok: false, error: err?.message || 'Invalid timings payload' });
@@ -3682,6 +4203,7 @@ export async function startStudioServer(scenePath, opts = {}) {
         activeState.version = stateVersion++;
         const clientId = readClientId(req);
         let historyEntry = null;
+        const prevTimingsHistSnap = collabStore.captureHistorySnapshot();
         try {
           const histEntry = collabStore.recordHistory({
             actor: {
@@ -3697,6 +4219,7 @@ export async function startStudioServer(scenePath, opts = {}) {
           historyEntry = histEntry;
           broadcastSse('collab-history', { action: 'recorded', clientId, entry: histEntry, history: collabStore.getHistory() });
         } catch {
+          collabStore.restoreHistorySnapshot(prevTimingsHistSnap);
           // Do not fail primary /api/timings response if collab sidecar save encounters an error
         }
         const patch = tl.exportTimings();
@@ -3732,6 +4255,166 @@ export async function startStudioServer(scenePath, opts = {}) {
           tweens: patch.tweens,
           voiceTracks: patch.voiceTracks,
           patch,
+          historyEntry,
+        });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/content') {
+        if (desktopMode || LOOPBACK_HOSTS.has(listenHost.toLowerCase())) {
+          const hostCheck = _verifyHostAndOrigin(req);
+          if (!hostCheck.ok) {
+            sendJson(res, hostCheck.status, { ok: false, error: hostCheck.error });
+            return;
+          }
+        }
+        const customPath = parsedUrl.searchParams.get('path');
+        let sidecarPath;
+        try {
+          sidecarPath = resolveSidecarPath(activeState.scenePath, 'content', customPath);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        const isDefaultContent = isDefaultSidecarPath(sidecarPath, activeState.scenePath, 'content');
+        let content = isDefaultContent
+          ? (activeState.contentSidecar ?? createEmptyContentSidecar())
+          : createEmptyContentSidecar();
+        try {
+          const raw = await fs.readFile(sidecarPath, 'utf8');
+          content = validateContentSidecar(JSON.parse(raw));
+        } catch (err) {
+          if (err?.code !== 'ENOENT') {
+            sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+            return;
+          }
+        }
+        const editability = buildEditabilityMap(activeState.compCtx?.stage, content);
+        sendJson(res, 200, { ok: true, path: path.basename(sidecarPath), content, editability });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/content') {
+        const authCheck = _verifyCreatorMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        const queryPath = parsedUrl.searchParams.get('path');
+        let rawBody;
+        try {
+          rawBody = await readRequestBody(req, MAX_IMPORT_BYTES);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+        let parsedBody;
+        try {
+          parsedBody = JSON.parse(rawBody);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+          return;
+        }
+        if (!isPlainObject(parsedBody)) {
+          sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+          return;
+        }
+
+        let bodyPath = null;
+        if (parsedBody.path !== undefined && parsedBody.path !== null) {
+          if (typeof parsedBody.path !== 'string') {
+            sendJson(res, 400, { ok: false, error: 'Sidecar path must be a string' });
+            return;
+          }
+          bodyPath = parsedBody.path;
+        }
+        const payloadCopy = { ...parsedBody };
+        delete payloadCopy.path;
+        const contentPayload = Object.hasOwn(payloadCopy, 'content') && Object.keys(payloadCopy).length === 1
+          ? payloadCopy.content
+          : payloadCopy;
+
+        let sidecarPath;
+        let validatedContent;
+        const customPath = queryPath && queryPath.length > 0 ? queryPath : bodyPath;
+        try {
+          sidecarPath = resolveSidecarPath(activeState.scenePath, 'content', customPath);
+          validatedContent = validateContentSidecar(contentPayload);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+          return;
+        }
+
+        const isDefaultContent = isDefaultSidecarPath(sidecarPath, activeState.scenePath, 'content');
+        const relSidecarPath = toPosixRel(activeState.sceneDir, sidecarPath);
+        const hadPrevFile = fsSync.existsSync(sidecarPath);
+        let prevContentForHistory = createEmptyContentSidecar();
+        if (isDefaultContent) {
+          prevContentForHistory = activeState.contentSidecar
+            ? structuredClone(activeState.contentSidecar)
+            : createEmptyContentSidecar();
+        } else if (hadPrevFile) {
+          try {
+            prevContentForHistory = validateContentSidecar(JSON.parse(await fs.readFile(sidecarPath, 'utf8')));
+          } catch {
+            prevContentForHistory = createEmptyContentSidecar();
+          }
+        }
+
+        let editability;
+        try {
+          if (isDefaultContent) {
+            const applied = await applyContentSidecarAtomically(validatedContent, customPath);
+            editability = applied.editability;
+          } else {
+            // Custom draft sidecar: validate referenced SVGs and persist to disk ONLY
+            // without mutating live Studio state or broadcasting sidecar-updated.
+            await preloadContentSvgXmlMap(validatedContent, activeState.sceneDir);
+            await writeSidecarAtomic(sidecarPath, validatedContent);
+            editability = buildEditabilityMap(activeState.compCtx?.stage, activeState.contentSidecar);
+          }
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Failed to persist content sidecar' });
+          return;
+        }
+
+        const clientId = readClientId(req);
+        let historyEntry = null;
+        const prevContentHistSnap = collabStore.captureHistorySnapshot();
+        try {
+          const histEntry = collabStore.recordHistory({
+            actor: {
+              role: authCheck.actorType === 'agent' ? 'agent' : 'human',
+              name: authCheck.actorType === 'agent' ? 'mcp-agent' : 'studio-user',
+            },
+            summary: isDefaultContent ? 'Update content sidecar' : `Update content sidecar (${relSidecarPath})`,
+            target: 'content',
+            before: { content: prevContentForHistory, path: relSidecarPath, existed: hadPrevFile },
+            after: { content: validatedContent, path: relSidecarPath, existed: true },
+          });
+          await collabStore.save();
+          historyEntry = histEntry;
+          broadcastSse('collab-history', { action: 'recorded', clientId, entry: histEntry, history: collabStore.getHistory() });
+        } catch {
+          collabStore.restoreHistorySnapshot(prevContentHistSnap);
+          // Do not fail primary /api/content response if collab sidecar save encounters an error
+        }
+
+        if (isDefaultContent) {
+          broadcastSse('sidecar-updated', {
+            kind: 'content',
+            version: activeState.version,
+            content: validatedContent,
+            editability,
+          });
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          version: activeState.version,
+          path: path.basename(sidecarPath),
+          content: validatedContent,
+          editability,
           historyEntry,
         });
         return;
@@ -4981,6 +5664,7 @@ export async function startStudioServer(scenePath, opts = {}) {
             history: collabStore.getHistory(),
             layoutSidecar: activeState.layoutSidecar ?? null,
             timingsSidecar: activeState.timingsSidecar ?? null,
+            contentSidecar: activeState.contentSidecar ?? null,
           });
         } catch (err) {
           sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Undo failed' });
@@ -5021,6 +5705,7 @@ export async function startStudioServer(scenePath, opts = {}) {
             history: collabStore.getHistory(),
             layoutSidecar: activeState.layoutSidecar ?? null,
             timingsSidecar: activeState.timingsSidecar ?? null,
+            contentSidecar: activeState.contentSidecar ?? null,
           });
         } catch (err) {
           sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Redo failed' });
@@ -6369,8 +7054,9 @@ export async function startStudioServer(scenePath, opts = {}) {
       const sceneBase = path.basename(sceneInfo.absScenePath);
       const layoutBase = path.basename(resolveSidecarPath(sceneInfo.absScenePath, 'layout'));
       const timingsBase = path.basename(resolveSidecarPath(sceneInfo.absScenePath, 'timings'));
+      const contentBase = path.basename(resolveSidecarPath(sceneInfo.absScenePath, 'content'));
       const watchNames = new Set(
-        [sceneBase, layoutBase, timingsBase].map((n) => (process.platform === 'win32' ? n.toLowerCase() : n)),
+        [sceneBase, layoutBase, timingsBase, contentBase].map((n) => (process.platform === 'win32' ? n.toLowerCase() : n)),
       );
 
       const watcher = fsSync.watch(watchDir, { persistent: false }, (_eventType, rawFilename) => {

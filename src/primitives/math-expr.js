@@ -1,6 +1,6 @@
 /**
  * Bundled KaTeX Dual-Layer MathExpr Primitive
- * - Strictly uses local `assets/katex/katex.mjs` (zero CDN, trust: true, strict: false)
+ * - Strictly uses local `assets/katex/katex.mjs` (zero CDN, strict allowlist `fremionKatexTrust`, strict: false)
  * - Mandatory `.normalize('NFC')` before KaTeX parsing & instrumentation
  * - Supports `\htmlId`, `\htmlData`, Manim-style `{{ ... }}` brace groups, and `opts.parts`
  * - Center-origin `_domElement` (`fm-math-node`) compatible with `Stage._syncMathLayer`
@@ -1373,13 +1373,44 @@ export function instrumentLatex(rawLatex, nodeId = 'math', opts = {}) {
   return { nfc, prepared, registry, orderedParts, aliasLists };
 }
 
+const RESERVED_KATEX_DOM_ID_RE = /^(?:fm-|scene|board|mode|timeline|collab|inspector|cmd|export|new-scene|undo|redo|play|audio|step|loop|safe|ripple|curve|qa|proxy|dope|stage|status|left-|right-|render-|frame-|scrubber|pin-|gizmo|tracker|character|spatial|markers|bounds|waveform|workspace|open-|lang-)/i;
+const SAFE_KATEX_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const SAFE_KATEX_DATA_VAL_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+/**
+ * Strict KaTeX `trust` allowlist callback preventing XSS, external URLs,
+ * arbitrary CSS/class injection, and DOM ID clobbering (even after macro expansion).
+ */
+export function fremionKatexTrust(ctx) {
+  if (!ctx || typeof ctx !== 'object') return false;
+  if (ctx.command === '\\htmlData') {
+    const attrs = ctx.attributes;
+    if (!attrs || typeof attrs !== 'object') return false;
+    const keys = Object.keys(attrs);
+    if (keys.length === 0) return false;
+    for (const k of keys) {
+      if (k !== 'data-part') return false;
+      const v = attrs[k];
+      if (typeof v !== 'string' || !SAFE_KATEX_DATA_VAL_RE.test(v)) return false;
+    }
+    return true;
+  }
+  if (ctx.command === '\\htmlId') {
+    const id = ctx.id;
+    if (typeof id !== 'string' || !SAFE_KATEX_ID_RE.test(id)) return false;
+    if (RESERVED_KATEX_DOM_ID_RE.test(id)) return false;
+    return true;
+  }
+  return false;
+}
+
 function measureVirtualKatexTree(katexLib, preparedLatex, opts) {
   const { displayMode, fontSize, throwOnError, macros } = opts;
   let tree;
   try {
     tree = katexLib.__renderToHTMLTree(preparedLatex, {
       displayMode,
-      trust: true,
+      trust: fremionKatexTrust,
       strict: false,
       throwOnError,
       macros,
@@ -1862,7 +1893,7 @@ export class MathExpr extends Node {
     if (this._domSignature !== domSig) {
       this._katex.render(this._preparedLatex, this._contentElement, {
         displayMode: this.displayMode,
-        trust: true,
+        trust: fremionKatexTrust,
         strict: false,
         throwOnError: this.throwOnError,
         macros: this.macros,
