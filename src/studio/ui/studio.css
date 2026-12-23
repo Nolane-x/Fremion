@@ -1978,6 +1978,9 @@ body {
   line-height: 16px;
   cursor: pointer;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 180px;
   z-index: 1;
 }
 
@@ -2007,6 +2010,9 @@ body {
   line-height: 16px;
   cursor: grab;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 180px;
   z-index: 2;
 }
 

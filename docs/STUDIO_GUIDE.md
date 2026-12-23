@@ -87,7 +87,7 @@ Xuất ra `dist/release/` (untracked trong git):
 
 ## 2. Kết Nối Tác Tử AI Qua MCP (`fremion mcp`)
 
-Fremion Studio tích hợp sẵn máy chủ **Model Context Protocol (MCP)** chạy qua `stdio` JSON-RPC 2.0 (zero external dependencies) với **18 công cụ** và **5 tài nguyên** (`fremion://scene`, `fremion://collab/state`, `fremion://collab/annotations`, `fremion://collab/proposals`, `fremion://assets`).
+Fremion Studio tích hợp sẵn máy chủ **Model Context Protocol (MCP)** chạy qua `stdio` JSON-RPC 2.0 (zero external dependencies) với **22 công cụ** và **6 tài nguyên** (`fremion://scene`, `fremion://collab/state`, `fremion://collab/annotations`, `fremion://collab/proposals`, `fremion://assets`, `fremion://board`).
 
 > **Mẹo nhanh / Quick Copy:** Mở tab **Cộng tác AI (`AI Co-Op`)** trong Studio và nhấn nút **Sao chép cấu hình MCP (`Copy MCP Config`)** để lấy JSON sẵn có cho phiên Studio đang mở.
 
@@ -133,12 +133,13 @@ Hoặc dùng CLI subcommand (hữu ích khi `fremion` đã được link trên `
 
 Khi Studio chạy, phiên làm việc được đăng ký vào `~/.fremion/studio-sessions.json` (quyền `0o600` trên POSIX). `fremion-mcp.js` tự động tìm phiên đang hoạt động và xác thực bằng `x-fremion-agent-token` trên loopback `127.0.0.1`. Có thể chỉ định tường minh bằng `--url <url> --agent-token <token>`.
 
-### 2.3 Danh sách 18 công cụ MCP tiêu biểu
+### 2.3 Danh sách 22 công cụ MCP tiêu biểu
 
 - **Quan sát & điều khiển:** `studio_status`, `studio_get_scene`, `studio_seek_frame`, `studio_capture_frame`
 - **Cộng tác & ghi chú:** `studio_get_collab_state`, `studio_list_annotations`, `studio_add_annotation`, `studio_update_annotation`, `studio_reply_annotation`, `studio_post_message`, `studio_set_presence`
 - **Đề xuất & QA:** `studio_list_proposals`, `studio_propose_patch`, `studio_run_audit`, `studio_auto_repair_propose`
 - **Tài nguyên & xuất bản:** `studio_list_assets`, `studio_create_scene`, `studio_export_mp4`
+- **Bảng vẽ Storyboard (Wave 11 / `fremion://board`):** `studio_board_get`, `studio_board_draw`, `studio_board_capture_png`, `studio_board_compile`
 
 ---
 
@@ -199,6 +200,29 @@ Mở từ ngăn **Công cụ (`Tools`)** hoặc tab **QA & Xuất (`QA & Export`
 - Xuất **MP4 (`1080p60` H.264/AAC)** toàn cảnh, theo **Section**, hoặc theo **Frame Range** (`startFrame`–`endFrame`).
 - Theo dõi tiến độ trực tiếp và nhấn **Hủy (`Cancel`)** bất kỳ lúc nào.
 - Xuất **PNG Thumbnail**, **Excalidraw v2 (`.excalidraw`)**, và **Timings (`.timings.json`)**.
+
+---
+
+## 4.5. Wave 11 — Bảng Vẽ Storyboard Vô Cực & Biên Tập Trực Tiếp Trên Studio (`v1.11.0`)
+
+### A. Không gian `Board` ↔ `Stage` (Infinite Storyboard Canvas — luồng 1 chiều)
+- Chuyển đổi chế độ trực tiếp trên thanh trên cùng giữa **`Sân khấu` (`Stage`, `#mode-stage-btn`)** và **`Bảng vẽ` (`Board`, `#mode-board-btn`)**.
+- Vẽ phác thảo kịch bản phân cảnh bằng thanh công cụ 10 nút Obsidian (`Select`, `Hand`, `Frame 16:9`, `Rect`, `Ellipse`, `Diamond`, `Line`, `Arrow`, `Text` hỗ trợ IME tiếng Việt NFC, `Freedraw`), pan/zoom, snap-to-grid, và hoàn tác/làm lại độc lập (`board.excalidraw`, tối đa `100` bước).
+- **Cộng tác AI trên Bảng vẽ:** AI gọi `studio_board_draw` (mặc định `draft: true`), `studio_board_get`, và `studio_board_capture_png` (trả về PNG thực qua Headless Chrome). Giao diện tự cập nhật qua SSE `board-updated`, hiển thị huy hiệu số bản nháp AI và nút **`Chấp nhận bản nháp AI` (`Accept AI Drafts`, `#board-accept-drafts-btn`)**.
+- **Biên dịch 1 chiều (`Board → Stage`):** Nhấn **Biên dịch (`Compile`, `#board-compile-btn`)** hoặc gọi MCP `studio_board_compile` để xuất file ESM mới vào `scenes/<...>.js`. File `scene.js` gốc **không bao giờ bị ghi đè** (mặc định `overwrite: false`).
+
+### B. Direct Timeline CRUD (`Beat` / `Chapter` / `Marker`)
+- Thanh tiêu đề Timeline cung cấp nút **`+ Beat`**, **`+ Chapter`**, **`+ Marker`** và ngăn quản lý trực tiếp (`TimelineEditorController`).
+- Đồng bộ hai chiều `timeSec ↔ frame` và `durationSec ↔ endSec`, bảng màu Obsidian, danh sách `EASINGS` thực từ `src/core/easing.js`, nhãn nguồn gốc (`scene.js` / `sidecar` / `scene.js + sidecar`), và lưu vết xóa an toàn (`deletedBeats`/`deletedChapters`/`deletedMarkers`) trong `<scene>.timings.json` mà **không chỉnh sửa `scene.js`**.
+
+### C. Direct Stage Node Authoring (`+ Node`), Inspector Content Editor & Render Parity
+- Nút **`+ Node` (`#content-add-node-btn`)** mở hộp thoại Obsidian hỗ trợ đầy đủ **9 loại node**: `text`, `math` (xem trước KaTeX an toàn qua `fremionKatexTrust`), `rect`, `circle`, `line`, `arrow`, `image` cục bộ, `svg` (từ asset hoặc XML nội tuyến được làm sạch qua `sanitizeSvgXml`), và `character` (`StickCharacterRig`).
+- Mục **Nội dung & Hiệu ứng (`#inspector-content-section`)** trong tab `Inspector` tự động phân loại **3 tầng chỉnh sửa**:
+  - `studio-added` — node thêm từ Studio (chỉnh sửa/xóa đầy đủ).
+  - `sidecar-editable` — node từ `scene.js` cho phép ghi đè không phá hủy (`text`, `latex`, màu, `opacity`, `visible`, timing, easing, ẩn/khôi phục).
+  - `imperative-guarded` — node điều khiển bằng code (`AlwaysRedraw`, `Viewport3D`, `Mesh3D`, Signal/updater). Giao diện hiện biểu ngữ cảnh báo màu hổ phách, khóa các trường bị chặn, và cung cấp nút **Mở Cộng tác AI (`Open AI Co-Op`)** 1 chạm.
+- Tích hợp trình soạn thảo **Foley SFX (`28` preset)** với nút nghe thử `WebAudio` xác định.
+- **Bảo toàn Render Parity (`<scene>.content.json`):** Cả **Browser Studio** và lệnh CLI **`fremion render <scenePath> --out <output.mp4>`** đều tự động nạp theo thứ tự `timings` → `content` → `layout` mà **giữ nguyên `scene.js` từng byte (`SHA-256` bất biến)**, đi kèm lịch sử `Undo`/`Redo` qua `CollabStore`.
 
 ---
 

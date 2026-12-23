@@ -215,6 +215,7 @@ export class WaveformStripController {
       this.canvas.height = targetH;
     }
     this.draw();
+    this._fitMarkerOverlaps();
   }
 
   setPeaks(peakData) {
@@ -310,7 +311,162 @@ export class WaveformStripController {
     }
 
     this.markerTrack.appendChild(frag);
+    this._fitMarkerOverlaps();
     this.onMarkersRendered?.();
+  }
+
+  _fitMarkerOverlaps() {
+    const track = this.markerTrack;
+    if (!track || typeof track.querySelectorAll !== 'function') return;
+    const trackRect = track.getBoundingClientRect?.();
+    if (!trackRect || !Number.isFinite(trackRect.left)) return;
+    const trackW = trackRect.width || track.clientWidth || 0;
+    if (trackW <= 0) return;
+
+    const chips = Array.from(track.querySelectorAll('.fm-wf-pin, .fm-wf-marker'));
+    if (chips.length === 0) return;
+
+    // Reset layout overrides back to canonical unshifted anchor before measuring natural sizes
+    for (const el of chips) {
+      if (el.dataset) {
+        if (!el.dataset.anchorPct) {
+          const rawPct = Number.parseFloat(el.style?.left);
+          el.dataset.anchorPct = String(Number.isFinite(rawPct) ? clamp(rawPct, 0, 100) : 0);
+        } else {
+          el.style.left = `${el.dataset.anchorPct}%`;
+        }
+      }
+      el.style.maxWidth = '';
+    }
+
+    const items = chips.map((el) => {
+      const anchorPct = el.dataset?.anchorPct !== undefined
+        ? (Number.parseFloat(el.dataset.anchorPct) || 0)
+        : (Number.parseFloat(el.style?.left) || 0);
+      const clampedPct = clamp(anchorPct, 0, 100);
+      const anchorX = (clampedPct / 100) * trackW;
+      const r = el.getBoundingClientRect?.();
+      const natW = r && Number.isFinite(r.width) && r.width > 0 ? r.width : 18;
+      return {
+        el,
+        isMarker: el.classList.contains('fm-wf-marker'),
+        anchorPct: clampedPct,
+        anchorX,
+        natW,
+        w: natW,
+        left: 0,
+      };
+    });
+    items.sort((a, b) => (a.anchorX - b.anchorX) || (Number(b.isMarker) - Number(a.isMarker)));
+
+    const gap = 2;
+    const minW = 18;
+    const n = items.length;
+    const effGap = trackW >= n + Math.max(0, n - 1) * gap ? gap : 0;
+    const totalMin = n * minW + Math.max(0, n - 1) * effGap;
+    const effMinW = totalMin <= trackW
+      ? minW
+      : Math.max(1, Math.floor((trackW - Math.max(0, n - 1) * effGap) / n));
+
+    // Stage A: Budget widths against adjacent anchors (preserving minW for neighboring pins/markers)
+    for (let i = 0; i < n; i++) {
+      const item = items[i];
+      if (item.isMarker) {
+        const leftBound = i === 0
+          ? 0
+          : (items[i - 1].anchorX + (items[i - 1].isMarker ? effMinW / 2 : effMinW) + effGap);
+        const rightBound = i + 1 === n
+          ? trackW
+          : (items[i + 1].anchorX - (items[i + 1].isMarker ? effMinW / 2 : 2) - effGap);
+        const leftAllow = item.anchorX - leftBound;
+        const rightAllow = rightBound - item.anchorX;
+        let cap;
+        if (leftAllow <= 0 && rightAllow > 0) {
+          cap = rightBound - Math.max(0, leftBound);
+        } else if (rightAllow <= 0 && leftAllow > 0) {
+          cap = Math.min(trackW, rightBound) - Math.max(0, leftBound);
+        } else {
+          const maxHalf = Math.min(leftAllow, rightAllow);
+          cap = maxHalf * 2;
+        }
+        const boundedCap = Math.min(item.natW, Math.max(effMinW, cap));
+        item.w = Math.min(item.natW, Math.max(effMinW, Math.floor(boundedCap)));
+      } else {
+        const startLeft = Math.max(0, item.anchorX - 2);
+        const next = items[i + 1];
+        let rightLimit = trackW;
+        if (next) {
+          const nextReserve = next.isMarker ? (next.anchorX - effMinW / 2) : (next.anchorX - 2);
+          rightLimit = nextReserve - effGap;
+        }
+        const avail = rightLimit - startLeft;
+        item.w = Math.min(item.natW, Math.max(effMinW, Math.floor(avail)));
+      }
+    }
+
+    // Stage B: Apply maxWidth when shrunk and re-measure rendered width for real browser precision
+    for (const item of items) {
+      if (item.w < item.natW) {
+        item.el.style.maxWidth = `${Math.round(item.w)}px`;
+        const r = item.el.getBoundingClientRect?.();
+        if (r && Number.isFinite(r.width) && r.width > 0) {
+          item.w = r.width;
+        }
+      }
+      const desiredLeft = item.isMarker ? (item.anchorX - item.w / 2) : (item.anchorX - 2);
+      item.left = clamp(desiredLeft, 0, Math.max(0, trackW - item.w));
+    }
+
+    // Stage C: If total widths + gaps exceed trackW, shrink widest chips down to effMinW
+    const maxSumW = Math.max(n, trackW - Math.max(0, n - 1) * effGap);
+    let sumW = 0;
+    for (const item of items) sumW += item.w;
+    let guard = n * 4;
+    while (sumW > maxSumW + 0.01 && guard-- > 0) {
+      let widest = null;
+      for (const item of items) {
+        if (item.w > effMinW + 0.01 && (!widest || item.w > widest.w)) {
+          widest = item;
+        }
+      }
+      if (!widest) break;
+      const excess = sumW - maxSumW;
+      const nextW = Math.max(effMinW, Math.floor(widest.w - Math.min(excess, widest.w - effMinW)));
+      widest.el.style.maxWidth = `${Math.round(nextW)}px`;
+      const r = widest.el.getBoundingClientRect?.();
+      const measuredW = r && Number.isFinite(r.width) && r.width > 0 ? Math.min(r.width, widest.w) : nextW;
+      if (measuredW >= widest.w - 0.01) {
+        sumW -= (widest.w - nextW);
+        widest.w = nextW;
+      } else {
+        sumW -= (widest.w - measuredW);
+        widest.w = measuredW;
+      }
+    }
+
+    // Stage D: Monotonic left-to-right pass so no chip overlaps its predecessor
+    for (let i = 0; i < n; i++) {
+      const minLeft = i === 0 ? 0 : (items[i - 1].left + items[i - 1].w + effGap);
+      if (items[i].left < minLeft) {
+        items[i].left = minLeft;
+      }
+    }
+
+    // Stage E: Monotonic right-to-left pass so no chip overflows trackW
+    for (let i = n - 1; i >= 0; i--) {
+      const maxLeft = i === n - 1
+        ? (trackW - items[i].w)
+        : (items[i + 1].left - effGap - items[i].w);
+      if (items[i].left > maxLeft) {
+        items[i].left = Math.max(0, maxLeft);
+      }
+    }
+
+    // Stage F: Write CSS anchor left% matching .fm-wf-marker (-50%) and .fm-wf-pin (-2px)
+    for (const item of items) {
+      const cssAnchorX = item.isMarker ? (item.left + item.w / 2) : (item.left + 2);
+      item.el.style.left = `${(cssAnchorX / trackW) * 100}%`;
+    }
   }
 
   _bindMarkerDrag(pill, name, initialTime, locked) {
@@ -370,8 +526,10 @@ export class WaveformStripController {
         this.onMarkerDrag(name, snappedTime, effectiveRipple);
 
         const dur = Math.max(1e-6, this.getDurationSec() || 1);
+        const dragPct = clamp((snappedTime / dur) * 100, 0, 100);
         pill.dataset.markerTime = String(snappedTime);
-        pill.style.left = `${clamp((snappedTime / dur) * 100, 0, 100)}%`;
+        pill.dataset.anchorPct = String(dragPct);
+        pill.style.left = `${dragPct}%`;
       };
 
       const onUp = (ev) => {

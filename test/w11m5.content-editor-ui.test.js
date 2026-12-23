@@ -750,6 +750,11 @@ describe('W11-M5 / ADR-053 — Direct Stage Node Authoring & Inspector Content E
           return cur.nodeOverrides?.studio_math_demo?.enterAt === undefined
             && cur.nodeOverrides?.studio_math_demo?.ease === undefined;
         }, 4000);
+        await waitUntil(() => cdp.evaluate(() => {
+          const btn = document.getElementById('content-apply-btn');
+          const badge = document.getElementById('content-dirty-badge');
+          return Boolean(btn && !btn.disabled && badge && badge.hidden === true);
+        }), 4000);
 
         // [M2] SFX draft inputs survive VI <-> EN even when _draftDirty is false
         await setValueAndInput(cdp, '#content-sfx-preset-select', 'whoosh');
@@ -764,6 +769,63 @@ describe('W11-M5 / ADR-053 — Direct Stage Node Authoring & Inspector Content E
         assert.equal(sfxKept.vol, '0.45', 'SFX volume draft must survive VI->EN toggle');
         await cdp.evaluate(() => document.getElementById('lang-toggle-btn').click());
         await waitUntil(() => cdp.evaluate(() => document.documentElement.dataset.fmLocale === 'vi'), 3000);
+
+        // [HIGH-1] Unsaved SFX draft survives clicking #content-apply-btn (node property save) AND VI <-> EN toggle
+        await setValueAndInput(cdp, '#content-field-enterAt', '0.25');
+        await cdp.evaluate(() => document.getElementById('content-apply-btn').click());
+        await waitUntil(async () => {
+          const cur = JSON.parse(await fs.readFile(fx.contentPath, 'utf8'));
+          return cur.nodeOverrides?.studio_math_demo?.enterAt === 0.25;
+        }, 4000);
+        await waitUntil(() => cdp.evaluate(() => {
+          const btn = document.getElementById('content-apply-btn');
+          const badge = document.getElementById('content-dirty-badge');
+          return Boolean(btn && !btn.disabled && badge && badge.hidden === true);
+        }), 4000);
+        const sfxAfterApply = await cdp.evaluate(() => ({
+          preset: document.getElementById('content-sfx-preset-select')?.value,
+          vol: document.getElementById('content-sfx-volume-input')?.value,
+        }));
+        assert.equal(sfxAfterApply.preset, 'whoosh', 'Unsaved SFX preset draft must survive clicking Apply');
+        assert.equal(sfxAfterApply.vol, '0.45', 'Unsaved SFX volume draft must survive clicking Apply');
+        await cdp.evaluate(() => document.getElementById('lang-toggle-btn').click());
+        await waitUntil(() => cdp.evaluate(() => document.documentElement.dataset.fmLocale === 'en'), 3000);
+        const sfxAfterApplyEn = await cdp.evaluate(() => ({
+          preset: document.getElementById('content-sfx-preset-select')?.value,
+          vol: document.getElementById('content-sfx-volume-input')?.value,
+        }));
+        assert.equal(sfxAfterApplyEn.preset, 'whoosh', 'Unsaved SFX preset draft must survive Apply + VI->EN toggle');
+        assert.equal(sfxAfterApplyEn.vol, '0.45', 'Unsaved SFX volume draft must survive Apply + VI->EN toggle');
+        await cdp.evaluate(() => document.getElementById('lang-toggle-btn').click());
+        await waitUntil(() => cdp.evaluate(() => document.documentElement.dataset.fmLocale === 'vi'), 3000);
+
+        // [M2] Invalid SFX submission releases busy state cleanly & valid SFX add preserves unsaved Inspector draft
+        await setValueAndInput(cdp, '#content-field-enterAt', '0.35');
+        await setValueAndInput(cdp, '#content-sfx-volume-input', '9');
+        await cdp.evaluate(() => document.getElementById('content-sfx-add-btn').click());
+        await waitUntil(() => cdp.evaluate(() => {
+          const err = document.getElementById('content-inspector-error');
+          const addBtn = document.getElementById('content-sfx-add-btn');
+          const enterInput = document.getElementById('content-field-enterAt');
+          return Boolean(err && !err.hidden && addBtn && !addBtn.disabled && enterInput && !enterInput.disabled);
+        }), 3000);
+        await setValueAndInput(cdp, '#content-sfx-volume-input', '0.5');
+        await setValueAndInput(cdp, '#content-sfx-time-input', '0.4');
+        await cdp.evaluate(() => document.getElementById('content-sfx-add-btn').click());
+        await waitUntil(async () => {
+          const cur = JSON.parse(await fs.readFile(fx.contentPath, 'utf8'));
+          return (cur.sfxCues || []).some((c) => c.targetNodeId === 'studio_math_demo' && c.preset === 'whoosh');
+        }, 4000);
+        await waitUntil(() => cdp.evaluate(() => {
+          const addBtn = document.getElementById('content-sfx-add-btn');
+          return Boolean(addBtn && !addBtn.disabled);
+        }), 3000);
+        const draftAfterSfxAdd = await cdp.evaluate(() => ({
+          enterAt: document.getElementById('content-field-enterAt')?.value,
+          dirtyHidden: document.getElementById('content-dirty-badge')?.hidden,
+        }));
+        assert.equal(draftAfterSfxAdd.enterAt, '0.35', 'Unsaved Inspector draft must survive adding SFX cue');
+        assert.equal(draftAfterSfxAdd.dirtyHidden, false, 'Dirty badge must remain visible after adding SFX cue');
 
         // [M2] VI <-> EN preserves unsaved Inspector draft
         await setValueAndInput(cdp, '#content-field-latex', 'a^2 + b^2 = c^2');

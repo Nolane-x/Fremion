@@ -1166,20 +1166,50 @@ export class TimelineEditorController {
     }
   }
 
-  _positionPanel() {
+  _getPanelAnchorTop() {
     const bar = this.hostBarEl || document.getElementById('timeline-bar');
     const barRect = bar?.getBoundingClientRect?.();
-    const bottomPx = barRect ? Math.max(8, Math.round(window.innerHeight - barRect.top + 6)) : 160;
-    this.panelEl.style.bottom = `${Math.min(bottomPx, Math.max(8, window.innerHeight - 120))}px`;
+    const transport = document.getElementById('stage-transport-bar');
+    const transportRect = transport?.getBoundingClientRect?.();
+    if (
+      transportRect
+      && transportRect.height > 0
+      && (!barRect || transportRect.top < barRect.top)
+    ) {
+      return transportRect.top;
+    }
+    return barRect?.top;
+  }
+
+  _getTopbarBottom() {
+    const header = document.querySelector('header.fm-toolbar, header[role="banner"]');
+    const r = header?.getBoundingClientRect?.();
+    if (r && Number.isFinite(r.bottom) && r.height > 0) {
+      return Math.max(52, Math.ceil(r.bottom) + 4);
+    }
+    return 52;
+  }
+
+  _positionPanel() {
+    const anchorTop = this._getPanelAnchorTop();
+    const topClear = this._getTopbarBottom();
+    const bottomPx = Number.isFinite(anchorTop)
+      ? Math.max(8, Math.round(window.innerHeight - anchorTop + 6))
+      : 160;
+    const minAvailH = 72;
+    const clampedBottom = Math.min(bottomPx, Math.max(8, window.innerHeight - topClear - minAvailH));
+    this.panelEl.style.bottom = `${clampedBottom}px`;
     this.panelEl.style.left = window.innerWidth > 900 ? '68px' : '6px';
-    const maxH = Math.max(120, window.innerHeight - bottomPx - 52);
-    this.panelEl.style.maxHeight = `${Math.min(360, maxH)}px`;
+    const maxH = Math.max(minAvailH, window.innerHeight - clampedBottom - topClear);
+    const heightCap = window.innerHeight <= 680 ? 200 : 360;
+    this.panelEl.style.maxHeight = `${Math.min(heightCap, maxH)}px`;
   }
 
   _positionPopover() {
-    const bar = this.hostBarEl || document.getElementById('timeline-bar');
-    const barRect = bar?.getBoundingClientRect?.();
-    const bottomPx = barRect ? Math.max(8, Math.round(window.innerHeight - barRect.top + 8)) : 168;
+    const anchorTop = this._getPanelAnchorTop();
+    const bottomPx = Number.isFinite(anchorTop)
+      ? Math.max(8, Math.round(window.innerHeight - anchorTop + 8))
+      : 168;
     const clampedBottom = Math.min(bottomPx, Math.max(8, window.innerHeight - 280));
     this.popoverEl.style.bottom = `${clampedBottom}px`;
     this.popoverEl.style.maxHeight = `${Math.max(180, window.innerHeight - clampedBottom - 16)}px`;

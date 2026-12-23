@@ -421,8 +421,12 @@ export class ContentEditorController {
 
     this._selectedNodeId = null;
     this._draftDirty = false;
+    this._sfxDirty = false;
+    this._sfxDraftNodeId = null;
     this._isComposing = false;
     this._inspectorSaving = false;
+    this._busyDisabledState = null;
+    this._lastRenderedNodeId = null;
     this._lastRenderSig = '';
     this._ssePendingNotice = false;
 
@@ -442,7 +446,7 @@ export class ContentEditorController {
   }
 
   get isDirty() {
-    return this._draftDirty;
+    return this._draftDirty || this._sfxDirty;
   }
 
   isTypingInside(targetEl) {
@@ -1392,6 +1396,8 @@ export class ContentEditorController {
     this._selectedNodeId = nextId;
     this._isComposing = false;
     this._draftDirty = false;
+    this._sfxDirty = false;
+    this._sfxDraftNodeId = null;
     this._ssePendingNotice = false;
     this._lastRenderSig = '';
     this.refresh({ force: true, resetDirty: true });
@@ -1401,6 +1407,8 @@ export class ContentEditorController {
     if (!this.sectionEl) return;
     if (resetDirty) {
       this._draftDirty = false;
+      this._sfxDirty = false;
+      this._sfxDraftNodeId = null;
       this._ssePendingNotice = false;
     }
     const ctx = this.getSceneContext();
@@ -1408,9 +1416,10 @@ export class ContentEditorController {
     const stage = ctx.stage ?? null;
     const activeId = this._selectedNodeId || (ctx.selectedNodeId ? nfc(ctx.selectedNodeId).trim() : null);
 
-    // Protect active typing/IME/unsaved drafts from SSE sidecar-updated clobbering
+    // Protect active saving/typing/IME/unsaved drafts (including SFX draft inputs for active node) from SSE sidecar-updated clobbering
     const hasFocusedInput = isFormTargetInside(document.activeElement, this.sectionEl);
-    if (reason === 'sse' && !force && (this._draftDirty || this._isComposing || hasFocusedInput)) {
+    const hasSfxDraftForActive = this._sfxDirty && this._sfxDraftNodeId === activeId;
+    if (reason === 'sse' && !force && (this._inspectorSaving || this._draftDirty || hasSfxDraftForActive || this._isComposing || hasFocusedInput)) {
       this._ssePendingNotice = true;
       this._renderSseNotice();
       this._renderDeletedList(sidecar);
@@ -1444,8 +1453,41 @@ export class ContentEditorController {
 
     this._renderDeletedList(sidecar);
     if (!force && sig === this._lastRenderSig) return;
+    const prevNodeId = this._lastRenderedNodeId ?? null;
+    const sameNode = prevNodeId !== null && prevNodeId === activeId;
+    const shouldPreserveDraft = !resetDirty && sameNode && this._draftDirty && Boolean(this._inspBodyEl);
+    const shouldPreserveSfx = !resetDirty && this._sfxDirty && this._sfxDraftNodeId === activeId && Boolean(this._inspBodyEl);
+    const preSnap = (shouldPreserveDraft || shouldPreserveSfx)
+      ? this._snapshotFormValues(this._inspBodyEl)
+      : null;
     this._lastRenderSig = sig;
     this._renderInspectorBody({ activeId, node, addedSpec, override, sidecar, editability, ctx });
+    this._lastRenderedNodeId = activeId;
+    if (preSnap && this._inspBodyEl) {
+      const toRestore = new Map();
+      for (const [id, entry] of preSnap.entries()) {
+        if (shouldPreserveDraft && !id.startsWith('content-sfx-')) {
+          toRestore.set(id, entry);
+        } else if (shouldPreserveSfx && id.startsWith('content-sfx-')) {
+          toRestore.set(id, entry);
+        }
+      }
+      if (toRestore.size > 0) {
+        this._restoreFormValues(this._inspBodyEl, toRestore);
+        if (shouldPreserveDraft) {
+          this._draftDirty = true;
+          const dirtyBadge = this._inspBodyEl.querySelector('#content-dirty-badge');
+          if (dirtyBadge) dirtyBadge.hidden = false;
+        }
+        if (shouldPreserveSfx) {
+          const pSel = this._inspBodyEl.querySelector('#content-sfx-preset-select');
+          const audBtn = this._inspBodyEl.querySelector('#content-sfx-audition-btn');
+          if (pSel && audBtn) {
+            audBtn.setAttribute('aria-label', this.t('content.sfxAuditionAria', { preset: pSel.value }));
+          }
+        }
+      }
+    }
   }
 
   _renderSseNotice() {
@@ -1988,9 +2030,18 @@ export class ContentEditorController {
       'aria-label': this.t('content.sfxAuditionAria', { preset: presetSel.value }),
     });
     auditionNewBtn.textContent = this.t('content.sfxAudition');
+    const markSfxDirty = () => {
+      this._sfxDirty = true;
+      this._sfxDraftNodeId = activeId;
+    };
     presetSel.addEventListener('change', () => {
+      markSfxDirty();
       auditionNewBtn.setAttribute('aria-label', this.t('content.sfxAuditionAria', { preset: presetSel.value }));
     });
+    for (const sfxInput of [tInput, vInput, pInput]) {
+      sfxInput.addEventListener('input', markSfxDirty);
+      sfxInput.addEventListener('change', markSfxDirty);
+    }
     auditionNewBtn.addEventListener('click', () => {
       const vol = parseOptionalFinite(vInput.value);
       const pan = parseOptionalFinite(pInput.value);
@@ -2027,19 +2078,45 @@ export class ContentEditorController {
   }
 
   _setInspectorBusy(busy) {
-    this._inspectorSaving = Boolean(busy);
+    const nextBusy = Boolean(busy);
+    this._inspectorSaving = nextBusy;
     if (!this.sectionEl) return;
-    const actionIds = [
-      'content-apply-btn',
-      'content-delete-node-btn',
-      'content-sfx-add-btn',
-    ];
-    for (const id of actionIds) {
-      const el = this.sectionEl.querySelector(`#${id}`);
-      if (el) el.disabled = this._inspectorSaving;
-    }
-    for (const el of this.sectionEl.querySelectorAll('[data-remove-sfx-id], [data-restore-node-id]')) {
-      el.disabled = this._inspectorSaving;
+    const selector = [
+      '#content-apply-btn',
+      '#content-delete-node-btn',
+      '#content-sfx-add-btn',
+      '[data-remove-sfx-id]',
+      '[data-restore-node-id]',
+      'input[id^="content-field-"]',
+      'textarea[id^="content-field-"]',
+      'select[id^="content-field-"]',
+      'input[id^="content-sfx-"]',
+      'select[id^="content-sfx-"]',
+      'textarea[id^="content-sfx-"]',
+    ].join(', ');
+    if (nextBusy) {
+      if (!this._busyDisabledState) {
+        const saved = new Map();
+        for (const el of this.sectionEl.querySelectorAll(selector)) {
+          saved.set(el, Boolean(el.disabled));
+          el.disabled = true;
+        }
+        this._busyDisabledState = saved;
+      }
+    } else {
+      const saved = this._busyDisabledState;
+      this._busyDisabledState = null;
+      if (saved) {
+        for (const [el, wasDisabled] of saved.entries()) {
+          el.disabled = wasDisabled;
+        }
+      } else {
+        for (const el of this.sectionEl.querySelectorAll(
+          '#content-apply-btn, #content-delete-node-btn, #content-sfx-add-btn, [data-remove-sfx-id], [data-restore-node-id]',
+        )) {
+          el.disabled = false;
+        }
+      }
     }
   }
 
@@ -2190,7 +2267,7 @@ export class ContentEditorController {
       this._draftDirty = false;
       this._ssePendingNotice = false;
       this._lastRenderSig = '';
-      this.refresh({ force: true, resetDirty: true });
+      this.refresh({ force: true });
       this.onStatus(this.t('content.statusUpdated', { id: activeId }));
     } catch (err) {
       formErrEl.textContent = nfc(err?.message || this.t('content.errValidation'));
@@ -2304,6 +2381,8 @@ export class ContentEditorController {
         selectNodeId: nodeId,
       });
       if (res?.stale) return;
+      this._sfxDirty = false;
+      this._sfxDraftNodeId = null;
       this._lastRenderSig = '';
       this.refresh({ force: true });
       this.onStatus(this.t('content.statusSfxAdded', { preset: cue.preset, id: nodeId }));
@@ -2402,7 +2481,10 @@ export class ContentEditorController {
   refreshI18n() {
     this._isComposing = false;
     const addSnap = this._addOpen ? this._snapshotFormValues(this._addFieldsWrap) : null;
+    const ctx = this.getSceneContext();
+    const activeId = this._selectedNodeId || (ctx.selectedNodeId ? nfc(ctx.selectedNodeId).trim() : null);
     const inspWasDirty = this._draftDirty;
+    const sfxWasDirtyForActive = this._sfxDirty && this._sfxDraftNodeId === activeId;
     const inspSnap = this._inspBodyEl ? this._snapshotFormValues(this._inspBodyEl) : null;
     const activeEl = document.activeElement;
     const prevFocusId = (activeEl && activeEl.id && (this.sectionEl?.contains(activeEl) || this._addDialog?.contains(activeEl)))
@@ -2433,11 +2515,17 @@ export class ContentEditorController {
     this._lastRenderSig = '';
     this.refresh({ force: true });
     if (inspWasDirty && this._inspBodyEl) {
-      this._restoreFormValues(this._inspBodyEl, inspSnap);
+      const toRestore = new Map();
+      for (const [id, entry] of (inspSnap || new Map()).entries()) {
+        if (!id.startsWith('content-sfx-') || sfxWasDirtyForActive) {
+          toRestore.set(id, entry);
+        }
+      }
+      this._restoreFormValues(this._inspBodyEl, toRestore);
       this._draftDirty = true;
       const dirtyBadge = this._inspBodyEl.querySelector('#content-dirty-badge');
       if (dirtyBadge) dirtyBadge.hidden = false;
-    } else if (this._inspBodyEl && inspSnap) {
+    } else if (this._inspBodyEl && inspSnap && sfxWasDirtyForActive) {
       const sfxSnap = new Map();
       for (const [id, entry] of inspSnap.entries()) {
         if (id.startsWith('content-sfx-')) sfxSnap.set(id, entry);

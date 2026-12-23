@@ -1327,7 +1327,7 @@ const RAW_DICTIONARY = {
     'board.loadFailed': 'Failed to load board: {error}',
     'board.errNetwork': 'Network error',
     'board.errUnknown': 'Unknown error',
-    'board.aiDraftToast': 'AI sketched {count} draft elements',
+    'board.aiDraftToast': 'AI sketched {count} draft element(s)',
     'board.serverSyncedToast': 'Board synced from collaborator',
     'board.corruptedFallback': 'Corrupted board.excalidraw',
     'board.corruptedTitle': 'board.excalidraw is corrupted — Read-only mode',
