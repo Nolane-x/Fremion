@@ -5,8 +5,8 @@
  * zero unsafe DOM sinks.
  *
  * Provides structured extension slots (`left-rail`, `right-dock`, `inspector-section`,
- * `stage-overlay`) so future Studio milestones plug in cleanly without cluttering
- * the default workspace.
+ * `stage-overlay`, `workspace-mode`) so future Studio milestones plug in cleanly without
+ * cluttering the default workspace.
  */
 
 export const VALID_PANEL_SLOTS = Object.freeze([
@@ -14,6 +14,7 @@ export const VALID_PANEL_SLOTS = Object.freeze([
   'right-dock',
   'inspector-section',
   'stage-overlay',
+  'workspace-mode',
 ]);
 
 const VALID_SLOT_SET = new Set(VALID_PANEL_SLOTS);

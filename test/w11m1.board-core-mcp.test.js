@@ -25,6 +25,7 @@ import {
   BOARD_FILENAME,
   BOARD_MAX_SAFE_COUNTER,
   BoardStore,
+  canonicalizePath,
   createEmptyBoardDocument,
   normalizeBoardMeta,
   resolveBoardPath,
@@ -622,13 +623,56 @@ describe('W11-M1: BoardStore core, validation, determinism, Undo/Redo & security
         /Refusing to overwrite/,
       );
 
-        // Explicit overwrite: true succeeds
+      // Explicit overwrite: true succeeds
       const overwritten = await store.compileBoardToScene({
         outPath: 'scenes/compiled/storyboard-scene.js',
         overwrite: true,
         importFrom: INDEX_URL,
       });
       assert.equal(overwritten.ok, true);
+
+      // Cross-OS CI fix: canonicalizePath resolves existing ancestors + non-existent trailing segments
+      const canonNonExistent = canonicalizePath(path.join(fakeScenes, 'future', 'nested', 'out.js'));
+      assert.equal(canonNonExistent, path.join(canonicalizePath(fakeScenes), 'future', 'nested', 'out.js'));
+
+      // Simulate mismatched alias vs canonical path via directory symlink / junction
+      const aliasRoot = path.join(dir, 'repo-alias');
+      let aliasOk = false;
+      try {
+        fsSync.symlinkSync(dir, aliasRoot, process.platform === 'win32' ? 'junction' : 'dir');
+        aliasOk = true;
+      } catch {
+        // OS/FS denies symlink/junction
+      }
+      if (aliasOk) {
+        const aliasScenes = path.join(aliasRoot, 'scenes');
+        const aliasStore = new BoardStore(path.join(aliasScenes, 'src-board', 'scene.js'), {
+          repoRoot: aliasRoot,
+          scenesRoot: aliasScenes,
+        });
+        await aliasStore.load();
+        await aliasStore.upsertElements(makeAllNineElementTypes());
+        const aliasResult = await aliasStore.compileBoardToScene({
+          outPath: 'scenes/compiled/alias-scene.js',
+          importFrom: INDEX_URL,
+        });
+        assert.equal(aliasResult.relPath, 'scenes/compiled/alias-scene.js', 'relPath must keep scenes/ prefix even under alias/canonical mismatch');
+        assert.equal(
+          canonicalizePath(path.join(aliasScenes, 'compiled', 'does-not-exist-yet.js')),
+          canonicalizePath(path.join(fakeScenes, 'compiled', 'does-not-exist-yet.js')),
+        );
+      }
+
+      // Cross-OS CI fix: corrupted board loadError must NOT leak full host OS absolute path
+      const badDir = path.join(fakeScenes, 'bad-json-dir');
+      await fs.mkdir(badDir, { recursive: true });
+      const badScene = path.join(badDir, 'scene.js');
+      await fs.writeFile(badScene, makeTestSceneSource('bad-json'), 'utf8');
+      await fs.writeFile(path.join(badDir, BOARD_FILENAME), '{corrupt', 'utf8');
+      const badStore = new BoardStore(badScene, { repoRoot: dir, scenesRoot: fakeScenes });
+      await assert.rejects(() => badStore.load());
+      assert.ok(badStore.loadError.includes(BOARD_FILENAME));
+      assert.equal(badStore.loadError.includes(badDir), false, `loadError must not leak full host OS path: ${badStore.loadError}`);
     });
   });
 
@@ -1356,6 +1400,41 @@ describe('W11-M1: Studio HTTP Board REST/SSE Endpoints & Auth', () => {
           const badGetJson = await badGet.json();
           assert.equal(badGetJson.ok, false);
           assert.equal(badGetJson.corrupted, true);
+          assert.equal(badGetJson.error.includes(corruptDir), false, `API boardError must not leak full host OS path: ${badGetJson.error}`);
+
+          // TOCTOU fix: GET /api/scene includes boardError
+          const sceneMetaRes = await fetch(`${srv.url}/api/scene`);
+          assert.equal(sceneMetaRes.status, 200);
+          const sceneMetaJson = await sceneMetaRes.json();
+          assert.ok(typeof sceneMetaJson.boardError === 'string' && sceneMetaJson.boardError.length > 0, 'GET /api/scene must include boardError');
+
+          // Auth-safe reload: GET /api/board?reload=1 MUST stay strictly read-only, POST /api/board/reload rejects agentToken (403)
+          await fs.writeFile(corruptBoardPath, JSON.stringify(createEmptyBoardDocument()), 'utf8');
+          const readonlyGet = await fetch(`${srv.url}/api/board?reload=1`);
+          assert.equal(readonlyGet.status, 500, 'GET /api/board?reload=1 must remain strictly read-only');
+          const agentReload = await fetch(`${srv.url}/api/board/reload`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Fremion-Agent-Token': srv.agentToken },
+            body: '{}',
+          });
+          assert.equal(agentReload.status, 403, 'POST /api/board/reload must reject agentToken');
+          const humanReload = await fetch(`${srv.url}/api/board/reload`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Fremion-Token': srv.csrfToken },
+            body: '{}',
+          });
+          assert.equal(humanReload.status, 200, 'POST /api/board/reload must succeed for human CSRF token');
+          const sceneMetaCleared = await (await fetch(`${srv.url}/api/scene`)).json();
+          assert.equal(sceneMetaCleared.boardError, null);
+
+          // Re-corrupt to verify mutations blocked with 409 while degraded
+          await fs.writeFile(corruptBoardPath, '{invalid-json', 'utf8');
+          const reCorruptReload = await fetch(`${srv.url}/api/board/reload`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Fremion-Token': srv.csrfToken },
+            body: '{}',
+          });
+          assert.equal(reCorruptReload.status, 500);
 
           // Mutations blocked with 409 while degraded
           const blockedDraw = await fetch(`${srv.url}/api/board/draw`, {

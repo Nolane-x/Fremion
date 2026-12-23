@@ -1756,6 +1756,7 @@ export async function startStudioServer(scenePath, opts = {}) {
       spatialWorld,
       layoutSidecar: s.layoutSidecar ?? null,
       timingsSidecar: s.timingsSidecar ?? null,
+      boardError: boardStore.loadError ?? null,
       csrfToken,
       desktopMode,
       sceneEpoch,
@@ -2898,6 +2899,7 @@ export async function startStudioServer(scenePath, opts = {}) {
         || pathname === '/collab-panel.js'
         || pathname === '/project-hub.js'
         || pathname === '/board-renderer.js'
+        || pathname === '/board-canvas.js'
         || pathname === '/manifest.webmanifest'
         || pathname === '/icon.svg'
         || pathname === '/app-icon-192.png'
@@ -5719,6 +5721,44 @@ export async function startStudioServer(scenePath, opts = {}) {
         return;
       }
 
+      if (method === 'POST' && pathname === '/api/board/reload') {
+        const authCheck = _verifyHumanMutation(req);
+        if (!authCheck.ok) {
+          sendJson(res, authCheck.status, { ok: false, error: authCheck.error });
+          return;
+        }
+        try {
+          const recovered = await boardStore.load();
+          broadcastSse('board-updated', {
+            reason: 'reload',
+            boardError: null,
+            seq: recovered.seq,
+            draftCount: recovered.draftCount,
+            frameCount: recovered.frames.length,
+            canUndo: recovered.canUndo,
+            canRedo: recovered.canRedo,
+          });
+          sendJson(res, 200, { ok: true, ...recovered });
+        } catch (err) {
+          const errMsg = boardStore.loadError || err?.message || 'Failed to reload storyboard board';
+          broadcastSse('board-updated', {
+            reason: 'reload',
+            boardError: errMsg,
+            seq: boardStore.seq,
+            draftCount: 0,
+            frameCount: 0,
+            canUndo: false,
+            canRedo: false,
+          });
+          sendJson(res, err?.statusCode || 500, {
+            ok: false,
+            error: errMsg,
+            corrupted: true,
+          });
+        }
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/board/save') {
         const authCheck = _verifyHumanMutation(req);
         if (!authCheck.ok) {
@@ -6056,7 +6096,7 @@ export async function startStudioServer(scenePath, opts = {}) {
         try {
           assertAllowedObjectKeys(
             body,
-            new Set(['outPath', 'overwrite', 'includeDrafts', 'id', 'fps', 'width', 'height', 'durationInFrames']),
+            new Set(['outPath', 'overwrite', 'includeDrafts', 'id', 'title', 'fps', 'width', 'height', 'durationInFrames']),
             'board compile request',
           );
           if (body.overwrite !== undefined && typeof body.overwrite !== 'boolean') {
@@ -6070,6 +6110,7 @@ export async function startStudioServer(scenePath, opts = {}) {
             ...(body.overwrite !== undefined ? { overwrite: body.overwrite } : {}),
             ...(body.includeDrafts !== undefined ? { includeDrafts: body.includeDrafts } : {}),
             ...(body.id !== undefined ? { id: body.id } : {}),
+            ...(body.title !== undefined ? { title: body.title } : {}),
             ...(body.fps !== undefined ? { fps: body.fps } : {}),
             ...(body.width !== undefined ? { width: body.width } : {}),
             ...(body.height !== undefined ? { height: body.height } : {}),

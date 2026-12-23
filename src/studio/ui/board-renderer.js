@@ -142,7 +142,7 @@ function wrapTextLines(ctx, rawText, maxWidth) {
   return lines;
 }
 
-function getFrameHeaderLayout(zoom = 1) {
+export function getFrameHeaderLayout(zoom = 1) {
   const safeZoom = Math.max(0.25, Math.min(1, finiteOr(zoom, 1) * 1.15));
   const fontSize = clamp(24 / safeZoom, 18, 42);
   const headerH = fontSize * 1.65;
@@ -1130,6 +1130,7 @@ export function renderBoardCanvas(ctx, doc, options = {}) {
 
 export default {
   BOARD_THEME,
+  getFrameHeaderLayout,
   resolveFrameList,
   computeFrameBounds,
   computeBoardBounds,

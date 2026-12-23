@@ -38,6 +38,7 @@ import { CommandPaletteController, buildBilingualKeywords } from '/command-palet
 import { createStudioPanelRegistry } from '/panel-registry.js';
 import { CollabPanelController } from '/collab-panel.js';
 import { ProjectHubController } from '/project-hub.js';
+import { BoardCanvasController } from '/board-canvas.js';
 
 function nfc(val) {
   if (val === undefined || val === null) return '';
@@ -63,6 +64,11 @@ const dom = {
   sceneSwitcher: document.getElementById('scene-switcher'),
   sceneMeta: document.getElementById('scene-meta'),
   cmdPaletteBtn: document.getElementById('cmd-palette-btn'),
+  workspaceModeToggle: document.getElementById('workspace-mode-toggle'),
+  modeStageBtn: document.getElementById('mode-stage-btn'),
+  modeBoardBtn: document.getElementById('mode-board-btn'),
+  workspaceMain: document.getElementById('fm-workspace-main'),
+  boardWorkspace: document.getElementById('board-workspace'),
   collabPresencePill: document.getElementById('collab-presence-pill'),
   collabPresenceText: document.getElementById('collab-presence-text'),
   openSceneBtn: document.getElementById('open-scene-btn'),
@@ -234,6 +240,10 @@ const state = {
   activeLeftTab: null,
   activeRightTab: 'inspector',
   rightDockOpen: true,
+  workspaceMode: 'stage',
+  boardCanvas: null,
+  boardError: null,
+  lastBoardSceneRelPath: null,
   commandPalette: null,
   panelRegistry: null,
   collabPanel: null,
@@ -348,6 +358,18 @@ function getServerCollabHistory() {
 }
 
 function updateUndoRedoUi() {
+  if (state.workspaceMode === 'board') {
+    const bh = state.boardCanvas?.getHistoryState?.() ?? { canUndo: false, canRedo: false };
+    if (dom.undoBtn) {
+      dom.undoBtn.disabled = !bh.canUndo;
+      dom.undoBtn.dataset.undoCount = bh.canUndo ? '1' : '0';
+    }
+    if (dom.redoBtn) {
+      dom.redoBtn.disabled = !bh.canRedo;
+      dom.redoBtn.dataset.redoCount = bh.canRedo ? '1' : '0';
+    }
+    return;
+  }
   const localUndoLen = state.history.undoStack.length;
   const localRedoLen = state.history.redoStack.length;
   const localOnlyUndoLen = state.history.undoStack.filter((e) => !e.serverSynced).length;
@@ -612,6 +634,10 @@ async function applyEditSnapshot(snapshot, kind = 'edit') {
 }
 
 async function performUndo() {
+  if (state.workspaceMode === 'board') {
+    await state.boardCanvas?.undo();
+    return;
+  }
   if (state.history.isApplying) return;
   const localCanUndo = state.history.undoStack.length > 0;
   const serverCanUndo = Boolean(getServerCollabHistory().canUndo);
@@ -666,6 +692,10 @@ async function performUndo() {
 }
 
 async function performRedo() {
+  if (state.workspaceMode === 'board') {
+    await state.boardCanvas?.redo();
+    return;
+  }
   if (state.history.isApplying) return;
   const localUndoLen = state.history.undoStack.length;
   const localCanRedo = state.history.redoStack.length > 0;
@@ -2411,6 +2441,47 @@ function setLeftTab(tabName) {
   updateStageScale();
 }
 
+function setWorkspaceMode(mode) {
+  const next = mode === 'board' ? 'board' : 'stage';
+  state.workspaceMode = next;
+  document.documentElement.dataset.fmWorkspaceMode = next;
+
+  const isBoard = next === 'board';
+  if (dom.modeStageBtn) {
+    dom.modeStageBtn.classList.toggle('is-active', !isBoard);
+    dom.modeStageBtn.setAttribute('aria-selected', String(!isBoard));
+    dom.modeStageBtn.setAttribute('tabindex', isBoard ? '-1' : '0');
+  }
+  if (dom.modeBoardBtn) {
+    dom.modeBoardBtn.classList.toggle('is-active', isBoard);
+    dom.modeBoardBtn.setAttribute('aria-selected', String(isBoard));
+    dom.modeBoardBtn.setAttribute('tabindex', isBoard ? '0' : '-1');
+  }
+
+  if (isBoard) {
+    if (state.isPlaying) pausePlayback();
+    state.curveEditor?.close?.();
+    if (dom.workspaceMain) dom.workspaceMain.hidden = true;
+    if (dom.timelineBar) dom.timelineBar.hidden = true;
+    if (dom.boardWorkspace) dom.boardWorkspace.hidden = false;
+    state.boardCanvas?.activate({ skipRefresh: Boolean(state.boardError) });
+    if (state.boardError) {
+      state.boardCanvas?.setCorruptedError(state.boardError);
+    }
+  } else {
+    state.boardCanvas?.deactivate();
+    if (dom.boardWorkspace) dom.boardWorkspace.hidden = true;
+    if (dom.workspaceMain) dom.workspaceMain.hidden = false;
+    if (dom.timelineBar) dom.timelineBar.hidden = false;
+    updateStageScale();
+    state.waveform?.resize();
+    state.minimap?.resize();
+    state.minimap?.draw();
+    renderCurrentFrame();
+  }
+  updateUndoRedoUi();
+}
+
 function setRightDockOpen(open) {
   state.rightDockOpen = Boolean(open);
   if (dom.inspectorPanel) {
@@ -2590,6 +2661,7 @@ function updateLanguageUi() {
   state.characterPanel?.refreshI18n();
   state.dopeSheet?.refreshI18n();
   state.collabPanel?.refreshI18n();
+  state.boardCanvas?.refreshI18n();
   if (state.projectHub) {
     state.projectHub.refreshI18n();
   } else {
@@ -2605,9 +2677,68 @@ function buildPaletteCommands() {
   const gEdit = t('palette.group.edit');
   const gCollab = t('palette.group.collab');
   const gExport = t('palette.group.export');
+  const gBoard = t('palette.group.board');
   const gScenes = t('palette.group.scenes');
 
   const commands = [
+    {
+      id: 'mode-board',
+      groupLabel: gBoard,
+      label: t('cmd.modeBoard'),
+      keywords: buildBilingualKeywords('cmd.modeBoard', 'board storyboard canvas excalidraw'),
+      run: () => setWorkspaceMode('board'),
+    },
+    {
+      id: 'mode-stage',
+      groupLabel: gBoard,
+      label: t('cmd.modeStage'),
+      keywords: buildBilingualKeywords('cmd.modeStage', 'stage timeline preview'),
+      run: () => setWorkspaceMode('stage'),
+    },
+    {
+      id: 'board-add-frame',
+      groupLabel: gBoard,
+      label: t('cmd.boardAddFrame'),
+      keywords: buildBilingualKeywords('cmd.boardAddFrame', 'board frame 16:9 add'),
+      run: async () => {
+        setWorkspaceMode('board');
+        await state.boardCanvas?.ensureLoaded?.();
+        return state.boardCanvas?.addFrame();
+      },
+    },
+    {
+      id: 'board-accept-drafts',
+      groupLabel: gBoard,
+      label: t('cmd.boardAcceptDrafts'),
+      keywords: buildBilingualKeywords('cmd.boardAcceptDrafts', 'board accept ai drafts'),
+      run: async () => {
+        setWorkspaceMode('board');
+        await state.boardCanvas?.ensureLoaded?.();
+        return state.boardCanvas?.acceptAllDrafts();
+      },
+    },
+    {
+      id: 'board-fit',
+      groupLabel: gBoard,
+      label: t('cmd.boardFit'),
+      keywords: buildBilingualKeywords('cmd.boardFit', 'board fit zoom view'),
+      shortcut: '0',
+      run: () => {
+        setWorkspaceMode('board');
+        state.boardCanvas?.fitToBoard();
+      },
+    },
+    {
+      id: 'board-compile',
+      groupLabel: gBoard,
+      label: t('cmd.boardCompile'),
+      keywords: buildBilingualKeywords('cmd.boardCompile', 'board compile scene'),
+      run: async () => {
+        setWorkspaceMode('board');
+        await state.boardCanvas?.ensureLoaded?.();
+        state.boardCanvas?.openCompileModal();
+      },
+    },
     {
       id: 'play-pause',
       groupLabel: gTransport,
@@ -3328,6 +3459,20 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
   const id = nfc(sceneDef.id || meta.id || 'fremion_scene');
 
   state.sceneMeta = meta;
+  const nextBoardRel = nfc(meta.relPath || '');
+  const sceneChanged = state.lastBoardSceneRelPath !== null && state.lastBoardSceneRelPath !== nextBoardRel;
+  state.lastBoardSceneRelPath = nextBoardRel;
+  if (sceneChanged) {
+    state.boardCanvas?.resetForScene();
+  }
+  if (Object.hasOwn(meta, 'boardError')) {
+    state.boardError = meta.boardError ?? null;
+  }
+  if (state.boardError) {
+    state.boardCanvas?.setCorruptedError(state.boardError);
+  } else if (state.workspaceMode === 'board') {
+    state.boardCanvas?.refresh({ fitIfEmpty: sceneChanged }).catch(() => {});
+  }
   state.width = width;
   state.height = height;
   state.fps = fps;
@@ -4402,7 +4547,42 @@ function initStudioControllers() {
         shouldExpand: (ctx) => Number(ctx?.rigCount) > 0,
       });
     }
+    if (dom.boardWorkspace) {
+      state.panelRegistry.register({
+        id: 'workspace-board',
+        slot: 'workspace-mode',
+        labelKey: 'mode.board',
+        order: 20,
+        element: dom.boardWorkspace,
+        tabButton: dom.modeBoardBtn ?? null,
+      });
+    }
     syncCharacterDirectorSectionUi(0);
+  }
+
+  if (dom.boardWorkspace && !state.boardCanvas) {
+    state.boardCanvas = new BoardCanvasController({
+      rootEl: dom.boardWorkspace,
+      buildHeaders: buildCreatorHeaders,
+      getSceneMeta: () => state.sceneMeta,
+      onHistoryChanged: () => {
+        if (state.workspaceMode === 'board') {
+          updateUndoRedoUi();
+        }
+      },
+      onOpenCompiledScene: async (data, relPath) => {
+        clearUndoHistory();
+        renderFullAuditReport(dom.qaFullReport, null);
+        setWorkspaceMode('stage');
+        if (data?.version != null) {
+          state.lastOpenedSceneVersion = data.version;
+        }
+        await loadActiveScene({ preserveFrame: false });
+        await refreshSceneList();
+        setStatus(t('board.compileSuccess', { path: nfc(relPath || data?.relPath || 'scene.js') }), false);
+      },
+      onStatus: (msg, isError = false) => setStatus(msg, isError),
+    });
   }
 
   if (dom.collabDockRoot && !state.collabPanel) {
@@ -4682,6 +4862,20 @@ function bindEvents() {
     state.commandPalette?.toggle();
   });
 
+  dom.modeStageBtn?.addEventListener('click', () => setWorkspaceMode('stage'));
+  dom.modeBoardBtn?.addEventListener('click', () => setWorkspaceMode('board'));
+  dom.workspaceModeToggle?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft' || ev.key === 'Home' || ev.key === 'End') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const next = ev.key === 'Home'
+        ? 'stage'
+        : (ev.key === 'End' ? 'board' : (state.workspaceMode === 'board' ? 'stage' : 'board'));
+      setWorkspaceMode(next);
+      (next === 'board' ? dom.modeBoardBtn : dom.modeStageBtn)?.focus();
+    }
+  });
+
   dom.langToggleBtn?.addEventListener('click', () => {
     toggleLocale();
     updateLanguageUi();
@@ -4845,6 +5039,13 @@ function bindEvents() {
       return;
     }
 
+    if (state.boardCanvas?.isModalOpen) {
+      if ((rawKey === 'Escape' || rawKey === 'Tab') && !ev.isComposing && ev.keyCode !== 229) {
+        state.boardCanvas.handleKeyDown(ev);
+      }
+      return;
+    }
+
     if (mod && !ev.altKey && key === 'k') {
       ev.preventDefault();
       state.commandPalette?.toggle();
@@ -4856,6 +5057,11 @@ function bindEvents() {
         ev.preventDefault();
         state.commandPalette.close();
       }
+      return;
+    }
+
+    if (state.workspaceMode === 'board') {
+      state.boardCanvas?.handleKeyDown(ev);
       return;
     }
 
@@ -5194,6 +5400,14 @@ function bindEvents() {
     } catch {
       info = null;
     }
+    if (info && Object.hasOwn(info, 'boardError')) {
+      state.boardError = info.boardError ?? null;
+      if (state.boardError) {
+        state.boardCanvas?.setCorruptedError(state.boardError);
+      } else if (state.boardCanvas?.isCorrupted) {
+        state.boardCanvas.refresh({ fitIfEmpty: true }).catch(() => {});
+      }
+    }
     if (info?.version != null && info.version === state.lastOpenedSceneVersion) {
       return;
     }
@@ -5273,6 +5487,14 @@ function bindEvents() {
     } catch {
       info = null;
     }
+    if (info && Object.hasOwn(info, 'boardError')) {
+      state.boardError = info.boardError ?? null;
+      if (state.boardError) {
+        state.boardCanvas?.setCorruptedError(state.boardError);
+      } else if (state.boardCanvas?.isCorrupted) {
+        state.boardCanvas.refresh({ fitIfEmpty: true }).catch(() => {});
+      }
+    }
     if (info?.version != null && info.version === state.lastOpenedSceneVersion) {
       refreshSceneList().catch(() => {});
       return;
@@ -5351,6 +5573,22 @@ function bindEvents() {
       // ignore transient SSE update errors
     }
   });
+  es.addEventListener('board-updated', (ev) => {
+    let info = null;
+    try {
+      info = JSON.parse(ev.data || '{}');
+    } catch {
+      info = null;
+    }
+    if (info && Object.hasOwn(info, 'boardError')) {
+      state.boardError = info.boardError ?? null;
+      if (state.boardError) {
+        state.boardCanvas?.setCorruptedError(state.boardError);
+        return;
+      }
+    }
+    state.boardCanvas?.handleServerUpdate(info || {});
+  });
   es.addEventListener('scene-created', () => {
     refreshSceneList().catch(() => {});
   });
@@ -5392,6 +5630,10 @@ function bindEvents() {
 
   const cleanup = () => {
     pausePlayback();
+    if (state.boardCanvas) {
+      state.boardCanvas.dispose();
+      state.boardCanvas = null;
+    }
     if (state.commandPalette) {
       state.commandPalette.dispose();
       state.commandPalette = null;
@@ -5450,6 +5692,7 @@ function bindEvents() {
 
 bindEvents();
 initStudioControllers();
+setWorkspaceMode('stage');
 updateLanguageUi();
 updateDesktopControlsUi();
 updateUndoRedoUi();

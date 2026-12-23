@@ -117,6 +117,37 @@ function normalizePathKey(p) {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
+/**
+ * Canonicalize a filesystem path across OS symlink / short-path aliases
+ * (e.g. macOS `/var` -> `/private/var`, Windows 8.3 `RUNNER~1` -> `runneradmin`).
+ * Walks up to the nearest existing ancestor, resolves it with `realpathSync.native`
+ * (falling back to `realpathSync`), and re-joins any non-existent trailing segments.
+ */
+export function canonicalizePath(targetPath) {
+  const resolved = path.resolve(targetPath);
+  const trailing = [];
+  let current = resolved;
+  const realpathFn = typeof fsSync.realpathSync?.native === 'function'
+    ? fsSync.realpathSync.native
+    : fsSync.realpathSync;
+  while (true) {
+    try {
+      const real = realpathFn(current);
+      return trailing.length > 0 ? path.join(real, ...trailing.reverse()) : real;
+    } catch (err) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') {
+        return resolved;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return resolved;
+      }
+      trailing.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 function isUnderDir(candidatePath, baseDir) {
   const resolvedBase = path.resolve(baseDir);
   const resolvedCandidate = path.resolve(candidatePath);
@@ -789,11 +820,18 @@ export function resolveBoardPath(scenePath, fileName = BOARD_FILENAME) {
 
   const absScenePath = path.resolve(scenePath);
   const rawSceneDir = path.dirname(absScenePath);
+  if (!fsSync.existsSync(rawSceneDir)) {
+    throw makeError(404, `Scene directory not found: ${path.basename(rawSceneDir)}`);
+  }
   let realSceneDir;
   try {
-    realSceneDir = fsSync.realpathSync(rawSceneDir);
+    realSceneDir = canonicalizePath(rawSceneDir);
+    if (!fsSync.statSync(realSceneDir).isDirectory()) {
+      throw makeError(400, `Scene path parent is not a directory: ${path.basename(rawSceneDir)}`);
+    }
   } catch (err) {
-    throw makeError(404, `Scene directory not found: ${err?.message || rawSceneDir}`);
+    if (err?.statusCode) throw err;
+    throw makeError(404, `Scene directory not found: ${path.basename(rawSceneDir)}`);
   }
 
   const candidate = path.join(realSceneDir, cleanFileName);
@@ -817,7 +855,7 @@ export function resolveBoardPath(scenePath, fileName = BOARD_FILENAME) {
     }
     let realTarget;
     try {
-      realTarget = fsSync.realpathSync(candidate);
+      realTarget = canonicalizePath(candidate);
     } catch {
       throw makeError(403, 'Board file target is inaccessible');
     }
@@ -1034,15 +1072,17 @@ export class BoardStore {
         this._resetState();
         return this.getSnapshot();
       }
-      this.loadError = nfc(err?.message || 'Failed to read storyboard board');
-      throw err;
+      const code = err?.code ? ` (${err.code})` : '';
+      const msg = `Failed to read board file "${path.basename(this.boardPath)}"${code}`;
+      this.loadError = nfc(msg);
+      throw makeError(err?.statusCode || 500, msg);
     }
 
     let parsed;
     try {
       parsed = JSON.parse(raw);
     } catch (err) {
-      const msg = `Corrupted board JSON at "${this.boardPath}": ${err.message}`;
+      const msg = `Corrupted board JSON at "${path.basename(this.boardPath)}": ${err.message}`;
       this.loadError = nfc(msg);
       this._resetState();
       throw makeError(500, msg);
@@ -1052,7 +1092,7 @@ export class BoardStore {
     try {
       validated = validateBoardDocument(parsed, { baseSeed: this.baseSeed });
     } catch (err) {
-      const msg = `Invalid board document at "${this.boardPath}": ${err.message}`;
+      const msg = `Invalid board document at "${path.basename(this.boardPath)}": ${err.message}`;
       this.loadError = nfc(msg);
       this._resetState();
       throw makeError(500, msg);
@@ -1365,8 +1405,6 @@ export class BoardStore {
 
       const prevDoc = cloneJson(this.doc);
       const prevSeq = this.seq;
-      const prevUndo = this._undoStack.slice();
-      const prevRedo = this._redoStack.slice();
       let localSeq = prevSeq;
 
       const effectiveAuthor = options.forceAuthor ?? (options.author === 'agent' ? 'agent' : 'human');
@@ -1599,8 +1637,7 @@ export class BoardStore {
       const nextSeq = (added.length > 0 || updated.length > 0 || deleted.length > 0)
         ? nextSafeCounter(baseSeq, 'seq')
         : assertSafeCounter(baseSeq, 'seq', 0);
-      this.seq = nextSeq;
-      this.doc = {
+      const nextDoc = {
         ...this.doc,
         elements: nextElements,
         appState: {
@@ -1611,18 +1648,13 @@ export class BoardStore {
           },
         },
       };
+
+      await this._persistDoc(nextDoc);
+
+      this.seq = nextSeq;
+      this.doc = nextDoc;
       if (added.length > 0 || updated.length > 0 || deleted.length > 0) {
         this._pushHistorySnapshot(prevDoc);
-      }
-
-      try {
-        await this._persistDoc(this.doc);
-      } catch (err) {
-        this.doc = prevDoc;
-        this.seq = prevSeq;
-        this._undoStack = prevUndo;
-        this._redoStack = prevRedo;
-        throw err;
       }
 
       return {
@@ -1816,13 +1848,29 @@ export class BoardStore {
       throw makeError(400, 'NTFS alternate data stream syntax is forbidden in compile outPath');
     }
 
-    const baseScenesDir = fsSync.existsSync(scenesRoot)
-      ? fsSync.realpathSync(scenesRoot)
-      : path.resolve(scenesRoot);
+    const resolvedScenesRoot = path.resolve(scenesRoot);
+    const baseScenesDir = canonicalizePath(scenesRoot);
     const normalizedRel = trimmed.replace(/\\/g, '/').replace(/^scenes\//i, '');
-    const candidate = path.isAbsolute(trimmed)
-      ? path.resolve(trimmed)
-      : path.resolve(baseScenesDir, normalizedRel);
+    let candidate;
+    if (path.isAbsolute(trimmed)) {
+      const absTrimmed = path.resolve(trimmed);
+      if (isUnderDir(absTrimmed, baseScenesDir)) {
+        candidate = absTrimmed;
+      } else if (isUnderDir(absTrimmed, resolvedScenesRoot)) {
+        candidate = path.resolve(baseScenesDir, path.relative(resolvedScenesRoot, absTrimmed));
+      } else {
+        try {
+          if (fsSync.lstatSync(absTrimmed).isSymbolicLink()) {
+            throw makeError(403, 'Forbidden symbolic link at compile target path');
+          }
+        } catch (err) {
+          if (err?.statusCode) throw err;
+        }
+        candidate = canonicalizePath(absTrimmed);
+      }
+    } else {
+      candidate = path.resolve(baseScenesDir, normalizedRel);
+    }
 
     if (!isUnderDir(candidate, baseScenesDir)) {
       throw makeError(403, 'compile outPath must reside strictly inside workspace scenes/');
@@ -1858,7 +1906,7 @@ export class BoardStore {
         if (!lst.isDirectory()) {
           throw makeError(400, 'Compile output parent path is not a directory');
         }
-        const realProbe = fsSync.realpathSync(probe);
+        const realProbe = canonicalizePath(probe);
         if (normalizePathKey(realProbe) !== scenesCmp && !isUnderDir(realProbe, baseScenesDir)) {
           throw makeError(403, 'Compile output directory escapes scenes/ via symlink');
         }
@@ -1888,7 +1936,7 @@ export class BoardStore {
       if (targetLst.nlink > 1) {
         throw makeError(403, 'Forbidden hardlink at compile target path');
       }
-      const realTarget = fsSync.realpathSync(candidate);
+      const realTarget = canonicalizePath(candidate);
       if (!isUnderDir(realTarget, baseScenesDir)) {
         throw makeError(403, 'Compile target path escapes scenes/');
       }
@@ -1915,7 +1963,7 @@ export class BoardStore {
       const options = sanitizeAndValidatePlain(opts ?? {}, 'compileBoardToScene', 0);
       assertAllowedKeys(
         options,
-        new Set(['outPath', 'overwrite', 'includeDrafts', 'scenesRoot', 'repoRoot', 'id', 'fps', 'width', 'height', 'importFrom', 'durationInFrames']),
+        new Set(['outPath', 'overwrite', 'includeDrafts', 'scenesRoot', 'repoRoot', 'id', 'title', 'fps', 'width', 'height', 'importFrom', 'durationInFrames']),
         'compileBoardToScene',
       );
       if (options.overwrite !== undefined && typeof options.overwrite !== 'boolean') {
@@ -1926,15 +1974,17 @@ export class BoardStore {
       }
       const includeDrafts = options.includeDrafts !== false;
 
-      const effectiveScenesRoot = options.scenesRoot
+      const rawScenesRoot = options.scenesRoot
         ? path.resolve(options.scenesRoot)
         : (this.scenesRoot || (this.repoRoot ? path.join(this.repoRoot, 'scenes') : null));
-      if (!effectiveScenesRoot) {
+      if (!rawScenesRoot) {
         throw makeError(400, 'compileBoardToScene requires scenesRoot (or repoRoot) to enforce scenes/ containment');
       }
-      const effectiveRepoRoot = options.repoRoot
+      const effectiveScenesRoot = canonicalizePath(rawScenesRoot);
+      const rawRepoRoot = options.repoRoot
         ? path.resolve(options.repoRoot)
         : (this.repoRoot || path.dirname(effectiveScenesRoot));
+      const effectiveRepoRoot = canonicalizePath(rawRepoRoot);
 
       const target = this._resolveCompileTarget(options.outPath, effectiveScenesRoot);
       if (target.existed && options.overwrite !== true) {
@@ -1987,7 +2037,7 @@ export class BoardStore {
 
       let importFrom = options.importFrom;
       if (importFrom === undefined || importFrom === null) {
-        const idxPath = path.join(effectiveRepoRoot, 'src', 'index.js');
+        const idxPath = canonicalizePath(path.join(effectiveRepoRoot, 'src', 'index.js'));
         if (!fsSync.existsSync(idxPath)) {
           throw makeError(500, `Cannot resolve Fremion barrel import: missing "${idxPath}"`);
         }
@@ -1995,15 +2045,36 @@ export class BoardStore {
         importFrom = relImport.startsWith('.') ? relImport : `./${relImport}`;
       }
 
-      const source = generateSceneModule(spec, { importFrom });
+      let sceneTitle = null;
+      if (options.title !== undefined && options.title !== null) {
+        if (typeof options.title !== 'string') {
+          throw makeError(400, 'title must be a string');
+        }
+        const cleanTitle = nfc(options.title).trim();
+        if (cleanTitle.length > 200) {
+          throw makeError(400, 'title must be at most 200 characters');
+        }
+        if (cleanTitle) {
+          sceneTitle = cleanTitle;
+        }
+      }
+
+      let source = generateSceneModule(spec, { importFrom });
+      if (sceneTitle) {
+        const titleConst = `export const title = ${JSON.stringify(sceneTitle)};\n`;
+        source = source.replace(
+          /(\nexport default \{\n\s*id,)/,
+          (match) => `\n${titleConst}${match}\n  title,`,
+        );
+      }
 
       await fs.mkdir(path.dirname(target.absOutPath), { recursive: true });
-      const realParent = await fs.realpath(path.dirname(target.absOutPath));
+      const realParent = canonicalizePath(path.dirname(target.absOutPath));
       const scenesCmp = normalizePathKey(target.baseScenesDir);
       if (normalizePathKey(realParent) !== scenesCmp && !isUnderDir(realParent, target.baseScenesDir)) {
         throw makeError(403, 'Compile target parent directory escapes scenes/');
       }
-      const finalPath = path.join(realParent, path.basename(target.absOutPath));
+      const finalPath = canonicalizePath(path.join(realParent, path.basename(target.absOutPath)));
       const tmpPath = path.join(realParent, `.${path.basename(finalPath)}.tmp.${process.pid}.${++this._writeSeq}`);
       try {
         await fs.writeFile(tmpPath, `${source.normalize('NFC')}\n`, 'utf8');
@@ -2022,6 +2093,7 @@ export class BoardStore {
         outPath: finalPath,
         relPath,
         sceneId: nfc(spec.id),
+        ...(sceneTitle ? { title: sceneTitle } : {}),
         elementCount: normalizedDoc.elements.length,
         frameCount: listFramesFromDoc(normalizedDoc).length,
         durationInFrames: spec.durationInFrames,
@@ -2038,6 +2110,7 @@ export default {
   BOARD_ELEMENT_TYPES,
   BOARD_MAX_ELEMENTS,
   BOARD_MAX_HISTORY,
+  canonicalizePath,
   createEmptyBoardDocument,
   resolveBoardPath,
   validateBoardElement,

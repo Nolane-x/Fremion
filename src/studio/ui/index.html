@@ -24,6 +24,14 @@
       </div>
 
       <div class="fm-toolbar-center">
+        <div id="workspace-mode-toggle" class="fm-mode-toggle" role="tablist" aria-label="Chuyển chế độ không gian làm việc" data-i18n-aria-label="mode.switchAria">
+          <button id="mode-stage-btn" type="button" class="fm-mode-btn is-active" role="tab" aria-selected="true" aria-controls="fm-workspace-main" tabindex="0" data-workspace-mode="stage" data-i18n-title="mode.stageTitle">
+            <span data-i18n="mode.stage">Sân khấu</span>
+          </button>
+          <button id="mode-board-btn" type="button" class="fm-mode-btn" role="tab" aria-selected="false" aria-controls="board-workspace" tabindex="-1" data-workspace-mode="board" data-i18n-title="mode.boardTitle">
+            <span data-i18n="mode.board">Bảng vẽ</span>
+          </button>
+        </div>
         <button id="cmd-palette-btn" type="button" class="fm-pill-btn fm-cmd-trigger" data-i18n-title="toolbar.cmdPaletteTitle" data-i18n-aria-label="toolbar.cmdPaletteTitle">
           <svg class="fm-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><line x1="10.4" y1="10.4" x2="13.8" y2="13.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           <span data-i18n="toolbar.cmdPalette">Bảng lệnh</span>
@@ -64,7 +72,7 @@
     </header>
 
     <!-- Middle 3-Zone Workspace: Left Rail+Drawer | Center Stage+Transport | Tabbed Right Dock -->
-    <main class="fm-workspace">
+    <main id="fm-workspace-main" class="fm-workspace" role="tabpanel" aria-labelledby="mode-stage-btn">
       <!-- Zone 2: Collapsible Left Rail + Drawer -->
       <nav id="left-rail" class="fm-left-rail" aria-label="Workspace Rail" data-i18n-aria-label="aria.leftRail">
         <button type="button" class="fm-rail-btn" data-left-tab="scenes" aria-pressed="false" data-i18n-title="rail.scenesTitle" data-i18n-aria-label="rail.scenes">
@@ -338,6 +346,9 @@
         <span id="scrubber-counter" class="fm-scrubber-counter">0 / 0</span>
       </div>
     </footer>
+
+    <!-- Full-Bleed Infinite Storyboard Canvas Workspace (Board Mode, W11-M2) -->
+    <section id="board-workspace" class="fm-board-workspace" role="tabpanel" aria-labelledby="mode-board-btn" aria-label="Không gian Bảng vẽ Storyboard vô cực" data-i18n-aria-label="board.ariaWorkspace" hidden></section>
 
     <!-- Floating Curve Editor Popover -->
     <section id="curve-editor-popover" class="fm-popover" hidden aria-label="Easing Curve Editor" data-i18n-aria-label="aria.curvePopover">

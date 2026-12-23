@@ -636,7 +636,8 @@ jobs:
             test/studio.v3.test.js \
             test/w10m2.studio-ui-v7.test.js \
             test/w10m3.collab-ui.test.js \
-            test/w10m4.project-hub-export.test.js
+            test/w10m4.project-hub-export.test.js \
+            test/w11m2.board-canvas.test.js
 
   windows-desktop:
     name: Windows Desktop Studio EXE (windows-latest / Node 22)
