@@ -1934,17 +1934,28 @@ export async function startStudioServer(scenePath, opts = {}) {
     const s = activeState;
     const tl = s.compCtx?.timeline ?? null;
     const chapters = Array.isArray(tl?.chapters)
-      ? tl.chapters.map((c) => ({ title: nfc(c.title), time: Number.isFinite(c.time) ? c.time : 0 }))
+      ? tl.chapters.map((c) => {
+          const out = { title: nfc(c.title), time: Number.isFinite(c.time) ? c.time : 0 };
+          if (typeof c.id === 'string') out.id = nfc(c.id);
+          if (Number.isFinite(c.duration)) out.duration = c.duration;
+          if (Number.isFinite(c.end)) out.end = c.end;
+          return out;
+        })
       : [];
     const beats = tl?.beats instanceof Map
-      ? Array.from(tl.beats.values()).map((b) => ({
-          id: nfc(b.id),
-          start: Number.isFinite(b.start) ? b.start : 0,
-          end: Number.isFinite(b.end) ? b.end : 0,
-          duration: Number.isFinite(b.duration) ? b.duration : 0,
-          text: nfc(b.text),
-          chapter: b.chapter != null ? nfc(b.chapter) : null,
-        }))
+      ? Array.from(tl.beats.values()).map((b) => {
+          const out = {
+            id: nfc(b.id),
+            start: Number.isFinite(b.start) ? b.start : 0,
+            end: Number.isFinite(b.end) ? b.end : 0,
+            duration: Number.isFinite(b.duration) ? b.duration : 0,
+            text: nfc(b.text),
+            chapter: b.chapter != null ? nfc(b.chapter) : null,
+          };
+          if (typeof b.label === 'string') out.label = nfc(b.label);
+          if (b.ease !== undefined && b.ease !== null) out.ease = b.ease;
+          return out;
+        })
       : [];
     const markers = tl && typeof tl.listMarkers === 'function' ? tl.listMarkers() : [];
     const wordTimings = [];
@@ -3373,6 +3384,7 @@ export async function startStudioServer(scenePath, opts = {}) {
         || pathname === '/project-hub.js'
         || pathname === '/board-renderer.js'
         || pathname === '/board-canvas.js'
+        || pathname === '/timeline-editor.js'
         || pathname === '/manifest.webmanifest'
         || pathname === '/icon.svg'
         || pathname === '/app-icon-192.png'
@@ -3687,6 +3699,33 @@ export async function startStudioServer(scenePath, opts = {}) {
         const nextDurationSec = Math.max(1 / effFps, tl.getDuration());
         const nextDurationInFrames = Math.max(1, Math.round(nextDurationSec * effFps));
 
+        const upsertedMarkerNames = new Set(
+          body.markers && typeof body.markers === 'object' && !Array.isArray(body.markers)
+            ? Object.keys(body.markers).map((k) => nfc(k).trim()).filter(Boolean)
+            : (typeof body.markerName === 'string' && body.markerName.trim() ? [nfc(body.markerName).trim()] : []),
+        );
+        const rippleActive = !body.markers && Boolean(body.ripple);
+        const nextSidecar = activeState.timingsSidecar && typeof activeState.timingsSidecar === 'object'
+          ? structuredClone(activeState.timingsSidecar)
+          : { version: 1, fps: patch.fps };
+        nextSidecar.version = 1;
+        nextSidecar.fps = patch.fps;
+        nextSidecar.markers = structuredClone(patch.markers);
+        if (rippleActive) {
+          nextSidecar.beats = structuredClone(patch.beats);
+          nextSidecar.chapters = structuredClone(patch.chapters);
+          nextSidecar.tweens = structuredClone(patch.tweens);
+          nextSidecar.voiceTracks = structuredClone(patch.voiceTracks);
+        }
+        if (Array.isArray(nextSidecar.deletedMarkers) && upsertedMarkerNames.size > 0) {
+          const remainingDeleted = nextSidecar.deletedMarkers.filter(
+            (name) => !upsertedMarkerNames.has(nfc(name).trim()),
+          );
+          if (remainingDeleted.length > 0) nextSidecar.deletedMarkers = remainingDeleted;
+          else delete nextSidecar.deletedMarkers;
+        }
+        activeState.timingsSidecar = nextSidecar;
+
         const markerOp = !body.markers
           ? { markerName: body.markerName, time: body.time, ripple: Boolean(body.ripple) }
           : null;
@@ -3698,6 +3737,8 @@ export async function startStudioServer(scenePath, opts = {}) {
           durationSec: nextDurationSec,
           durationInFrames: nextDurationInFrames,
           markerOp,
+          timings: nextSidecar,
+          timingsSidecar: nextSidecar,
           markers: patch.markers,
           beats: patch.beats,
           chapters: patch.chapters,
@@ -3711,6 +3752,8 @@ export async function startStudioServer(scenePath, opts = {}) {
           fps: patch.fps,
           durationSec: nextDurationSec,
           durationInFrames: nextDurationInFrames,
+          timings: nextSidecar,
+          timingsSidecar: nextSidecar,
           markers: patch.markers,
           beats: patch.beats,
           chapters: patch.chapters,
@@ -3779,6 +3822,13 @@ export async function startStudioServer(scenePath, opts = {}) {
 
         activeState.version = stateVersion++;
         const patch = tl.exportTimings();
+        const nextSidecar = activeState.timingsSidecar && typeof activeState.timingsSidecar === 'object'
+          ? structuredClone(activeState.timingsSidecar)
+          : { version: 1, fps: patch.fps };
+        nextSidecar.version = 1;
+        nextSidecar.fps = patch.fps;
+        nextSidecar.tweens = structuredClone(patch.tweens);
+        activeState.timingsSidecar = nextSidecar;
         const updatedTween = patch.tweens.find((tw) =>
           (hasKey ? tw.choreoKey === targetKey : tw.order === targetKey),
         ) ?? null;
@@ -3786,11 +3836,16 @@ export async function startStudioServer(scenePath, opts = {}) {
         broadcastSse('timeline-updated', {
           version: activeState.version,
           reason: 'easing',
+          timings: nextSidecar,
+          timingsSidecar: nextSidecar,
+          tweens: patch.tweens,
         });
 
         sendJson(res, 200, {
           ok: true,
           version: activeState.version,
+          timings: nextSidecar,
+          timingsSidecar: nextSidecar,
           tween: updatedTween,
           tweens: patch.tweens,
           patch,

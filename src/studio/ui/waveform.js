@@ -5,6 +5,14 @@
  * Zero Node dependencies, zero external URLs, zero legacy system serif fallbacks, zero Math.random/Date.now.
  */
 
+const OBSIDIAN_MARKER_COLORS = new Set(['#EAB308', '#60A5FA', '#F87171', '#14B8A6', '#F5F5F7']);
+
+function safeMarkerColor(raw) {
+  if (typeof raw !== 'string') return '';
+  const up = raw.trim().toUpperCase();
+  return OBSIDIAN_MARKER_COLORS.has(up) ? up : '';
+}
+
 function nfc(val) {
   if (val === undefined || val === null) return '';
   return String(val).normalize('NFC');
@@ -286,6 +294,13 @@ export class WaveformStripController {
       pill.dataset.markerName = name;
       pill.dataset.markerTime = String(time);
       if (locked) pill.dataset.locked = 'true';
+      const color = safeMarkerColor(m?.color);
+      if (color) {
+        pill.dataset.markerColor = color;
+        pill.style.borderColor = color;
+        pill.style.color = color;
+        pill.style.backgroundColor = '#111116';
+      }
       pill.style.left = `${pct}%`;
       pill.title = locked ? `${name} (${time.toFixed(2)}s, locked)` : `${name} (${time.toFixed(2)}s · drag, Shift=toggle ripple)`;
       pill.textContent = locked ? `${name} [L]` : name;

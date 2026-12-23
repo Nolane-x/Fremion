@@ -1855,7 +1855,11 @@ export class CollabPanelController {
       if (this.previewingProposalId) {
         this.clearPreview({ silent: data.entry?.target === 'layout' });
       }
-      this.onServerHistoryApplied('undo', data.entry, opts);
+      const historyOpts = { ...opts };
+      if (Object.hasOwn(data, 'timingsSidecar')) historyOpts.timingsSidecar = data.timingsSidecar;
+      if (Object.hasOwn(data, 'layoutSidecar')) historyOpts.layoutSidecar = data.layoutSidecar;
+      if (Object.hasOwn(data, 'contentSidecar')) historyOpts.contentSidecar = data.contentSidecar;
+      this.onServerHistoryApplied('undo', data.entry, historyOpts);
       await this.refreshState();
       this.onStatus(this.t('collab.historyUndone', { summary: nfc(data.entry?.summary || '') }), false);
       return true;
@@ -1886,7 +1890,11 @@ export class CollabPanelController {
       if (this.previewingProposalId) {
         this.clearPreview({ silent: data.entry?.target === 'layout' });
       }
-      this.onServerHistoryApplied('redo', data.entry, opts);
+      const historyOpts = { ...opts };
+      if (Object.hasOwn(data, 'timingsSidecar')) historyOpts.timingsSidecar = data.timingsSidecar;
+      if (Object.hasOwn(data, 'layoutSidecar')) historyOpts.layoutSidecar = data.layoutSidecar;
+      if (Object.hasOwn(data, 'contentSidecar')) historyOpts.contentSidecar = data.contentSidecar;
+      this.onServerHistoryApplied('redo', data.entry, historyOpts);
       await this.refreshState();
       this.onStatus(this.t('collab.historyRedone', { summary: nfc(data.entry?.summary || '') }), false);
       return true;

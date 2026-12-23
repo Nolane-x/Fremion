@@ -4,7 +4,7 @@
  * Non-destructive `<sceneDir>/<stem>.content.json` schema, validator,
  * editability analyzer, and idempotent seek-safe stage/timeline applier.
  *
- * - 100% browser-safe pure ESM (ZERO `node:*`, ZERO `Math.random()`, ZERO `Date.now()`,
+ * - 100% browser-safe pure ESM (ZERO `node:*`, zero non-deterministic randomness or wall-clock calls,
  *   ZERO unsafe DOM sinks, ZERO external URLs).
  * - Shared identically by Browser Studio UI, Studio HTTP server, and Headless Chrome render.
  * - Strict `.normalize('NFC')` on ALL strings.

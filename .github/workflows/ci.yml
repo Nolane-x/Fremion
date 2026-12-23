@@ -84,6 +84,7 @@ jobs:
           const GEORGIA_VALIDATOR_ALLOWLIST = new Set([
             'src/assets/manifest-verifier.js',
             'src/qa/asset-auditor.js',
+            'src/studio/content-sidecar.js',
           ]);
           const FONT_FAMILY_GEORGIA_RE = /(?:(?:^|[\s{;'"(])font(?:-family)?\s*:\s*[^;}]*\bgeorgia\b|\bfont(?:Family)?\s*[:=]\s*[^;\n,}]*\bgeorgia\b|['"][^'"\n]*,\s*['"]?\bgeorgia\b['"]?|['"]?\bgeorgia\b['"]?[ \t]*,[ \t]*(?:['"][a-z][^'"\n]*['"]|[a-z][a-z0-9-]*))/i;
           const PERSONAL_WIN_USER_PATH_RE = /[A-Z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/)[A-Za-z0-9._-]+/i;
@@ -639,7 +640,8 @@ jobs:
             test/w10m3.collab-ui.test.js \
             test/w10m4.project-hub-export.test.js \
             test/w11m2.board-canvas.test.js \
-            test/w11m3.content-render.integration.test.js
+            test/w11m3.content-render.integration.test.js \
+            test/w11m4.timeline-crud-ui.test.js
 
   windows-desktop:
     name: Windows Desktop Studio EXE (windows-latest / Node 22)

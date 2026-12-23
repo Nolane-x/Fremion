@@ -39,6 +39,7 @@ import { createStudioPanelRegistry } from '/panel-registry.js';
 import { CollabPanelController } from '/collab-panel.js';
 import { ProjectHubController } from '/project-hub.js';
 import { BoardCanvasController } from '/board-canvas.js';
+import { TimelineEditorController } from '/timeline-editor.js';
 import { applyContentSidecar, createEmptyContentSidecar } from '/src/studio/content-sidecar.js';
 
 const MAX_CONTENT_SVG_BYTES = 200_000;
@@ -191,6 +192,7 @@ const dom = {
   waveformCanvas: document.getElementById('waveform-canvas'),
   waveformMarkerTrack: document.getElementById('waveform-marker-track'),
   timelineBar: document.getElementById('timeline-bar'),
+  timelineDockHeader: document.getElementById('timeline-dock-header'),
   timelineResizer: document.getElementById('timeline-resizer'),
   timelineRulerTicks: document.getElementById('timeline-ruler-ticks'),
   curvePopover: document.getElementById('curve-editor-popover'),
@@ -307,6 +309,7 @@ const state = {
   curveEditor: null,
   gizmo: null,
   dopeSheet: null,
+  timelineEditor: null,
   minimap: null,
   characterPanel: null,
   characterOverrides: new Map(),
@@ -317,6 +320,11 @@ const state = {
   orbitPreDragSnap: null,
   dopeDragSnapshot: null,
   layoutSidecar: { version: 1, nodes: {}, waypoints: {} },
+  timingsSidecar: null,
+  baseTimingsSnapshot: null,
+  baseMarkerNames: new Set(),
+  baseBeatIds: new Set(),
+  baseChapterTitles: new Set(),
   contentSidecar: null,
   contentSvgXmlBySrc: {},
   editability: null,
@@ -381,11 +389,34 @@ function captureCharacterActionsSnapshot(tl) {
   }));
 }
 
+function attachDeletedTimingIds(payload, sidecar, exclude = null) {
+  if (!payload || typeof payload !== 'object' || !sidecar || typeof sidecar !== 'object') {
+    return payload;
+  }
+  const exKey = exclude?.id ? nfc(exclude.id).trim() : '';
+  const exField = exclude?.kind === 'marker'
+    ? 'deletedMarkers'
+    : (exclude?.kind === 'beat' ? 'deletedBeats' : (exclude?.kind === 'chapter' ? 'deletedChapters' : ''));
+  for (const delKey of ['deletedMarkers', 'deletedBeats', 'deletedChapters']) {
+    const raw = sidecar[delKey];
+    if (!Array.isArray(raw) || raw.length === 0) continue;
+    const filtered = delKey === exField && exKey
+      ? raw.filter((item) => nfc(item).trim() !== exKey)
+      : raw;
+    if (filtered.length > 0) {
+      payload[delKey] = clonePlainJson(filtered);
+    }
+  }
+  return payload;
+}
+
 function captureEditSnapshot() {
   const tl = state.compCtx?.timeline ?? null;
   return {
     layoutSidecar: clonePlainJson(state.layoutSidecar ?? { version: 1, nodes: {}, waypoints: {} }),
     timings: tl && typeof tl.exportTimings === 'function' ? clonePlainJson(tl.exportTimings()) : null,
+    timingsSidecar: state.timingsSidecar ? clonePlainJson(state.timingsSidecar) : null,
+    hasTimingsSidecar: Boolean(state.timingsSidecar),
     characterActions: captureCharacterActionsSnapshot(tl),
     characterOverrides: captureCharacterOverridesSnapshot(),
   };
@@ -580,11 +611,14 @@ async function applyEditSnapshot(snapshot, kind = 'edit') {
   }
 
   // 2. Persist timings sidecar FIRST when kind === 'timings' | 'easing' | 'marker' so server failure aborts cleanly
-  if (tl && snapshot.timings && (kind === 'timings' || kind === 'easing' || kind === 'marker')) {
+  if (tl && (snapshot.timingsSidecar || snapshot.timings) && (kind === 'timings' || kind === 'easing' || kind === 'marker')) {
+    const nextTimingsPayload = kind === 'timings' && snapshot.hasTimingsSidecar && snapshot.timingsSidecar
+      ? clonePlainJson(snapshot.timingsSidecar)
+      : attachDeletedTimingIds(clonePlainJson(snapshot.timings ?? snapshot.timingsSidecar), snapshot.timingsSidecar);
     const res = await fetch('/api/timings', {
       method: 'POST',
       headers: buildCreatorHeaders(),
-      body: JSON.stringify(snapshot.timings),
+      body: JSON.stringify(nextTimingsPayload),
     });
     if (!res.ok) {
       const errJson = await res.json().catch(() => ({}));
@@ -593,7 +627,19 @@ async function applyEditSnapshot(snapshot, kind = 'edit') {
     const data = await res.json();
     state.lastLocalCommitVersion = data.version;
     state.sceneVersion = data.version;
-    tl.loadTimings(clonePlainJson(snapshot.timings));
+    state.timingsSidecar = clonePlainJson(data.timings ?? nextTimingsPayload);
+    if (state.baseTimingsSnapshot && typeof tl.restoreTimingSnapshot === 'function') {
+      tl.restoreTimingSnapshot(state.baseTimingsSnapshot);
+    }
+    tl.loadTimings(clonePlainJson(state.timingsSidecar));
+    if (state.contentSidecar && stage) {
+      applyContentSidecar(stage, tl, state.contentSidecar, {
+        svgXmlBySrc: state.contentSvgXmlBySrc ?? {},
+      });
+    }
+    if (state.layoutSidecar && stage) {
+      applyLayoutToStage(stage, tl, state.layoutSidecar);
+    }
     tl.bake();
   }
 
@@ -725,7 +771,7 @@ async function performUndo() {
     state.history.redoStack.push(entry);
     setStatusKey('status.undoDone', { label: entry.label });
   } catch (err) {
-    setStatus(`Undo failed: ${err?.message || 'error'}`, true);
+    setStatusKey('status.undoFailed', { error: err?.message || 'error' }, true);
     throw err;
   } finally {
     state.history.isApplying = false;
@@ -785,7 +831,7 @@ async function performRedo() {
     state.history.undoStack.push(entry);
     setStatusKey('status.redoDone', { label: entry.label });
   } catch (err) {
-    setStatus(`Redo failed: ${err?.message || 'error'}`, true);
+    setStatusKey('status.redoFailed', { error: err?.message || 'error' }, true);
     throw err;
   } finally {
     state.history.isApplying = false;
@@ -1298,6 +1344,7 @@ function renderMarkers() {
     waypoints: state.spatialWorld?.waypoints ?? [],
     characterActions,
   });
+  state.timelineEditor?.refresh();
 }
 
 function isStickCharacterRigNode(node) {
@@ -2503,6 +2550,8 @@ function setWorkspaceMode(mode) {
   if (isBoard) {
     if (state.isPlaying) pausePlayback();
     state.curveEditor?.close?.();
+    state.timelineEditor?.closePopover?.({ restoreFocus: false, force: true });
+    state.timelineEditor?.closePanel?.({ restoreFocus: false });
     if (dom.workspaceMain) dom.workspaceMain.hidden = true;
     if (dom.timelineBar) dom.timelineBar.hidden = true;
     if (dom.boardWorkspace) dom.boardWorkspace.hidden = false;
@@ -2702,6 +2751,7 @@ function updateLanguageUi() {
   syncCharacterDirectorSectionUi(state.characterRigCount);
   state.characterPanel?.refreshI18n();
   state.dopeSheet?.refreshI18n();
+  state.timelineEditor?.refreshI18n();
   state.collabPanel?.refreshI18n();
   state.boardCanvas?.refreshI18n();
   if (state.projectHub) {
@@ -2717,12 +2767,53 @@ function updateLanguageUi() {
 function buildPaletteCommands() {
   const gTransport = t('palette.group.transport');
   const gEdit = t('palette.group.edit');
+  const gTimeline = t('palette.group.timeline');
   const gCollab = t('palette.group.collab');
   const gExport = t('palette.group.export');
   const gBoard = t('palette.group.board');
   const gScenes = t('palette.group.scenes');
 
   const commands = [
+    {
+      id: 'tl-add-marker',
+      groupLabel: gTimeline,
+      label: t('cmd.tlAddMarker'),
+      keywords: buildBilingualKeywords('cmd.tlAddMarker', 'marker add playhead moc timeline'),
+      run: () => {
+        setWorkspaceMode('stage');
+        state.timelineEditor?.openAdd('marker', document.getElementById('timeline-add-marker-btn'));
+      },
+    },
+    {
+      id: 'tl-add-beat',
+      groupLabel: gTimeline,
+      label: t('cmd.tlAddBeat'),
+      keywords: buildBilingualKeywords('cmd.tlAddBeat', 'beat add nhip timeline'),
+      run: () => {
+        setWorkspaceMode('stage');
+        state.timelineEditor?.openAdd('beat', document.getElementById('timeline-add-beat-btn'));
+      },
+    },
+    {
+      id: 'tl-add-chapter',
+      groupLabel: gTimeline,
+      label: t('cmd.tlAddChapter'),
+      keywords: buildBilingualKeywords('cmd.tlAddChapter', 'chapter add chuong timeline'),
+      run: () => {
+        setWorkspaceMode('stage');
+        state.timelineEditor?.openAdd('chapter', document.getElementById('timeline-add-chapter-btn'));
+      },
+    },
+    {
+      id: 'tl-open-editor',
+      groupLabel: gTimeline,
+      label: t('cmd.tlOpenEditor'),
+      keywords: buildBilingualKeywords('cmd.tlOpenEditor', 'timeline editor crud beat chapter marker'),
+      run: () => {
+        setWorkspaceMode('stage');
+        state.timelineEditor?.openPanel(document.getElementById('timeline-editor-toggle-btn'));
+      },
+    },
     {
       id: 'mode-board',
       groupLabel: gBoard,
@@ -3561,6 +3652,27 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
   });
   if (loadSeq !== state.loadSeq) return;
 
+  state.timelineEditor?.closePopover?.({ restoreFocus: false, force: true });
+  state.baseTimingsSnapshot = typeof timeline.captureTimingSnapshot === 'function'
+    ? timeline.captureTimingSnapshot()
+    : null;
+  state.baseMarkerNames = new Set(
+    typeof timeline.listMarkers === 'function'
+      ? timeline.listMarkers().map((m) => nfc(m?.name ?? '').trim()).filter(Boolean)
+      : [],
+  );
+  state.baseBeatIds = new Set(
+    timeline.beats instanceof Map
+      ? Array.from(timeline.beats.values()).map((b) => nfc(b?.id ?? '').trim()).filter(Boolean)
+      : [],
+  );
+  state.baseChapterTitles = new Set(
+    Array.isArray(timeline.chapters)
+      ? timeline.chapters.map((c) => nfc(c?.title ?? '').trim()).filter(Boolean)
+      : [],
+  );
+  state.timingsSidecar = meta.timingsSidecar ? clonePlainJson(meta.timingsSidecar) : null;
+
   if (meta.timingsSidecar) {
     try {
       timeline.loadTimings(meta.timingsSidecar);
@@ -3717,27 +3829,47 @@ function applyTimelineMetaUpdate(meta) {
 
   if (tl && typeof meta.version === 'number' && meta.version > prevVersion) {
     state.audioPreparedVersion = null;
+    const nextSidecar = (meta.timings && typeof meta.timings === 'object')
+      ? meta.timings
+      : ((meta.timingsSidecar && typeof meta.timingsSidecar === 'object') ? meta.timingsSidecar : null);
+    if (nextSidecar) {
+      state.timingsSidecar = clonePlainJson(nextSidecar);
+    }
     if (meta.version !== state.lastLocalCommitVersion) {
-      if (meta.markerOp && typeof meta.markerOp.markerName === 'string' && Number.isFinite(meta.markerOp.time)) {
-        tl.updateMarker(meta.markerOp.markerName, meta.markerOp.time, {
-          ripple: Boolean(meta.markerOp.ripple),
-          upsert: true,
+      if (nextSidecar && state.baseTimingsSnapshot && typeof tl.restoreTimingSnapshot === 'function') {
+        tl.restoreTimingSnapshot(state.baseTimingsSnapshot);
+        tl.loadTimings(clonePlainJson(nextSidecar));
+        if (state.contentSidecar && state.compCtx?.stage) {
+          applyContentSidecar(state.compCtx.stage, tl, state.contentSidecar, {
+            svgXmlBySrc: state.contentSvgXmlBySrc ?? {},
+          });
+        }
+        if (state.layoutSidecar && state.compCtx?.stage) {
+          applyLayoutToStage(state.compCtx.stage, tl, state.layoutSidecar);
+        }
+        tl.bake();
+      } else {
+        if (meta.markerOp && typeof meta.markerOp.markerName === 'string' && Number.isFinite(meta.markerOp.time)) {
+          tl.updateMarker(meta.markerOp.markerName, meta.markerOp.time, {
+            ripple: Boolean(meta.markerOp.ripple),
+            upsert: true,
+          });
+        }
+        if (Number.isFinite(meta.durationSec) && meta.durationSec > 0) {
+          tl.durationOverride = Math.max(tl.durationOverride ?? 0, meta.durationSec);
+        }
+        tl.loadTimings({
+          ...(Number.isFinite(meta.fps) && meta.fps > 0 ? { fps: meta.fps } : {}),
+          ...(Array.isArray(meta.markers) ? { replaceMarkers: true } : {}),
+          ...(Array.isArray(meta.beats) ? { replaceBeats: true } : {}),
+          ...(Array.isArray(meta.chapters) ? { replaceChapters: true } : {}),
+          markers: meta.markers ?? [],
+          beats: meta.beats ?? [],
+          chapters: meta.chapters ?? [],
+          tweens: meta.tweens ?? [],
+          ...(Array.isArray(meta.voiceTracks) ? { voiceTracks: meta.voiceTracks } : {}),
         });
       }
-      if (Number.isFinite(meta.durationSec) && meta.durationSec > 0) {
-        tl.durationOverride = Math.max(tl.durationOverride ?? 0, meta.durationSec);
-      }
-      tl.loadTimings({
-        ...(Number.isFinite(meta.fps) && meta.fps > 0 ? { fps: meta.fps } : {}),
-        ...(Array.isArray(meta.markers) ? { replaceMarkers: true } : {}),
-        ...(Array.isArray(meta.beats) ? { replaceBeats: true } : {}),
-        ...(Array.isArray(meta.chapters) ? { replaceChapters: true } : {}),
-        markers: meta.markers ?? [],
-        beats: meta.beats ?? [],
-        chapters: meta.chapters ?? [],
-        tweens: meta.tweens ?? [],
-        ...(Array.isArray(meta.voiceTracks) ? { voiceTracks: meta.voiceTracks } : {}),
-      });
     }
     syncSceneDurationFromTimeline();
     renderMarkers();
@@ -3827,12 +3959,17 @@ function initStudioControllers() {
               renderMarkers();
               renderCurrentFrame();
             }
-            setStatus(`Marker sync failed: ${errJson.error || res.status}`, true);
+            setStatusKey('status.markerSyncFailed', { error: errJson.error || res.status }, true);
             return;
           }
           const data = await res.json();
           state.lastLocalCommitVersion = data.version;
           state.sceneVersion = data.version;
+          if (data.timingsSidecar && typeof data.timingsSidecar === 'object') {
+            state.timingsSidecar = clonePlainJson(data.timingsSidecar);
+          } else if (data.timings && typeof data.timings === 'object') {
+            state.timingsSidecar = clonePlainJson(data.timings);
+          }
           state.sceneMeta = {
             ...(state.sceneMeta || {}),
             version: data.version,
@@ -3842,6 +3979,7 @@ function initStudioControllers() {
             beats: data.beats,
             chapters: data.chapters,
             tweens: data.tweens,
+            timingsSidecar: state.timingsSidecar,
           };
           pushUndoEntry(`Marker ${name}`, beforeSnap, captureEditSnapshot(), 'marker');
           if (effectiveRipple) {
@@ -3850,9 +3988,10 @@ function initStudioControllers() {
           syncSceneDurationFromTimeline();
           renderMarkers();
           state.curveEditor?.refreshTweens();
+          state.timelineEditor?.refresh?.();
           renderCurrentFrame();
           await refreshWaveformPeaks();
-          setStatus(`Marker '${name}' -> ${snappedTime.toFixed(2)}s (ripple=${effectiveRipple ? 'on' : 'off'})`);
+          setStatusKey('status.markerUpdated', { name, time: snappedTime.toFixed(2), ripple: effectiveRipple ? 'on' : 'off' });
         } catch (err) {
           if (preDrag) {
             tl.restoreTimingSnapshot(preDrag);
@@ -3861,7 +4000,7 @@ function initStudioControllers() {
             renderMarkers();
             renderCurrentFrame();
           }
-          setStatus(`Marker commit failed: ${err?.message || 'error'}`, true);
+          setStatusKey('status.markerCommitFailed', { error: err?.message || 'error' }, true);
         }
       },
     });
@@ -3913,26 +4052,34 @@ function initStudioControllers() {
               tl.bake();
               renderCurrentFrame();
             }
-            setStatus(`Easing save failed: ${errJson.error || res.status}`, true);
+            setStatusKey('status.easingSaveFailed', { error: errJson.error || res.status }, true);
             return;
           }
           const data = await res.json();
+          state.lastLocalCommitVersion = data.version;
           state.sceneVersion = data.version;
+          if (data.timingsSidecar && typeof data.timingsSidecar === 'object') {
+            state.timingsSidecar = clonePlainJson(data.timingsSidecar);
+          } else if (data.timings && typeof data.timings === 'object') {
+            state.timingsSidecar = clonePlainJson(data.timings);
+          }
           state.sceneMeta = {
             ...(state.sceneMeta || {}),
             version: data.version,
             tweens: data.tweens,
+            timingsSidecar: state.timingsSidecar,
           };
           pushUndoEntry(`Easing ${data.tween?.easeName || 'custom'}`, beforeSnap, captureEditSnapshot(), 'easing');
           state.curveEditor?.refreshTweens();
-          setStatus(`Updated easing -> ${data.tween?.easeName || 'custom'}`);
+          state.timelineEditor?.refresh?.();
+          setStatusKey('status.easingUpdated', { ease: data.tween?.easeName || 'custom' });
         } catch (err) {
           if (beforeSnap?.timings) {
             tl.loadTimings(clonePlainJson(beforeSnap.timings));
             tl.bake();
             renderCurrentFrame();
           }
-          setStatus(`Easing update failed: ${err?.message || 'error'}`, true);
+          setStatusKey('status.easingUpdateFailed', { error: err?.message || 'error' }, true);
         }
       },
       onStatus: (msg) => setStatus(msg),
@@ -4335,7 +4482,11 @@ function initStudioControllers() {
           }
         }
         tl.bake();
-        const timingsPayload = tl.exportTimings();
+        const timingsPayload = attachDeletedTimingIds(
+          tl.exportTimings(),
+          state.timingsSidecar,
+          { kind: nudge.kind, id: nudge.id },
+        );
         try {
           const res = await fetch('/api/timings', {
             method: 'POST',
@@ -4357,6 +4508,7 @@ function initStudioControllers() {
           const data = await res.json();
           state.lastLocalCommitVersion = data.version;
           state.sceneVersion = data.version;
+          state.timingsSidecar = clonePlainJson(data.timings ?? timingsPayload);
           pushUndoEntry(
             `Nudge ${nudge.kind}:${nudge.id}`,
             beforeSnap,
@@ -4689,6 +4841,19 @@ function initStudioControllers() {
       onSyncHistoryUi: () => updateUndoRedoUi(),
       onServerHistoryApplied: (_action, entry, opts) => {
         state.lastUndoSource = 'server';
+        if (opts && Object.hasOwn(opts, 'timingsSidecar')) {
+          state.timingsSidecar = opts.timingsSidecar ? clonePlainJson(opts.timingsSidecar) : null;
+          if (state.sceneMeta) state.sceneMeta.timingsSidecar = state.timingsSidecar;
+          state.timelineEditor?.refresh?.();
+        }
+        if (opts && Object.hasOwn(opts, 'layoutSidecar')) {
+          state.layoutSidecar = opts.layoutSidecar
+            ? clonePlainJson(opts.layoutSidecar)
+            : { version: 1, nodes: {}, waypoints: {} };
+        }
+        if (opts && Object.hasOwn(opts, 'contentSidecar')) {
+          state.contentSidecar = opts.contentSidecar ? clonePlainJson(opts.contentSidecar) : null;
+        }
         if (!opts?.skipLocalReconcile) {
           reconcileLocalStacksForServerTarget(entry?.target);
         }
@@ -4767,6 +4932,91 @@ function initStudioControllers() {
       onExportTimings: () => exportTimingsJson({ rethrow: true }),
       onStatus: (msg, isError = false) => setStatus(msg, isError),
       onOpenLeftTab: (tabId) => setLeftTab(tabId),
+    });
+  }
+
+  if (dom.timelineDockHeader && !state.timelineEditor) {
+    state.timelineEditor = new TimelineEditorController({
+      hostBarEl: dom.timelineBar,
+      dockHeaderEl: dom.timelineDockHeader,
+      panelRegistry: state.panelRegistry,
+      t,
+      getSceneContext: () => ({
+        timeline: state.compCtx?.timeline ?? null,
+        fps: state.fps,
+        currentFrame: state.currentFrame,
+        durationInFrames: state.durationInFrames,
+        timingsSidecar: state.timingsSidecar,
+        baseMarkerNames: state.baseMarkerNames,
+        baseBeatIds: state.baseBeatIds,
+        baseChapterTitles: state.baseChapterTitles,
+      }),
+      onSeek: (targetFrame) => {
+        if (state.isPlaying) pausePlayback();
+        seekToFrame(targetFrame);
+      },
+      onCommitTimings: async (nextSidecar, { label = t('tlEditor.panelTitle') } = {}) => {
+        const tl = state.compCtx?.timeline;
+        const stage = state.compCtx?.stage;
+        if (!tl) throw new Error(t('tlEditor.errNoTimeline'));
+        const startLoadSeq = state.loadSeq;
+        const beforeSnap = captureEditSnapshot();
+        const res = await fetch('/api/timings', {
+          method: 'POST',
+          headers: buildCreatorHeaders(),
+          body: JSON.stringify(nextSidecar),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        if (state.loadSeq !== startLoadSeq || state.compCtx?.timeline !== tl) {
+          return { ...data, stale: true };
+        }
+        const committed = clonePlainJson(data.timings ?? nextSidecar);
+        state.lastLocalCommitVersion = data.version;
+        state.sceneVersion = data.version;
+        state.timingsSidecar = committed;
+        state.audioPreparedVersion = null;
+        if (state.baseTimingsSnapshot && typeof tl.restoreTimingSnapshot === 'function') {
+          tl.restoreTimingSnapshot(state.baseTimingsSnapshot);
+        }
+        tl.loadTimings(clonePlainJson(committed));
+        if (state.contentSidecar && stage) {
+          applyContentSidecar(stage, tl, state.contentSidecar, {
+            svgXmlBySrc: state.contentSvgXmlBySrc ?? {},
+          });
+        }
+        if (state.layoutSidecar && stage) {
+          applyLayoutToStage(stage, tl, state.layoutSidecar);
+        }
+        tl.bake();
+        state.sceneMeta = {
+          ...(state.sceneMeta || {}),
+          version: data.version,
+          durationSec: data.durationSec,
+          durationInFrames: data.durationInFrames,
+          markers: data.markers,
+          beats: data.beats,
+          chapters: data.chapters,
+          tweens: data.tweens,
+          timingsSidecar: committed,
+        };
+        pushUndoEntry(
+          label,
+          beforeSnap,
+          captureEditSnapshot(),
+          'timings',
+          { serverSynced: Boolean(data.historyEntry), historyEntryId: data.historyEntry?.id ?? null },
+        );
+        syncSceneDurationFromTimeline();
+        renderMarkers();
+        state.curveEditor?.refreshTweens();
+        renderCurrentFrame();
+        refreshWaveformPeaks().catch(() => {});
+        return data;
+      },
+      onStatus: (msg, isError = false) => setStatus(msg, isError),
     });
   }
 
@@ -5099,6 +5349,13 @@ function bindEvents() {
       return;
     }
 
+    if (state.timelineEditor?.isPopoverOpen) {
+      if (!ev.isComposing && ev.keyCode !== 229) {
+        state.timelineEditor.handleKeyDown(ev);
+      }
+      return;
+    }
+
     if (state.boardCanvas?.isModalOpen) {
       if ((rawKey === 'Escape' || rawKey === 'Tab') && !ev.isComposing && ev.keyCode !== 229) {
         state.boardCanvas.handleKeyDown(ev);
@@ -5136,6 +5393,11 @@ function bindEvents() {
         state.curveEditor?.close();
         return;
       }
+      if (state.timelineEditor?.isPanelOpen) {
+        ev.preventDefault();
+        state.timelineEditor.closePanel();
+        return;
+      }
       if (state.collabPanel?.handleEscape()) {
         ev.preventDefault();
         return;
@@ -5144,6 +5406,9 @@ function bindEvents() {
     }
 
     const target = ev.target;
+    if (ev.isComposing || ev.keyCode === 229) {
+      return;
+    }
     const tag = (target?.tagName || '').toLowerCase();
     const role = typeof target?.getAttribute === 'function' ? String(target.getAttribute('role') || '').toLowerCase() : '';
     const inputType = tag === 'input' ? String(target?.type || 'text').toLowerCase() : '';
@@ -5730,6 +5995,10 @@ function bindEvents() {
     if (state.boardCanvas) {
       state.boardCanvas.dispose();
       state.boardCanvas = null;
+    }
+    if (state.timelineEditor) {
+      state.timelineEditor.dispose();
+      state.timelineEditor = null;
     }
     if (state.commandPalette) {
       state.commandPalette.dispose();
