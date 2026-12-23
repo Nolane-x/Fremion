@@ -305,8 +305,11 @@ test('W11-M3: analyzeNodeEditability classifies all 3 tiers accurately', () => {
   assert.equal(edStatic.warningKey, null);
   assert.ok(edStatic.editableFields.includes('text'));
 
+  // W11-M5 [H3]: Only meta.studioAdded === true grants 'studio-added'; forged addedNodes IDs cannot promote scene nodes.
   const inAddedList = new TextNode({ id: 'added_via_sc', text: 'From list' });
-  assert.equal(analyzeNodeEditability(inAddedList, { addedNodes: [{ id: 'added_via_sc', kind: 'text', text: 'x' }] }).tier, 'studio-added');
+  assert.equal(analyzeNodeEditability(inAddedList, { addedNodes: [{ id: 'added_via_sc', kind: 'text', text: 'x' }] }).tier, 'sidecar-editable');
+  const forgedAr = new AlwaysRedraw({ id: 'forged_ar', builder: () => VectorPath.circle(0, 0, 10) });
+  assert.equal(analyzeNodeEditability(forgedAr, { addedNodes: [{ id: 'forged_ar', kind: 'circle', radius: 10 }] }).tier, 'imperative-guarded');
 
   const alwaysRedraw = new AlwaysRedraw({ id: 'ar_1', builder: () => VectorPath.circle(0, 0, 10) });
   const edAr = analyzeNodeEditability(alwaysRedraw);
@@ -1208,5 +1211,112 @@ export function draw({ frame, timeline }) {
   } finally {
     await studio?.close?.();
     await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('W11-M3 regression: POST /api/content records clean relative path & Undo returns 200 through directory alias/junction/symlink', async () => {
+  const realDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fremion-w11m3-alias-real-'));
+  const linkParent = await fs.mkdtemp(path.join(os.tmpdir(), 'fremion-w11m3-alias-link-'));
+  const aliasDir = path.join(linkParent, 'scene_alias');
+  let studio;
+  try {
+    const sceneSrc = `
+import { TextNode, PALETTE } from ${JSON.stringify(INDEX_URL)};
+export const id = 'w11m3-alias';
+export const width = 1920;
+export const height = 1080;
+export const fps = 60;
+export const durationInFrames = 180;
+export async function setup({ stage, timeline }) {
+  stage.add(new TextNode({ id: 'orig_title', text: 'Alias Title', x: 0, y: 0, fontSize: 44, color: PALETTE.inkPure }));
+  timeline.loadBeats({
+    chapters: [{ id: 'ch1', title: 'Chương 1', startSec: 0 }],
+    beats: [{ id: 'b1', chapter: 'ch1', start: 0, end: 2, narration: 'Mở đầu' }],
+  });
+}
+`;
+    await fs.writeFile(path.join(realDir, 'scene.js'), sceneSrc, 'utf8');
+    await fs.symlink(realDir, aliasDir, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const aliasedScenePath = path.join(aliasDir, 'scene.js');
+    studio = await bootStudio(aliasedScenePath, { port: 0, watch: false, disableSessionRegistry: true });
+    const base = studio.url.replace(/\/$/, '');
+    const csrf = (await httpRequest(`${base}/api/scene`)).json.csrfToken;
+
+    const postRes = await httpRequest(`${base}/api/content`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Fremion-Token': csrf },
+      body: JSON.stringify({
+        version: 1,
+        addedNodes: [{ id: 'alias_note', kind: 'text', text: 'Via Alias', x: 0, y: 0 }],
+      }),
+    });
+    assert.equal(postRes.status, 200);
+    assert.equal(postRes.json.historyEntry?.before?.path, 'scene.content.json');
+    assert.equal(postRes.json.historyEntry?.after?.path, 'scene.content.json');
+    assert.equal(String(postRes.json.historyEntry?.before?.path || '').includes('..'), false);
+    assert.equal(String(postRes.json.historyEntry?.after?.path || '').includes('..'), false);
+
+    // Absolute path through the directory alias also resolves cleanly (without hiding internal symlinks)
+    const aliasedCustomPath = path.join(aliasDir, 'draft-alias.content.json');
+    const draftRes = await httpRequest(`${base}/api/content?path=${encodeURIComponent(aliasedCustomPath)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Fremion-Token': csrf },
+      body: JSON.stringify({
+        version: 1,
+        addedNodes: [{ id: 'draft_alias', kind: 'text', text: 'Draft Alias', x: 0, y: 0 }],
+      }),
+    });
+    assert.equal(draftRes.status, 200);
+    assert.equal(draftRes.json.historyEntry?.after?.path, 'draft-alias.content.json');
+
+    // Internal symlink pointing INSIDE realDir must still be rejected with 403 even via aliased absolute path
+    const innerTarget = path.join(realDir, 'inner_real');
+    const innerLink = path.join(realDir, 'inner_link');
+    await fs.mkdir(innerTarget, { recursive: true });
+    await fs.symlink(innerTarget, innerLink, process.platform === 'win32' ? 'junction' : 'dir');
+    const symlinkRes = await httpRequest(`${base}/api/content?path=${encodeURIComponent(path.join(aliasDir, 'inner_link', 'evil.content.json'))}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Fremion-Token': csrf },
+      body: JSON.stringify({ version: 1, addedNodes: [] }),
+    });
+    assert.equal(symlinkRes.status, 403);
+
+    // Internal loop symlink pointing back to realDir itself must ALSO be rejected with 403 (direct & aliased)
+    const loopLink = path.join(realDir, 'loop_to_self');
+    await fs.symlink(realDir, loopLink, process.platform === 'win32' ? 'junction' : 'dir');
+    for (const loopTarget of [
+      path.join(realDir, 'loop_to_self', 'evil-loop.content.json'),
+      path.join(aliasDir, 'loop_to_self', 'evil-loop.content.json'),
+    ]) {
+      const loopRes = await httpRequest(`${base}/api/content?path=${encodeURIComponent(loopTarget)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Fremion-Token': csrf },
+        body: JSON.stringify({ version: 1, addedNodes: [] }),
+      });
+      assert.equal(loopRes.status, 403, `Loop symlink must be rejected with 403: ${loopTarget}`);
+    }
+
+    // Both Undos succeed with 200 instead of 403 path traversal
+    const undo1 = await httpRequest(`${base}/api/collab/undo`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Fremion-Token': csrf },
+      body: '{}',
+    });
+    assert.equal(undo1.status, 200);
+    assert.equal(fsSync.existsSync(path.join(realDir, 'draft-alias.content.json')), false);
+
+    const undo2 = await httpRequest(`${base}/api/collab/undo`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Fremion-Token': csrf },
+      body: '{}',
+    });
+    assert.equal(undo2.status, 200);
+    assert.equal(undo2.json.contentSidecar, null);
+    assert.equal(fsSync.existsSync(path.join(realDir, 'scene.content.json')), false);
+  } finally {
+    await studio?.close?.();
+    await fs.rm(linkParent, { recursive: true, force: true });
+    await fs.rm(realDir, { recursive: true, force: true });
   }
 });

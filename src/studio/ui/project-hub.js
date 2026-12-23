@@ -2002,15 +2002,17 @@ export class ProjectHubController {
     if (this._activeFoleyBtn) {
       this._activeFoleyBtn.classList.remove('is-playing');
       this._activeFoleyBtn.setAttribute('aria-pressed', 'false');
-      this._activeFoleyBtn.textContent = t('hub.foleyPlay');
+      this._activeFoleyBtn.textContent = t(this._activeFoleyOrigLabelKey || 'hub.foleyPlay');
       this._activeFoleyBtn = null;
+      this._activeFoleyOrigLabelKey = '';
     }
     this._activeFoleyPreset = null;
   }
 
-  auditionFoley(presetName, btnEl = null) {
+  auditionFoley(presetName, btnEl = null, opts = {}) {
     const cleanPreset = nfc(presetName);
-    const wasSame = this._activeFoleyPreset === cleanPreset && Boolean(this._activeSource);
+    const sameBtn = !btnEl || this._activeFoleyBtn === btnEl;
+    const wasSame = this._activeFoleyPreset === cleanPreset && Boolean(this._activeSource) && sameBtn;
     this.stopFoleyAudition();
     if (wasSame) return true;
 
@@ -2020,11 +2022,17 @@ export class ProjectHubController {
       return false;
     }
 
+    const vol = Number.isFinite(opts?.volume) ? Math.max(0, Math.min(1, opts.volume)) : 0.55;
+    const pan = Number.isFinite(opts?.pan) ? Math.max(-1, Math.min(1, opts.pan)) : 0;
+    const pitch = Number.isFinite(opts?.pitch) && opts.pitch > 0 ? Math.max(0.25, Math.min(4, opts.pitch)) : 1;
+    const seed = Number.isFinite(opts?.seed) ? (opts.seed >>> 0) : 42;
+    const origLabelKey = typeof opts?.labelKey === 'string' && opts.labelKey ? opts.labelKey : 'hub.foleyPlay';
+
     const token = this._foleyPlayToken;
     const startWithCtx = (ctx) => {
       if (token !== this._foleyPlayToken) return false;
       const sampleRate = Number.isFinite(ctx.sampleRate) && ctx.sampleRate >= 8000 ? ctx.sampleRate : 48000;
-      const samples = generateFoleySamples(cleanPreset, { seed: 42, volume: 0.55 }, sampleRate);
+      const samples = generateFoleySamples(cleanPreset, { seed, volume: vol, pan, pitch }, sampleRate);
       const buffer = ctx.createBuffer(2, samples.left.length, samples.sampleRate);
       buffer.getChannelData(0).set(samples.left);
       buffer.getChannelData(1).set(samples.right);
@@ -2036,6 +2044,7 @@ export class ProjectHubController {
       this._activeFoleyPreset = cleanPreset;
       if (btnEl) {
         this._activeFoleyBtn = btnEl;
+        this._activeFoleyOrigLabelKey = origLabelKey;
         btnEl.classList.add('is-playing');
         btnEl.setAttribute('aria-pressed', 'true');
         btnEl.textContent = t('hub.foleyStop');

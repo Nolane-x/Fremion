@@ -35,6 +35,7 @@ import {
   analyzeNodeEditability,
   applyContentSidecar,
   createEmptyContentSidecar,
+  isOverrideKeyBlocked,
   validateContentSidecar,
 } from './content-sidecar.js';
 import { computeFrameBounds } from './ui/board-renderer.js';
@@ -302,6 +303,9 @@ export function resolveSidecarPath(scenePath, kind, customPath = null) {
     ) {
       throw makeHttpError(403, 'Forbidden path traversal in sidecar path');
     }
+    if (decoded.endsWith('/') || decoded.endsWith('\\')) {
+      throw makeHttpError(400, `Sidecar path for "${kind}" must not end with a directory separator`);
+    }
 
     // Reject drive-relative paths like `C:foo.json` and NTFS ADS streams anywhere in the path
     if (/^[a-zA-Z]:(?![\\/])/.test(decoded)) {
@@ -331,9 +335,31 @@ export function resolveSidecarPath(scenePath, kind, customPath = null) {
     if (isWinDriveAbs && process.platform !== 'win32') {
       throw makeHttpError(403, 'Sidecar path must reside inside active scene directory');
     }
-    const resolvedCustom = path.isAbsolute(decoded)
-      ? path.resolve(decoded)
-      : path.resolve(realSceneDir, decoded);
+    let resolvedCustom;
+    if (path.isAbsolute(decoded)) {
+      const absDecoded = path.resolve(decoded);
+      // Canonicalize ancestor directory aliases (e.g. /var -> /private/var, Windows 8.3 short paths)
+      // without resolving symlinks nested inside realSceneDir so the segment lstatSync check below
+      // still rejects any symlink inside the scene directory.
+      let matchedRealPrefix = null;
+      let cur = absDecoded;
+      const tail = [];
+      const realSceneKey = normalizePathKey(realSceneDir);
+      // Walk all the way up so we match the outermost ancestor alias (never collapsing an
+      // internal symlink inside realSceneDir that loops back to realSceneDir itself).
+      while (true) {
+        if (normalizePathKey(canonicalizePath(cur)) === realSceneKey) {
+          matchedRealPrefix = tail.length > 0 ? path.join(realSceneDir, ...[...tail].reverse()) : realSceneDir;
+        }
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        tail.push(path.basename(cur));
+        cur = parent;
+      }
+      resolvedCustom = matchedRealPrefix || absDecoded;
+    } else {
+      resolvedCustom = path.resolve(realSceneDir, decoded);
+    }
     if (!isUnderDir(resolvedCustom, realSceneDir)) {
       throw makeHttpError(403, 'Sidecar path must reside inside active scene directory');
     }
@@ -1719,6 +1745,54 @@ export async function startStudioServer(scenePath, opts = {}) {
     return map;
   }
 
+  function assertNoBlockedImperativeOverrides(stage, contentSidecar) {
+    if (!stage || !contentSidecar?.nodeOverrides) return;
+    const entries = Object.entries(contentSidecar.nodeOverrides);
+    if (entries.length === 0) return;
+    const visited = new WeakSet();
+    const byId = new Map();
+    const walk = (node) => {
+      if (!node || visited.has(node)) return;
+      visited.add(node);
+      const ids = [
+        nfc(node.id).trim(),
+        nfc(node.meta?.fremion?.nodeId).trim(),
+        nfc(node.meta?.contentNodeId).trim(),
+      ].filter(Boolean);
+      for (const key of ids) {
+        if (!byId.has(key)) byId.set(key, []);
+        byId.get(key).push(node);
+      }
+      if (node._planeNodes instanceof Map) {
+        for (const pn of node._planeNodes.values()) walk(pn);
+      }
+      if (Array.isArray(node.children)) {
+        for (const ch of node.children) walk(ch);
+      }
+    };
+    walk(stage.root);
+    walk(stage.hud);
+    for (const [nodeId, ov] of entries) {
+      if (!ov || typeof ov !== 'object') continue;
+      const targets = byId.get(nodeId);
+      if (!targets) continue;
+      const ovKeys = Object.keys(ov);
+      for (const node of targets) {
+        const ed = analyzeNodeEditability(node, contentSidecar);
+        if (ed.tier !== 'imperative-guarded') continue;
+        const blocked = new Set(ed.blockedFields || []);
+        for (const k of ovKeys) {
+          if (isOverrideKeyBlocked(k, blocked, node)) {
+            throw makeHttpError(
+              400,
+              `Override field "${k}" is blocked on imperative-guarded node "${nodeId}"`,
+            );
+          }
+        }
+      }
+    }
+  }
+
   async function readSidecarIfExists(absScenePath, kind, opts = {}) {
     const filePath = resolveSidecarPath(absScenePath, kind);
     let raw;
@@ -2574,7 +2648,7 @@ export async function startStudioServer(scenePath, opts = {}) {
         : null;
       const targetSidecarPath = resolveSidecarPath(activeState.scenePath, 'content', targetCustomPath);
       const isDefaultTarget = isDefaultSidecarPath(targetSidecarPath, activeState.scenePath, 'content');
-      const relTargetPath = toPosixRel(activeState.sceneDir, targetSidecarPath);
+      const relTargetPath = toPosixRel(canonicalizePath(activeState.sceneDir), targetSidecarPath);
       const targetExisted = restorePayload.existed !== false;
       const prevDiskExists = fsSync.existsSync(targetSidecarPath);
       let prevDiskContent = createEmptyContentSidecar();
@@ -3385,6 +3459,7 @@ export async function startStudioServer(scenePath, opts = {}) {
         || pathname === '/board-renderer.js'
         || pathname === '/board-canvas.js'
         || pathname === '/timeline-editor.js'
+        || pathname === '/content-editor.js'
         || pathname === '/manifest.webmanifest'
         || pathname === '/icon.svg'
         || pathname === '/app-icon-192.png'
@@ -4395,13 +4470,14 @@ export async function startStudioServer(scenePath, opts = {}) {
         try {
           sidecarPath = resolveSidecarPath(activeState.scenePath, 'content', customPath);
           validatedContent = validateContentSidecar(contentPayload);
+          assertNoBlockedImperativeOverrides(activeState.compCtx?.stage, validatedContent);
         } catch (err) {
           sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
           return;
         }
 
         const isDefaultContent = isDefaultSidecarPath(sidecarPath, activeState.scenePath, 'content');
-        const relSidecarPath = toPosixRel(activeState.sceneDir, sidecarPath);
+        const relSidecarPath = toPosixRel(canonicalizePath(activeState.sceneDir), sidecarPath);
         const hadPrevFile = fsSync.existsSync(sidecarPath);
         let prevContentForHistory = createEmptyContentSidecar();
         if (isDefaultContent) {

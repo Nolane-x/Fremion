@@ -40,6 +40,7 @@ import { CollabPanelController } from '/collab-panel.js';
 import { ProjectHubController } from '/project-hub.js';
 import { BoardCanvasController } from '/board-canvas.js';
 import { TimelineEditorController } from '/timeline-editor.js';
+import { ContentEditorController } from '/content-editor.js';
 import { applyContentSidecar, createEmptyContentSidecar } from '/src/studio/content-sidecar.js';
 
 const MAX_CONTENT_SVG_BYTES = 200_000;
@@ -174,6 +175,8 @@ const dom = {
   collabDockRoot: document.getElementById('collab-dock-root'),
   gizmoSnapBtn: document.getElementById('gizmo-snap-btn'),
   gizmoReadout: document.getElementById('gizmo-readout'),
+  contentAddNodeBtn: document.getElementById('content-add-node-btn'),
+  inspectorContentSection: document.getElementById('inspector-content-section'),
   trackerSection: document.getElementById('tracker-section'),
   trackerPanel: document.getElementById('fm-tracker-panel'),
   trackerResetAllBtn: document.getElementById('tracker-reset-all-btn'),
@@ -310,6 +313,7 @@ const state = {
   gizmo: null,
   dopeSheet: null,
   timelineEditor: null,
+  contentEditor: null,
   minimap: null,
   characterPanel: null,
   characterOverrides: new Map(),
@@ -342,6 +346,9 @@ const state = {
   finishedRenderJobIds: new Set(),
   auditBusy: false,
   loadSeq: 0,
+  contentApplySeq: 0,
+  pendingLocalContentVersions: new Set(),
+  activeContentApplyVersions: new Map(),
   eventSource: null,
   history: {
     undoStack: [],
@@ -410,6 +417,14 @@ function attachDeletedTimingIds(payload, sidecar, exclude = null) {
   return payload;
 }
 
+function getMaxContentVersion() {
+  let max = typeof state.sceneVersion === 'number' ? state.sceneVersion : -Infinity;
+  for (const v of state.activeContentApplyVersions.values()) {
+    if (typeof v === 'number' && v > max) max = v;
+  }
+  return max;
+}
+
 function captureEditSnapshot() {
   const tl = state.compCtx?.timeline ?? null;
   return {
@@ -417,6 +432,7 @@ function captureEditSnapshot() {
     timings: tl && typeof tl.exportTimings === 'function' ? clonePlainJson(tl.exportTimings()) : null,
     timingsSidecar: state.timingsSidecar ? clonePlainJson(state.timingsSidecar) : null,
     hasTimingsSidecar: Boolean(state.timingsSidecar),
+    contentSidecar: state.contentSidecar ? clonePlainJson(state.contentSidecar) : createEmptyContentSidecar(),
     characterActions: captureCharacterActionsSnapshot(tl),
     characterOverrides: captureCharacterOverridesSnapshot(),
   };
@@ -470,7 +486,9 @@ function reconcileLocalStacksForServerTarget(target) {
   if (!target) return;
   const match = target === 'layout'
     ? (e) => e.kind === 'layout'
-    : (target === 'timings' ? (e) => e.kind === 'timings' || e.kind === 'easing' || e.kind === 'marker' : null);
+    : (target === 'content'
+        ? (e) => e.kind === 'content'
+        : (target === 'timings' ? (e) => e.kind === 'timings' || e.kind === 'easing' || e.kind === 'marker' : null));
   if (!match) return;
   state.history.undoStack = state.history.undoStack.filter((e) => !match(e));
   state.history.redoStack = state.history.redoStack.filter((e) => !match(e));
@@ -610,7 +628,74 @@ async function applyEditSnapshot(snapshot, kind = 'edit') {
     restoreStageFromSidecar();
   }
 
-  // 2. Persist timings sidecar FIRST when kind === 'timings' | 'easing' | 'marker' so server failure aborts cleanly
+  // 2. Persist content sidecar FIRST when kind === 'content' so server failure aborts cleanly without desyncing UI
+  if (stage && kind === 'content' && snapshot.contentSidecar) {
+    const startLoadSeq = state.loadSeq;
+    const nextContentPayload = clonePlainJson(snapshot.contentSidecar);
+    const res = await fetch('/api/content', {
+      method: 'POST',
+      headers: buildCreatorHeaders(),
+      body: JSON.stringify(nextContentPayload),
+    });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson.error || `Content sync failed (HTTP ${res.status})`);
+    }
+    const data = await res.json();
+    const committedVer = typeof data.version === 'number' ? data.version : null;
+    if (state.loadSeq !== startLoadSeq || state.compCtx?.stage !== stage) {
+      return;
+    }
+    if (committedVer !== null && committedVer < getMaxContentVersion()) {
+      return;
+    }
+    const applySeq = ++state.contentApplySeq;
+    if (committedVer !== null) {
+      state.pendingLocalContentVersions.add(committedVer);
+      state.activeContentApplyVersions.set(applySeq, committedVer);
+    }
+    const committedContent = clonePlainJson(data.content ?? nextContentPayload);
+    let svgXmlBySrc;
+    try {
+      svgXmlBySrc = await preloadBrowserContentSvgs(committedContent);
+    } catch (err) {
+      if (committedVer !== null) state.pendingLocalContentVersions.delete(committedVer);
+      state.activeContentApplyVersions.delete(applySeq);
+      if (state.loadSeq === startLoadSeq && state.contentApplySeq === applySeq) {
+        setStatus(t('content.errContentSidecar', { error: err?.message || 'failed' }), true);
+      }
+      throw err;
+    }
+    if (committedVer !== null) state.pendingLocalContentVersions.delete(committedVer);
+    state.activeContentApplyVersions.delete(applySeq);
+    if (state.loadSeq !== startLoadSeq || state.contentApplySeq !== applySeq || state.compCtx?.stage !== stage) {
+      return;
+    }
+    if (committedVer !== null && committedVer < state.sceneVersion) {
+      return;
+    }
+    if (committedVer !== null) {
+      state.lastLocalCommitVersion = committedVer;
+      if (committedVer >= state.sceneVersion) state.sceneVersion = committedVer;
+    }
+    state.contentSidecar = committedContent;
+    state.contentSvgXmlBySrc = svgXmlBySrc;
+    if (data.editability) state.editability = data.editability;
+    if (state.baseLayoutDefaults) {
+      applyLayoutToStage(stage, tl, state.baseLayoutDefaults, { isBaseReset: true });
+    }
+    applyContentSidecar(stage, tl, committedContent, { svgXmlBySrc });
+    if (state.layoutSidecar) {
+      applyLayoutToStage(stage, tl, state.layoutSidecar);
+    }
+    if (tl && typeof tl.bake === 'function') tl.bake();
+    state.audioPreparedVersion = null;
+    refreshWaveformPeaks().catch(() => {});
+    state.contentEditor?.refresh({ force: true, resetDirty: true });
+    state.projectHub?.renderOutliner?.({ force: true, onlyIfVisible: true });
+  }
+
+  // 2b. Persist timings sidecar FIRST when kind === 'timings' | 'easing' | 'marker' so server failure aborts cleanly
   if (tl && (snapshot.timingsSidecar || snapshot.timings) && (kind === 'timings' || kind === 'easing' || kind === 'marker')) {
     const nextTimingsPayload = kind === 'timings' && snapshot.hasTimingsSidecar && snapshot.timingsSidecar
       ? clonePlainJson(snapshot.timingsSidecar)
@@ -717,6 +802,7 @@ async function applyEditSnapshot(snapshot, kind = 'edit') {
   syncSceneDurationFromTimeline();
   renderMarkers();
   state.curveEditor?.refreshTweens();
+  state.contentEditor?.refresh({ force: true, resetDirty: kind === 'content' });
   renderCurrentFrame();
   state.characterPanel?.refresh({ stage, timeline: tl });
 }
@@ -2397,6 +2483,7 @@ function renderLeftOutliner() {
 }
 
 function renderLeftAssets() {
+  state.contentEditor?.refresh({ force: false });
   if (state.projectHub) {
     state.projectHub.setAssets(state.assetsCatalog, state.assetsError);
     return;
@@ -2552,6 +2639,7 @@ function setWorkspaceMode(mode) {
     state.curveEditor?.close?.();
     state.timelineEditor?.closePopover?.({ restoreFocus: false, force: true });
     state.timelineEditor?.closePanel?.({ restoreFocus: false });
+    state.contentEditor?.closeAddModal?.({ restoreFocus: false, force: true });
     if (dom.workspaceMain) dom.workspaceMain.hidden = true;
     if (dom.timelineBar) dom.timelineBar.hidden = true;
     if (dom.boardWorkspace) dom.boardWorkspace.hidden = false;
@@ -2752,6 +2840,7 @@ function updateLanguageUi() {
   state.characterPanel?.refreshI18n();
   state.dopeSheet?.refreshI18n();
   state.timelineEditor?.refreshI18n();
+  state.contentEditor?.refreshI18n();
   state.collabPanel?.refreshI18n();
   state.boardCanvas?.refreshI18n();
   if (state.projectHub) {
@@ -3179,6 +3268,44 @@ function buildPaletteCommands() {
       },
     },
     {
+      id: 'content-add-text',
+      groupLabel: t('palette.group.content'),
+      label: t('cmd.contentAddText'),
+      keywords: buildBilingualKeywords('cmd.contentAddText', 'add node text vietnamese'),
+      run: () => state.contentEditor?.openAddModal('text'),
+    },
+    {
+      id: 'content-add-math',
+      groupLabel: t('palette.group.content'),
+      label: t('cmd.contentAddMath'),
+      keywords: buildBilingualKeywords('cmd.contentAddMath', 'add node katex math latex equation'),
+      run: () => state.contentEditor?.openAddModal('math'),
+    },
+    {
+      id: 'content-add-shape',
+      groupLabel: t('palette.group.content'),
+      label: t('cmd.contentAddShape'),
+      keywords: buildBilingualKeywords('cmd.contentAddShape', 'add node rect circle line arrow shape'),
+      run: () => state.contentEditor?.openAddModal('rect'),
+    },
+    {
+      id: 'content-add-character',
+      groupLabel: t('palette.group.content'),
+      label: t('cmd.contentAddCharacter'),
+      keywords: buildBilingualKeywords('cmd.contentAddCharacter', 'add node character 2d rig stick'),
+      run: () => state.contentEditor?.openAddModal('character'),
+    },
+    {
+      id: 'content-open-inspector',
+      groupLabel: t('palette.group.content'),
+      label: t('cmd.contentOpenInspector'),
+      keywords: buildBilingualKeywords('cmd.contentOpenInspector', 'content inspector edit node sidecar'),
+      run: () => {
+        setRightTab('inspector');
+        dom.inspectorContentSection?.scrollIntoView?.({ block: 'nearest' });
+      },
+    },
+    {
       id: 'browse-assets',
       groupLabel: gTransport,
       label: t('cmd.browseAssets'),
@@ -3562,6 +3689,9 @@ function applyLayoutToStage(stage, timeline, layout, { isBaseReset = false, pres
 
 async function loadActiveScene({ preserveFrame = true } = {}) {
   const loadSeq = ++state.loadSeq;
+  state.contentApplySeq += 1;
+  state.pendingLocalContentVersions.clear();
+  state.activeContentApplyVersions.clear();
   document.documentElement.dataset.fmReady = 'false';
   pausePlayback();
   try {
@@ -3653,6 +3783,7 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
   if (loadSeq !== state.loadSeq) return;
 
   state.timelineEditor?.closePopover?.({ restoreFocus: false, force: true });
+  state.contentEditor?.closeAddModal?.({ restoreFocus: false, force: true });
   state.baseTimingsSnapshot = typeof timeline.captureTimingSnapshot === 'function'
     ? timeline.captureTimingSnapshot()
     : null;
@@ -3752,7 +3883,7 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
       state.contentSvgXmlBySrc = svgXmlBySrc;
       applyContentSidecar(compCtx.stage, timeline, state.contentSidecar, { svgXmlBySrc });
     } catch (err) {
-      setStatus(`Content sidecar error: ${err?.message || 'invalid'}`, true);
+      setStatus(t('content.errContentSidecar', { error: err?.message || 'invalid' }), true);
     }
   }
 
@@ -3809,6 +3940,8 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
     });
   }
   state.projectHub?.onSceneLoaded?.({ preserveFrame });
+  state.contentEditor?.setSelectedNode?.(state.gizmo?.selected?.kind === 'node' ? state.gizmo.selected.id : null);
+  state.contentEditor?.refresh?.({ force: true, resetDirty: true });
   state.collabPanel?.scheduleHumanPresence({ status: 'idle', immediate: true });
   setStatusKey('status.loadedScene', { id });
 }
@@ -4115,6 +4248,7 @@ function initStudioControllers() {
           }
         }
         renderInspector();
+        state.contentEditor?.setSelectedNode(sel?.kind === 'node' ? sel.id : null);
         state.projectHub?.syncSelectedNode(sel?.kind === 'node' ? sel.id : null);
         state.collabPanel?.onSelectionChanged(sel?.kind === 'node' ? sel.id : null);
       },
@@ -4852,7 +4986,38 @@ function initStudioControllers() {
             : { version: 1, nodes: {}, waypoints: {} };
         }
         if (opts && Object.hasOwn(opts, 'contentSidecar')) {
-          state.contentSidecar = opts.contentSidecar ? clonePlainJson(opts.contentSidecar) : null;
+          const nextContent = opts.contentSidecar ? clonePlainJson(opts.contentSidecar) : createEmptyContentSidecar();
+          const histLoadSeq = state.loadSeq;
+          const applySeq = ++state.contentApplySeq;
+          preloadBrowserContentSvgs(nextContent)
+            .then((svgXmlBySrc) => {
+              if (state.loadSeq !== histLoadSeq || state.contentApplySeq !== applySeq) return;
+              state.contentSidecar = nextContent;
+              state.contentSvgXmlBySrc = svgXmlBySrc;
+              const stage = state.compCtx?.stage;
+              const tl = state.compCtx?.timeline;
+              if (stage) {
+                if (state.baseLayoutDefaults) {
+                  applyLayoutToStage(stage, tl, state.baseLayoutDefaults, { isBaseReset: true });
+                }
+                applyContentSidecar(stage, tl, nextContent, { svgXmlBySrc });
+                if (state.layoutSidecar) {
+                  applyLayoutToStage(stage, tl, state.layoutSidecar);
+                }
+                if (tl && typeof tl.bake === 'function') tl.bake();
+              }
+              state.audioPreparedVersion = null;
+              refreshWaveformPeaks().catch(() => {});
+              state.contentEditor?.refresh({ force: true, resetDirty: true });
+              state.projectHub?.renderOutliner?.({ force: true, onlyIfVisible: true });
+              renderMarkers();
+              renderCurrentFrame();
+            })
+            .catch((err) => {
+              if (state.loadSeq === histLoadSeq && state.contentApplySeq === applySeq) {
+                setStatus(t('content.errContentSidecar', { error: err?.message || 'failed' }), true);
+              }
+            });
         }
         if (!opts?.skipLocalReconcile) {
           reconcileLocalStacksForServerTarget(entry?.target);
@@ -5015,6 +5180,117 @@ function initStudioControllers() {
         renderCurrentFrame();
         refreshWaveformPeaks().catch(() => {});
         return data;
+      },
+      onStatus: (msg, isError = false) => setStatus(msg, isError),
+    });
+  }
+
+  if (!state.contentEditor && dom.inspectorContentSection) {
+    state.contentEditor = new ContentEditorController({
+      sectionEl: dom.inspectorContentSection,
+      addButtonEl: dom.contentAddNodeBtn,
+      panelRegistry: state.panelRegistry,
+      t,
+      getSceneContext: () => ({
+        stage: state.compCtx?.stage ?? null,
+        timeline: state.compCtx?.timeline ?? null,
+        fps: state.fps,
+        currentFrame: state.currentFrame,
+        durationInFrames: state.durationInFrames,
+        contentSidecar: state.contentSidecar,
+        selectedNodeId: state.gizmo?.selected?.kind === 'node' ? state.gizmo.selected.id : null,
+      }),
+      getAssetsCatalog: () => state.assetsCatalog,
+      onEnsureAssets: () => (state.assetsCatalog ? Promise.resolve(state.assetsCatalog) : refreshAssetsCatalog()),
+      onCommitContent: async (nextSidecar, { label = t('content.sectionTitle'), selectNodeId = null } = {}) => {
+        const stage = state.compCtx?.stage;
+        const tl = state.compCtx?.timeline;
+        if (!stage) throw new Error(t('content.errNoStage'));
+        const startLoadSeq = state.loadSeq;
+        const beforeSnap = captureEditSnapshot();
+        const res = await fetch('/api/content', {
+          method: 'POST',
+          headers: buildCreatorHeaders(),
+          body: JSON.stringify(nextSidecar),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        const committedVer = typeof data.version === 'number' ? data.version : null;
+        if (state.loadSeq !== startLoadSeq || state.compCtx?.stage !== stage) {
+          return { ...data, stale: true };
+        }
+        if (committedVer !== null && committedVer < getMaxContentVersion()) {
+          return { ...data, stale: true };
+        }
+        const applySeq = ++state.contentApplySeq;
+        if (committedVer !== null) {
+          state.pendingLocalContentVersions.add(committedVer);
+          state.activeContentApplyVersions.set(applySeq, committedVer);
+        }
+        const committed = clonePlainJson(data.content ?? nextSidecar);
+        let svgXmlBySrc;
+        try {
+          svgXmlBySrc = await preloadBrowserContentSvgs(committed);
+        } catch (err) {
+          if (state.loadSeq === startLoadSeq && state.contentApplySeq === applySeq) {
+            setStatus(t('content.errContentSidecar', { error: err?.message || 'failed' }), true);
+          }
+          throw err;
+        } finally {
+          if (committedVer !== null) state.pendingLocalContentVersions.delete(committedVer);
+          state.activeContentApplyVersions.delete(applySeq);
+        }
+        if (state.loadSeq !== startLoadSeq || state.contentApplySeq !== applySeq || state.compCtx?.stage !== stage) {
+          return { ...data, stale: true };
+        }
+        if (committedVer !== null && committedVer < state.sceneVersion) {
+          return { ...data, stale: true };
+        }
+        if (committedVer !== null) {
+          state.lastLocalCommitVersion = committedVer;
+          if (committedVer >= state.sceneVersion) state.sceneVersion = committedVer;
+        }
+        state.contentSidecar = committed;
+        state.contentSvgXmlBySrc = svgXmlBySrc;
+        if (data.editability) state.editability = data.editability;
+        if (state.baseLayoutDefaults) {
+          applyLayoutToStage(stage, tl, state.baseLayoutDefaults, { isBaseReset: true });
+        }
+        applyContentSidecar(stage, tl, committed, { svgXmlBySrc });
+        if (state.layoutSidecar) {
+          applyLayoutToStage(stage, tl, state.layoutSidecar);
+        }
+        if (tl && typeof tl.bake === 'function') tl.bake();
+        state.audioPreparedVersion = null;
+        pushUndoEntry(
+          label,
+          beforeSnap,
+          captureEditSnapshot(),
+          'content',
+          { serverSynced: Boolean(data.historyEntry), historyEntryId: data.historyEntry?.id ?? null },
+        );
+        if (selectNodeId && state.workspaceMode === 'stage' && state.gizmo?.selected?.id !== selectNodeId && (!state.contentEditor || state.contentEditor.isAddModalOpen)) {
+          state.gizmo?.selectNode?.(selectNodeId);
+        }
+        renderMarkers();
+        renderCurrentFrame();
+        refreshWaveformPeaks().catch(() => {});
+        state.projectHub?.renderOutliner?.({ force: true, onlyIfVisible: true });
+        return data;
+      },
+      onSelectNode: (nodeId) => {
+        if (nodeId) state.gizmo?.selectNode?.(nodeId);
+      },
+      onOpenCollabTab: () => {
+        setRightTab('collab');
+      },
+      onAuditionFoley: (preset, btnEl, opts) => {
+        if (state.projectHub?.auditionFoley) {
+          return state.projectHub.auditionFoley(preset, btnEl, opts);
+        }
+        return false;
       },
       onStatus: (msg, isError = false) => setStatus(msg, isError),
     });
@@ -5346,6 +5622,17 @@ function bindEvents() {
         ev.preventDefault();
         state.collabPanel.closeMcpPopover();
       }
+      return;
+    }
+
+    if (state.contentEditor?.isAddModalOpen) {
+      if (!ev.isComposing && ev.keyCode !== 229) {
+        state.contentEditor.handleKeyDown(ev);
+      }
+      return;
+    }
+
+    if (state.contentEditor?.isTypingInside?.(ev.target)) {
       return;
     }
 
@@ -5795,7 +6082,7 @@ function bindEvents() {
             svgXmlBySrc: state.contentSvgXmlBySrc ?? {},
           });
         } catch (err) {
-          setStatus(`Content sidecar error: ${err?.message || 'invalid'}`, true);
+          setStatus(t('content.errContentSidecar', { error: err?.message || 'invalid' }), true);
         }
       }
       applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, data.layout);
@@ -5814,13 +6101,23 @@ function bindEvents() {
       setStatus('Applied timings sidecar');
     } else if (data.kind === 'content') {
       const nextContent = data.content ?? createEmptyContentSidecar();
-      state.contentSidecar = nextContent;
-      if (data.editability) {
-        state.editability = data.editability;
-      }
+      const nextVersion = typeof data.version === 'number' ? data.version : null;
+      if (nextVersion !== null && state.pendingLocalContentVersions.has(nextVersion)) return;
+      if (nextVersion !== null && nextVersion < getMaxContentVersion()) return;
+      const sseLoadSeq = state.loadSeq;
+      const applySeq = ++state.contentApplySeq;
+      if (nextVersion !== null) state.activeContentApplyVersions.set(applySeq, nextVersion);
       preloadBrowserContentSvgs(nextContent)
         .then((svgXmlBySrc) => {
-          if (state.contentSidecar !== nextContent) return;
+          state.activeContentApplyVersions.delete(applySeq);
+          if (state.loadSeq !== sseLoadSeq || state.contentApplySeq !== applySeq) return;
+          if (nextVersion !== null && state.pendingLocalContentVersions.has(nextVersion)) return;
+          if (nextVersion !== null && nextVersion < state.sceneVersion) return;
+          if (nextVersion !== null) state.sceneVersion = nextVersion;
+          state.contentSidecar = nextContent;
+          if (data.editability) {
+            state.editability = data.editability;
+          }
           state.contentSvgXmlBySrc = svgXmlBySrc;
           if (state.compCtx?.stage) {
             if (state.baseLayoutDefaults) {
@@ -5833,12 +6130,17 @@ function bindEvents() {
           }
           state.audioPreparedVersion = null;
           refreshWaveformPeaks();
+          state.contentEditor?.refresh({ reason: 'sse' });
+          state.projectHub?.renderOutliner?.({ force: true, onlyIfVisible: true });
           renderMarkers();
           renderCurrentFrame();
           setStatus('Applied content sidecar');
         })
         .catch((err) => {
-          setStatus(`Content sidecar error: ${err?.message || 'failed'}`, true);
+          state.activeContentApplyVersions.delete(applySeq);
+          if (state.loadSeq === sseLoadSeq && state.contentApplySeq === applySeq) {
+            setStatus(t('content.errContentSidecar', { error: err?.message || 'failed' }), true);
+          }
         });
     }
   });
@@ -5995,6 +6297,10 @@ function bindEvents() {
     if (state.boardCanvas) {
       state.boardCanvas.dispose();
       state.boardCanvas = null;
+    }
+    if (state.contentEditor) {
+      state.contentEditor.dispose();
+      state.contentEditor = null;
     }
     if (state.timelineEditor) {
       state.timelineEditor.dispose();

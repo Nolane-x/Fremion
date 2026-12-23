@@ -1373,7 +1373,7 @@ export function instrumentLatex(rawLatex, nodeId = 'math', opts = {}) {
   return { nfc, prepared, registry, orderedParts, aliasLists };
 }
 
-const RESERVED_KATEX_DOM_ID_RE = /^(?:fm-|scene|board|mode|timeline|collab|inspector|cmd|export|new-scene|undo|redo|play|audio|step|loop|safe|ripple|curve|qa|proxy|dope|stage|status|left-|right-|render-|frame-|scrubber|pin-|gizmo|tracker|character|spatial|markers|bounds|waveform|workspace|open-|lang-)/i;
+const RESERVED_KATEX_DOM_ID_RE = /^(?:fm-|scene|board|mode|timeline|collab|inspector|cmd|export|new-scene|undo|redo|play|audio|step|loop|safe|ripple|curve|qa|proxy|dope|stage|status|left-|right-|render-|frame-|scrubber|pin-|gizmo|tracker|character|spatial|markers|bounds|waveform|workspace|open-|lang-|content-|assets-|asset-copy-|panel-|import-|mastering-|outliner-|run-full-audit-btn|tl-|command-palette-|review-|project-hub-|color-|fill-|stroke-)/i;
 const SAFE_KATEX_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const SAFE_KATEX_DATA_VAL_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 

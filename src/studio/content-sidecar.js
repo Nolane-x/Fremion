@@ -46,6 +46,7 @@ const FOLEY_PRESET_SET = new Set(FOLEY_PRESETS);
 const VALID_CHARACTER_FPS_SET = new Set(VALID_CHARACTER_FPS);
 const VALID_EXPRESSION_SET = new Set(CHARACTER_EXPRESSIONS);
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const RESERVED_NODE_IDS = new Set(['stage_root', 'stage_hud']);
 
 const MAX_ADDED_NODES = 200;
 const MAX_SFX_CUES = 200;
@@ -227,6 +228,12 @@ function validateId(raw, label) {
   if (FORBIDDEN_KEYS.has(clean)) {
     throw makeError(400, `Forbidden ${label} "${clean}"`);
   }
+  if (RESERVED_NODE_IDS.has(clean)) {
+    throw makeError(400, `Reserved ${label} "${clean}"`);
+  }
+  if (/[\\/]/.test(clean)) {
+    throw makeError(400, `${label} must not contain "/" or "\\"`);
+  }
   if (/[\x00-\x1f\x7f]/.test(clean)) {
     throw makeError(400, `${label} must not contain control characters`);
   }
@@ -327,7 +334,7 @@ function validateSafeFontFamily(raw, label) {
  * Strictly rejects remote URLs, executable schemes, data URIs, `..` traversal,
  * backslashes, drive prefixes, and null bytes.
  */
-export function validateSafeLocalMediaSrc(raw, { requireSvgExt = false, label = 'src' } = {}) {
+export function validateSafeLocalMediaSrc(raw, { requireSvgExt = false, requireImageExt = false, label = 'src' } = {}) {
   if (typeof raw !== 'string') {
     throw makeError(400, `${label} must be a non-empty string`);
   }
@@ -383,11 +390,14 @@ export function validateSafeLocalMediaSrc(raw, { requireSvgExt = false, label = 
   const rest = clean.startsWith('/assets/')
     ? clean.slice('/assets/'.length)
     : clean.slice('/__scene_dir/'.length);
-  if (!rest) {
+  if (!rest || clean.endsWith('/')) {
     throw makeError(400, `${label} must point to a file path`);
   }
-  if (requireSvgExt && !clean.toLowerCase().endsWith('.svg')) {
+  if (requireSvgExt && !/\.svg$/i.test(clean)) {
     throw makeError(400, `${label} for svg node must end with ".svg"`);
+  }
+  if (requireImageExt && !/\.(png|jpe?g|webp|gif|svg)$/i.test(clean)) {
+    throw makeError(400, `${label} for image node must end with a valid image extension (.png, .jpg, .jpeg, .webp, .gif, .svg)`);
   }
   return clean;
 }
@@ -557,7 +567,7 @@ function validateAddedNode(raw, index) {
       out.doubleHeaded = raw.doubleHeaded;
     }
   } else if (kind === 'image') {
-    out.src = validateSafeLocalMediaSrc(raw.src, { label: `${label}.src` });
+    out.src = validateSafeLocalMediaSrc(raw.src, { requireImageExt: true, label: `${label}.src` });
     if (raw.width !== undefined) out.width = validateFiniteNumber(raw.width, `${label}.width`, { exclusiveMin: 0 });
     if (raw.height !== undefined) out.height = validateFiniteNumber(raw.height, `${label}.height`, { exclusiveMin: 0 });
     if (raw.grayscale !== undefined) out.grayscale = validateFiniteNumber(raw.grayscale, `${label}.grayscale`, { min: 0, max: 1 });
@@ -910,13 +920,7 @@ export function analyzeNodeEditability(node, contentSidecar = null) {
     };
   }
 
-  const candidates = getNodeIdCandidates(node);
-  const addedIdSet = new Set(
-    Array.isArray(contentSidecar?.addedNodes)
-      ? contentSidecar.addedNodes.map((n) => nfc(n?.id).trim()).filter(Boolean)
-      : [],
-  );
-  const isStudioAdded = node.meta?.studioAdded === true || candidates.some((id) => addedIdSet.has(id));
+  const isStudioAdded = node.meta?.studioAdded === true;
   if (isStudioAdded) {
     return {
       tier: 'studio-added',
@@ -1309,22 +1313,54 @@ function wireNodeTiming(timeline, node, spec, targetOpacity) {
   }
 }
 
+export function isOverrideKeyBlocked(key, blockedSet, node = null) {
+  if (!blockedSet || blockedSet.size === 0) return false;
+  if (blockedSet.has('*') || blockedSet.has(key)) return true;
+  if (key === 'color') {
+    const fillBlocked = blockedSet.has('fill');
+    const strokeBlocked = blockedSet.has('stroke');
+    if (fillBlocked && strokeBlocked) return true;
+    if (fillBlocked && node && Object.hasOwn(node, 'fill')) return true;
+    if (strokeBlocked && node?.constructor?.name === 'StickCharacterRig') return true;
+  } else if (key === 'scale') {
+    if (blockedSet.has('scaleX') || blockedSet.has('scaleY')) return true;
+  } else if (key === 'characterFps') {
+    if (blockedSet.has('fpsStep')) return true;
+  }
+  return false;
+}
+
 function applySingleNodeOverride(node, ov, backupMap, timeline, opts = {}) {
-  const { skipTiming = false, skipOpacity = false } = opts;
+  const { skipTiming = false, skipOpacity = false, blockedSet = null } = opts;
+  const isBlocked = (k) => isOverrideKeyBlocked(k, blockedSet, node);
+  if (isBlocked('*')) return;
+
+  const effectiveOv = {};
+  for (const [k, v] of Object.entries(ov)) {
+    if (isBlocked(k)) continue;
+    effectiveOv[k] = v;
+  }
+  if (Object.keys(effectiveOv).length === 0) return;
+
   const propKeys = [];
-  for (const k of Object.keys(ov)) {
+  for (const k of Object.keys(effectiveOv)) {
     if (k === 'enterAt' || k === 'enterDuration' || k === 'exitAt' || k === 'exitDuration' || k === 'ease') continue;
     if (skipOpacity && k === 'opacity') continue;
     propKeys.push(k);
     if (k === 'scale') {
-      propKeys.push('scaleX', 'scaleY');
+      if (!isBlocked('scaleX')) propKeys.push('scaleX');
+      if (!isBlocked('scaleY')) propKeys.push('scaleY');
     } else if (k === 'color') {
-      propKeys.push('fill', 'stroke');
+      if (!isBlocked('fill')) propKeys.push('fill');
+      if (!isBlocked('stroke')) propKeys.push('stroke');
     } else if (k === 'characterFps') {
-      propKeys.push('fpsStep');
+      if (!isBlocked('fpsStep')) propKeys.push('fpsStep');
     }
   }
-  backupNodeProps(backupMap, node, skipOpacity ? [...new Set([...propKeys, 'visible'])] : [...new Set([...propKeys, 'opacity', 'visible'])]);
+  const baseBackup = [];
+  if (!skipOpacity && !isBlocked('opacity')) baseBackup.push('opacity');
+  if (!isBlocked('visible')) baseBackup.push('visible');
+  backupNodeProps(backupMap, node, [...new Set([...propKeys, ...baseBackup])]);
 
   const setProp = (prop, val) => {
     node[prop] = val;
@@ -1333,56 +1369,58 @@ function applySingleNodeOverride(node, ov, backupMap, timeline, opts = {}) {
     }
   };
 
-  if (ov.text !== undefined && typeof node.text === 'string') {
-    setProp('text', nfc(ov.text));
+  if (effectiveOv.text !== undefined && typeof node.text === 'string') {
+    setProp('text', nfc(effectiveOv.text));
     if ('_layoutSignature' in node) node._layoutSignature = '';
   }
-  if (ov.latex !== undefined && typeof node.latex === 'string') {
-    setProp('latex', nfc(ov.latex));
+  if (effectiveOv.latex !== undefined && typeof node.latex === 'string') {
+    setProp('latex', nfc(effectiveOv.latex));
     if ('_domSignature' in node) node._domSignature = '';
     if ('_renderedSignature' in node) node._renderedSignature = '';
   }
-  if (ov.fill !== undefined) setProp('fill', ov.fill);
-  if (ov.stroke !== undefined) setProp('stroke', ov.stroke);
-  if (ov.color !== undefined) {
-    setProp('color', ov.color);
-    if (Object.hasOwn(node, 'fill') && ov.fill === undefined) setProp('fill', ov.color);
-    if (Object.hasOwn(node, 'stroke') && ov.stroke === undefined && node.constructor?.name === 'StickCharacterRig') {
-      setProp('stroke', ov.color);
+  if (effectiveOv.fill !== undefined) setProp('fill', effectiveOv.fill);
+  if (effectiveOv.stroke !== undefined) setProp('stroke', effectiveOv.stroke);
+  if (effectiveOv.color !== undefined) {
+    setProp('color', effectiveOv.color);
+    if (Object.hasOwn(node, 'fill') && effectiveOv.fill === undefined && !isBlocked('fill')) {
+      setProp('fill', effectiveOv.color);
+    }
+    if (Object.hasOwn(node, 'stroke') && effectiveOv.stroke === undefined && !isBlocked('stroke') && node.constructor?.name === 'StickCharacterRig') {
+      setProp('stroke', effectiveOv.color);
     }
   }
-  if (ov.strokeWidth !== undefined) setProp('strokeWidth', ov.strokeWidth);
-  if (ov.fontSize !== undefined) {
-    setProp('fontSize', ov.fontSize);
+  if (effectiveOv.strokeWidth !== undefined) setProp('strokeWidth', effectiveOv.strokeWidth);
+  if (effectiveOv.fontSize !== undefined) {
+    setProp('fontSize', effectiveOv.fontSize);
     if ('_domSignature' in node) node._domSignature = '';
     if ('_renderedSignature' in node) node._renderedSignature = '';
     if ('_layoutSignature' in node) node._layoutSignature = '';
   }
-  if (ov.x !== undefined) setProp('x', ov.x);
-  if (ov.y !== undefined) setProp('y', ov.y);
-  if (ov.rotation !== undefined) setProp('rotation', ov.rotation);
-  if (ov.scale !== undefined) {
-    setProp('scaleX', ov.scale);
-    setProp('scaleY', ov.scale);
+  if (effectiveOv.x !== undefined) setProp('x', effectiveOv.x);
+  if (effectiveOv.y !== undefined) setProp('y', effectiveOv.y);
+  if (effectiveOv.rotation !== undefined) setProp('rotation', effectiveOv.rotation);
+  if (effectiveOv.scale !== undefined) {
+    setProp('scaleX', effectiveOv.scale);
+    setProp('scaleY', effectiveOv.scale);
   }
-  if (ov.scaleX !== undefined) setProp('scaleX', ov.scaleX);
-  if (ov.scaleY !== undefined) setProp('scaleY', ov.scaleY);
-  if (ov.zIndex !== undefined) setProp('zIndex', ov.zIndex);
-  if (ov.opacity !== undefined && !skipOpacity) setProp('opacity', ov.opacity);
-  if (ov.visible !== undefined) setProp('visible', ov.visible);
-  if (ov.pose !== undefined && typeof node.setPose === 'function') {
-    node.setPose(ov.pose);
+  if (effectiveOv.scaleX !== undefined) setProp('scaleX', effectiveOv.scaleX);
+  if (effectiveOv.scaleY !== undefined) setProp('scaleY', effectiveOv.scaleY);
+  if (effectiveOv.zIndex !== undefined) setProp('zIndex', effectiveOv.zIndex);
+  if (effectiveOv.opacity !== undefined && !skipOpacity) setProp('opacity', effectiveOv.opacity);
+  if (effectiveOv.visible !== undefined) setProp('visible', effectiveOv.visible);
+  if (effectiveOv.pose !== undefined && typeof node.setPose === 'function') {
+    node.setPose(effectiveOv.pose);
     if (node._initialState && typeof node._initialState === 'object') {
       node._initialState.pose = node.pose;
     }
   }
-  if (ov.expression !== undefined) {
-    setProp('expression', ov.expression);
+  if (effectiveOv.expression !== undefined) {
+    setProp('expression', effectiveOv.expression);
     if (Object.hasOwn(node, 'showExpression')) setProp('showExpression', true);
   }
-  if (ov.characterFps !== undefined) {
-    setProp('characterFps', ov.characterFps);
-    setProp('fpsStep', ov.characterFps);
+  if (effectiveOv.characterFps !== undefined) {
+    setProp('characterFps', effectiveOv.characterFps);
+    setProp('fpsStep', effectiveOv.characterFps);
   }
 
   if (typeof node.invalidateBounds === 'function') {
@@ -1390,8 +1428,10 @@ function applySingleNodeOverride(node, ov, backupMap, timeline, opts = {}) {
   }
 
   if (!skipTiming) {
-    const targetOpacity = ov.opacity !== undefined ? ov.opacity : (Number.isFinite(node.opacity) ? node.opacity : 1);
-    wireNodeTiming(timeline, node, ov, targetOpacity);
+    const targetOpacity = effectiveOv.opacity !== undefined
+      ? effectiveOv.opacity
+      : (Number.isFinite(node.opacity) ? node.opacity : 1);
+    wireNodeTiming(timeline, node, effectiveOv, targetOpacity);
   }
 }
 
@@ -1453,9 +1493,14 @@ export function applyContentSidecar(stage, timeline, sidecar, opts = {}) {
     if (targets.length === 0) continue;
     for (const node of targets) {
       const isStudioAdded = studioAddedDelayedEnter.has(node);
+      const editability = isStudioAdded ? null : analyzeNodeEditability(node, validated);
+      const blockedSet = editability?.tier === 'imperative-guarded'
+        ? new Set(editability.blockedFields || [])
+        : null;
       applySingleNodeOverride(node, ov, backupMap, timeline, {
         skipTiming: isStudioAdded,
         skipOpacity: isStudioAdded && studioAddedDelayedEnter.get(node) === true,
+        blockedSet,
       });
     }
     overriddenIds.push(nodeId);

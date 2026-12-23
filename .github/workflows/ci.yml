@@ -641,7 +641,8 @@ jobs:
             test/w10m4.project-hub-export.test.js \
             test/w11m2.board-canvas.test.js \
             test/w11m3.content-render.integration.test.js \
-            test/w11m4.timeline-crud-ui.test.js
+            test/w11m4.timeline-crud-ui.test.js \
+            test/w11m5.content-editor-ui.test.js
 
   windows-desktop:
     name: Windows Desktop Studio EXE (windows-latest / Node 22)
