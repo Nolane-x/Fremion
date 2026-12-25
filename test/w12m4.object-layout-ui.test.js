@@ -524,8 +524,8 @@ describe('W12-M4: Object & Layer Workspace + Composition Guides UI (Headless Chr
         await sleep(120);
         const panRes = await cdp.evaluate(() => ({
           panX: document.getElementById('stage-scale-box')?.style.getPropertyValue('--fm-vp-pan-x') || '',
-          playPressed: document.getElementById('play-pause-btn')?.getAttribute('aria-pressed') || 'false',
-          playText: document.getElementById('play-pause-btn')?.textContent || '',
+          playPressed: document.getElementById('play-btn')?.getAttribute('aria-pressed') || 'false',
+          playText: document.getElementById('play-btn')?.textContent || '',
         }));
         assert.equal(marqueeDuringPan, true, 'Marquee box MUST stay hidden during Space+Drag pan');
         assert.equal(panRes.panX, '60px', `Space+Drag must pan stage viewport by +60px, got "${panRes.panX}"`);

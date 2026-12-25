@@ -46,6 +46,10 @@ import { SequencePanelController } from '/w12/sequence-panel.js';
 import { PreviewTheaterController } from '/w12/preview-theater.js';
 import { ObjectWorkspaceController } from '/w12/object-workspace.js';
 import { CompositionGuidesController } from '/w12/composition-guides.js';
+import { AssetBrowserV2Controller } from '/w12/asset-browser-v2.js';
+import { ComponentLibraryController } from '/w12/component-library-panel.js';
+import { DesignSystemPanelController } from '/w12/design-system-panel.js';
+import { applyDesignSystemSidecar } from '/src/studio/w12/sidecars/design-tokens-eval.js';
 import {
   analyzeNodeEditability,
   applyContentSidecar,
@@ -305,6 +309,10 @@ const state = {
   previewTheater: null,
   objectWorkspace: null,
   compositionGuides: null,
+  assetBrowserV2: null,
+  componentLibrary: null,
+  designSystemPanel: null,
+  designSystemDoc: null,
   lastSnappedDragPatch: null,
   boardCanvas: null,
   boardError: null,
@@ -2947,6 +2955,9 @@ function updateLanguageUi() {
   state.previewTheater?.refreshLanguage?.();
   state.objectWorkspace?.refreshLanguage?.();
   state.compositionGuides?.refreshLanguage?.();
+  state.assetBrowserV2?.refreshLanguage?.();
+  state.componentLibrary?.refreshLanguage?.();
+  state.designSystemPanel?.refreshLanguage?.();
   if (state.projectHub) {
     state.projectHub.refreshI18n();
   } else {
@@ -3035,6 +3046,33 @@ function buildPaletteCommands() {
       keywords: buildBilingualKeywords('seq.cmdOpen', 'sequence shot chapter trinh tu canh quay'),
       run: () => {
         state.sequencePanel?.open?.({ restoreFocusEl: document.activeElement });
+      },
+    },
+    {
+      id: 'open-asset-manager-v2',
+      groupLabel: gScenes,
+      label: t('w12.assets.title'),
+      keywords: buildBilingualKeywords('w12.assets.title', 'asset media manager import library tai nguyen'),
+      run: () => {
+        state.assetBrowserV2?.open?.({ restoreFocusEl: document.activeElement });
+      },
+    },
+    {
+      id: 'open-component-library',
+      groupLabel: gScenes,
+      label: t('w12.comp.title'),
+      keywords: buildBilingualKeywords('w12.comp.title', 'component template library variant mau tai su dung'),
+      run: () => {
+        state.componentLibrary?.open?.({ restoreFocusEl: document.activeElement });
+      },
+    },
+    {
+      id: 'open-design-system',
+      groupLabel: gScenes,
+      label: t('w12.ds.title'),
+      keywords: buildBilingualKeywords('w12.ds.title', 'design system style token theme palette thiet ke'),
+      run: () => {
+        state.designSystemPanel?.open?.({ restoreFocusEl: document.activeElement });
       },
     },
     {
@@ -4061,6 +4099,7 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
   }
   await state.objectWorkspace?.loadWorkspace?.({ sceneKey: state.sceneMeta?.relPath || state.sceneMeta?.id || '' }).catch(() => {});
   state.compositionGuides?.syncFromWorkspace?.();
+  await state.designSystemPanel?.load?.().catch(() => {});
   state.projectHub?.onSceneLoaded?.({ preserveFrame });
   state.contentEditor?.setSelectedNode?.(state.gizmo?.selected?.kind === 'node' ? state.gizmo.selected.id : null);
   state.contentEditor?.refresh?.({ force: true, resetDirty: true });
@@ -4098,6 +4137,9 @@ function applyTimelineMetaUpdate(meta) {
           applyContentSidecar(state.compCtx.stage, tl, state.contentSidecar, {
             svgXmlBySrc: state.contentSvgXmlBySrc ?? {},
           });
+        }
+        if (state.designSystemDoc && state.compCtx?.stage) {
+          applyDesignSystemSidecar(state.compCtx.stage, state.designSystemDoc);
         }
         if (state.layoutSidecar && state.compCtx?.stage) {
           applyLayoutToStage(state.compCtx.stage, tl, state.layoutSidecar);
@@ -6083,6 +6125,13 @@ function initStudioControllers() {
       }),
       getObjectWorkspace: () => state.objectWorkspace,
       onCommitLayoutPatch: commitW12LayoutBatch,
+      onSpacePanStart: () => {
+        if (state._spaceToggledPlay) {
+          state._spaceToggledPlay = false;
+          if (state._spaceTogglePrevPlaying) startPlayback();
+          else pausePlayback();
+        }
+      },
       onStatus: (msg, isError = false) => setStatus(msg, isError),
     });
   }
@@ -6286,6 +6335,153 @@ function initStudioControllers() {
         return false;
       },
       onStatus: (msg, isError = false) => setStatus(msg, isError),
+    });
+  }
+
+  if (!state.assetBrowserV2) {
+    state.assetBrowserV2 = new AssetBrowserV2Controller({
+      panelRegistry: state.panelRegistry,
+      buildHeaders: buildCreatorHeaders,
+      getActiveProjectId: () => state.sceneMeta?.projectId || null,
+      legacyAssetsPanelEl: document.getElementById('left-panel-assets'),
+      onStatus: (msg, severity) => setStatus(msg, severity === 'error'),
+      onInsertAsset: async (asset) => {
+        if (asset.kind !== 'svg' && asset.kind !== 'image') {
+          throw new Error(t('w12.assets.insertNonVisualTip'));
+        }
+        const current = state.contentSidecar ? clonePlainJson(state.contentSidecar) : createEmptyContentSidecar();
+        const nextNodes = Array.isArray(current.addedNodes) ? [...current.addedNodes] : [];
+        const baseId = `asset_${String(asset.name || 'item').replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 24)}`;
+        let nodeId = baseId;
+        let idx = 1;
+        const used = new Set(nextNodes.map((n) => n.id));
+        while (used.has(nodeId)) {
+          idx += 1;
+          nodeId = `${baseId}_${idx}`;
+        }
+        const srcUrl = asset.url || (asset.relPath?.startsWith('assets/') ? `/${asset.relPath}` : `/__scene_dir/${asset.relPath}`);
+        const enterAt = state.fps > 0 ? Math.round(((state.currentFrame || 0) / state.fps) * 1000) / 1000 : 0;
+        if (asset.kind === 'svg') {
+          nextNodes.push({ id: nodeId, kind: 'svg', src: srcUrl, x: 0, y: 0, height: 180, enterAt });
+        } else if (asset.kind === 'image') {
+          nextNodes.push({ id: nodeId, kind: 'image', src: srcUrl, x: 0, y: 0, width: 420, enterAt });
+        }
+        const res = await fetch('/api/content', {
+          method: 'POST',
+          headers: buildCreatorHeaders(),
+          body: JSON.stringify({ ...current, addedNodes: nextNodes }),
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.error || `HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        if (data.content) {
+          state.contentSidecar = data.content;
+          if (state.compCtx?.stage) {
+            const svgMap = await preloadBrowserContentSvgs(data.content);
+            state.contentSvgXmlBySrc = svgMap;
+            applyContentSidecar(state.compCtx.stage, state.compCtx.timeline, data.content, { svgXmlBySrc: svgMap });
+            if (state.designSystemDoc) {
+              applyDesignSystemSidecar(state.compCtx.stage, state.designSystemDoc);
+            }
+            if (state.layoutSidecar) {
+              applyLayoutToStage(state.compCtx.stage, state.compCtx.timeline, state.layoutSidecar);
+            }
+            state.compCtx.timeline?.bake?.();
+            renderCurrentFrame();
+          }
+        }
+      },
+    });
+  }
+
+  if (!state.componentLibrary) {
+    state.componentLibrary = new ComponentLibraryController({
+      panelRegistry: state.panelRegistry,
+      buildHeaders: buildCreatorHeaders,
+      getActiveProjectId: () => state.sceneMeta?.projectId || null,
+      onStatus: (msg, severity) => setStatus(msg, severity === 'error'),
+      getSelectedNodeSnapshot: () => {
+        const selId = state.gizmo?.selected?.kind === 'node' ? state.gizmo.selected.id : null;
+        if (!selId) return null;
+        const fromContent = (state.contentSidecar?.addedNodes || []).find((n) => n.id === selId);
+        if (fromContent) {
+          const { id: _i, meta: _m, ...rest } = clonePlainJson(fromContent);
+          return rest;
+        }
+        const node = state.objectWorkspace?.findNodeById?.(selId);
+        if (!node) return null;
+        if (typeof node.text === 'string') {
+          return {
+            kind: 'text',
+            text: nfc(node.text),
+            fontSize: Number.isFinite(node.fontSize) ? node.fontSize : 36,
+            color: typeof node.color === 'string' ? node.color : '#F5F5F7',
+            x: Number.isFinite(node.x) ? node.x : 0,
+            y: Number.isFinite(node.y) ? node.y : 0,
+            enterAt: state.fps > 0 ? Math.round(((state.currentFrame || 0) / state.fps) * 1000) / 1000 : 0,
+          };
+        }
+        return {
+          kind: 'rect',
+          width: Number.isFinite(node.width) ? node.width : 260,
+          height: Number.isFinite(node.height) ? node.height : 140,
+          fill: typeof node.fill === 'string' ? node.fill : '#18181F',
+          stroke: typeof node.stroke === 'string' ? node.stroke : '#EAB308',
+          strokeWidth: Number.isFinite(node.strokeWidth) ? node.strokeWidth : 2,
+          x: Number.isFinite(node.x) ? node.x : 0,
+          y: Number.isFinite(node.y) ? node.y : 0,
+          enterAt: state.fps > 0 ? Math.round(((state.currentFrame || 0) / state.fps) * 1000) / 1000 : 0,
+        };
+      },
+      getLinkedInstances: () => (state.contentSidecar?.addedNodes || []).filter((n) => Boolean(n.meta?.componentRef)),
+      onAfterSceneMutation: async () => {
+        const res = await fetch('/api/content', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => ({}));
+        if (data.content) {
+          state.contentSidecar = data.content;
+          if (state.compCtx?.stage) {
+            const svgMap = await preloadBrowserContentSvgs(data.content);
+            state.contentSvgXmlBySrc = svgMap;
+            applyContentSidecar(state.compCtx.stage, state.compCtx.timeline, data.content, { svgXmlBySrc: svgMap });
+            if (state.designSystemDoc) {
+              applyDesignSystemSidecar(state.compCtx.stage, state.designSystemDoc);
+            }
+            if (state.layoutSidecar) {
+              applyLayoutToStage(state.compCtx.stage, state.compCtx.timeline, state.layoutSidecar);
+            }
+            state.compCtx.timeline?.bake?.();
+            renderCurrentFrame();
+          }
+          state.projectHub?.renderOutliner?.({ force: true, onlyIfVisible: true });
+        }
+      },
+    });
+  }
+
+  if (!state.designSystemPanel) {
+    state.designSystemPanel = new DesignSystemPanelController({
+      panelRegistry: state.panelRegistry,
+      buildHeaders: buildCreatorHeaders,
+      getActiveProjectId: () => state.sceneMeta?.projectId || null,
+      getStage: () => state.compCtx?.stage ?? null,
+      getSelectedNodeIds: () => {
+        const multi = state.objectWorkspace?.getSelectedIds?.();
+        if (Array.isArray(multi) && multi.length > 0) return multi;
+        const single = state.gizmo?.selected?.kind === 'node' ? state.gizmo.selected.id : null;
+        return single ? [single] : [];
+      },
+      onDesignSystemApplied: (doc) => {
+        state.designSystemDoc = doc || null;
+        if (doc && state.compCtx?.stage) {
+          applyDesignSystemSidecar(state.compCtx.stage, doc);
+          state.compCtx.timeline?.bake?.();
+          renderCurrentFrame();
+        }
+      },
+      onStatus: (msg, severity) => setStatus(msg, severity === 'error'),
     });
   }
 
@@ -6753,7 +6949,10 @@ function bindEvents() {
       if (tag === 'button' || tag === 'a' || isToggleInput || role === 'button' || role === 'tab' || role === 'menuitem') return;
       ev.preventDefault();
       if (!ev.repeat) {
-        state._spaceDownForPlay = true;
+        state._spaceTogglePrevPlaying = state.isPlaying;
+        state._spaceToggledPlay = true;
+        if (state.isPlaying) pausePlayback();
+        else startPlayback();
       }
     } else if (rawKey === 'ArrowLeft') {
       if (isRangeInput) return;
@@ -6796,16 +6995,11 @@ function bindEvents() {
 
   window.addEventListener('keyup', (ev) => {
     if (ev.key !== ' ' && ev.code !== 'Space') return;
-    if (!state._spaceDownForPlay) return;
-    state._spaceDownForPlay = false;
-    if (state.workspaceMode !== 'stage') return;
-    if (state.compositionGuides?.consumeSpacePan?.()) return;
-    if (state.isPlaying) pausePlayback();
-    else startPlayback();
+    state._spaceToggledPlay = false;
   });
 
   window.addEventListener('blur', () => {
-    state._spaceDownForPlay = false;
+    state._spaceToggledPlay = false;
   });
 
   dom.sceneSwitcher?.addEventListener('change', async () => {
@@ -7326,6 +7520,15 @@ function bindEvents() {
     }
     state.objectWorkspace?.handleServerUpdate?.(info || {});
   });
+  es.addEventListener('assets-updated', () => {
+    state.assetBrowserV2?.handleServerUpdate?.();
+  });
+  es.addEventListener('components-updated', () => {
+    state.componentLibrary?.handleServerUpdate?.();
+  });
+  es.addEventListener('design-system-updated', () => {
+    state.designSystemPanel?.handleServerUpdate?.();
+  });
   es.addEventListener('scene-created', () => {
     refreshSceneList().catch(() => {});
   });
@@ -7410,6 +7613,18 @@ function bindEvents() {
     if (state.objectWorkspace) {
       state.objectWorkspace.dispose();
       state.objectWorkspace = null;
+    }
+    if (state.assetBrowserV2) {
+      state.assetBrowserV2.dispose();
+      state.assetBrowserV2 = null;
+    }
+    if (state.componentLibrary) {
+      state.componentLibrary.dispose();
+      state.componentLibrary = null;
+    }
+    if (state.designSystemPanel) {
+      state.designSystemPanel.dispose();
+      state.designSystemPanel = null;
     }
     if (state.eventSource) {
       try {

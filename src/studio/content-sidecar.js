@@ -112,6 +112,7 @@ const ALLOWED_COMMON_NODE_KEYS = new Set([
   'exitAt',
   'exitDuration',
   'ease',
+  'meta',
 ]);
 
 const ALLOWED_NODE_KEYS_BY_KIND = Object.freeze({
@@ -313,7 +314,14 @@ function validateSafeText(raw, label, { allowEmpty = true, maxLen = MAX_TEXT_LEN
   return clean;
 }
 
-function validateSafeFontFamily(raw, label) {
+const BANNED_FONT_FAMILY_RE = /\bgeorgia\b/i;
+
+export function isBannedFontFamily(raw) {
+  if (typeof raw !== 'string') return false;
+  return BANNED_FONT_FAMILY_RE.test(nfc(raw));
+}
+
+export function assertSafeFontFamily(raw, label = 'fontFamily') {
   if (typeof raw !== 'string') {
     throw makeError(400, `${label} must be a string`);
   }
@@ -321,13 +329,17 @@ function validateSafeFontFamily(raw, label) {
   if (!clean || clean.length > MAX_COLOR_LEN) {
     throw makeError(400, `${label} must be a non-empty font token`);
   }
-  if (/\bgeorgia\b/i.test(clean)) {
+  if (isBannedFontFamily(clean)) {
     throw makeError(400, `${label} must not reference Georgia (missing Vietnamese diacritics)`);
   }
   if (/[\x00-\x1f\x7f;{}()<>]/.test(clean)) {
     throw makeError(400, `${label} contains disallowed characters`);
   }
   return clean;
+}
+
+function validateSafeFontFamily(raw, label) {
+  return assertSafeFontFamily(raw, label);
 }
 
 /**
@@ -492,6 +504,61 @@ function validateAddedNode(raw, index) {
   }
   if (raw.zIndex !== undefined) out.zIndex = validateFiniteNumber(raw.zIndex, `${label}.zIndex`);
   validateTimingFields(raw, out, label);
+
+  if (raw.meta !== undefined && raw.meta !== null) {
+    if (!isPlainObject(raw.meta)) {
+      throw makeError(400, `${label}.meta must be a plain object`);
+    }
+    assertAllowedKeys(raw.meta, new Set(['componentRef']), `${label}.meta`);
+    const metaOut = {};
+    if (raw.meta.componentRef !== undefined && raw.meta.componentRef !== null) {
+      if (!isPlainObject(raw.meta.componentRef)) {
+        throw makeError(400, `${label}.meta.componentRef must be a plain object`);
+      }
+      assertAllowedKeys(
+        raw.meta.componentRef,
+        new Set(['componentId', 'version', 'variantId', 'localOverrides']),
+        `${label}.meta.componentRef`,
+      );
+      const refId = validateId(raw.meta.componentRef.componentId, `${label}.meta.componentRef.componentId`);
+      if (raw.meta.componentRef.version !== undefined) {
+        if (!Number.isInteger(raw.meta.componentRef.version) || raw.meta.componentRef.version < 1) {
+          throw makeError(400, `${label}.meta.componentRef.version must be a positive integer`);
+        }
+      }
+      const refVer = raw.meta.componentRef.version ?? 1;
+      const refVar = raw.meta.componentRef.variantId === null || raw.meta.componentRef.variantId === undefined
+        ? null
+        : validateId(raw.meta.componentRef.variantId, `${label}.meta.componentRef.variantId`);
+      const localOverrides = {};
+      if (raw.meta.componentRef.localOverrides !== undefined && raw.meta.componentRef.localOverrides !== null) {
+        if (!isPlainObject(raw.meta.componentRef.localOverrides)) {
+          throw makeError(400, `${label}.meta.componentRef.localOverrides must be a plain object`);
+        }
+        const allowedForKind = new Set([...ALLOWED_NODE_KEYS_BY_KIND[kind]].filter((k) => k !== 'id' && k !== 'meta' && k !== 'kind'));
+        for (const [ok, ov] of Object.entries(raw.meta.componentRef.localOverrides)) {
+          if (FORBIDDEN_KEYS.has(ok)) {
+            throw makeError(400, `Forbidden key "${ok}" in ${label}.meta.componentRef.localOverrides`);
+          }
+          if (!allowedForKind.has(ok)) {
+            throw makeError(400, `Disallowed override key "${ok}" for kind "${kind}" in ${label}.meta.componentRef.localOverrides`);
+          }
+          if (ov === undefined) continue;
+          localOverrides[ok] = ov;
+        }
+        // Reuse full field-level validation for every override key against the node's own kind
+        if (Object.keys(localOverrides).length > 0) {
+          const synthetic = { ...raw, ...localOverrides };
+          delete synthetic.meta;
+          validateAddedNode(synthetic, index);
+        }
+      }
+      metaOut.componentRef = { componentId: refId, version: refVer, variantId: refVar, localOverrides };
+    }
+    if (Object.keys(metaOut).length > 0) {
+      out.meta = metaOut;
+    }
+  }
 
   if (kind === 'text') {
     out.text = validateSafeText(raw.text, `${label}.text`, { allowEmpty: true });

@@ -38,7 +38,12 @@ import {
   applyWorkspaceSidecar,
   validateWorkspaceSidecar,
 } from '../studio/w12/sidecars/layout-guides-eval.js';
+import {
+  applyDesignSystemSidecar,
+  validateDesignSystemDoc,
+} from '../studio/w12/sidecars/design-tokens-eval.js';
 import { canonicalizePath } from '../studio/board-store.js';
+import { parseSafeJson } from '../studio/w12/project-store.js';
 import {
   CHROME_SLOT_PORTS,
   DEFAULT_CDP_COMMAND_TIMEOUT_MS,
@@ -792,18 +797,39 @@ async function preloadContentSvgXmlMap(contentSidecar, { sceneDir, repoRoot = RE
 }
 
 async function readAndValidateSidecarFile(filePath, kind, label = `${kind} sidecar`, opts = {}) {
+  const st = await fs.lstat(filePath);
+  if (st.isSymbolicLink()) {
+    throw new Error(`Forbidden symlink for ${label}: "${filePath}"`);
+  }
+  if (!st.isFile()) {
+    throw new Error(`${label} "${filePath}" is not a regular file`);
+  }
+  if (st.nlink > 1) {
+    throw new Error(`Forbidden hardlink for ${label}: "${filePath}"`);
+  }
+  if (opts.allowedDir) {
+    const realFile = canonicalizePath(filePath);
+    const realBase = canonicalizePath(opts.allowedDir);
+    const normFile = (process.platform === 'win32' || process.platform === 'darwin') ? realFile.toLowerCase() : realFile;
+    const normBase = (process.platform === 'win32' || process.platform === 'darwin') ? realBase.toLowerCase() : realBase;
+    const sep = normBase.endsWith(path.sep) ? '' : path.sep;
+    if (normFile === normBase || !normFile.startsWith(normBase + sep)) {
+      throw new Error(`Forbidden ${label} path escaping "${opts.allowedDir}": "${filePath}"`);
+    }
+  }
   const rawBytes = await fs.readFile(filePath);
   const rawText = rawBytes.toString('utf8');
   let parsed;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = parseSafeJson(rawText, label);
   } catch (err) {
-    throw new SyntaxError(`Malformed JSON in ${label} "${filePath}": ${err?.message || err}`);
+    throw new SyntaxError(`Malformed or unsafe JSON in ${label} "${filePath}": ${err?.message || err}`);
   }
   let validated;
   if (kind === 'layout') validated = validateLayoutSidecar(parsed, opts);
   else if (kind === 'content') validated = validateContentSidecar(parsed, opts);
   else if (kind === 'workspace') validated = validateWorkspaceSidecar(parsed);
+  else if (kind === 'designSystem') validated = validateDesignSystemDoc(parsed);
   else validated = validateTimingsSidecar(parsed);
   const sha256 = crypto.createHash('sha256').update(rawBytes).digest('hex');
   return { path: filePath, data: validated, sha256 };
@@ -834,7 +860,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     ...(options.deferNearClip === true ? { deferNearClip: true } : {}),
   };
 
-  const kindLabel = (k) => (k === 'layout' ? 'Layout' : (k === 'content' ? 'Content' : (k === 'workspace' ? 'Workspace' : 'Timings')));
+  const kindLabel = (k) => (k === 'layout' ? 'Layout' : (k === 'content' ? 'Content' : (k === 'workspace' ? 'Workspace' : (k === 'designSystem' ? 'DesignSystem' : 'Timings'))));
 
   const resolveSingle = async (kind) => {
     const explicitOpt = options[kind];
@@ -858,6 +884,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
       if (kind === 'layout') validated = validateLayoutSidecar(explicitOpt, layoutValidationOpts);
       else if (kind === 'content') validated = validateContentSidecar(explicitOpt);
       else if (kind === 'workspace') validated = validateWorkspaceSidecar(explicitOpt);
+      else if (kind === 'designSystem') validated = validateDesignSystemDoc(explicitOpt);
       else validated = validateTimingsSidecar(explicitOpt);
       const sha256 = crypto.createHash('sha256').update(JSON.stringify(validated)).digest('hex');
       return { path: null, data: validated, sha256, source: 'inline' };
@@ -880,12 +907,15 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
       const absExplicit = path.resolve(rawPath);
       let st;
       try {
-        st = await fs.stat(absExplicit);
+        st = await fs.lstat(absExplicit);
       } catch (err) {
         throw new Error(
           `${kindLabel(kind)} sidecar not found (${err?.code || 'ENOENT'}): "${absExplicit}"`,
           { cause: err },
         );
+      }
+      if (st.isSymbolicLink()) {
+        throw new Error(`Forbidden symlink for ${kindLabel(kind)} sidecar: "${absExplicit}"`);
       }
       if (!st.isFile()) {
         throw new Error(`${kindLabel(kind)} sidecar "${absExplicit}" is not a regular file`);
@@ -894,24 +924,62 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
       return { ...loaded, source: 'explicit' };
     }
 
+    if (kind === 'designSystem') {
+      const candidates = [
+        { filePath: resolveSidecarPath(absScenePath, 'design-system'), allowedDir: sceneDir },
+        { filePath: path.join(sceneDir, 'design-system.json'), allowedDir: sceneDir },
+      ];
+      const parentDir = path.dirname(sceneDir);
+      if (parentDir !== sceneDir) {
+        try {
+          await fs.access(path.join(parentDir, 'fremion.project.json'));
+          candidates.push({ filePath: path.join(parentDir, 'design-system.json'), allowedDir: parentDir });
+        } catch {
+          // parent is not a project root
+        }
+      }
+      for (const candidate of candidates) {
+        try {
+          await fs.lstat(candidate.filePath);
+          const loaded = await readAndValidateSidecarFile(
+            candidate.filePath,
+            'designSystem',
+            'auto-discovered design system sidecar',
+            { ...layoutValidationOpts, allowedDir: candidate.allowedDir },
+          );
+          return { ...loaded, source: 'auto' };
+        } catch (err) {
+          if (err?.code === 'ENOENT') continue;
+          throw err;
+        }
+      }
+      return { path: null, data: null, sha256: null, source: 'none' };
+    }
+
     const autoPath = resolveSidecarPath(absScenePath, kind);
     try {
-      await fs.access(autoPath);
+      await fs.lstat(autoPath);
     } catch (err) {
       if (err?.code === 'ENOENT') {
         return { path: null, data: null, sha256: null, source: 'none' };
       }
       throw err;
     }
-    const loaded = await readAndValidateSidecarFile(autoPath, kind, `auto-discovered ${kind} sidecar`, layoutValidationOpts);
+    const loaded = await readAndValidateSidecarFile(
+      autoPath,
+      kind,
+      `auto-discovered ${kind} sidecar`,
+      { ...layoutValidationOpts, allowedDir: sceneDir },
+    );
     return { ...loaded, source: 'auto' };
   };
 
-  const [layoutRes, timingsRes, contentRes, workspaceRes] = await Promise.all([
+  const [layoutRes, timingsRes, contentRes, workspaceRes, designSystemRes] = await Promise.all([
     resolveSingle('layout'),
     resolveSingle('timings'),
     resolveSingle('content'),
     resolveSingle('workspace'),
+    resolveSingle('designSystem'),
   ]);
 
   const contentSvgXmlBySrc = contentRes.data
@@ -935,6 +1003,10 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     workspacePath: workspaceRes.path,
     workspaceSha256: workspaceRes.sha256,
     workspaceSource: workspaceRes.source,
+    designSystem: designSystemRes.data,
+    designSystemPath: designSystemRes.path,
+    designSystemSha256: designSystemRes.sha256,
+    designSystemSource: designSystemRes.source,
     contentSvgXmlBySrc,
   };
 }
@@ -948,6 +1020,7 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
   const opts = sidecars && typeof sidecars === 'object' ? sidecars : {};
   const rawTimings = opts.timingsSidecar ?? opts.timings ?? null;
   const rawContent = opts.contentSidecar ?? opts.content ?? null;
+  const rawDesignSystem = opts.designSystemSidecar ?? opts.designSystem ?? null;
   const rawLayout = opts.layoutSidecar ?? opts.layout ?? null;
   const rawWorkspace = opts.workspaceSidecar ?? opts.workspace ?? null;
   const svgXmlBySrc = opts.contentSvgXmlBySrc ?? opts.svgXmlBySrc ?? {};
@@ -968,6 +1041,14 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
     }
   }
 
+  let appliedDesignSystem = null;
+  if (rawDesignSystem && typeof rawDesignSystem === 'object') {
+    appliedDesignSystem = validateDesignSystemDoc(rawDesignSystem);
+    if (stage) {
+      applyDesignSystemSidecar(stage, appliedDesignSystem);
+    }
+  }
+
   let appliedLayout = null;
   if (rawLayout && typeof rawLayout === 'object') {
     appliedLayout = validateLayoutSidecar(rawLayout, { stage });
@@ -982,7 +1063,7 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
     }
   }
 
-  return { layout: appliedLayout, timings: appliedTimings, content: appliedContent, workspace: appliedWorkspace };
+  return { layout: appliedLayout, timings: appliedTimings, content: appliedContent, workspace: appliedWorkspace, designSystem: appliedDesignSystem };
 }
 
 async function initializeHarnessInPage(cdp, {
@@ -992,6 +1073,7 @@ async function initializeHarnessInPage(cdp, {
   timingsSidecar = null,
   contentSidecar = null,
   workspaceSidecar = null,
+  designSystemSidecar = null,
   contentSvgXmlBySrc = null,
 }) {
   await cdp.evaluate(
@@ -1008,14 +1090,16 @@ async function initializeHarnessInPage(cdp, {
       activeContent,
       activeContentSvgXml,
       activeWorkspace,
+      activeDesignSystem,
     ) => {
-      const [{ Composition, normalizeSceneModule }, { Timeline }, { createTimelineAudioBridge }, { quantizeFrame }, contentMod, workspaceMod, sceneMod] = await Promise.all([
+      const [{ Composition, normalizeSceneModule }, { Timeline }, { createTimelineAudioBridge }, { quantizeFrame }, contentMod, workspaceMod, designSystemMod, sceneMod] = await Promise.all([
         import('/src/core/composition.js'),
         import('/src/core/timeline.js'),
         import('/src/audio/offline-mixer.js'),
         import('/src/core/node.js'),
         import('/src/studio/content-sidecar.js'),
         import('/src/studio/w12/sidecars/layout-guides-eval.js'),
+        import('/src/studio/w12/sidecars/design-tokens-eval.js'),
         import('/__render_scene.js'),
       ]);
 
@@ -1055,6 +1139,9 @@ async function initializeHarnessInPage(cdp, {
           renderGate: ctx.renderGate,
           svgXmlBySrc: activeContentSvgXml || {},
         });
+      }
+      if (activeDesignSystem && ctx.stage) {
+        designSystemMod.applyDesignSystemSidecar(ctx.stage, activeDesignSystem);
       }
       if (activeLayout && ctx.stage) {
         const nfcStr = (v) => (v === undefined || v === null ? '' : String(v).normalize('NFC'));
@@ -1662,6 +1749,7 @@ async function initializeHarnessInPage(cdp, {
     contentSidecar ?? null,
     contentSvgXmlBySrc ?? null,
     workspaceSidecar ?? null,
+    designSystemSidecar ?? null,
   );
 }
 
@@ -1742,6 +1830,7 @@ async function withSceneCdpHarness(sceneDef, opts, fn) {
       timingsSidecar: opts.timingsSidecar ?? null,
       contentSidecar: opts.contentSidecar ?? null,
       workspaceSidecar: opts.workspaceSidecar ?? null,
+      designSystemSidecar: opts.designSystemSidecar ?? null,
       contentSvgXmlBySrc: opts.contentSvgXmlBySrc ?? null,
     });
     assertNoPageExceptions(cdp, 'scene setup');
@@ -1856,6 +1945,8 @@ export async function captureSceneFrames(scenePath, opts = {}) {
     contentPath: options.contentPath,
     workspace: options.workspaceSidecar !== undefined ? options.workspaceSidecar : options.workspace,
     workspacePath: options.workspacePath,
+    designSystem: options.designSystemSidecar !== undefined ? options.designSystemSidecar : options.designSystem,
+    designSystemPath: options.designSystemPath,
     deferNearClip: true,
     repoRoot: options.repoRoot ?? REPO_ROOT,
   });
@@ -1864,6 +1955,7 @@ export async function captureSceneFrames(scenePath, opts = {}) {
     timings: resolvedSidecars.timings,
     content: resolvedSidecars.content,
     workspace: resolvedSidecars.workspace,
+    designSystem: resolvedSidecars.designSystem,
     contentSvgXmlBySrc: options.contentSvgXmlBySrc ?? resolvedSidecars.contentSvgXmlBySrc ?? {},
   };
 
@@ -1881,6 +1973,7 @@ export async function captureSceneFrames(scenePath, opts = {}) {
       timingsSidecar: sidecars.timings,
       contentSidecar: sidecars.content,
       workspaceSidecar: sidecars.workspace,
+      designSystemSidecar: sidecars.designSystem,
       contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
     },
     async (cdp) => {
@@ -2426,6 +2519,8 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
     contentPath: params?.contentPath ?? opts?.contentPath,
     workspace: params?.workspace ?? opts?.workspace,
     workspacePath: params?.workspacePath ?? opts?.workspacePath,
+    designSystem: params?.designSystem ?? opts?.designSystem,
+    designSystemPath: params?.designSystemPath ?? opts?.designSystemPath,
     deferNearClip: true,
     repoRoot,
   });
@@ -2457,6 +2552,7 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
       timingsSidecarSha256: sidecars.timingsSha256 ?? null,
       contentSidecarSha256: sidecars.contentSha256 ?? null,
       workspaceSidecarSha256: sidecars.workspaceSha256 ?? null,
+      designSystemSidecarSha256: sidecars.designSystemSha256 ?? null,
       contentSvgXmlSha256: (() => {
         const map = sidecars.contentSvgXmlBySrc;
         if (!map || typeof map !== 'object') return null;
@@ -2798,6 +2894,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     contentPath: options.contentPath,
     workspace: options.workspace,
     workspacePath: options.workspacePath,
+    designSystem: options.designSystem,
+    designSystemPath: options.designSystemPath,
     deferNearClip: true,
     repoRoot: options.repoRoot ?? REPO_ROOT,
   });
@@ -2845,6 +2943,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
           timingsSidecar: sidecars.timings,
           contentSidecar: sidecars.content,
           workspaceSidecar: sidecars.workspace,
+          designSystemSidecar: sidecars.designSystem,
           contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
         },
         async (cdp) => {
@@ -2947,6 +3046,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
         contentPath: options.contentPath,
         workspace: options.workspace,
         workspacePath: options.workspacePath,
+        designSystem: options.designSystem,
+        designSystemPath: options.designSystemPath,
       },
       effectiveProps,
       { repoRoot: options.repoRoot ?? REPO_ROOT },
@@ -3046,6 +3147,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
                 layoutSidecar: sidecars.layout,
                 timingsSidecar: sidecars.timings,
                 contentSidecar: sidecars.content,
+                workspaceSidecar: sidecars.workspace,
+                designSystemSidecar: sidecars.designSystem,
                 contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
               },
               async (cdp) => {

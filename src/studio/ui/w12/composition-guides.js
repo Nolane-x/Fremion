@@ -121,6 +121,7 @@ export class CompositionGuidesController {
     this.getObjectWorkspace = opts.getObjectWorkspace ?? (() => null);
     this.onCommitLayoutPatch = opts.onCommitLayoutPatch ?? (async () => {});
     this.onStatus = opts.onStatus ?? (() => {});
+    this.onSpacePanStart = typeof opts.onSpacePanStart === 'function' ? opts.onSpacePanStart : null;
 
     this._ac = new AbortController();
     this._localGuideSeq = 0;
@@ -486,6 +487,10 @@ export class CompositionGuidesController {
         if (ev.target?.closest?.('button, input, select')) return;
         ev.preventDefault();
         const usedSpace = this._spaceHeld;
+        if (usedSpace) {
+          this._spacePanUsed = true;
+          this.onSpacePanStart?.();
+        }
         this._isPanning = true;
         const sx = ev.clientX;
         const sy = ev.clientY;

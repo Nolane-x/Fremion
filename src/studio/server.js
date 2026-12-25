@@ -46,6 +46,10 @@ import { SequenceStore } from './w12/sequence-store.js';
 import { createSequenceRoutes } from './w12/sequence-routes.js';
 import { WorkspaceSidecarStore } from './w12/workspace-sidecar-store.js';
 import { createWorkspaceRoutes } from './w12/workspace-routes.js';
+import { AssetIndexStore } from './w12/asset-index-store.js';
+import { ComponentStore } from './w12/component-store.js';
+import { DesignSystemStore } from './w12/design-system-store.js';
+import { createLibraryRoutes } from './w12/library-routes.js';
 import {
   PROJECT_TEMPLATES,
   buildTemplateSceneSource,
@@ -268,8 +272,8 @@ export function resolveSidecarPath(scenePath, kind, customPath = null) {
   if (typeof scenePath !== 'string' || !scenePath.trim() || scenePath.includes('\0')) {
     throw makeHttpError(400, 'Invalid scenePath for sidecar resolution');
   }
-  if (kind !== 'layout' && kind !== 'timings' && kind !== 'content' && kind !== 'workspace') {
-    throw new RangeError(`Sidecar kind must be "layout", "timings", "content", or "workspace", got ${String(kind)}`);
+  if (kind !== 'layout' && kind !== 'timings' && kind !== 'content' && kind !== 'workspace' && kind !== 'design-system') {
+    throw new RangeError(`Sidecar kind must be "layout", "timings", "content", "workspace", or "design-system", got ${String(kind)}`);
   }
 
   const requiredSuffix = `.${kind}.json`;
@@ -1679,6 +1683,32 @@ export async function startStudioServer(scenePath, opts = {}) {
       : [realRepoRoot]),
     queues: sharedStoreQueues,
   });
+  const assetIndexStore = new AssetIndexStore({
+    workspaceRoot: realRepoRoot,
+    projectsRoot: options.projectsRoot ?? path.join(realRepoRoot, 'projects'),
+    assetsRoot: realAssetsDir,
+    getAllowedRoots: () => (activeState?.scenePath
+      ? [realRepoRoot, path.dirname(path.resolve(activeState.scenePath))]
+      : [realRepoRoot]),
+    queues: sharedStoreQueues,
+  });
+  const componentStore = new ComponentStore({
+    workspaceRoot: realRepoRoot,
+    projectsRoot: options.projectsRoot ?? path.join(realRepoRoot, 'projects'),
+    assetsRoot: realAssetsDir,
+    getAllowedRoots: () => (activeState?.scenePath
+      ? [realRepoRoot, path.dirname(path.resolve(activeState.scenePath))]
+      : [realRepoRoot]),
+    queues: sharedStoreQueues,
+  });
+  const designSystemStore = new DesignSystemStore({
+    workspaceRoot: realRepoRoot,
+    projectsRoot: options.projectsRoot ?? path.join(realRepoRoot, 'projects'),
+    getAllowedRoots: () => (activeState?.scenePath
+      ? [realRepoRoot, path.dirname(path.resolve(activeState.scenePath))]
+      : [realRepoRoot]),
+    queues: sharedStoreQueues,
+  });
   let sessionRegistered = false;
   let registeredUrl = null;
   let sessionStartedAt = null;
@@ -2039,6 +2069,26 @@ export async function startStudioServer(scenePath, opts = {}) {
     }
   }
 
+  function resolveActiveProjectId(scenePath) {
+    if (!scenePath || typeof scenePath !== 'string') return null;
+    try {
+      const sceneDir = path.dirname(path.resolve(scenePath));
+      const parentDir = path.dirname(sceneDir);
+      const candidates = [sceneDir];
+      if (parentDir !== sceneDir) candidates.push(parentDir);
+      const realProjectsRoot = canonicalizePath(projectsRoot);
+      for (const dir of candidates) {
+        if (!isUnderDir(dir, projectsRoot)) continue;
+        if (canonicalizePath(dir) === realProjectsRoot) continue;
+        if (fsSync.existsSync(path.join(dir, 'fremion.project.json'))) {
+          const base = path.basename(dir);
+          if (base && base !== '.' && base !== '..' && !base.includes('/')) return nfc(base);
+        }
+      }
+    } catch { /* ignore */ }
+    return null;
+  }
+
   function buildScenePayload() {
     const s = activeState;
     const tl = s.compCtx?.timeline ?? null;
@@ -2118,6 +2168,7 @@ export async function startStudioServer(scenePath, opts = {}) {
       timingsSidecar: s.timingsSidecar ?? null,
       contentSidecar: s.contentSidecar ?? null,
       editability: buildEditabilityMap(s.compCtx?.stage, s.contentSidecar ?? null),
+      projectId: resolveActiveProjectId(s.scenePath),
       boardError: boardStore.loadError ?? null,
       csrfToken,
       desktopMode,
@@ -2229,12 +2280,17 @@ export async function startStudioServer(scenePath, opts = {}) {
 
   async function serveStaticFile(res, filePath, cacheControl = 'no-store') {
     const data = await fs.readFile(filePath);
-    res.writeHead(200, {
-      'Content-Type': getMimeType(filePath),
+    const contentType = getMimeType(filePath);
+    const headers = {
+      'Content-Type': contentType,
       'Content-Length': data.byteLength,
       'Cache-Control': cacheControl,
       'X-Content-Type-Options': 'nosniff',
-    });
+    };
+    if (/^image\/svg\+xml\b/i.test(contentType)) {
+      headers['Content-Security-Policy'] = "sandbox; default-src 'none'";
+    }
+    res.writeHead(200, headers);
     res.end(data);
   }
 
@@ -3528,6 +3584,59 @@ export async function startStudioServer(scenePath, opts = {}) {
     broadcastSse,
   });
 
+  function enqueueActiveContentMutation(task) {
+    const key = activeState?.scenePath
+      ? `content:${resolveSidecarPath(activeState.scenePath, 'content', null)}`
+      : 'content:__none__';
+    const prev = sharedStoreQueues.get(key) || Promise.resolve();
+    const next = prev.catch(() => {}).then(task);
+    sharedStoreQueues.set(key, next);
+    return next.finally(() => {
+      if (sharedStoreQueues.get(key) === next) sharedStoreQueues.delete(key);
+    });
+  }
+
+  const handleLibraryRoute = createLibraryRoutes({
+    assetIndexStore,
+    componentStore,
+    designSystemStore,
+    sendJson,
+    readRequestBody,
+    verifyCollabRead: _verifyCollabRead,
+    verifyCreatorMutation: _verifyCreatorMutation,
+    verifyHumanMutation: _verifyHumanMutation,
+    getActiveScenePath: () => activeState?.scenePath ?? null,
+    mutateActiveContentSidecar: async (mutator) => enqueueActiveContentMutation(async () => {
+      const current = activeState?.contentSidecar ? structuredClone(activeState.contentSidecar) : createEmptyContentSidecar();
+      const outcome = await mutator(current);
+      if (outcome && outcome.content) {
+        const validated = validateContentSidecar(outcome.content);
+        const applied = await applyContentSidecarAtomically(validated, null);
+        broadcastSse('sidecar-updated', {
+          kind: 'content',
+          version: activeState.version,
+          content: validated,
+          editability: applied.editability,
+        });
+        return { ...outcome, applied };
+      }
+      return outcome;
+    }),
+    readActiveContentSidecar: async () => (activeState?.contentSidecar ? structuredClone(activeState.contentSidecar) : createEmptyContentSidecar()),
+    writeActiveContentSidecar: async (nextContent) => enqueueActiveContentMutation(async () => {
+      const validated = validateContentSidecar(nextContent);
+      const applied = await applyContentSidecarAtomically(validated, null);
+      broadcastSse('sidecar-updated', {
+        kind: 'content',
+        version: activeState.version,
+        content: validated,
+        editability: applied.editability,
+      });
+      return applied;
+    }),
+    broadcastSse,
+  });
+
   const server = http.createServer(async (req, res) => {
     try {
       const rawUrl = req.url || '/';
@@ -4661,7 +4770,9 @@ export async function startStudioServer(scenePath, opts = {}) {
         let editability;
         try {
           if (isDefaultContent) {
-            const applied = await applyContentSidecarAtomically(validatedContent, customPath);
+            const applied = await enqueueActiveContentMutation(() => (
+              applyContentSidecarAtomically(validatedContent, customPath)
+            ));
             editability = applied.editability;
           } else {
             // Custom draft sidecar: validate referenced SVGs and persist to disk ONLY
@@ -7288,6 +7399,10 @@ export async function startStudioServer(scenePath, opts = {}) {
       }
 
       if (await handleWorkspaceRoute(req, res, pathname)) {
+        return;
+      }
+
+      if (await handleLibraryRoute(req, res, pathname, parsedUrl)) {
         return;
       }
 
