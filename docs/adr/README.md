@@ -1,4 +1,4 @@
-# Fremion Architecture Decision Records (ADRs) — Wave 2 → Wave 11
+# Fremion Architecture Decision Records (ADRs) — Wave 2 → Wave 12
 
 **Status:** Authoritative Design Specifications (Milestone M1)  
 **Parent Research:** [`../RESEARCH_COMPARISON.md`](../RESEARCH_COMPARISON.md)  
@@ -66,6 +66,7 @@
 | [ADR-052](./052-wave11-direct-timeline-crud-ui.md) | Direct Timeline CRUD UI (`Beat` / `Chapter` / `Marker`) (`W11-M4`) | Wave 11 (M4) | `src/studio/server.js`, `src/studio/ui/{timeline-editor,index.html,studio.css,studio.js,i18n,waveform}.js`, `test/w11m4.timeline-crud-ui.test.js`, `.github/workflows/ci.yml`, `docs/adr/{052-wave11-direct-timeline-crud-ui,README}.md`, `docs/ROADMAP.md` | Accepted |
 | [ADR-053](./053-wave11-stage-content-editor-ui.md) | Direct Stage Node Authoring & Inspector Content Editor UI (`W11-M5`) | Wave 11 (M5) | `src/studio/server.js`, `src/studio/ui/{content-editor,project-hub,index.html,studio.css,studio.js,i18n}.js`, `test/w11m5.content-editor-ui.test.js`, `.github/workflows/ci.yml`, `docs/adr/{053-wave11-stage-content-editor-ui,README}.md`, `docs/ROADMAP.md` | Accepted |
 | [ADR-054](./054-wave11-board-authoring-release-e2e.md) | Tier 4 E2E `S20`, Responsive Visual Audit, Documentation Sync & `v1.11.0` Version Parity (`W11-M6`) | Wave 11 (M6) | `test/e2e/tier4/s20-wave11-board-authoring.e2e.mjs`, `src/studio/ui/{timeline-editor,waveform,content-editor}.js`, `src/studio/ui/studio.css`, `package.json`, `package-lock.json`, `desktop/FremionStudioLauncher.cs`, `bin/fremion-mcp.js`, `test/w11m1.board-core-mcp.test.js`, `docs/STUDIO_GUIDE.md`, `docs/adr/{054-wave11-board-authoring-release-e2e,README}.md`, `docs/ROADMAP.md`, `README.md` | Accepted |
+| [ADR-055](./055-wave12-creative-suite-architecture.md) | Wave 12 Complete 12-System Creative Suite Architecture, `Obsidian Editorial Ledger` Home Contract & Wave 13 Seams (`W12-M1`) | Wave 12 (M1) | `docs/WAVE12_DEEP_RESEARCH.md`, `docs/WAVE13_VISION.md`, `docs/adr/{055-wave12-creative-suite-architecture,README}.md`, `docs/ROADMAP.md` | Accepted |
 
 ---
 
