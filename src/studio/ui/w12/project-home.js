@@ -194,6 +194,7 @@ export class ProjectHomeController {
     buildHeaders,
     onOpenInStage,
     onOpenInBoard,
+    onOpenSequence,
     onOpenLegacyScene,
     onBeforeOpen,
     onOpenAbort,
@@ -205,6 +206,7 @@ export class ProjectHomeController {
     this.buildHeaders = typeof buildHeaders === 'function' ? buildHeaders : () => ({ 'Content-Type': 'application/json' });
     this.onOpenInStage = typeof onOpenInStage === 'function' ? onOpenInStage : async () => {};
     this.onOpenInBoard = typeof onOpenInBoard === 'function' ? onOpenInBoard : async () => {};
+    this.onOpenSequence = typeof onOpenSequence === 'function' ? onOpenSequence : async () => {};
     this.onOpenLegacyScene = typeof onOpenLegacyScene === 'function' ? onOpenLegacyScene : async () => {};
     this.onBeforeOpen = typeof onBeforeOpen === 'function' ? onBeforeOpen : () => {};
     this.onOpenAbort = typeof onOpenAbort === 'function' ? onOpenAbort : () => {};
@@ -847,6 +849,13 @@ export class ProjectHomeController {
         }),
         el('button', {
           type: 'button',
+          className: 'fm-w12-btn fm-w12-btn-sm',
+          dataset: { openSequence: proj.projectId },
+          text: this.t('home.openSequence'),
+          on: { click: (ev) => this.onOpenSequence(proj.projectId, ev.currentTarget) },
+        }),
+        el('button', {
+          type: 'button',
           className: 'fm-w12-btn fm-w12-btn-sm fm-w12-btn-icon',
           title: this.t('home.moreActions'),
           'aria-label': this.t('home.moreActions'),
@@ -996,7 +1005,7 @@ export class ProjectHomeController {
       strip.appendChild(el('button', {
         type: 'button',
         className: 'fm-home-tpl-btn',
-        dataset: { templateId: tplId },
+        dataset: { homeTemplateId: tplId },
         on: { click: (ev) => this._openNewProjectModal(tplId, ev.currentTarget) },
       }, [
         el('span', { className: 'fm-home-tpl-idx', text: `0${idx + 1}` }),

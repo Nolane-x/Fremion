@@ -31,6 +31,8 @@ import {
 
 export const PROJECT_SCHEMA = 'fremion.project/v1';
 export const PROJECT_MANIFEST_FILE = 'fremion.project.json';
+const SEQUENCE_FILE = 'sequence.json';
+const SEQUENCE_SCHEMA = 'fremion.sequence/v1';
 export const PROJECT_META_DIR = '.fremion';
 export const PROJECT_JOURNAL_FILE = 'journal.json';
 export const PROJECT_CHECKPOINTS_DIR = 'checkpoints';
@@ -983,7 +985,7 @@ export class ProjectStore {
       ? canonicalizePath(options.assetsRoot)
       : path.join(this.workspaceRoot, 'assets');
     this.clock = typeof options.clock === 'function' ? options.clock : null;
-    this._queues = new Map();
+    this._queues = options.queues instanceof Map ? options.queues : new Map();
     this._checkpointCache = new Map();
     this._integrityCache = new Map();
     this._globalSeq = 0;
@@ -1751,6 +1753,19 @@ export class ProjectStore {
           entries: [{ seq: 1, action: 'cloned', target: srcSlug, summary: `Cloned from ${srcSlug}`, author: safeAuthor, at: now }],
         });
 
+        const dstSeqCheck = await assertNoSymlinkOrHardlink(dstDir, SEQUENCE_FILE, { allowMissingLeaf: true });
+        if (dstSeqCheck.exists && dstSeqCheck.stat?.isFile() && dstSeqCheck.stat.nlink === 1) {
+          const seqRaw = await fs.readFile(dstSeqCheck.absPath, 'utf8');
+          const parsedSeq = parseSafeJson(seqRaw, SEQUENCE_FILE);
+          if (isPlainObject(parsedSeq) && (parsedSeq.schema === SEQUENCE_SCHEMA || parsedSeq.projectId === srcSlug)) {
+            await writeFileAtomic(
+              dstSeqCheck.absPath,
+              `${JSON.stringify({ ...parsedSeq, projectId: dstSlug, seq: 1 }, null, 2)}\n`,
+              ++this._globalSeq,
+            );
+          }
+        }
+
         return await this._buildProjectSummary(dstSlug, dstDir);
       } catch (err) {
         if (createdDir) {
@@ -1786,10 +1801,15 @@ export class ProjectStore {
       const origManifestRaw = await fs.readFile(path.join(srcDir, PROJECT_MANIFEST_FILE), 'utf8');
       const journalPath = path.join(srcDir, PROJECT_META_DIR, PROJECT_JOURNAL_FILE);
       const origJournalRaw = await fs.readFile(journalPath, 'utf8').catch(() => null);
+      const srcSeqCheck = await assertNoSymlinkOrHardlink(srcDir, SEQUENCE_FILE, { allowMissingLeaf: true });
+      const origSequenceRaw = (srcSeqCheck.exists && srcSeqCheck.stat?.isFile() && srcSeqCheck.stat.nlink === 1)
+        ? await fs.readFile(srcSeqCheck.absPath, 'utf8')
+        : null;
 
       let renamed = false;
       let manifestWritten = false;
       let journalWritten = false;
+      let sequenceWritten = false;
       try {
         await fs.rename(srcDir, dstDir);
         renamed = true;
@@ -1818,9 +1838,24 @@ export class ProjectStore {
           seq: journal.seq + 1,
         });
         journalWritten = true;
+        if (origSequenceRaw !== null) {
+          const parsedSeq = parseSafeJson(origSequenceRaw, SEQUENCE_FILE);
+          if (isPlainObject(parsedSeq) && (parsedSeq.schema === SEQUENCE_SCHEMA || parsedSeq.projectId === srcSlug)) {
+            const dstSeqCheck = await assertNoSymlinkOrHardlink(dstDir, SEQUENCE_FILE, { allowMissingLeaf: false });
+            await writeFileAtomic(
+              dstSeqCheck.absPath,
+              `${JSON.stringify({ ...parsedSeq, projectId: dstSlug }, null, 2)}\n`,
+              ++this._globalSeq,
+            );
+            sequenceWritten = true;
+          }
+        }
         return await this._buildProjectSummary(dstSlug, dstDir);
       } catch (err) {
         if (renamed) {
+          if (sequenceWritten && origSequenceRaw !== null) {
+            await writeFileAtomic(path.join(dstDir, SEQUENCE_FILE), origSequenceRaw, ++this._globalSeq).catch(() => {});
+          }
           if (manifestWritten) {
             await writeFileAtomic(path.join(dstDir, PROJECT_MANIFEST_FILE), origManifestRaw, ++this._globalSeq).catch(() => {});
           }

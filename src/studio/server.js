@@ -42,6 +42,8 @@ import { computeFrameBounds } from './ui/board-renderer.js';
 import { registerStudioSession, unregisterStudioSession } from './session-discovery.js';
 import { ProjectStore } from './w12/project-store.js';
 import { createProjectRoutes } from './w12/project-routes.js';
+import { SequenceStore } from './w12/sequence-store.js';
+import { createSequenceRoutes } from './w12/sequence-routes.js';
 import {
   PROJECT_TEMPLATES,
   buildTemplateSceneSource,
@@ -1086,14 +1088,20 @@ export async function validateStudioScene(scenePath, opts = {}) {
 }
 
 function mapResolvedLocalPath(fsPath, { repoRoot, sceneDir, allowedSceneDeps, allowedLocalAudio }) {
-  const srcRoot = path.join(repoRoot, 'src');
-  const assetsRoot = path.join(repoRoot, 'assets');
-
-  if (isUnderDir(fsPath, srcRoot)) {
-    return `/src/${toPosixRel(srcRoot, fsPath)}`;
+  let realFsPath = fsPath;
+  try {
+    realFsPath = canonicalizePath(fsPath);
+  } catch {
+    realFsPath = fsPath;
   }
-  if (isUnderDir(fsPath, assetsRoot)) {
-    return `/assets/${toPosixRel(assetsRoot, fsPath)}`;
+  const srcRoot = canonicalizePath(path.join(repoRoot, 'src'));
+  const assetsRoot = canonicalizePath(path.join(repoRoot, 'assets'));
+
+  if (isUnderDir(realFsPath, srcRoot)) {
+    return `/src/${toPosixRel(srcRoot, realFsPath)}`;
+  }
+  if (isUnderDir(realFsPath, assetsRoot)) {
+    return `/assets/${toPosixRel(assetsRoot, realFsPath)}`;
   }
   if (sceneDir && isUnderDir(fsPath, sceneDir)) {
     return `/__scene_dir/${toPosixRel(sceneDir, fsPath)}`;
@@ -1646,6 +1654,7 @@ export async function startStudioServer(scenePath, opts = {}) {
     scenesRoot: realScenesDir,
   });
   await boardStore.load();
+  const sharedStoreQueues = new Map();
   const projectStore = new ProjectStore({
     workspaceRoot: realRepoRoot,
     projectsRoot: options.projectsRoot ?? path.join(realRepoRoot, 'projects'),
@@ -1653,6 +1662,13 @@ export async function startStudioServer(scenePath, opts = {}) {
     packagesRoot: options.packagesRoot ?? path.join(realRepoRoot, 'dist', 'packages'),
     assetsRoot: realAssetsDir,
     clock: options.projectClock ?? null,
+    queues: sharedStoreQueues,
+  });
+  const sequenceStore = new SequenceStore({
+    workspaceRoot: realRepoRoot,
+    projectsRoot: options.projectsRoot ?? path.join(realRepoRoot, 'projects'),
+    assetsRoot: realAssetsDir,
+    queues: sharedStoreQueues,
   });
   let sessionRegistered = false;
   let registeredUrl = null;
@@ -3449,6 +3465,37 @@ export async function startStudioServer(scenePath, opts = {}) {
       boardError,
     };
   }
+
+  const handleSequenceRoute = createSequenceRoutes({
+    sequenceStore,
+    sendJson,
+    readRequestBody,
+    verifyCollabRead: _verifyCollabRead,
+    verifyCreatorMutation: _verifyCreatorMutation,
+    verifyHumanMutation: _verifyHumanMutation,
+    getActiveSceneInfo: () => {
+      let relPath = 'scene.js';
+      if (activeState?.scenePath) {
+        if (isUnderDir(activeState.scenePath, realRepoRoot)) {
+          relPath = toPosixRel(realRepoRoot, activeState.scenePath);
+        } else if (isUnderDir(activeState.scenePath, projectStore.projectsRoot)) {
+          relPath = `projects/${toPosixRel(projectStore.projectsRoot, activeState.scenePath)}`;
+        } else {
+          relPath = path.basename(activeState.scenePath);
+        }
+      }
+      return {
+        scenePath: activeState?.scenePath ?? null,
+        meta: {
+          id: activeState?.sceneDef?.id ?? 'Active Scene',
+          relPath,
+          fps: activeState?.sceneDef?.fps ?? activeState?.compCtx?.stage?.fps ?? 60,
+          durationInFrames: activeState?.comp?.durationInFrames ?? activeState?.sceneDef?.durationInFrames ?? 300,
+        },
+      };
+    },
+    broadcastSse,
+  });
 
   const handleProjectRoute = createProjectRoutes({
     projectStore,
@@ -7212,6 +7259,10 @@ export async function startStudioServer(scenePath, opts = {}) {
         return;
       }
 
+      if (await handleSequenceRoute(req, res, pathname)) {
+        return;
+      }
+
       if (await handleProjectRoute(req, res, pathname, parsedUrl)) {
         return;
       }
@@ -7420,6 +7471,7 @@ export async function startStudioServer(scenePath, opts = {}) {
     collabStore,
     boardStore,
     projectStore,
+    sequenceStore,
     desktopMode,
     desktopToken,
     close,

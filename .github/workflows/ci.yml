@@ -565,7 +565,8 @@ jobs:
             test/w10m5.cross-platform-installer.test.js \
             test/w11m1.board-core-mcp.test.js \
             test/w11m3.content-sidecar-timings.test.js \
-            test/w12m2.project-manager.test.js
+            test/w12m2.project-manager.test.js \
+            test/w12m3.sequence-store.test.js
 
   linux-integration:
     name: Linux Chrome + FFmpeg Integration (ubuntu-latest / Node 22)
@@ -644,7 +645,8 @@ jobs:
             test/w11m3.content-render.integration.test.js \
             test/w11m4.timeline-crud-ui.test.js \
             test/w11m5.content-editor-ui.test.js \
-            test/w12m2.project-home-ui.test.js
+            test/w12m2.project-home-ui.test.js \
+            test/w12m3.sequence-preview-ui.test.js
 
   windows-desktop:
     name: Windows Desktop Studio EXE (windows-latest / Node 22)

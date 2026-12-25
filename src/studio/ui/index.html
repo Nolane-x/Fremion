@@ -35,6 +35,9 @@
           <button id="mode-board-btn" type="button" class="fm-mode-btn" role="tab" aria-selected="false" aria-controls="board-workspace" tabindex="-1" data-workspace-mode="board" data-i18n-title="mode.boardTitle">
             <span data-i18n="mode.board">Bảng vẽ</span>
           </button>
+          <button id="mode-preview-btn" type="button" class="fm-mode-btn" role="tab" aria-selected="false" aria-controls="preview-workspace" tabindex="-1" data-workspace-mode="preview" data-i18n-title="mode.previewTitle">
+            <span data-i18n="mode.preview">Xem</span>
+          </button>
         </div>
         <button id="cmd-palette-btn" type="button" class="fm-pill-btn fm-cmd-trigger" data-i18n-title="toolbar.cmdPaletteTitle" data-i18n-aria-label="toolbar.cmdPaletteTitle">
           <svg class="fm-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><line x1="10.4" y1="10.4" x2="13.8" y2="13.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
@@ -203,6 +206,7 @@
               <span class="fm-proxy-label" data-i18n="transport.proxy">Proxy</span>
               <select id="proxy-scale-select" class="fm-select fm-proxy-select" aria-label="Proxy Scale" data-i18n-aria-label="aria.proxyScale">
                 <option value="1" selected>1.0x</option>
+                <option value="0.75">0.75x</option>
                 <option value="0.5">0.5x</option>
                 <option value="0.25">0.25x</option>
               </select>
@@ -362,6 +366,12 @@
 
     <!-- Full-Bleed Infinite Storyboard Canvas Workspace (Board Mode, W11-M2) -->
     <section id="board-workspace" class="fm-board-workspace" role="tabpanel" aria-labelledby="mode-board-btn" aria-label="Không gian Bảng vẽ Storyboard vô cực" data-i18n-aria-label="board.ariaWorkspace" hidden></section>
+
+    <!-- Preview & Playback Theater Workspace (Preview Mode, W12-M3) -->
+    <section id="preview-workspace" class="fm-preview-workspace" role="tabpanel" aria-labelledby="mode-preview-btn" aria-label="Phòng Xem và Phát lại" data-i18n-aria-label="preview.ariaWorkspace" hidden></section>
+
+    <!-- Sequence & Shot Manager Overlay (W12-M3) -->
+    <section id="sequence-workspace" class="fm-seq-overlay" role="dialog" aria-modal="true" aria-label="Trình quản lý Trình tự & Cảnh quay" data-i18n-aria-label="seq.ariaOverlay" hidden></section>
 
     <!-- Floating Curve Editor Popover -->
     <section id="curve-editor-popover" class="fm-popover" hidden aria-label="Easing Curve Editor" data-i18n-aria-label="aria.curvePopover">

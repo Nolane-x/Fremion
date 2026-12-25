@@ -42,6 +42,8 @@ import { BoardCanvasController } from '/board-canvas.js';
 import { TimelineEditorController } from '/timeline-editor.js';
 import { ContentEditorController } from '/content-editor.js';
 import { ProjectHomeController } from '/w12/project-home.js';
+import { SequencePanelController } from '/w12/sequence-panel.js';
+import { PreviewTheaterController } from '/w12/preview-theater.js';
 import { applyContentSidecar, createEmptyContentSidecar } from '/src/studio/content-sidecar.js';
 
 const MAX_CONTENT_SVG_BYTES = 200_000;
@@ -110,8 +112,11 @@ const dom = {
   modeHomeBtn: document.getElementById('mode-home-btn'),
   modeStageBtn: document.getElementById('mode-stage-btn'),
   modeBoardBtn: document.getElementById('mode-board-btn'),
+  modePreviewBtn: document.getElementById('mode-preview-btn'),
   homeWorkspace: document.getElementById('project-home-workspace'),
   workspaceMain: document.getElementById('fm-workspace-main'),
+  previewWorkspace: document.getElementById('preview-workspace'),
+  sequenceWorkspace: document.getElementById('sequence-workspace'),
   boardWorkspace: document.getElementById('board-workspace'),
   collabPresencePill: document.getElementById('collab-presence-pill'),
   collabPresenceText: document.getElementById('collab-presence-text'),
@@ -289,6 +294,8 @@ const state = {
   rightDockOpen: true,
   workspaceMode: 'stage',
   projectHome: null,
+  sequencePanel: null,
+  previewTheater: null,
   boardCanvas: null,
   boardError: null,
   lastBoardSceneRelPath: null,
@@ -453,7 +460,7 @@ function getServerCollabHistory() {
 }
 
 function updateUndoRedoUi() {
-  if (state.workspaceMode === 'home') {
+  if (state.workspaceMode === 'home' || state.workspaceMode === 'preview') {
     if (dom.undoBtn) {
       dom.undoBtn.disabled = true;
       dom.undoBtn.dataset.undoCount = '0';
@@ -825,7 +832,7 @@ async function applyEditSnapshot(snapshot, kind = 'edit') {
 }
 
 async function performUndo() {
-  if (state.workspaceMode === 'home') {
+  if (state.workspaceMode === 'home' || state.workspaceMode === 'preview') {
     return;
   }
   if (state.workspaceMode === 'board') {
@@ -886,7 +893,7 @@ async function performUndo() {
 }
 
 async function performRedo() {
-  if (state.workspaceMode === 'home') {
+  if (state.workspaceMode === 'home' || state.workspaceMode === 'preview') {
     return;
   }
   if (state.workspaceMode === 'board') {
@@ -2281,6 +2288,9 @@ function renderCurrentFrame() {
   state.minimap?.draw();
   state.collabPanel?.renderCanvasPins();
   renderQaPass(frame);
+  if (state.workspaceMode === 'preview') {
+    state.previewTheater?.syncFromStage?.();
+  }
 }
 
 function seekToFrame(targetFrame, { emitPresence = true } = {}) {
@@ -2640,13 +2650,16 @@ function setLeftTab(tabName) {
   updateStageScale();
 }
 
-function setWorkspaceMode(mode) {
-  const next = mode === 'board' ? 'board' : (mode === 'home' ? 'home' : 'stage');
+function setWorkspaceMode(mode, opts = {}) {
+  const next = mode === 'board'
+    ? 'board'
+    : (mode === 'home' ? 'home' : (mode === 'preview' ? 'preview' : 'stage'));
   state.workspaceMode = next;
   document.documentElement.dataset.fmWorkspaceMode = next;
 
   const isHome = next === 'home';
   const isBoard = next === 'board';
+  const isPreview = next === 'preview';
   const isStage = next === 'stage';
 
   if (dom.modeHomeBtn) {
@@ -2664,9 +2677,15 @@ function setWorkspaceMode(mode) {
     dom.modeBoardBtn.setAttribute('aria-selected', String(isBoard));
     dom.modeBoardBtn.setAttribute('tabindex', isBoard ? '0' : '-1');
   }
+  if (dom.modePreviewBtn) {
+    dom.modePreviewBtn.classList.toggle('is-active', isPreview);
+    dom.modePreviewBtn.setAttribute('aria-selected', String(isPreview));
+    dom.modePreviewBtn.setAttribute('tabindex', isPreview ? '0' : '-1');
+  }
 
   if (isHome) {
     if (state.isPlaying) pausePlayback();
+    state.previewTheater?.deactivate?.();
     state.boardCanvas?.deactivate();
     state.curveEditor?.close?.();
     state.timelineEditor?.closePopover?.({ restoreFocus: false, force: true });
@@ -2675,10 +2694,12 @@ function setWorkspaceMode(mode) {
     if (dom.workspaceMain) dom.workspaceMain.hidden = true;
     if (dom.timelineBar) dom.timelineBar.hidden = true;
     if (dom.boardWorkspace) dom.boardWorkspace.hidden = true;
+    if (dom.previewWorkspace) dom.previewWorkspace.hidden = true;
     if (dom.homeWorkspace) dom.homeWorkspace.hidden = false;
     state.projectHome?.activate?.();
   } else if (isBoard) {
     if (state.isPlaying) pausePlayback();
+    state.previewTheater?.deactivate?.();
     state.curveEditor?.close?.();
     state.timelineEditor?.closePopover?.({ restoreFocus: false, force: true });
     state.timelineEditor?.closePanel?.({ restoreFocus: false });
@@ -2686,15 +2707,35 @@ function setWorkspaceMode(mode) {
     if (dom.homeWorkspace) dom.homeWorkspace.hidden = true;
     if (dom.workspaceMain) dom.workspaceMain.hidden = true;
     if (dom.timelineBar) dom.timelineBar.hidden = true;
+    if (dom.previewWorkspace) dom.previewWorkspace.hidden = true;
     if (dom.boardWorkspace) dom.boardWorkspace.hidden = false;
     state.boardCanvas?.activate({ skipRefresh: Boolean(state.boardError) });
     if (state.boardError) {
       state.boardCanvas?.setCorruptedError(state.boardError);
     }
+  } else if (isPreview) {
+    state.boardCanvas?.deactivate();
+    state.curveEditor?.close?.();
+    state.timelineEditor?.closePopover?.({ restoreFocus: false, force: true });
+    state.timelineEditor?.closePanel?.({ restoreFocus: false });
+    state.contentEditor?.closeAddModal?.({ restoreFocus: false, force: true });
+    if (dom.homeWorkspace) dom.homeWorkspace.hidden = true;
+    if (dom.boardWorkspace) dom.boardWorkspace.hidden = true;
+    if (dom.workspaceMain) dom.workspaceMain.hidden = true;
+    if (dom.timelineBar) dom.timelineBar.hidden = true;
+    if (dom.previewWorkspace) dom.previewWorkspace.hidden = false;
+    renderCurrentFrame();
+    state.previewTheater?.activate?.({
+      scope: opts.scope ?? null,
+      sequence: opts.sequence ?? null,
+      proxyScale: state.proxyScale,
+    });
   } else {
+    state.previewTheater?.deactivate?.();
     state.boardCanvas?.deactivate();
     if (dom.homeWorkspace) dom.homeWorkspace.hidden = true;
     if (dom.boardWorkspace) dom.boardWorkspace.hidden = true;
+    if (dom.previewWorkspace) dom.previewWorkspace.hidden = true;
     if (dom.workspaceMain) dom.workspaceMain.hidden = false;
     if (dom.timelineBar) dom.timelineBar.hidden = false;
     updateStageScale();
@@ -2889,6 +2930,8 @@ function updateLanguageUi() {
   state.collabPanel?.refreshI18n();
   state.boardCanvas?.refreshI18n();
   state.projectHome?.refreshLanguage?.();
+  state.sequencePanel?.refreshLanguage?.();
+  state.previewTheater?.refreshLanguage?.();
   if (state.projectHub) {
     state.projectHub.refreshI18n();
   } else {
@@ -2962,6 +3005,22 @@ function buildPaletteCommands() {
       label: t('cmd.modeStage'),
       keywords: buildBilingualKeywords('cmd.modeStage', 'stage timeline preview'),
       run: () => setWorkspaceMode('stage'),
+    },
+    {
+      id: 'mode-preview',
+      groupLabel: gBoard,
+      label: t('seq.cmdPreview'),
+      keywords: buildBilingualKeywords('seq.cmdPreview', 'preview theater playback fullscreen ab wipe xem'),
+      run: () => setWorkspaceMode('preview'),
+    },
+    {
+      id: 'open-sequence',
+      groupLabel: gScenes,
+      label: t('seq.cmdOpen'),
+      keywords: buildBilingualKeywords('seq.cmdOpen', 'sequence shot chapter trinh tu canh quay'),
+      run: () => {
+        state.sequencePanel?.open?.({ restoreFocusEl: document.activeElement });
+      },
     },
     {
       id: 'board-add-frame',
@@ -4962,27 +5021,34 @@ function initStudioControllers() {
     syncCharacterDirectorSectionUi(0);
   }
 
-  if (dom.homeWorkspace && !state.projectHome) {
-    const finishProjectOpen = async (data, targetMode) => {
-      try {
-        clearUndoHistory();
-        renderFullAuditReport(dom.qaFullReport, null);
-        const alreadyTriggered = data?.version != null
-          && state.lastOpenedSceneVersion === data.version
-          && Boolean(state.pendingOpenLoadPromise);
-        if (data?.version != null) state.lastOpenedSceneVersion = data.version;
+  const finishManagedProjectOpen = async (data, targetMode, { targetFrame = null, skipPreviewActivate = false } = {}) => {
+    try {
+      clearUndoHistory();
+      renderFullAuditReport(dom.qaFullReport, null);
+      const alreadyTriggered = data?.version != null
+        && state.lastOpenedSceneVersion === data.version
+        && Boolean(state.pendingOpenLoadPromise);
+      if (data?.version != null) state.lastOpenedSceneVersion = data.version;
+      if (!skipPreviewActivate) {
         setWorkspaceMode(targetMode);
-        if (alreadyTriggered) {
-          await state.pendingOpenLoadPromise;
-        } else {
-          await loadActiveScene({ preserveFrame: false });
-        }
-        await refreshSceneList();
-      } finally {
-        state.pendingOpenTargetMode = null;
-        state.pendingOpenLoadPromise = null;
       }
-    };
+      if (alreadyTriggered) {
+        await state.pendingOpenLoadPromise;
+      } else {
+        await loadActiveScene({ preserveFrame: false });
+      }
+      if (targetFrame !== null && Number.isFinite(Number(targetFrame))) {
+        const clamped = Math.max(0, Math.min(Math.max(0, state.durationInFrames - 1), Math.round(Number(targetFrame))));
+        seekToFrame(clamped, { emitPresence: false });
+      }
+      await refreshSceneList();
+    } finally {
+      state.pendingOpenTargetMode = null;
+      state.pendingOpenLoadPromise = null;
+    }
+  };
+
+  if (dom.homeWorkspace && !state.projectHome) {
     state.projectHome = new ProjectHomeController({
       rootEl: dom.homeWorkspace,
       t,
@@ -4996,10 +5062,13 @@ function initStudioControllers() {
         state.pendingOpenLoadPromise = null;
       },
       onOpenInStage: async (data) => {
-        await finishProjectOpen(data, 'stage');
+        await finishManagedProjectOpen(data, 'stage');
       },
       onOpenInBoard: async (data) => {
-        await finishProjectOpen(data, 'board');
+        await finishManagedProjectOpen(data, 'board');
+      },
+      onOpenSequence: async (projectId, restoreFocusEl) => {
+        await state.sequencePanel?.open?.({ projectId, restoreFocusEl });
       },
       onOpenLegacyScene: async (sceneRelPath) => {
         state.pendingOpenTargetMode = 'stage';
@@ -5026,6 +5095,151 @@ function initStudioControllers() {
           return;
         }
         await finishProjectOpen(data, 'stage');
+      },
+      onStatus: (msg, isError = false) => setStatus(msg, isError),
+    });
+  }
+
+  const openProjectShotInStage = async (projectId, shot, { targetFrame = null } = {}) => {
+    state.pendingOpenTargetMode = 'stage';
+    state.pendingOpenLoadPromise = null;
+    try {
+      const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/open`, {
+        method: 'POST',
+        headers: buildCreatorHeaders(),
+        body: JSON.stringify({ scenePath: shot.sceneRelPath }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        state.pendingOpenTargetMode = null;
+        state.pendingOpenLoadPromise = null;
+        setStatus(`Failed to open shot: ${data.error || res.status}`, true);
+        return false;
+      }
+      await finishManagedProjectOpen(data, 'stage', { targetFrame });
+      return true;
+    } catch (err) {
+      state.pendingOpenTargetMode = null;
+      state.pendingOpenLoadPromise = null;
+      setStatus(`Failed to open shot: ${err?.message || 'network error'}`, true);
+      return false;
+    }
+  };
+
+  if (dom.sequenceWorkspace && !state.sequencePanel) {
+    state.sequencePanel = new SequencePanelController({
+      rootEl: dom.sequenceWorkspace,
+      panelRegistry: state.panelRegistry,
+      t,
+      buildHeaders: buildCreatorHeaders,
+      onOpenShotInStage: async ({ projectId, shot }) => {
+        if (!projectId || !shot?.sceneRelPath) {
+          setWorkspaceMode('stage');
+          return;
+        }
+        const initialFrame = Number.isInteger(shot.inFrame) && shot.inFrame >= 0 ? shot.inFrame : null;
+        await openProjectShotInStage(projectId, shot, { targetFrame: initialFrame });
+      },
+      onPreviewSequence: async (sequence) => {
+        setWorkspaceMode('preview', { scope: 'sequence', sequence });
+      },
+      onSequenceChanged: (seq) => {
+        state.previewTheater?.handleSequenceUpdated?.(seq?.projectId ? { projectId: seq.projectId } : {});
+      },
+      onStatus: (msg, isError = false) => setStatus(msg, isError),
+    });
+  }
+
+  if (dom.previewWorkspace && !state.previewTheater) {
+    state.previewTheater = new PreviewTheaterController({
+      rootEl: dom.previewWorkspace,
+      panelRegistry: state.panelRegistry,
+      t,
+      buildHeaders: buildCreatorHeaders,
+      getPlaybackState: () => ({
+        frame: state.currentFrame,
+        durationInFrames: state.durationInFrames,
+        fps: state.fps,
+        isPlaying: state.isPlaying,
+        width: state.width,
+        height: state.height,
+      }),
+      getStageCanvas: () => dom.canvas,
+      getMathLayer: () => dom.mathLayer,
+      getWaveformCanvas: () => dom.waveformCanvas,
+      getMasteringReadout: () => dom.masteringReadout,
+      getMarkers: () => state.compCtx?.timeline?.getMarkers?.() ?? state.sceneMeta?.markers ?? [],
+      seekToFrame: (frame, opts) => seekToFrame(frame, opts),
+      restartPlaybackAt: (targetFrame) => {
+        const maxFrame = Math.max(0, state.durationInFrames - 1);
+        const clamped = clampInt(targetFrame, 0, maxFrame);
+        state.playStartFrame = clamped;
+        state.playStartPerfMs = performance.now();
+        state.currentFrame = clamped;
+        renderCurrentFrame();
+        if (state.player && state.audioPreparedVersion === state.sceneVersion) {
+          try {
+            state.player.play(clamped, { unit: 'frame', fps: state.fps > 0 ? state.fps : 60 });
+          } catch {
+            // ignore audio loop restart failure
+          }
+        }
+      },
+      togglePlay: () => {
+        if (state.isPlaying) pausePlayback();
+        else startPlayback();
+      },
+      pause: () => pausePlayback(),
+      setProxyScale: (scale) => {
+        const allowed = scale === 0.25 || scale === 0.5 || scale === 0.75 || scale === 1 ? scale : 1;
+        state.proxyScale = allowed;
+        if (dom.proxyScaleSelect) {
+          dom.proxyScaleSelect.value = String(allowed);
+        }
+        applyProxyCanvasDimensions();
+        renderCurrentFrame();
+      },
+      onSelectShotScene: async ({ projectId, shot, localFrame, resumePlay }) => {
+        if (!projectId || !shot?.sceneRelPath) return false;
+        try {
+          const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/open`, {
+            method: 'POST',
+            headers: buildCreatorHeaders(),
+            body: JSON.stringify({ scenePath: shot.sceneRelPath }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) return false;
+          await finishManagedProjectOpen(data, 'preview', { targetFrame: localFrame, skipPreviewActivate: true });
+          if (resumePlay) {
+            const clamped = Math.max(0, Math.min(Math.max(0, state.durationInFrames - 1), Math.round(Number(localFrame) || 0)));
+            state.playStartFrame = clamped;
+            state.playStartPerfMs = performance.now();
+            state.currentFrame = clamped;
+            if (!state.isPlaying) startPlayback();
+            else renderCurrentFrame();
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      onJumpToEdit: async ({ frame, projectId, shot }) => {
+        if (projectId && shot?.sceneRelPath) {
+          const normActive = String(state.sceneMeta?.relPath || '').replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+          const normShot = String(shot.sceneRelPath).replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+          const expectedProjRel = `projects/${String(projectId).toLowerCase()}/${normShot}`;
+          const matchesActive = normActive === expectedProjRel || normActive.endsWith(`/${expectedProjRel}`);
+          if (!matchesActive) {
+            const opened = await openProjectShotInStage(projectId, shot, { targetFrame: frame });
+            if (opened) return;
+          }
+        }
+        setWorkspaceMode('stage');
+        const target = Math.max(0, Math.min(Math.max(0, state.durationInFrames - 1), Number(frame) || 0));
+        seekToFrame(target, { emitPresence: false });
+      },
+      onOpenSequence: async (projectId) => {
+        await state.sequencePanel?.open?.({ projectId, restoreFocusEl: document.activeElement });
       },
       onStatus: (msg, isError = false) => setStatus(msg, isError),
     });
@@ -5576,19 +5790,20 @@ function bindEvents() {
   dom.modeHomeBtn?.addEventListener('click', () => setWorkspaceMode('home'));
   dom.modeStageBtn?.addEventListener('click', () => setWorkspaceMode('stage'));
   dom.modeBoardBtn?.addEventListener('click', () => setWorkspaceMode('board'));
+  dom.modePreviewBtn?.addEventListener('click', () => setWorkspaceMode('preview'));
   dom.workspaceModeToggle?.addEventListener('keydown', (ev) => {
     if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft' || ev.key === 'Home' || ev.key === 'End') {
       ev.preventDefault();
       ev.stopPropagation();
-      const order = ['home', 'stage', 'board'];
+      const order = ['home', 'stage', 'board', 'preview'];
       const curIdx = Math.max(0, order.indexOf(state.workspaceMode));
       let next = state.workspaceMode;
       if (ev.key === 'Home') next = 'home';
-      else if (ev.key === 'End') next = 'board';
+      else if (ev.key === 'End') next = 'preview';
       else if (ev.key === 'ArrowRight') next = order[(curIdx + 1) % order.length];
       else if (ev.key === 'ArrowLeft') next = order[(curIdx - 1 + order.length) % order.length];
       setWorkspaceMode(next);
-      const btnMap = { home: dom.modeHomeBtn, stage: dom.modeStageBtn, board: dom.modeBoardBtn };
+      const btnMap = { home: dom.modeHomeBtn, stage: dom.modeStageBtn, board: dom.modeBoardBtn, preview: dom.modePreviewBtn };
       btnMap[next]?.focus();
     }
   });
@@ -5782,7 +5997,7 @@ function bindEvents() {
     }
 
     if (mod && !ev.altKey && key === 'k') {
-      if (state.projectHome?.isModalOpen || document.querySelector('.fm-w12-modal-backdrop:not([hidden])')) {
+      if (state.sequencePanel?.isOpen || state.projectHome?.isModalOpen || document.querySelector('.fm-w12-modal-backdrop:not([hidden])')) {
         ev.preventDefault();
         return;
       }
@@ -5799,7 +6014,16 @@ function bindEvents() {
       return;
     }
 
+    if (state.sequencePanel?.isOpen) {
+      return;
+    }
+
     if (state.workspaceMode === 'home') {
+      return;
+    }
+
+    if (state.workspaceMode === 'preview') {
+      state.previewTheater?.handleKeyDown?.(ev);
       return;
     }
 
@@ -6047,7 +6271,7 @@ function bindEvents() {
 
   dom.proxyScaleSelect?.addEventListener('change', () => {
     const raw = Number(dom.proxyScaleSelect.value);
-    const allowed = raw === 0.25 || raw === 0.5 || raw === 1 ? raw : 1;
+    const allowed = raw === 0.25 || raw === 0.5 || raw === 0.75 || raw === 1 ? raw : 1;
     state.proxyScale = allowed;
     applyProxyCanvasDimensions();
     renderCurrentFrame();
@@ -6408,6 +6632,16 @@ function bindEvents() {
     }
     state.projectHome?.handleServerUpdate?.(info || {});
   });
+  es.addEventListener('sequence-updated', (ev) => {
+    let info = null;
+    try {
+      info = JSON.parse(ev.data || '{}');
+    } catch {
+      info = null;
+    }
+    state.sequencePanel?.handleServerUpdate?.(info || {});
+    state.previewTheater?.handleSequenceUpdated?.(info || {});
+  });
   es.addEventListener('scene-created', () => {
     refreshSceneList().catch(() => {});
   });
@@ -6476,6 +6710,14 @@ function bindEvents() {
     if (state.projectHome) {
       state.projectHome.dispose();
       state.projectHome = null;
+    }
+    if (state.sequencePanel) {
+      state.sequencePanel.dispose();
+      state.sequencePanel = null;
+    }
+    if (state.previewTheater) {
+      state.previewTheater.dispose();
+      state.previewTheater = null;
     }
     if (state.eventSource) {
       try {
