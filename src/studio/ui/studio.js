@@ -44,7 +44,14 @@ import { ContentEditorController } from '/content-editor.js';
 import { ProjectHomeController } from '/w12/project-home.js';
 import { SequencePanelController } from '/w12/sequence-panel.js';
 import { PreviewTheaterController } from '/w12/preview-theater.js';
-import { applyContentSidecar, createEmptyContentSidecar } from '/src/studio/content-sidecar.js';
+import { ObjectWorkspaceController } from '/w12/object-workspace.js';
+import { CompositionGuidesController } from '/w12/composition-guides.js';
+import {
+  analyzeNodeEditability,
+  applyContentSidecar,
+  createEmptyContentSidecar,
+  validateContentSidecar,
+} from '/src/studio/content-sidecar.js';
 
 const MAX_CONTENT_SVG_BYTES = 200_000;
 
@@ -296,6 +303,9 @@ const state = {
   projectHome: null,
   sequencePanel: null,
   previewTheater: null,
+  objectWorkspace: null,
+  compositionGuides: null,
+  lastSnappedDragPatch: null,
   boardCanvas: null,
   boardError: null,
   lastBoardSceneRelPath: null,
@@ -712,6 +722,7 @@ async function applyEditSnapshot(snapshot, kind = 'edit') {
     if (state.layoutSidecar) {
       applyLayoutToStage(stage, tl, state.layoutSidecar);
     }
+    state.objectWorkspace?.applyNodeStatesToStage?.();
     if (tl && typeof tl.bake === 'function') tl.bake();
     state.audioPreparedVersion = null;
     refreshWaveformPeaks().catch(() => {});
@@ -749,6 +760,7 @@ async function applyEditSnapshot(snapshot, kind = 'edit') {
     if (state.layoutSidecar && stage) {
       applyLayoutToStage(stage, tl, state.layoutSidecar);
     }
+    state.objectWorkspace?.applyNodeStatesToStage?.();
     tl.bake();
   }
 
@@ -2513,6 +2525,7 @@ function renderLeftOutliner() {
     frag.appendChild(btn);
   }
   dom.leftOutlinerList.appendChild(frag);
+  state.objectWorkspace?.applyOutlinerFilterAndBadges?.();
 }
 
 function renderLeftAssets() {
@@ -2932,6 +2945,8 @@ function updateLanguageUi() {
   state.projectHome?.refreshLanguage?.();
   state.sequencePanel?.refreshLanguage?.();
   state.previewTheater?.refreshLanguage?.();
+  state.objectWorkspace?.refreshLanguage?.();
+  state.compositionGuides?.refreshLanguage?.();
   if (state.projectHub) {
     state.projectHub.refreshI18n();
   } else {
@@ -4044,6 +4059,8 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
       durationInFrames: state.durationInFrames,
     });
   }
+  await state.objectWorkspace?.loadWorkspace?.({ sceneKey: state.sceneMeta?.relPath || state.sceneMeta?.id || '' }).catch(() => {});
+  state.compositionGuides?.syncFromWorkspace?.();
   state.projectHub?.onSceneLoaded?.({ preserveFrame });
   state.contentEditor?.setSelectedNode?.(state.gizmo?.selected?.kind === 'node' ? state.gizmo.selected.id : null);
   state.contentEditor?.refresh?.({ force: true, resetDirty: true });
@@ -4085,6 +4102,7 @@ function applyTimelineMetaUpdate(meta) {
         if (state.layoutSidecar && state.compCtx?.stage) {
           applyLayoutToStage(state.compCtx.stage, tl, state.layoutSidecar);
         }
+        state.objectWorkspace?.applyNodeStatesToStage?.();
         tl.bake();
       } else {
         if (meta.markerOp && typeof meta.markerOp.markerName === 'string' && Number.isFinite(meta.markerOp.time)) {
@@ -4341,6 +4359,8 @@ function initStudioControllers() {
         waypoints: state.spatialWorld?.waypoints ?? [],
       }),
       getBaseCamera3d: (nodeId) => state.baseLayoutDefaults?.nodes?.[nfc(nodeId)]?.camera3d ?? null,
+      canDragNode: (nodeId) => !state.objectWorkspace?.isNodeLocked?.(nodeId),
+      onLockedDrag: () => setStatus(t('w12.obj.allLocked'), true),
       onSelectTarget: (sel) => {
         if (!sel && dom.gizmoReadout) {
           dom.gizmoReadout.textContent = t('inspector.gizmoHint');
@@ -4355,11 +4375,14 @@ function initStudioControllers() {
         renderInspector();
         state.contentEditor?.setSelectedNode(sel?.kind === 'node' ? sel.id : null);
         state.projectHub?.syncSelectedNode(sel?.kind === 'node' ? sel.id : null);
+        state.objectWorkspace?.syncExternalSelection?.(sel?.kind === 'node' ? sel.id : null);
+        state.compositionGuides?.renderOverlay?.();
         state.collabPanel?.onSelectionChanged(sel?.kind === 'node' ? sel.id : null);
       },
       onPreviewCamera3D: ({ id, camera3d, cancelled }) => {
         if (!id || !state.compCtx?.stage) return;
         const nid = nfc(id);
+        if (!cancelled && state.objectWorkspace?.isNodeLocked?.(nid)) return;
         if (cancelled) {
           state.orbitPreDragSnap = null;
           state.previewCamera3dOverrides.delete(nid);
@@ -4380,11 +4403,15 @@ function initStudioControllers() {
       },
       onCommitCamera3D: async ({ id, camera3d, reset }) => {
         if (!id || (!reset && !camera3d)) return;
+        const nid = nfc(id);
+        if (state.objectWorkspace?.isNodeLocked?.(nid)) {
+          setStatus(t('w12.obj.allLocked'), true);
+          return;
+        }
         if (state.proposalPreview) {
           state.proposalPreview = null;
           state.collabPanel?.clearPreview({ silent: true });
         }
-        const nid = nfc(id);
         const beforeSnap = state.orbitPreDragSnap ?? captureEditSnapshot();
         state.orbitPreDragSnap = null;
         state.previewCamera3dOverrides.delete(nid);
@@ -4459,6 +4486,7 @@ function initStudioControllers() {
       },
       onPreviewCharacterIk: ({ id, limb, localPt, worldPt, ikTargets, headLookAt, cancelled }) => {
         if (!id) return;
+        if (!cancelled && state.objectWorkspace?.isNodeLocked?.(id)) return;
         if (!cancelled && !state.gizmoIkPreDragSnap) {
           state.gizmoIkPreDragSnap = captureEditSnapshot();
         }
@@ -4518,6 +4546,11 @@ function initStudioControllers() {
       },
       onCommitCharacterIk: ({ id, limb, localPt, worldPt }) => {
         if (!id || !limb) return;
+        if (state.objectWorkspace?.isNodeLocked?.(id)) {
+          state.gizmoIkPreDragSnap = null;
+          setStatus(t('w12.obj.allLocked'), true);
+          return;
+        }
         const beforeSnap = state.gizmoIkPreDragSnap ?? captureEditSnapshot();
         state.gizmoIkPreDragSnap = null;
         const ov = getOrCreateCharacterOverride(id);
@@ -4533,18 +4566,108 @@ function initStudioControllers() {
         pushUndoEntry(`IK ${id}.${limb}`, beforeSnap, captureEditSnapshot(), 'character');
         renderCurrentFrame();
       },
-      onPreviewTransform: ({ kind, id, patch }) => {
+      onPreviewTransform: ({ kind, id, patch, cancelled }) => {
         if (!state.compCtx?.stage || !patch) return;
-        const previewLayout = {
+        if (cancelled) {
+          state.lastSnappedDragPatch = null;
+          state.compositionGuides?.clearSmartGuides?.();
+          const restoreLayout = {
+            version: 1,
+            nodes: kind === 'node' ? { [id]: patch } : {},
+            waypoints: kind === 'waypoint' ? { [id]: patch } : {},
+          };
+          applyLayoutToStage(state.compCtx.stage, state.compCtx.timeline, restoreLayout, { preserveMissingCamera3d: true });
+          renderCurrentFrame();
+          return;
+        }
+        if (kind === 'node' && state.objectWorkspace?.isNodeLocked?.(id)) {
+          state.lastSnappedDragPatch = null;
+          return;
+        }
+        let nextPatch = { ...patch };
+        const rawPreviewLayout = {
           version: 1,
           nodes: kind === 'node' ? { [id]: patch } : {},
           waypoints: kind === 'waypoint' ? { [id]: patch } : {},
         };
-        applyLayoutToStage(state.compCtx.stage, state.compCtx.timeline, previewLayout, { preserveMissingCamera3d: true });
+        applyLayoutToStage(state.compCtx.stage, state.compCtx.timeline, rawPreviewLayout, { preserveMissingCamera3d: true });
+        if (kind === 'node' && state.compositionGuides && Number.isFinite(patch.x) && Number.isFinite(patch.y)) {
+          const node = state.objectWorkspace?.findNodeById?.(id);
+          if (node) {
+            const cam = state.compCtx?.stage?.camera ?? state.compCtx?.camera ?? null;
+            const tt = (state.currentFrame || 0) / (state.fps > 0 ? state.fps : 60);
+            node.invalidateBounds?.();
+            const curB = node.getScreenBounds?.(cam, state.width, state.height, tt);
+            if (curB && Number.isFinite(curB.x) && Number.isFinite(curB.y)) {
+              const snap = state.compositionGuides.snapBoundsDuringDrag(id, curB);
+              if (snap.dx !== 0 || snap.dy !== 0) {
+                const parallax = typeof node.getEffectiveParallax === 'function'
+                  ? node.getEffectiveParallax()
+                  : (Number.isFinite(node.parallax) ? node.parallax : 1);
+                const camMat = typeof cam?.getTransformMatrix === 'function'
+                  ? cam.getTransformMatrix(state.width, state.height, tt, parallax)
+                  : [1, 0, 0, 1, state.width * 0.5, state.height * 0.5];
+                const parent = node.parent;
+                const parentMat = (parent && parent.id !== 'stage_root' && parent.id !== 'stage_hud' && typeof parent.getWorldMatrix === 'function')
+                  ? parent.getWorldMatrix()
+                  : null;
+                const m = parentMat
+                  ? [
+                      camMat[0] * parentMat[0] + camMat[2] * parentMat[1],
+                      camMat[1] * parentMat[0] + camMat[3] * parentMat[1],
+                      camMat[0] * parentMat[2] + camMat[2] * parentMat[3],
+                      camMat[1] * parentMat[2] + camMat[3] * parentMat[3],
+                      camMat[0] * parentMat[4] + camMat[2] * parentMat[5] + camMat[4],
+                      camMat[1] * parentMat[4] + camMat[3] * parentMat[5] + camMat[5],
+                    ]
+                  : camMat;
+                const det = m[0] * m[3] - m[1] * m[2];
+                let localDx;
+                let localDy;
+                if (Number.isFinite(det) && Math.abs(det) > 1e-8) {
+                  localDx = (m[3] * snap.dx - m[2] * snap.dy) / det;
+                  localDy = (-m[1] * snap.dx + m[0] * snap.dy) / det;
+                } else {
+                  const zoomScale = Number.isFinite(cam?.zoom) && cam.zoom > 0 ? cam.zoom : 1;
+                  localDx = snap.dx / zoomScale;
+                  localDy = snap.dy / zoomScale;
+                }
+                nextPatch = {
+                  ...patch,
+                  x: Math.round((patch.x + localDx) * 100) / 100,
+                  y: Math.round((patch.y + localDy) * 100) / 100,
+                };
+                applyLayoutToStage(state.compCtx.stage, state.compCtx.timeline, {
+                  version: 1,
+                  nodes: { [id]: nextPatch },
+                  waypoints: {},
+                }, { preserveMissingCamera3d: true });
+              }
+            }
+          }
+          state.lastSnappedDragPatch = { kind, id, patch: nextPatch };
+        } else {
+          state.lastSnappedDragPatch = null;
+        }
         renderCurrentFrame();
       },
       onCommitTransform: async ({ kind, id, patch }) => {
         if (!patch) return;
+        const snapped = state.lastSnappedDragPatch;
+        state.lastSnappedDragPatch = null;
+        state.compositionGuides?.clearSmartGuides?.();
+        if (kind === 'node' && state.objectWorkspace?.isNodeLocked?.(id)) {
+          if (state.baseLayoutDefaults) {
+            applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, state.baseLayoutDefaults, { isBaseReset: true });
+          }
+          applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, state.layoutSidecar);
+          renderCurrentFrame();
+          setStatus(t('w12.obj.allLocked'), true);
+          return;
+        }
+        const effectivePatch = (snapped && snapped.kind === kind && snapped.id === id)
+          ? { ...patch, ...snapped.patch }
+          : patch;
         if (state.proposalPreview) {
           state.proposalPreview = null;
           state.collabPanel?.clearPreview({ silent: true });
@@ -4558,12 +4681,12 @@ function initStudioControllers() {
         if (kind === 'node') {
           nextLayout.nodes[id] = {
             ...(nextLayout.nodes[id] || {}),
-            ...patch,
+            ...effectivePatch,
           };
         } else if (kind === 'waypoint') {
           nextLayout.waypoints[id] = {
             ...(nextLayout.waypoints[id] || {}),
-            ...patch,
+            ...effectivePatch,
           };
         }
         try {
@@ -5343,6 +5466,7 @@ function initStudioControllers() {
                 if (state.layoutSidecar) {
                   applyLayoutToStage(stage, tl, state.layoutSidecar);
                 }
+                state.objectWorkspace?.applyNodeStatesToStage?.();
                 if (tl && typeof tl.bake === 'function') tl.bake();
               }
               state.audioPreparedVersion = null;
@@ -5439,12 +5563,537 @@ function initStudioControllers() {
     });
   }
 
+  const commitW12LayoutBatch = async (patches, label = 'Batch layout edit', { skipUndoPush = false } = {}) => {
+    if (!Array.isArray(patches) || patches.length === 0) return false;
+    const allowedProps = new Set(['x', 'y', 'scaleX', 'scaleY', 'rotation']);
+    const beforeSnap = captureEditSnapshot();
+    const nextLayout = {
+      version: 1,
+      nodes: { ...(state.layoutSidecar?.nodes || {}) },
+      waypoints: { ...(state.layoutSidecar?.waypoints || {}) },
+    };
+    let applied = 0;
+    for (const item of patches) {
+      if (!item?.id || !item?.patch) continue;
+      if (state.objectWorkspace?.isNodeLocked?.(item.id)) continue;
+      const cleanPatch = {};
+      for (const [k, v] of Object.entries(item.patch)) {
+        if (allowedProps.has(k) && typeof v === 'number' && Number.isFinite(v)) {
+          cleanPatch[k] = v;
+        }
+      }
+      if (Object.keys(cleanPatch).length === 0) continue;
+      nextLayout.nodes[item.id] = {
+        ...(nextLayout.nodes[item.id] || {}),
+        ...cleanPatch,
+      };
+      applied += 1;
+    }
+    if (applied === 0) return false;
+    try {
+      const res = await fetch('/api/layout', {
+        method: 'POST',
+        headers: buildCreatorHeaders(),
+        body: JSON.stringify(nextLayout),
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        setStatus(`Layout batch failed: ${errJson.error || res.status}`, true);
+        return false;
+      }
+      const data = await res.json();
+      state.lastLocalCommitVersion = data.version;
+      state.sceneVersion = data.version;
+      state.layoutSidecar = data.layout;
+      if (state.baseLayoutDefaults) {
+        applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, state.baseLayoutDefaults, { isBaseReset: true });
+      }
+      applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, data.layout);
+      state.objectWorkspace?.applyNodeStatesToStage?.();
+      if (!skipUndoPush) {
+        pushUndoEntry(
+          label,
+          beforeSnap,
+          captureEditSnapshot(),
+          'layout',
+          { serverSynced: Boolean(data.historyEntry), historyEntryId: data.historyEntry?.id ?? null },
+        );
+      }
+      renderCurrentFrame();
+      state.compositionGuides?.renderOverlay?.();
+      return true;
+    } catch (err) {
+      setStatus(`Layout batch error: ${err?.message || 'error'}`, true);
+      return false;
+    }
+  };
+
+  let w12CloneSeq = 0;
+  const makeW12UniqueNodeId = (baseId, takenIds) => {
+    const stem = String(baseId || 'node').replace(/[^A-Za-z0-9_-]/g, '_').replace(/_copy\d*$/, '') || 'node';
+    for (let i = 1; i <= 500; i += 1) {
+      w12CloneSeq += 1;
+      const cand = `${stem}_copy${i}`;
+      if (!takenIds.has(cand)) {
+        takenIds.add(cand);
+        return cand;
+      }
+    }
+    return `${stem}_copy_${w12CloneSeq}`;
+  };
+
+  const buildW12ContentSpec = (rawItem, node, takenIds, offsetX = 24, offsetY = 24) => {
+    const baseSrc = rawItem || {};
+    const curSidecar = state.contentSidecar || createEmptyContentSidecar();
+    const existingAdded = baseSrc.sourceId
+      ? (curSidecar.addedNodes || []).find((a) => a.id === baseSrc.sourceId)
+      : (node?.id ? (curSidecar.addedNodes || []).find((a) => a.id === node.id) : null);
+
+    if (existingAdded) {
+      const nextId = makeW12UniqueNodeId(existingAdded.id, takenIds);
+      const srcX = Number.isFinite(baseSrc.x) ? baseSrc.x : (Number.isFinite(existingAdded.x) ? existingAdded.x : 0);
+      const srcY = Number.isFinite(baseSrc.y) ? baseSrc.y : (Number.isFinite(existingAdded.y) ? existingAdded.y : 0);
+      return {
+        ...clonePlainJson(existingAdded),
+        id: nextId,
+        x: Math.round((srcX + offsetX) * 100) / 100,
+        y: Math.round((srcY + offsetY) * 100) / 100,
+      };
+    }
+
+    const typeName = String(baseSrc.type || node?.constructor?.name || node?.type || '');
+    const bx = Number.isFinite(baseSrc.x) ? baseSrc.x : (Number.isFinite(node?.x) ? node.x : 0);
+    const by = Number.isFinite(baseSrc.y) ? baseSrc.y : (Number.isFinite(node?.y) ? node.y : 0);
+    const id = makeW12UniqueNodeId(baseSrc.sourceId || node?.id || 'node', takenIds);
+    const layer = node?.parent === state.compCtx?.stage?.hud ? 'hud' : 'world';
+
+    if (typeName === 'TextNode' || typeName === 'Text' || typeName === 'text') {
+      return {
+        id,
+        kind: 'text',
+        layer,
+        x: Math.round((bx + offsetX) * 100) / 100,
+        y: Math.round((by + offsetY) * 100) / 100,
+        text: String(baseSrc.text ?? node?.text ?? 'Text').normalize('NFC'),
+        fontSize: Number.isFinite(baseSrc.fontSize ?? node?.fontSize) ? Number(baseSrc.fontSize ?? node.fontSize) : 36,
+        color: String(baseSrc.color || node?.color || '#F5F5F7'),
+      };
+    }
+    if (typeName === 'MathExpr' || typeName === 'Tex' || typeName === 'MathTex' || typeName === 'math') {
+      return {
+        id,
+        kind: 'math',
+        layer,
+        x: Math.round((bx + offsetX) * 100) / 100,
+        y: Math.round((by + offsetY) * 100) / 100,
+        latex: String(baseSrc.latex ?? node?.latex ?? 'x').normalize('NFC'),
+        fontSize: Number.isFinite(baseSrc.fontSize ?? node?.fontSize) ? Number(baseSrc.fontSize ?? node.fontSize) : 44,
+        color: String(baseSrc.color || node?.color || '#F5F5F7'),
+      };
+    }
+    if (typeName === 'Line' || typeName === 'DashedLine' || typeName === 'line') {
+      const x1 = Number.isFinite(baseSrc.x1 ?? node?.x1) ? Number(baseSrc.x1 ?? node.x1) : -100;
+      const y1 = Number.isFinite(baseSrc.y1 ?? node?.y1) ? Number(baseSrc.y1 ?? node.y1) : 0;
+      const x2 = Number.isFinite(baseSrc.x2 ?? node?.x2) ? Number(baseSrc.x2 ?? node.x2) : 100;
+      const y2 = Number.isFinite(baseSrc.y2 ?? node?.y2) ? Number(baseSrc.y2 ?? node.y2) : 0;
+      const spec = {
+        id,
+        kind: 'line',
+        layer,
+        x: Math.round((bx + offsetX) * 100) / 100,
+        y: Math.round((by + offsetY) * 100) / 100,
+        x1,
+        y1,
+        x2,
+        y2,
+      };
+      const stroke = baseSrc.stroke || node?.stroke || baseSrc.color || node?.color;
+      const sw = Number.isFinite(baseSrc.strokeWidth) ? baseSrc.strokeWidth : node?.strokeWidth;
+      if (typeof stroke === 'string' && stroke) spec.stroke = stroke;
+      if (Number.isFinite(sw) && sw >= 0) spec.strokeWidth = sw;
+      return spec;
+    }
+    if (typeName === 'Arrow' || typeName === 'DoubleArrow' || typeName === 'VectorArrow' || typeName === 'arrow') {
+      const x1 = Number.isFinite(baseSrc.x1 ?? node?.x1) ? Number(baseSrc.x1 ?? node.x1) : -100;
+      const y1 = Number.isFinite(baseSrc.y1 ?? node?.y1) ? Number(baseSrc.y1 ?? node.y1) : 0;
+      const x2 = Number.isFinite(baseSrc.x2 ?? node?.x2) ? Number(baseSrc.x2 ?? node.x2) : 100;
+      const y2 = Number.isFinite(baseSrc.y2 ?? node?.y2) ? Number(baseSrc.y2 ?? node.y2) : 0;
+      const spec = {
+        id,
+        kind: 'arrow',
+        layer,
+        x: Math.round((bx + offsetX) * 100) / 100,
+        y: Math.round((by + offsetY) * 100) / 100,
+        x1,
+        y1,
+        x2,
+        y2,
+        doubleHeaded: Boolean(baseSrc.doubleHeaded ?? (typeName === 'DoubleArrow' || node?.doubleHeaded)),
+      };
+      const stroke = baseSrc.stroke || node?.stroke || baseSrc.color || node?.color;
+      const sw = Number.isFinite(baseSrc.strokeWidth) ? baseSrc.strokeWidth : node?.strokeWidth;
+      const headSize = Number.isFinite(baseSrc.headSize) ? baseSrc.headSize : node?.headSize;
+      if (typeof stroke === 'string' && stroke) spec.stroke = stroke;
+      if (Number.isFinite(sw) && sw >= 0) spec.strokeWidth = sw;
+      if (Number.isFinite(headSize) && headSize > 0) spec.headSize = headSize;
+      return spec;
+    }
+    if (typeName === 'VectorPath' || typeName === 'Polygon' || typeName === 'Rect' || typeName === 'Rectangle' || typeName === 'RoundedRect' || typeName === 'RoundedRectangle' || typeName === 'Square' || typeName === 'rect') {
+      const lb = node?.getLocalBounds?.() || null;
+      const w = Number.isFinite(baseSrc.width) && baseSrc.width > 0 ? baseSrc.width : (lb?.width > 0 ? lb.width : 200);
+      const h = Number.isFinite(baseSrc.height) && baseSrc.height > 0 ? baseSrc.height : (lb?.height > 0 ? lb.height : 120);
+      const cx = lb ? (bx + lb.x + lb.width * 0.5) : bx;
+      const cy = lb ? (by + lb.y + lb.height * 0.5) : by;
+      const spec = {
+        id,
+        kind: 'rect',
+        layer,
+        x: Math.round((cx + offsetX) * 100) / 100,
+        y: Math.round((cy + offsetY) * 100) / 100,
+        width: Math.max(1, Math.round(w * 100) / 100),
+        height: Math.max(1, Math.round(h * 100) / 100),
+      };
+      const fill = baseSrc.fill || node?.fill;
+      const stroke = baseSrc.stroke || node?.stroke;
+      const sw = Number.isFinite(baseSrc.strokeWidth) ? baseSrc.strokeWidth : node?.strokeWidth;
+      if (typeof fill === 'string' && fill) spec.fill = fill;
+      if (typeof stroke === 'string' && stroke) spec.stroke = stroke;
+      if (Number.isFinite(sw) && sw >= 0) spec.strokeWidth = sw;
+      return spec;
+    }
+    if (typeName === 'Circle' || typeName === 'Dot' || typeName === 'circle') {
+      const spec = {
+        id,
+        kind: 'circle',
+        layer,
+        x: Math.round((bx + offsetX) * 100) / 100,
+        y: Math.round((by + offsetY) * 100) / 100,
+        radius: Math.max(1, Number.isFinite(baseSrc.radius ?? node?.radius) ? Number(baseSrc.radius ?? node.radius) : 60),
+      };
+      const fill = baseSrc.fill || node?.fill;
+      const stroke = baseSrc.stroke || node?.stroke;
+      if (typeof fill === 'string' && fill) spec.fill = fill;
+      if (typeof stroke === 'string' && stroke) spec.stroke = stroke;
+      return spec;
+    }
+    if (typeName === 'ArchivalMedia' || typeName === 'ImageNode' || typeName === 'image') {
+      const src = typeof (baseSrc.src ?? node?.src) === 'string' ? String(baseSrc.src ?? node.src).trim() : '';
+      if (!src) return null;
+      const spec = {
+        id,
+        kind: 'image',
+        layer,
+        src,
+        x: Math.round((bx + offsetX) * 100) / 100,
+        y: Math.round((by + offsetY) * 100) / 100,
+      };
+      if (Number.isFinite(baseSrc.width ?? node?.width) && Number(baseSrc.width ?? node.width) > 0) {
+        spec.width = Number(baseSrc.width ?? node.width);
+      }
+      if (Number.isFinite(baseSrc.height ?? node?.height) && Number(baseSrc.height ?? node.height) > 0) {
+        spec.height = Number(baseSrc.height ?? node.height);
+      }
+      return spec;
+    }
+    if (typeName === 'SvgMobject' || typeName === 'svg') {
+      const svgXml = typeof (baseSrc.svgXml ?? node?.svgXml ?? node?._svgXml) === 'string'
+        ? String(baseSrc.svgXml ?? node?.svgXml ?? node?._svgXml)
+        : '';
+      const src = typeof (baseSrc.src ?? node?.src) === 'string' ? String(baseSrc.src ?? node.src).trim() : '';
+      if (!svgXml && !src) return null;
+      const spec = {
+        id,
+        kind: 'svg',
+        layer,
+        x: Math.round((bx + offsetX) * 100) / 100,
+        y: Math.round((by + offsetY) * 100) / 100,
+      };
+      if (svgXml) spec.svgXml = svgXml;
+      else spec.src = src;
+      if (Number.isFinite(baseSrc.width ?? node?.width) && Number(baseSrc.width ?? node.width) > 0) {
+        spec.width = Number(baseSrc.width ?? node.width);
+      }
+      if (Number.isFinite(baseSrc.height ?? node?.height) && Number(baseSrc.height ?? node.height) > 0) {
+        spec.height = Number(baseSrc.height ?? node.height);
+      }
+      return spec;
+    }
+    return null;
+  };
+
+  const commitW12ContentPatch = async (overridesByNodeId, label = 'Batch content edit', { skipUndoPush = false } = {}) => {
+    if (!state.contentEditor?.onCommitContent || !overridesByNodeId) return 0;
+    const cur = state.contentSidecar || createEmptyContentSidecar();
+    const nextOverrides = clonePlainJson(cur.nodeOverrides || {});
+    let count = 0;
+    for (const [id, rawPatch] of Object.entries(overridesByNodeId)) {
+      if (!rawPatch || typeof rawPatch !== 'object') continue;
+      if (state.objectWorkspace?.isNodeLocked?.(id)) continue;
+      const node = state.objectWorkspace?.findNodeById?.(id);
+      if (!node) continue;
+      const edit = analyzeNodeEditability(node, cur);
+      const editableSet = new Set(edit.editableFields || []);
+      const prev = nextOverrides[id] && typeof nextOverrides[id] === 'object' ? { ...nextOverrides[id] } : {};
+      let nodeChanged = false;
+      for (const [k, v] of Object.entries(rawPatch)) {
+        if (k === 'color') {
+          if (editableSet.has('color')) { prev.color = v; nodeChanged = true; }
+          else if (editableSet.has('fill')) { prev.fill = v; nodeChanged = true; }
+          else if (editableSet.has('stroke')) { prev.stroke = v; nodeChanged = true; }
+          continue;
+        }
+        if (editableSet.has(k)) {
+          prev[k] = v;
+          nodeChanged = true;
+        }
+      }
+      if (nodeChanged) {
+        nextOverrides[id] = prev;
+        count += 1;
+      }
+    }
+    if (count === 0) return 0;
+    try {
+      const nextSidecar = validateContentSidecar({ ...cur, nodeOverrides: nextOverrides });
+      await state.contentEditor.onCommitContent(nextSidecar, { label, skipUndoPush });
+      state.compositionGuides?.renderOverlay?.();
+      return count;
+    } catch (err) {
+      setStatus(`Content batch failed: ${err?.message || 'error'}`, true);
+      return 0;
+    }
+  };
+
+  const commitW12CombinedBatch = async (layoutPatches, contentOverrides, label = 'Batch edit') => {
+    const beforeSnap = captureEditSnapshot();
+    let anyCommitted = false;
+    if (Array.isArray(layoutPatches) && layoutPatches.length > 0) {
+      const ok = await commitW12LayoutBatch(layoutPatches, label, { skipUndoPush: true });
+      if (ok) anyCommitted = true;
+    }
+    if (contentOverrides && Object.keys(contentOverrides).length > 0) {
+      const count = await commitW12ContentPatch(contentOverrides, label, { skipUndoPush: true });
+      if (count > 0) anyCommitted = true;
+    }
+    if (anyCommitted) {
+      pushUndoEntry(label, beforeSnap, captureEditSnapshot(), 'content');
+    }
+  };
+
+  if (dom.panelOutliner && dom.leftOutlinerList && !state.objectWorkspace) {
+    state.objectWorkspace = new ObjectWorkspaceController({
+      t,
+      panelRegistry: state.panelRegistry,
+      buildHeaders: buildCreatorHeaders,
+      outlinerPanelEl: dom.panelOutliner,
+      outlinerListEl: dom.leftOutlinerList,
+      outlinerSearchEl: dom.outlinerSearchInput,
+      inspectorPanelEl: document.getElementById('right-panel-inspector'),
+      stageViewportEl: dom.stageViewport,
+      stageScaleBoxEl: dom.stageScaleBox,
+      gizmoSvgEl: dom.gizmoSvg,
+      getStageContext: () => ({
+        stage: state.compCtx?.stage ?? null,
+        camera: state.compCtx?.stage?.camera ?? state.compCtx?.camera ?? null,
+        width: state.width,
+        height: state.height,
+        fps: state.fps,
+        currentFrame: state.currentFrame,
+        isGizmoDragging: () => Boolean(state.gizmo?._drag),
+      }),
+      getLayoutSidecar: () => state.layoutSidecar,
+      getContentSidecar: () => state.contentSidecar,
+      onCommitLayoutPatch: commitW12LayoutBatch,
+      onCommitContentPatch: commitW12ContentPatch,
+      onCommitCombinedBatch: commitW12CombinedBatch,
+      isPanActive: () => Boolean(state.compositionGuides?.isPanActive),
+      onSelectPrimary: (nodeId) => {
+        if (nodeId) state.gizmo?.selectNode?.(nodeId);
+        else state.gizmo?.clearSelection?.();
+      },
+      onSelectionChanged: () => {
+        state.compositionGuides?.renderOverlay?.();
+      },
+      onFocusNode: () => {
+        state.compositionGuides?.fitSelection?.();
+      },
+      onDuplicateNodes: async (ids) => {
+        if (!state.contentEditor?.onCommitContent || !Array.isArray(ids) || ids.length === 0) return 0;
+        const cur = state.contentSidecar || createEmptyContentSidecar();
+        const taken = new Set([
+          ...(state.objectWorkspace?.collectStageNodes?.() || []).map((e) => e.id),
+          ...(cur.addedNodes || []).map((a) => a.id),
+        ]);
+        const specs = [];
+        for (const id of ids) {
+          const node = state.objectWorkspace?.findNodeById?.(id);
+          const spec = buildW12ContentSpec({ sourceId: id }, node, taken, 24, 24);
+          if (spec) specs.push(spec);
+        }
+        if (specs.length === 0) return 0;
+        try {
+          const nextSidecar = validateContentSidecar({ ...cur, addedNodes: [...(cur.addedNodes || []), ...specs] });
+          await state.contentEditor.onCommitContent(nextSidecar, { label: `Duplicate ${specs.length} node(s)`, selectNodeId: specs[0].id });
+          state.objectWorkspace?.setMultiSelection?.(specs.map((s) => s.id), specs[0].id);
+          return specs.length;
+        } catch (err) {
+          setStatus(`Duplicate failed: ${err?.message || 'error'}`, true);
+          return 0;
+        }
+      },
+      onPasteNodes: async (items) => {
+        if (!state.contentEditor?.onCommitContent || !Array.isArray(items) || items.length === 0) return 0;
+        const cur = state.contentSidecar || createEmptyContentSidecar();
+        const taken = new Set([
+          ...(state.objectWorkspace?.collectStageNodes?.() || []).map((e) => e.id),
+          ...(cur.addedNodes || []).map((a) => a.id),
+        ]);
+        const specs = [];
+        for (const it of items) {
+          const node = it?.sourceId ? state.objectWorkspace?.findNodeById?.(it.sourceId) : null;
+          const spec = buildW12ContentSpec(it, node, taken, 0, 0);
+          if (spec) specs.push(spec);
+        }
+        if (specs.length === 0) return 0;
+        try {
+          const nextSidecar = validateContentSidecar({ ...cur, addedNodes: [...(cur.addedNodes || []), ...specs] });
+          await state.contentEditor.onCommitContent(nextSidecar, { label: `Paste ${specs.length} node(s)`, selectNodeId: specs[0].id });
+          state.objectWorkspace?.setMultiSelection?.(specs.map((s) => s.id), specs[0].id);
+          return specs.length;
+        } catch (err) {
+          setStatus(`Paste failed: ${err?.message || 'error'}`, true);
+          return 0;
+        }
+      },
+      onDeleteNodes: async (ids) => {
+        if (!state.contentEditor?.onCommitContent || !Array.isArray(ids) || ids.length === 0) return 0;
+        const cur = state.contentSidecar || createEmptyContentSidecar();
+        let addedNodes = [...(cur.addedNodes || [])];
+        const deletedSet = new Set(cur.deletedNodeIds || []);
+        let removed = 0;
+        for (const id of ids) {
+          if (state.objectWorkspace?.isNodeLocked?.(id)) continue;
+          const isAdded = addedNodes.some((a) => a.id === id);
+          if (isAdded) {
+            addedNodes = addedNodes.filter((a) => a.id !== id);
+            removed += 1;
+          } else if (!deletedSet.has(id)) {
+            deletedSet.add(id);
+            removed += 1;
+          }
+        }
+        if (removed === 0) return 0;
+        try {
+          const nextSidecar = validateContentSidecar({ ...cur, addedNodes, deletedNodeIds: [...deletedSet] });
+          await state.contentEditor.onCommitContent(nextSidecar, { label: `Delete/hide ${removed} node(s)` });
+          return removed;
+        } catch (err) {
+          setStatus(`Delete failed: ${err?.message || 'error'}`, true);
+          return 0;
+        }
+      },
+      onReplaceNode: async (nodeId) => {
+        if (!nodeId) return;
+        const clip = state.objectWorkspace?._clipboard;
+        if (!Array.isArray(clip) || clip.length === 0) {
+          state.gizmo?.selectNode?.(nodeId);
+          setRightTab('inspector');
+          setStatus(t('w12.obj.replaceEmptyHint'));
+          return;
+        }
+        if (state.objectWorkspace?.isNodeLocked?.(nodeId)) {
+          setStatus(t('w12.obj.nodeLockedWarning'), true);
+          return;
+        }
+        const targetNode = state.objectWorkspace?.findNodeById?.(nodeId);
+        if (!targetNode || !state.contentEditor?.onCommitContent) {
+          state.gizmo?.selectNode?.(nodeId);
+          setRightTab('inspector');
+          return;
+        }
+        const cur = state.contentSidecar || createEmptyContentSidecar();
+        const taken = new Set([
+          ...(state.objectWorkspace?.collectStageNodes?.() || []).map((e) => e.id),
+          ...(cur.addedNodes || []).map((a) => a.id),
+        ]);
+        const srcNode = clip[0]?.sourceId ? state.objectWorkspace?.findNodeById?.(clip[0].sourceId) : null;
+        const spec = buildW12ContentSpec(clip[0], srcNode, taken, 0, 0);
+        if (!spec) {
+          setStatus(t('w12.obj.replaceEmptyHint'), true);
+          return;
+        }
+        // Preserve target position & timing
+        if (Number.isFinite(targetNode.x)) spec.x = targetNode.x;
+        if (Number.isFinite(targetNode.y)) spec.y = targetNode.y;
+        const existingIdx = (cur.addedNodes || []).findIndex((a) => a.id === nodeId);
+        const existingOv = cur.nodeOverrides?.[nodeId] || null;
+        const timingSource = existingIdx >= 0 ? cur.addedNodes[existingIdx] : existingOv;
+        for (const tk of ['enterAt', 'enterDuration', 'exitAt', 'exitDuration', 'ease']) {
+          if (timingSource && timingSource[tk] !== undefined) {
+            spec[tk] = timingSource[tk];
+          }
+        }
+        let nextSidecar;
+        let nextSelectedId = spec.id;
+        if (existingIdx >= 0) {
+          spec.id = nodeId;
+          nextSelectedId = nodeId;
+          const nextAdded = cur.addedNodes.slice();
+          nextAdded[existingIdx] = spec;
+          nextSidecar = validateContentSidecar({ ...cur, addedNodes: nextAdded });
+        } else {
+          const deletedSet = new Set(cur.deletedNodeIds || []);
+          deletedSet.add(nodeId);
+          nextSidecar = validateContentSidecar({
+            ...cur,
+            addedNodes: [...(cur.addedNodes || []), spec],
+            deletedNodeIds: [...deletedSet],
+          });
+        }
+        try {
+          await state.contentEditor.onCommitContent(nextSidecar, { label: `Replace ${nodeId}`, selectNodeId: nextSelectedId });
+          state.objectWorkspace?.setMultiSelection?.([nextSelectedId], nextSelectedId);
+          setStatus(`Replaced ${nodeId}`);
+        } catch (err) {
+          setStatus(`Replace failed: ${err?.message || 'error'}`, true);
+        }
+      },
+      onWorkspaceChanged: () => {
+        state.compositionGuides?.syncFromWorkspace?.();
+      },
+      onRequestRender: () => renderCurrentFrame(),
+      onStatus: (msg, isError = false) => setStatus(msg, isError),
+    });
+  }
+
+  if (dom.stageViewport && !state.compositionGuides) {
+    state.compositionGuides = new CompositionGuidesController({
+      t,
+      panelRegistry: state.panelRegistry,
+      stageViewportEl: dom.stageViewport,
+      stageScaleBoxEl: dom.stageScaleBox,
+      inspectorPanelEl: document.getElementById('right-panel-inspector'),
+      getStageContext: () => ({
+        stage: state.compCtx?.stage ?? null,
+        camera: state.compCtx?.stage?.camera ?? state.compCtx?.camera ?? null,
+        width: state.width,
+        height: state.height,
+        fps: state.fps,
+        currentFrame: state.currentFrame,
+      }),
+      getObjectWorkspace: () => state.objectWorkspace,
+      onCommitLayoutPatch: commitW12LayoutBatch,
+      onStatus: (msg, isError = false) => setStatus(msg, isError),
+    });
+  }
+
   if (dom.timelineDockHeader && !state.timelineEditor) {
     state.timelineEditor = new TimelineEditorController({
       hostBarEl: dom.timelineBar,
       dockHeaderEl: dom.timelineDockHeader,
       panelRegistry: state.panelRegistry,
       t,
+      isNodeLocked: (nodeId) => Boolean(state.objectWorkspace?.isNodeLocked?.(nodeId)),
       getSceneContext: () => ({
         timeline: state.compCtx?.timeline ?? null,
         fps: state.fps,
@@ -5494,6 +6143,7 @@ function initStudioControllers() {
         if (state.layoutSidecar && stage) {
           applyLayoutToStage(stage, tl, state.layoutSidecar);
         }
+        state.objectWorkspace?.applyNodeStatesToStage?.();
         tl.bake();
         state.sceneMeta = {
           ...(state.sceneMeta || {}),
@@ -5530,6 +6180,7 @@ function initStudioControllers() {
       addButtonEl: dom.contentAddNodeBtn,
       panelRegistry: state.panelRegistry,
       t,
+      isNodeLocked: (nodeId) => Boolean(state.objectWorkspace?.isNodeLocked?.(nodeId)),
       getSceneContext: () => ({
         stage: state.compCtx?.stage ?? null,
         timeline: state.compCtx?.timeline ?? null,
@@ -5541,7 +6192,7 @@ function initStudioControllers() {
       }),
       getAssetsCatalog: () => state.assetsCatalog,
       onEnsureAssets: () => (state.assetsCatalog ? Promise.resolve(state.assetsCatalog) : refreshAssetsCatalog()),
-      onCommitContent: async (nextSidecar, { label = t('content.sectionTitle'), selectNodeId = null } = {}) => {
+      onCommitContent: async (nextSidecar, { label = t('content.sectionTitle'), selectNodeId = null, skipUndoPush = false } = {}) => {
         const stage = state.compCtx?.stage;
         const tl = state.compCtx?.timeline;
         if (!stage) throw new Error(t('content.errNoStage'));
@@ -5601,15 +6252,18 @@ function initStudioControllers() {
         if (state.layoutSidecar) {
           applyLayoutToStage(stage, tl, state.layoutSidecar);
         }
+        state.objectWorkspace?.applyNodeStatesToStage?.();
         if (tl && typeof tl.bake === 'function') tl.bake();
         state.audioPreparedVersion = null;
-        pushUndoEntry(
-          label,
-          beforeSnap,
-          captureEditSnapshot(),
-          'content',
-          { serverSynced: Boolean(data.historyEntry), historyEntryId: data.historyEntry?.id ?? null },
-        );
+        if (!skipUndoPush) {
+          pushUndoEntry(
+            label,
+            beforeSnap,
+            captureEditSnapshot(),
+            'content',
+            { serverSynced: Boolean(data.historyEntry), historyEntryId: data.historyEntry?.id ?? null },
+          );
+        }
         if (selectNodeId && state.workspaceMode === 'stage' && state.gizmo?.selected?.id !== selectNodeId && (!state.contentEditor || state.contentEditor.isAddModalOpen)) {
           state.gizmo?.selectNode?.(selectNodeId);
         }
@@ -6091,11 +6745,16 @@ function bindEvents() {
     const isRangeInput = tag === 'input' && inputType === 'range';
     const isToggleInput = tag === 'input' && (inputType === 'checkbox' || inputType === 'radio');
 
+    if (ev.defaultPrevented) {
+      return;
+    }
+
     if (rawKey === ' ') {
       if (tag === 'button' || tag === 'a' || isToggleInput || role === 'button' || role === 'tab' || role === 'menuitem') return;
       ev.preventDefault();
-      if (state.isPlaying) pausePlayback();
-      else startPlayback();
+      if (!ev.repeat) {
+        state._spaceDownForPlay = true;
+      }
     } else if (rawKey === 'ArrowLeft') {
       if (isRangeInput) return;
       ev.preventDefault();
@@ -6133,6 +6792,20 @@ function bindEvents() {
       ev.preventDefault();
       state.collabPanel?.togglePinMode();
     }
+  });
+
+  window.addEventListener('keyup', (ev) => {
+    if (ev.key !== ' ' && ev.code !== 'Space') return;
+    if (!state._spaceDownForPlay) return;
+    state._spaceDownForPlay = false;
+    if (state.workspaceMode !== 'stage') return;
+    if (state.compositionGuides?.consumeSpacePan?.()) return;
+    if (state.isPlaying) pausePlayback();
+    else startPlayback();
+  });
+
+  window.addEventListener('blur', () => {
+    state._spaceDownForPlay = false;
   });
 
   dom.sceneSwitcher?.addEventListener('change', async () => {
@@ -6456,6 +7129,7 @@ function bindEvents() {
         }
       }
       applyLayoutToStage(state.compCtx?.stage, state.compCtx?.timeline, data.layout);
+      state.objectWorkspace?.applyNodeStatesToStage?.();
       if (data.spatialWorld) {
         state.spatialWorld = extractClientSpatialWorld(
           state.compCtx?.stage,
@@ -6497,6 +7171,7 @@ function bindEvents() {
             if (state.layoutSidecar) {
               applyLayoutToStage(state.compCtx.stage, state.compCtx.timeline, state.layoutSidecar);
             }
+            state.objectWorkspace?.applyNodeStatesToStage?.();
           }
           state.audioPreparedVersion = null;
           refreshWaveformPeaks();
@@ -6642,6 +7317,15 @@ function bindEvents() {
     state.sequencePanel?.handleServerUpdate?.(info || {});
     state.previewTheater?.handleSequenceUpdated?.(info || {});
   });
+  es.addEventListener('workspace-updated', (ev) => {
+    let info = null;
+    try {
+      info = JSON.parse(ev.data || '{}');
+    } catch {
+      info = null;
+    }
+    state.objectWorkspace?.handleServerUpdate?.(info || {});
+  });
   es.addEventListener('scene-created', () => {
     refreshSceneList().catch(() => {});
   });
@@ -6718,6 +7402,14 @@ function bindEvents() {
     if (state.previewTheater) {
       state.previewTheater.dispose();
       state.previewTheater = null;
+    }
+    if (state.compositionGuides) {
+      state.compositionGuides.dispose();
+      state.compositionGuides = null;
+    }
+    if (state.objectWorkspace) {
+      state.objectWorkspace.dispose();
+      state.objectWorkspace = null;
     }
     if (state.eventSource) {
       try {

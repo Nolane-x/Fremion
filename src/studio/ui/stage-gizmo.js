@@ -167,6 +167,8 @@ export class StageGizmoController {
     this.onPreviewCamera3D = opts.onPreviewCamera3D ?? (() => {});
     this.onCommitCamera3D = opts.onCommitCamera3D ?? (async () => {});
     this.onSelectTarget = opts.onSelectTarget ?? (() => {});
+    this.canDragNode = typeof opts.canDragNode === 'function' ? opts.canDragNode : (() => true);
+    this.onLockedDrag = typeof opts.onLockedDrag === 'function' ? opts.onLockedDrag : (() => {});
 
     this.snapEnabled = Boolean(opts.snapEnabled ?? false);
     this.snapGridPx = Number.isFinite(opts.snapGridPx) && opts.snapGridPx > 0 ? opts.snapGridPx : 10;
@@ -545,6 +547,10 @@ export class StageGizmoController {
     let headLookSnapshot = null;
 
     if (this.selected.kind === 'node') {
+      if (!this.canDragNode(this.selected.id)) {
+        this.onLockedDrag(this.selected.id);
+        return;
+      }
       const entry = this._findNodeEntryById(ctx.stage, this.selected.id, t);
       const node = entry?.node ?? null;
       if (!node) return;
@@ -634,7 +640,7 @@ export class StageGizmoController {
     const cleanupListeners = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('pointercancel', onCancel);
       if (this._activeDragCleanup === cleanupListeners) {
         this._activeDragCleanup = null;
       }
@@ -672,10 +678,14 @@ export class StageGizmoController {
       }
     };
 
+    const onCancel = () => {
+      this._cancelDrag();
+    };
+
     this._activeDragCleanup = cleanupListeners;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointercancel', onCancel);
   }
 
   _cancelDrag() {
@@ -720,6 +730,7 @@ export class StageGizmoController {
       kind: drag.target.kind,
       id: drag.target.id,
       patch: { ...drag.snapshot },
+      cancelled: true,
     });
     this.render();
   }
@@ -1267,6 +1278,10 @@ export class StageGizmoController {
         zoom: roundTo(Number.isFinite(base.zoom) ? base.zoom : 1, 3),
         distance: roundTo(Number.isFinite(base.distance) ? base.distance : 12, 3),
       };
+      if (!this.canDragNode(nodeId)) {
+        this.onLockedDrag(nodeId);
+        return;
+      }
       this.onCommitCamera3D({ id: nodeId, camera3d: resetPatch, reset: true });
     });
     header.appendChild(title);
@@ -1309,6 +1324,10 @@ export class StageGizmoController {
       inp.step = String(f.step);
       inp.dataset.orbitProp = f.prop;
       inp.addEventListener('input', () => {
+        if (!this.canDragNode(nodeId)) {
+          this.onLockedDrag(nodeId);
+          return;
+        }
         if (inp.value.trim() === '') return;
         const val = Number(inp.value);
         if (!Number.isFinite(val)) return;
@@ -1323,6 +1342,10 @@ export class StageGizmoController {
         this.onPreviewCamera3D({ id: nodeId, camera3d: nextCam });
       });
       inp.addEventListener('change', () => {
+        if (!this.canDragNode(nodeId)) {
+          this.onLockedDrag(nodeId);
+          return;
+        }
         if (inp.value.trim() === '') return;
         const val = Number(inp.value);
         if (!Number.isFinite(val)) return;
@@ -1346,6 +1369,10 @@ export class StageGizmoController {
   }
 
   _startOrbitDrag(e, nodeId, svgEl = null) {
+    if (!this.canDragNode(nodeId)) {
+      this.onLockedDrag(nodeId);
+      return;
+    }
     const ctx = this.getStageContext();
     const fps = ctx.fps > 0 ? ctx.fps : 60;
     const t = (ctx.currentFrame || 0) / fps;

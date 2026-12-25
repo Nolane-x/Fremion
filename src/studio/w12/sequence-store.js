@@ -652,9 +652,9 @@ export class SequenceStore {
     queues = null,
   } = {}) {
     if (!workspaceRoot) throw new TypeError('SequenceStore requires workspaceRoot');
-    this.workspaceRoot = path.resolve(workspaceRoot);
-    this.projectsRoot = path.resolve(projectsRoot ?? path.join(this.workspaceRoot, 'projects'));
-    this.assetsRoot = path.resolve(assetsRoot ?? path.join(this.workspaceRoot, 'assets'));
+    this.workspaceRoot = canonicalizePath(workspaceRoot);
+    this.projectsRoot = canonicalizePath(projectsRoot ?? path.join(this.workspaceRoot, 'projects'));
+    this.assetsRoot = canonicalizePath(assetsRoot ?? path.join(this.workspaceRoot, 'assets'));
     this._queues = queues instanceof Map ? queues : new Map();
   }
 
@@ -918,7 +918,8 @@ export class SequenceStore {
           const importTarget = isUnderDir(this.projectsRoot, this.workspaceRoot)
             ? path.join(this.workspaceRoot, 'src', 'index.js')
             : path.join(path.dirname(this.projectsRoot), 'src', 'index.js');
-          let relImport = toPosix(path.relative(path.dirname(checked.absPath), importTarget));
+          const canonicalImportTarget = canonicalizePath(importTarget);
+          let relImport = toPosix(path.relative(path.dirname(checked.absPath), canonicalImportTarget));
           if (path.isAbsolute(relImport) || /^[A-Za-z]:/.test(relImport)) {
             relImport = '../../../src/index.js';
           } else if (!relImport.startsWith('.')) {

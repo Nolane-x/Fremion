@@ -44,6 +44,8 @@ import { ProjectStore } from './w12/project-store.js';
 import { createProjectRoutes } from './w12/project-routes.js';
 import { SequenceStore } from './w12/sequence-store.js';
 import { createSequenceRoutes } from './w12/sequence-routes.js';
+import { WorkspaceSidecarStore } from './w12/workspace-sidecar-store.js';
+import { createWorkspaceRoutes } from './w12/workspace-routes.js';
 import {
   PROJECT_TEMPLATES,
   buildTemplateSceneSource,
@@ -266,8 +268,8 @@ export function resolveSidecarPath(scenePath, kind, customPath = null) {
   if (typeof scenePath !== 'string' || !scenePath.trim() || scenePath.includes('\0')) {
     throw makeHttpError(400, 'Invalid scenePath for sidecar resolution');
   }
-  if (kind !== 'layout' && kind !== 'timings' && kind !== 'content') {
-    throw new RangeError(`Sidecar kind must be "layout", "timings", or "content", got ${String(kind)}`);
+  if (kind !== 'layout' && kind !== 'timings' && kind !== 'content' && kind !== 'workspace') {
+    throw new RangeError(`Sidecar kind must be "layout", "timings", "content", or "workspace", got ${String(kind)}`);
   }
 
   const requiredSuffix = `.${kind}.json`;
@@ -1668,6 +1670,13 @@ export async function startStudioServer(scenePath, opts = {}) {
     workspaceRoot: realRepoRoot,
     projectsRoot: options.projectsRoot ?? path.join(realRepoRoot, 'projects'),
     assetsRoot: realAssetsDir,
+    queues: sharedStoreQueues,
+  });
+  const workspaceStore = new WorkspaceSidecarStore({
+    workspaceRoot: realRepoRoot,
+    getAllowedRoots: () => (activeState?.scenePath
+      ? [realRepoRoot, path.dirname(path.resolve(activeState.scenePath))]
+      : [realRepoRoot]),
     queues: sharedStoreQueues,
   });
   let sessionRegistered = false;
@@ -3505,6 +3514,17 @@ export async function startStudioServer(scenePath, opts = {}) {
     verifyCreatorMutation: _verifyCreatorMutation,
     verifyHumanMutation: _verifyHumanMutation,
     openSceneFile: switchActiveSceneFile,
+    broadcastSse,
+  });
+
+  const handleWorkspaceRoute = createWorkspaceRoutes({
+    workspaceStore,
+    sendJson,
+    readRequestBody,
+    verifyCollabRead: _verifyCollabRead,
+    verifyCreatorMutation: _verifyCreatorMutation,
+    verifyHumanMutation: _verifyHumanMutation,
+    getActiveScenePath: () => activeState?.scenePath ?? null,
     broadcastSse,
   });
 
@@ -7264,6 +7284,10 @@ export async function startStudioServer(scenePath, opts = {}) {
       }
 
       if (await handleProjectRoute(req, res, pathname, parsedUrl)) {
+        return;
+      }
+
+      if (await handleWorkspaceRoute(req, res, pathname)) {
         return;
       }
 

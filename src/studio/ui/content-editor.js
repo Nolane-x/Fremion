@@ -409,6 +409,7 @@ export class ContentEditorController {
     this.onOpenCollabTab = typeof opts.onOpenCollabTab === 'function' ? opts.onOpenCollabTab : (() => {});
     this.onAuditionFoley = typeof opts.onAuditionFoley === 'function' ? opts.onAuditionFoley : (() => false);
     this.onStatus = typeof opts.onStatus === 'function' ? opts.onStatus : (() => {});
+    this.isNodeLocked = typeof opts.isNodeLocked === 'function' ? opts.isNodeLocked : (() => false);
 
     this._ac = new AbortController();
     this._addOpen = false;
@@ -2125,6 +2126,14 @@ export class ContentEditorController {
     formErrEl.hidden = true;
     formErrEl.textContent = '';
 
+    if (this.isNodeLocked(activeId)) {
+      const msg = this.t('w12.obj.nodeLockedWarning');
+      formErrEl.textContent = msg;
+      formErrEl.hidden = false;
+      this.onStatus(msg, true);
+      return;
+    }
+
     const isBlocked = (f) => blockedSet.has('*') || blockedSet.has(f);
     const cur = normalizeSidecar(this.getSceneContext().contentSidecar);
     const patch = {};
@@ -2282,6 +2291,10 @@ export class ContentEditorController {
     if (this._inspectorSaving) return;
     const id = nfc(nodeId).trim();
     if (!id) return;
+    if (this.isNodeLocked(id)) {
+      this.onStatus(this.t('w12.obj.nodeLockedWarning'), true);
+      return;
+    }
     const cur = normalizeSidecar(this.getSceneContext().contentSidecar);
     let nextSidecar;
     let label;

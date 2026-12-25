@@ -34,6 +34,10 @@ import {
   applyContentSidecar,
   validateContentSidecar,
 } from '../studio/content-sidecar.js';
+import {
+  applyWorkspaceSidecar,
+  validateWorkspaceSidecar,
+} from '../studio/w12/sidecars/layout-guides-eval.js';
 import { canonicalizePath } from '../studio/board-store.js';
 import {
   CHROME_SLOT_PORTS,
@@ -799,6 +803,7 @@ async function readAndValidateSidecarFile(filePath, kind, label = `${kind} sidec
   let validated;
   if (kind === 'layout') validated = validateLayoutSidecar(parsed, opts);
   else if (kind === 'content') validated = validateContentSidecar(parsed, opts);
+  else if (kind === 'workspace') validated = validateWorkspaceSidecar(parsed);
   else validated = validateTimingsSidecar(parsed);
   const sha256 = crypto.createHash('sha256').update(rawBytes).digest('hex');
   return { path: filePath, data: validated, sha256 };
@@ -829,7 +834,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     ...(options.deferNearClip === true ? { deferNearClip: true } : {}),
   };
 
-  const kindLabel = (k) => (k === 'layout' ? 'Layout' : (k === 'content' ? 'Content' : 'Timings'));
+  const kindLabel = (k) => (k === 'layout' ? 'Layout' : (k === 'content' ? 'Content' : (k === 'workspace' ? 'Workspace' : 'Timings')));
 
   const resolveSingle = async (kind) => {
     const explicitOpt = options[kind];
@@ -852,6 +857,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
       let validated;
       if (kind === 'layout') validated = validateLayoutSidecar(explicitOpt, layoutValidationOpts);
       else if (kind === 'content') validated = validateContentSidecar(explicitOpt);
+      else if (kind === 'workspace') validated = validateWorkspaceSidecar(explicitOpt);
       else validated = validateTimingsSidecar(explicitOpt);
       const sha256 = crypto.createHash('sha256').update(JSON.stringify(validated)).digest('hex');
       return { path: null, data: validated, sha256, source: 'inline' };
@@ -901,10 +907,11 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     return { ...loaded, source: 'auto' };
   };
 
-  const [layoutRes, timingsRes, contentRes] = await Promise.all([
+  const [layoutRes, timingsRes, contentRes, workspaceRes] = await Promise.all([
     resolveSingle('layout'),
     resolveSingle('timings'),
     resolveSingle('content'),
+    resolveSingle('workspace'),
   ]);
 
   const contentSvgXmlBySrc = contentRes.data
@@ -924,19 +931,25 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     contentPath: contentRes.path,
     contentSha256: contentRes.sha256,
     contentSource: contentRes.source,
+    workspace: workspaceRes.data,
+    workspacePath: workspaceRes.path,
+    workspaceSha256: workspaceRes.sha256,
+    workspaceSource: workspaceRes.source,
     contentSvgXmlBySrc,
   };
 }
 
 /**
- * Apply validated timings, content, and layout sidecar overrides to an evaluated Stage & Timeline.
- * Order: timings -> content -> layout (so content sees final fps and layout positions both scene and studio-added nodes).
+ * Apply validated timings, content, layout, and workspace sidecar overrides to an evaluated Stage & Timeline.
+ * Order: timings -> content -> layout -> workspace (so content sees final fps, layout positions both scene
+ * and studio-added nodes, and workspace applies persisted visibility/z-order deterministically).
  */
 export function applySidecarsToScene(stage, timeline, sidecars = {}) {
   const opts = sidecars && typeof sidecars === 'object' ? sidecars : {};
   const rawTimings = opts.timingsSidecar ?? opts.timings ?? null;
   const rawContent = opts.contentSidecar ?? opts.content ?? null;
   const rawLayout = opts.layoutSidecar ?? opts.layout ?? null;
+  const rawWorkspace = opts.workspaceSidecar ?? opts.workspace ?? null;
   const svgXmlBySrc = opts.contentSvgXmlBySrc ?? opts.svgXmlBySrc ?? {};
 
   let appliedTimings = null;
@@ -961,7 +974,15 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
     applyLayoutSidecar(stage, timeline, appliedLayout);
   }
 
-  return { layout: appliedLayout, timings: appliedTimings, content: appliedContent };
+  let appliedWorkspace = null;
+  if (rawWorkspace && typeof rawWorkspace === 'object') {
+    appliedWorkspace = validateWorkspaceSidecar(rawWorkspace);
+    if (stage) {
+      applyWorkspaceSidecar(stage, appliedWorkspace);
+    }
+  }
+
+  return { layout: appliedLayout, timings: appliedTimings, content: appliedContent, workspace: appliedWorkspace };
 }
 
 async function initializeHarnessInPage(cdp, {
@@ -970,6 +991,7 @@ async function initializeHarnessInPage(cdp, {
   layoutSidecar = null,
   timingsSidecar = null,
   contentSidecar = null,
+  workspaceSidecar = null,
   contentSvgXmlBySrc = null,
 }) {
   await cdp.evaluate(
@@ -985,13 +1007,15 @@ async function initializeHarnessInPage(cdp, {
       activeTimings,
       activeContent,
       activeContentSvgXml,
+      activeWorkspace,
     ) => {
-      const [{ Composition, normalizeSceneModule }, { Timeline }, { createTimelineAudioBridge }, { quantizeFrame }, contentMod, sceneMod] = await Promise.all([
+      const [{ Composition, normalizeSceneModule }, { Timeline }, { createTimelineAudioBridge }, { quantizeFrame }, contentMod, workspaceMod, sceneMod] = await Promise.all([
         import('/src/core/composition.js'),
         import('/src/core/timeline.js'),
         import('/src/audio/offline-mixer.js'),
         import('/src/core/node.js'),
         import('/src/studio/content-sidecar.js'),
+        import('/src/studio/w12/sidecars/layout-guides-eval.js'),
         import('/__render_scene.js'),
       ]);
 
@@ -1181,6 +1205,9 @@ async function initializeHarnessInPage(cdp, {
           });
         }
         ctx.timeline?.bake?.();
+      }
+      if (activeWorkspace && ctx.stage) {
+        workspaceMod.applyWorkspaceSidecar(ctx.stage, activeWorkspace);
       }
 
       if (typeof document !== 'undefined' && document.fonts) {
@@ -1634,6 +1661,7 @@ async function initializeHarnessInPage(cdp, {
     timingsSidecar ?? null,
     contentSidecar ?? null,
     contentSvgXmlBySrc ?? null,
+    workspaceSidecar ?? null,
   );
 }
 
@@ -1713,6 +1741,7 @@ async function withSceneCdpHarness(sceneDef, opts, fn) {
       layoutSidecar: opts.layoutSidecar ?? null,
       timingsSidecar: opts.timingsSidecar ?? null,
       contentSidecar: opts.contentSidecar ?? null,
+      workspaceSidecar: opts.workspaceSidecar ?? null,
       contentSvgXmlBySrc: opts.contentSvgXmlBySrc ?? null,
     });
     assertNoPageExceptions(cdp, 'scene setup');
@@ -1825,6 +1854,8 @@ export async function captureSceneFrames(scenePath, opts = {}) {
     timingsPath: options.timingsPath,
     content: options.contentSidecar !== undefined ? options.contentSidecar : options.content,
     contentPath: options.contentPath,
+    workspace: options.workspaceSidecar !== undefined ? options.workspaceSidecar : options.workspace,
+    workspacePath: options.workspacePath,
     deferNearClip: true,
     repoRoot: options.repoRoot ?? REPO_ROOT,
   });
@@ -1832,6 +1863,7 @@ export async function captureSceneFrames(scenePath, opts = {}) {
     layout: resolvedSidecars.layout,
     timings: resolvedSidecars.timings,
     content: resolvedSidecars.content,
+    workspace: resolvedSidecars.workspace,
     contentSvgXmlBySrc: options.contentSvgXmlBySrc ?? resolvedSidecars.contentSvgXmlBySrc ?? {},
   };
 
@@ -1848,6 +1880,7 @@ export async function captureSceneFrames(scenePath, opts = {}) {
       layoutSidecar: sidecars.layout,
       timingsSidecar: sidecars.timings,
       contentSidecar: sidecars.content,
+      workspaceSidecar: sidecars.workspace,
       contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
     },
     async (cdp) => {
@@ -2391,6 +2424,8 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
     timingsPath: params?.timingsPath ?? opts?.timingsPath,
     content: params?.content ?? opts?.content,
     contentPath: params?.contentPath ?? opts?.contentPath,
+    workspace: params?.workspace ?? opts?.workspace,
+    workspacePath: params?.workspacePath ?? opts?.workspacePath,
     deferNearClip: true,
     repoRoot,
   });
@@ -2421,6 +2456,7 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
       layoutSidecarSha256: sidecars.layoutSha256 ?? null,
       timingsSidecarSha256: sidecars.timingsSha256 ?? null,
       contentSidecarSha256: sidecars.contentSha256 ?? null,
+      workspaceSidecarSha256: sidecars.workspaceSha256 ?? null,
       contentSvgXmlSha256: (() => {
         const map = sidecars.contentSvgXmlBySrc;
         if (!map || typeof map !== 'object') return null;
@@ -2760,6 +2796,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     timingsPath: options.timingsPath,
     content: options.content,
     contentPath: options.contentPath,
+    workspace: options.workspace,
+    workspacePath: options.workspacePath,
     deferNearClip: true,
     repoRoot: options.repoRoot ?? REPO_ROOT,
   });
@@ -2806,6 +2844,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
           layoutSidecar: sidecars.layout,
           timingsSidecar: sidecars.timings,
           contentSidecar: sidecars.content,
+          workspaceSidecar: sidecars.workspace,
           contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
         },
         async (cdp) => {
@@ -2906,6 +2945,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
         timingsPath: options.timingsPath,
         content: options.content,
         contentPath: options.contentPath,
+        workspace: options.workspace,
+        workspacePath: options.workspacePath,
       },
       effectiveProps,
       { repoRoot: options.repoRoot ?? REPO_ROOT },

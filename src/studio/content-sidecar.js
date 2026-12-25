@@ -60,6 +60,7 @@ const MAX_COLOR_LEN = 128;
 const MAX_DEPTH = 16;
 
 const CONTENT_DELETED_UPDATER_ID = '__fm_content_deleted';
+const WORKSPACE_HIDDEN_UPDATER_ID = '__fm_workspace_hidden';
 const SIDECAR_CAMERA3D_UPDATER_ID = '__fm_sidecar_camera3d';
 
 const IMPERATIVE_CTOR_NAMES = new Set([
@@ -885,7 +886,7 @@ function hasCustomProceduralUpdater(node) {
   if (!Array.isArray(node?._updaters) || node._updaters.length === 0) return false;
   return node._updaters.some((u) => {
     const uid = typeof u?.id === 'string' ? u.id : '';
-    return uid !== SIDECAR_CAMERA3D_UPDATER_ID && uid !== CONTENT_DELETED_UPDATER_ID;
+    return uid !== SIDECAR_CAMERA3D_UPDATER_ID && uid !== CONTENT_DELETED_UPDATER_ID && uid !== WORKSPACE_HIDDEN_UPDATER_ID;
   });
 }
 

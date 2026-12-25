@@ -853,4 +853,49 @@ describe('W12-M3 Remediation: Clone/Rename, Shared Lock, Validation, Continuity 
       await fs.rm(customAssets, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
+
+  it('canonicalizes workspaceRoot, projectsRoot, assetsRoot and importTarget across OS symlink aliases', async () => {
+    const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), 'fremion-w12m3-alias-'));
+    try {
+      const realRoot = path.join(tmpBase, 'real-ws');
+      const aliasRoot = path.join(tmpBase, 'alias-ws');
+      await fs.mkdir(path.join(realRoot, 'src'), { recursive: true });
+      await fs.mkdir(path.join(realRoot, 'projects'), { recursive: true });
+      await fs.mkdir(path.join(realRoot, 'assets'), { recursive: true });
+      await fs.writeFile(path.join(realRoot, 'src', 'index.js'), 'export {};\n', 'utf8');
+      await fs.symlink(realRoot, aliasRoot, process.platform === 'win32' ? 'junction' : 'dir');
+
+      const realCanon = await fs.realpath(realRoot);
+      const ps = new ProjectStore({
+        workspaceRoot: aliasRoot,
+        projectsRoot: path.join(aliasRoot, 'projects'),
+        scenesRoot: path.join(aliasRoot, 'scenes'),
+        packagesRoot: path.join(aliasRoot, 'dist', 'packages'),
+        assetsRoot: path.join(aliasRoot, 'assets'),
+      });
+      const ss = new SequenceStore({
+        workspaceRoot: aliasRoot,
+        projectsRoot: path.join(aliasRoot, 'projects'),
+        assetsRoot: path.join(aliasRoot, 'assets'),
+      });
+
+      assert.equal(ss.workspaceRoot, realCanon);
+      assert.equal(ss.projectsRoot, path.join(realCanon, 'projects'));
+      assert.equal(ss.assetsRoot, path.join(realCanon, 'assets'));
+
+      await ps.createProject({ slug: 'alias-demo', title: 'Alias Demo', template: 'blank' });
+      const { shot } = await ss.addShot('alias-demo', {
+        title: 'Alias Shot',
+        shotSlug: 'alias-shot',
+        scaffoldTemplate: 'blank',
+        durationFrames: 120,
+      });
+      assert.equal(shot.sceneRelPath, 'scenes/alias-shot.js');
+      const src = await fs.readFile(path.join(realCanon, 'projects', 'alias-demo', 'scenes', 'alias-shot.js'), 'utf8');
+      assert.ok(src.includes('../../../src/index.js'), `Expected portable relative import, got:\n${src}`);
+      assert.equal(/\.\/[A-Za-z]:\//.test(src), false);
+    } finally {
+      await fs.rm(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
 });
