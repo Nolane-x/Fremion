@@ -81,8 +81,8 @@ Usage:
 
 Commands:
   new <name>                                                   Scaffold a new Fremion project directory
-  studio [scenePath] [--port 4173] [--host 127.0.0.1] [--desktop] [--desktop-token <hex>] [--browser-bin <path>] [--headless]
-                                                               Start local Browser Studio HTTP server or isolated --desktop app window
+  studio [scenePath] [--port 4173] [--host 127.0.0.1] [--home] [--desktop] [--desktop-token <hex>] [--browser-bin <path>] [--headless]
+                                                               Start local Browser Studio HTTP server, --home launcher, or isolated --desktop app window
   studio install [--prefix <dir>] [--platform win32|darwin|linux] [--no-shortcuts] [--force] [--build] [--exe <path>] [--json]
                                                                Install Fremion Studio desktop launcher, shortcuts/bundle, and manifest
   studio uninstall [--prefix <dir>] [--platform win32|darwin|linux] [--dry-run] [--json]
@@ -682,6 +682,7 @@ async function cmdStudio(args) {
     options: {
       port: { required: false },
       host: { required: false },
+      home: { required: false, type: 'boolean' },
       desktop: { required: false, type: 'boolean' },
       'desktop-token': { required: false },
       'browser-bin': { required: false },
@@ -694,6 +695,7 @@ async function cmdStudio(args) {
   }
 
   const isDesktop = parsed.options.desktop === true;
+  const isHome = parsed.options.home === true;
   const rawDesktopToken = parsed.options['desktop-token'];
   const scenePath = parsed.positionals.scenePath;
   const host = parsed.options.host !== undefined ? String(parsed.options.host).trim() : '127.0.0.1';
@@ -705,7 +707,7 @@ async function cmdStudio(args) {
   if (!isDesktop && (parsed.options['browser-bin'] !== undefined || parsed.options.headless === true)) {
     throw new CliUsageError('--browser-bin and --headless require --desktop');
   }
-  if (!isDesktop && rawDesktopToken === undefined && (!scenePath || !scenePath.trim())) {
+  if (!isDesktop && !isHome && rawDesktopToken === undefined && (!scenePath || !scenePath.trim())) {
     throw new CliUsageError('Missing required <scenePath> argument for command "studio"');
   }
   if (rawDesktopToken !== undefined) {
@@ -756,6 +758,7 @@ async function cmdStudio(args) {
   const srv = await startStudioServer(scenePath ?? null, {
     port,
     host,
+    allowDefaultScene: isHome,
     desktopMode: desktopToken !== undefined,
     desktopToken,
     onShutdown: () => {
@@ -763,7 +766,7 @@ async function cmdStudio(args) {
     },
   });
 
-  process.stdout.write(`${srv.url}\n`);
+  process.stdout.write(`${isHome ? `${srv.url}/?view=home` : srv.url}\n`);
 
   await new Promise((resolve) => {
     let closing = false;

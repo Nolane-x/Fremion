@@ -223,7 +223,7 @@ export const tests = [
     id: 'S20',
     tier: 4,
     feature: 'Wave 11 Board & Direct Authoring',
-    name: 'Infinite Storyboard Canvas (Board<->Stage 1-way, MCP 6/22 tools, capture.png) + Direct Timeline/Content UI + real fremion render parity',
+    name: 'Infinite Storyboard Canvas (Board<->Stage 1-way, MCP 7/28 tools, capture.png) + Direct Timeline/Content UI + real fremion render parity',
     timeoutMs: 240_000,
     async run(ctx) {
       const screenshotDir = process.env.FREMION_S20_SCREENSHOT_DIR || '';
@@ -314,15 +314,16 @@ export const tests = [
         assert.equal(initRes.serverInfo?.version, '1.11.0');
         mcpClient.notify('notifications/initialized', {});
 
-        // Verify MCP resources/list (6 incl. fremion://board) and tools/list (22 incl. studio_board_*)
+        // Verify MCP resources/list (7 incl. fremion://board & fremion://projects) and tools/list (28 incl. studio_board_* & studio_project_*)
         const resList = await mcpClient.call('resources/list', {});
         const resUris = (resList.resources || []).map((r) => r.uri);
-        assert.equal(resUris.length, 6, `Expected 6 MCP resources, got ${resUris.length}: ${resUris.join(', ')}`);
+        assert.equal(resUris.length, 7, `Expected 7 MCP resources, got ${resUris.length}: ${resUris.join(', ')}`);
         assert.ok(resUris.includes('fremion://board'), 'Missing fremion://board resource');
+        assert.ok(resUris.includes('fremion://projects'), 'Missing fremion://projects resource');
 
         const toolList = await mcpClient.call('tools/list', {});
         const toolNames = (toolList.tools || []).map((t) => t.name);
-        assert.equal(toolNames.length, 22, `Expected 22 MCP tools, got ${toolNames.length}: ${toolNames.join(', ')}`);
+        assert.equal(toolNames.length, 28, `Expected 28 MCP tools, got ${toolNames.length}: ${toolNames.join(', ')}`);
         for (const reqTool of ['studio_board_get', 'studio_board_draw', 'studio_board_capture_png', 'studio_board_compile']) {
           assert.ok(toolNames.includes(reqTool), `Missing MCP tool ${reqTool}`);
         }

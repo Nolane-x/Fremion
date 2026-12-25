@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/assets/fonts/fonts.css">
   <link rel="stylesheet" href="/assets/katex/katex.min.css">
   <link rel="stylesheet" href="/studio.css">
+  <link rel="stylesheet" href="/w12.css">
 </head>
 <body>
   <div class="fm-app">
@@ -25,6 +26,9 @@
 
       <div class="fm-toolbar-center">
         <div id="workspace-mode-toggle" class="fm-mode-toggle" role="tablist" aria-label="Chuyển chế độ không gian làm việc" data-i18n-aria-label="mode.switchAria">
+          <button id="mode-home-btn" type="button" class="fm-mode-btn" role="tab" aria-selected="false" aria-controls="project-home-workspace" tabindex="-1" data-workspace-mode="home" data-i18n-title="mode.homeTitle">
+            <span data-i18n="mode.home">Dự án</span>
+          </button>
           <button id="mode-stage-btn" type="button" class="fm-mode-btn is-active" role="tab" aria-selected="true" aria-controls="fm-workspace-main" tabindex="0" data-workspace-mode="stage" data-i18n-title="mode.stageTitle">
             <span data-i18n="mode.stage">Sân khấu</span>
           </button>
@@ -352,6 +356,9 @@
         <span id="scrubber-counter" class="fm-scrubber-counter">0 / 0</span>
       </div>
     </footer>
+
+    <!-- Obsidian Editorial Ledger Project Launcher Home (Home Mode, W12-M2) -->
+    <section id="project-home-workspace" class="fm-home-workspace" role="tabpanel" aria-labelledby="mode-home-btn" aria-label="Trang chủ quản lý dự án Obsidian Editorial Ledger" data-i18n-aria-label="home.ariaWorkspace" hidden></section>
 
     <!-- Full-Bleed Infinite Storyboard Canvas Workspace (Board Mode, W11-M2) -->
     <section id="board-workspace" class="fm-board-workspace" role="tabpanel" aria-labelledby="mode-board-btn" aria-label="Không gian Bảng vẽ Storyboard vô cực" data-i18n-aria-label="board.ariaWorkspace" hidden></section>

@@ -55,6 +55,12 @@ export const MCP_RESOURCES = Object.freeze([
     description: 'Active scene Excalidraw v2 storyboard board (board.excalidraw), frames, draft count, and undo/redo state.',
     mimeType: 'application/json',
   },
+  {
+    uri: 'fremion://projects',
+    name: 'Workspace Projects',
+    description: 'Managed Fremion projects under projects/, legacy scenes/* discovery entries, and template metadata.',
+    mimeType: 'application/json',
+  },
 ]);
 
 export const MCP_TOOLS = Object.freeze([
@@ -364,6 +370,102 @@ export const MCP_TOOLS = Object.freeze([
         durationInFrames: { type: 'integer', minimum: 1 },
       },
       required: ['outPath'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_project_list',
+    description: 'List managed Fremion projects under projects/ alongside compatible legacy scenes under scenes/.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        includeArchived: { type: 'boolean', default: true, description: 'Include archived projects.' },
+        includeLegacyScenes: { type: 'boolean', default: true, description: 'Include read-only scenes/* entries.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_project_create',
+    description: 'Create a new managed Fremion project from one of the 5 templates; marks lastAuthor="agent" and emits live SSE project-updated.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slug: { type: 'string', minLength: 1, description: 'Project slug (lowercase alphanumeric, hyphen, underscore).' },
+        title: { type: 'string', minLength: 1, description: 'Display title (NFC Vietnamese or English).' },
+        description: { type: 'string', description: 'Optional project description.' },
+        template: {
+          type: 'string',
+          enum: ['blank', 'manim_proof', 'calculus_riemann', 'multi_camera', 'mesh_3d'],
+          default: 'blank',
+        },
+        aspect: { type: 'string', enum: ['16:9', '9:16', '1:1'], default: '16:9' },
+        fps: { type: 'integer', enum: [30, 60], default: 60 },
+        locale: { type: 'string', enum: ['vi', 'en'], default: 'vi' },
+        tags: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['title'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_project_open',
+    description: 'Open a managed project in the live Studio server, switching the active scene and broadcasting SSE.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', minLength: 1, description: 'Project slug to open.' },
+        scenePath: { type: 'string', description: 'Optional relative scene file inside the project.' },
+      },
+      required: ['projectId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_project_checkpoint',
+    description: 'Create a named checkpoint, diff snapshots, list history, or restore a checkpoint (auto-creates safety backup).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', minLength: 1, description: 'Target project slug.' },
+        action: {
+          type: 'string',
+          enum: ['create', 'list', 'diff', 'restore'],
+          default: 'create',
+        },
+        name: { type: 'string', description: 'Checkpoint name when action="create".' },
+        note: { type: 'string', description: 'Optional note when action="create".' },
+        fromId: { type: 'string', description: 'Source checkpoint ID when action="diff".' },
+        toId: { type: 'string', description: 'Target checkpoint ID or "working" when action="diff".' },
+        checkpointId: { type: 'string', description: 'Checkpoint ID to restore when action="restore".' },
+      },
+      required: ['projectId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_project_integrity',
+    description: 'Audit project manifest, scenes, sidecars, missing assets, and unused files.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', minLength: 1, description: 'Target project slug.' },
+      },
+      required: ['projectId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_project_package',
+    description: 'Run pre-flight audit and build a deterministic portable POSIX USTAR .tar.gz archive for a project.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', minLength: 1, description: 'Target project slug.' },
+        dryRun: { type: 'boolean', default: false, description: 'Run pre-flight audit without writing archive.' },
+        outPath: { type: 'string', description: 'Optional safe relative .tar.gz output path under dist/packages/.' },
+      },
+      required: ['projectId'],
       additionalProperties: false,
     },
   },
@@ -831,6 +933,84 @@ export function createMcpDispatcher(cliOpts = {}) {
         return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
       }
 
+      case 'studio_project_list': {
+        const qs = new URLSearchParams();
+        if (a.includeArchived === false) qs.set('archived', '0');
+        if (a.includeLegacyScenes === false) qs.set('legacy', '0');
+        const suffix = qs.toString() ? `?${qs.toString()}` : '';
+        const data = await studioRequest('GET', `/api/projects${suffix}`);
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_project_create': {
+        const data = await studioRequest('POST', '/api/projects', {
+          ...(a.slug !== undefined ? { slug: a.slug } : {}),
+          title: a.title,
+          ...(a.description !== undefined ? { description: a.description } : {}),
+          ...(a.template !== undefined ? { template: a.template } : {}),
+          ...(a.aspect !== undefined ? { aspect: a.aspect } : {}),
+          ...(a.fps !== undefined ? { fps: a.fps } : {}),
+          ...(a.locale !== undefined ? { locale: a.locale } : {}),
+          ...(a.tags !== undefined ? { tags: a.tags } : {}),
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_project_open': {
+        const pid = encodeURIComponent(a.projectId);
+        const data = await studioRequest('POST', `/api/projects/${pid}/open`, {
+          ...(a.scenePath !== undefined ? { scenePath: a.scenePath } : {}),
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_project_checkpoint': {
+        const pid = encodeURIComponent(a.projectId);
+        const action = a.action || 'create';
+        let data;
+        if (action === 'list') {
+          data = await studioRequest('GET', `/api/projects/${pid}/checkpoints`);
+        } else if (action === 'diff') {
+          if (!a.fromId) {
+            const err = new Error('studio_project_checkpoint action="diff" requires "fromId"');
+            err.code = -32602;
+            throw err;
+          }
+          const qs = new URLSearchParams({ from: a.fromId, to: a.toId || 'working' });
+          data = await studioRequest('GET', `/api/projects/${pid}/checkpoints/diff?${qs.toString()}`);
+        } else if (action === 'restore') {
+          if (!a.checkpointId) {
+            const err = new Error('studio_project_checkpoint action="restore" requires "checkpointId"');
+            err.code = -32602;
+            throw err;
+          }
+          data = await studioRequest('POST', `/api/projects/${pid}/checkpoints/restore`, {
+            checkpointId: a.checkpointId,
+          });
+        } else {
+          data = await studioRequest('POST', `/api/projects/${pid}/checkpoints`, {
+            ...(a.name !== undefined ? { name: a.name } : {}),
+            ...(a.note !== undefined ? { note: a.note } : {}),
+          });
+        }
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_project_integrity': {
+        const pid = encodeURIComponent(a.projectId);
+        const data = await studioRequest('GET', `/api/projects/${pid}/integrity`);
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_project_package': {
+        const pid = encodeURIComponent(a.projectId);
+        const data = await studioRequest('POST', `/api/projects/${pid}/package`, {
+          dryRun: a.dryRun === true,
+          ...(a.outPath !== undefined ? { outPath: a.outPath } : {}),
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
       default: {
         const err = new Error(`Unknown MCP tool "${name}"`);
         err.code = -32601;
@@ -853,6 +1033,8 @@ export function createMcpDispatcher(cliOpts = {}) {
         return await studioRequest('GET', '/api/assets');
       case 'fremion://board':
         return await studioRequest('GET', '/api/board');
+      case 'fremion://projects':
+        return await studioRequest('GET', '/api/projects');
       default: {
         const err = new Error(`Unknown resource URI "${uri}"`);
         err.code = -32002;
@@ -951,6 +1133,13 @@ export function createMcpDispatcher(cliOpts = {}) {
           const result = await executeTool(toolName, toolArgs);
           return { jsonrpc: '2.0', id, result };
         } catch (toolErr) {
+          if (toolErr?.code === -32602 || toolErr?.code === -32601) {
+            return {
+              jsonrpc: '2.0',
+              id,
+              error: { code: toolErr.code, message: String(toolErr.message || toolErr) },
+            };
+          }
           return {
             jsonrpc: '2.0',
             id,

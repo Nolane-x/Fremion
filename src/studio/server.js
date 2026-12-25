@@ -40,6 +40,8 @@ import {
 } from './content-sidecar.js';
 import { computeFrameBounds } from './ui/board-renderer.js';
 import { registerStudioSession, unregisterStudioSession } from './session-discovery.js';
+import { ProjectStore } from './w12/project-store.js';
+import { createProjectRoutes } from './w12/project-routes.js';
 import {
   PROJECT_TEMPLATES,
   buildTemplateSceneSource,
@@ -1644,6 +1646,14 @@ export async function startStudioServer(scenePath, opts = {}) {
     scenesRoot: realScenesDir,
   });
   await boardStore.load();
+  const projectStore = new ProjectStore({
+    workspaceRoot: realRepoRoot,
+    projectsRoot: options.projectsRoot ?? path.join(realRepoRoot, 'projects'),
+    scenesRoot: options.scenesRoot ?? realScenesDir,
+    packagesRoot: options.packagesRoot ?? path.join(realRepoRoot, 'dist', 'packages'),
+    assetsRoot: realAssetsDir,
+    clock: options.projectClock ?? null,
+  });
   let sessionRegistered = false;
   let registeredUrl = null;
   let sessionStartedAt = null;
@@ -3390,6 +3400,67 @@ export async function startStudioServer(scenePath, opts = {}) {
     };
   }
 
+  async function switchActiveSceneFile(absTarget) {
+    const myOpenSeq = ++openSceneSeq;
+    let validated;
+    let nextState;
+    try {
+      validated = await validateStudioScene(absTarget, { props: options.props });
+      nextState = await buildStateFromFile(validated);
+      if (nextState.nodeEvalError) {
+        throw nextState.nodeEvalError;
+      }
+    } catch (err) {
+      throw makeHttpError(422, err?.message || 'Invalid scene module');
+    }
+
+    if (myOpenSeq !== openSceneSeq || isClosed) {
+      throw makeHttpError(409, 'Scene switch superseded by a newer request');
+    }
+
+    try {
+      resolveBoardPath(nextState.scenePath, boardStore.boardFileName);
+    } catch (err) {
+      throw makeHttpError(err?.statusCode || 403, err?.message || 'Invalid storyboard board path');
+    }
+
+    sceneEpoch += 1;
+    activeState = nextState;
+    await collabStore.switchScene(activeState.scenePath).catch(() => {});
+    const boardSwitch = await boardStore.switchScene(activeState.scenePath);
+    const boardError = boardSwitch?.loadError ?? boardStore.loadError ?? null;
+    await syncRegisteredSession().catch(() => {});
+    armWatchersForScene(validated);
+
+    broadcastSse('scene-updated', {
+      version: activeState.version,
+      id: activeState.sceneDef.id,
+      durationInFrames: activeState.sceneDef.durationInFrames,
+      scenePath: activeState.scenePath,
+      boardError,
+    });
+
+    return {
+      cancelled: false,
+      scenePath: activeState.scenePath,
+      id: nfc(activeState.sceneDef.id),
+      durationInFrames: activeState.sceneDef.durationInFrames,
+      version: activeState.version,
+      boardError,
+    };
+  }
+
+  const handleProjectRoute = createProjectRoutes({
+    projectStore,
+    sendJson,
+    readRequestBody,
+    verifyCollabRead: _verifyCollabRead,
+    verifyCreatorMutation: _verifyCreatorMutation,
+    verifyHumanMutation: _verifyHumanMutation,
+    openSceneFile: switchActiveSceneFile,
+    broadcastSse,
+  });
+
   const server = http.createServer(async (req, res) => {
     try {
       const rawUrl = req.url || '/';
@@ -3444,6 +3515,7 @@ export async function startStudioServer(scenePath, opts = {}) {
       if (method === 'GET' && (
         pathname === '/studio.js'
         || pathname === '/studio.css'
+        || pathname === '/w12.css'
         || pathname === '/i18n.js'
         || pathname === '/command-palette.js'
         || pathname === '/panel-registry.js'
@@ -3466,6 +3538,33 @@ export async function startStudioServer(scenePath, opts = {}) {
         || pathname === '/app-icon-512.png'
       )) {
         await serveStaticFile(res, path.join(UI_DIR, pathname.slice(1)), 'no-store');
+        return;
+      }
+
+      if (method === 'GET' && pathname.startsWith('/w12/')) {
+        const sub = pathname.slice('/w12/'.length);
+        const w12Dir = path.join(UI_DIR, 'w12');
+        const resolved = resolveContainedPath(w12Dir, sub);
+        if (resolved.error) {
+          sendJson(res, resolved.error, { error: 'Invalid W12 UI asset path' });
+          return;
+        }
+        const ext = path.extname(resolved.path).toLowerCase();
+        if (ext !== '.js' && ext !== '.css') {
+          sendJson(res, 403, { error: 'Forbidden W12 asset extension' });
+          return;
+        }
+        try {
+          const realW12Dir = await fs.realpath(w12Dir);
+          const realFile = await assertRealContainment(resolved.path, resolved.baseDir, realW12Dir);
+          if (!realFile) {
+            sendJson(res, 403, { error: 'Forbidden W12 UI asset path' });
+            return;
+          }
+          await serveStaticFile(res, realFile, 'no-store');
+        } catch (err) {
+          sendJson(res, err?.statusCode || (err?.code === 'ENOENT' ? 404 : 403), { error: 'W12 UI asset not found' });
+        }
         return;
       }
 
@@ -7113,6 +7212,10 @@ export async function startStudioServer(scenePath, opts = {}) {
         return;
       }
 
+      if (await handleProjectRoute(req, res, pathname, parsedUrl)) {
+        return;
+      }
+
       sendJson(res, 404, { error: `Not found: ${pathname}` });
     } catch (err) {
       if (!res.headersSent) {
@@ -7316,6 +7419,7 @@ export async function startStudioServer(scenePath, opts = {}) {
     agentToken,
     collabStore,
     boardStore,
+    projectStore,
     desktopMode,
     desktopToken,
     close,

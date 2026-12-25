@@ -41,6 +41,7 @@ import { ProjectHubController } from '/project-hub.js';
 import { BoardCanvasController } from '/board-canvas.js';
 import { TimelineEditorController } from '/timeline-editor.js';
 import { ContentEditorController } from '/content-editor.js';
+import { ProjectHomeController } from '/w12/project-home.js';
 import { applyContentSidecar, createEmptyContentSidecar } from '/src/studio/content-sidecar.js';
 
 const MAX_CONTENT_SVG_BYTES = 200_000;
@@ -106,8 +107,10 @@ const dom = {
   sceneMeta: document.getElementById('scene-meta'),
   cmdPaletteBtn: document.getElementById('cmd-palette-btn'),
   workspaceModeToggle: document.getElementById('workspace-mode-toggle'),
+  modeHomeBtn: document.getElementById('mode-home-btn'),
   modeStageBtn: document.getElementById('mode-stage-btn'),
   modeBoardBtn: document.getElementById('mode-board-btn'),
+  homeWorkspace: document.getElementById('project-home-workspace'),
   workspaceMain: document.getElementById('fm-workspace-main'),
   boardWorkspace: document.getElementById('board-workspace'),
   collabPresencePill: document.getElementById('collab-presence-pill'),
@@ -285,6 +288,7 @@ const state = {
   activeRightTab: 'inspector',
   rightDockOpen: true,
   workspaceMode: 'stage',
+  projectHome: null,
   boardCanvas: null,
   boardError: null,
   lastBoardSceneRelPath: null,
@@ -340,6 +344,8 @@ const state = {
   sceneVersion: 0,
   lastOpenedSceneVersion: null,
   pendingLocalOpen: false,
+  pendingOpenTargetMode: null,
+  pendingOpenLoadPromise: null,
   pendingSceneSwitch: false,
   renderBusy: false,
   activeRenderJobId: null,
@@ -447,6 +453,17 @@ function getServerCollabHistory() {
 }
 
 function updateUndoRedoUi() {
+  if (state.workspaceMode === 'home') {
+    if (dom.undoBtn) {
+      dom.undoBtn.disabled = true;
+      dom.undoBtn.dataset.undoCount = '0';
+    }
+    if (dom.redoBtn) {
+      dom.redoBtn.disabled = true;
+      dom.redoBtn.dataset.redoCount = '0';
+    }
+    return;
+  }
   if (state.workspaceMode === 'board') {
     const bh = state.boardCanvas?.getHistoryState?.() ?? { canUndo: false, canRedo: false };
     if (dom.undoBtn) {
@@ -808,6 +825,9 @@ async function applyEditSnapshot(snapshot, kind = 'edit') {
 }
 
 async function performUndo() {
+  if (state.workspaceMode === 'home') {
+    return;
+  }
   if (state.workspaceMode === 'board') {
     await state.boardCanvas?.undo();
     return;
@@ -866,6 +886,9 @@ async function performUndo() {
 }
 
 async function performRedo() {
+  if (state.workspaceMode === 'home') {
+    return;
+  }
   if (state.workspaceMode === 'board') {
     await state.boardCanvas?.redo();
     return;
@@ -2618,15 +2641,23 @@ function setLeftTab(tabName) {
 }
 
 function setWorkspaceMode(mode) {
-  const next = mode === 'board' ? 'board' : 'stage';
+  const next = mode === 'board' ? 'board' : (mode === 'home' ? 'home' : 'stage');
   state.workspaceMode = next;
   document.documentElement.dataset.fmWorkspaceMode = next;
 
+  const isHome = next === 'home';
   const isBoard = next === 'board';
+  const isStage = next === 'stage';
+
+  if (dom.modeHomeBtn) {
+    dom.modeHomeBtn.classList.toggle('is-active', isHome);
+    dom.modeHomeBtn.setAttribute('aria-selected', String(isHome));
+    dom.modeHomeBtn.setAttribute('tabindex', isHome ? '0' : '-1');
+  }
   if (dom.modeStageBtn) {
-    dom.modeStageBtn.classList.toggle('is-active', !isBoard);
-    dom.modeStageBtn.setAttribute('aria-selected', String(!isBoard));
-    dom.modeStageBtn.setAttribute('tabindex', isBoard ? '-1' : '0');
+    dom.modeStageBtn.classList.toggle('is-active', isStage);
+    dom.modeStageBtn.setAttribute('aria-selected', String(isStage));
+    dom.modeStageBtn.setAttribute('tabindex', isStage ? '0' : '-1');
   }
   if (dom.modeBoardBtn) {
     dom.modeBoardBtn.classList.toggle('is-active', isBoard);
@@ -2634,12 +2665,25 @@ function setWorkspaceMode(mode) {
     dom.modeBoardBtn.setAttribute('tabindex', isBoard ? '0' : '-1');
   }
 
-  if (isBoard) {
+  if (isHome) {
+    if (state.isPlaying) pausePlayback();
+    state.boardCanvas?.deactivate();
+    state.curveEditor?.close?.();
+    state.timelineEditor?.closePopover?.({ restoreFocus: false, force: true });
+    state.timelineEditor?.closePanel?.({ restoreFocus: false });
+    state.contentEditor?.closeAddModal?.({ restoreFocus: false, force: true });
+    if (dom.workspaceMain) dom.workspaceMain.hidden = true;
+    if (dom.timelineBar) dom.timelineBar.hidden = true;
+    if (dom.boardWorkspace) dom.boardWorkspace.hidden = true;
+    if (dom.homeWorkspace) dom.homeWorkspace.hidden = false;
+    state.projectHome?.activate?.();
+  } else if (isBoard) {
     if (state.isPlaying) pausePlayback();
     state.curveEditor?.close?.();
     state.timelineEditor?.closePopover?.({ restoreFocus: false, force: true });
     state.timelineEditor?.closePanel?.({ restoreFocus: false });
     state.contentEditor?.closeAddModal?.({ restoreFocus: false, force: true });
+    if (dom.homeWorkspace) dom.homeWorkspace.hidden = true;
     if (dom.workspaceMain) dom.workspaceMain.hidden = true;
     if (dom.timelineBar) dom.timelineBar.hidden = true;
     if (dom.boardWorkspace) dom.boardWorkspace.hidden = false;
@@ -2649,6 +2693,7 @@ function setWorkspaceMode(mode) {
     }
   } else {
     state.boardCanvas?.deactivate();
+    if (dom.homeWorkspace) dom.homeWorkspace.hidden = true;
     if (dom.boardWorkspace) dom.boardWorkspace.hidden = true;
     if (dom.workspaceMain) dom.workspaceMain.hidden = false;
     if (dom.timelineBar) dom.timelineBar.hidden = false;
@@ -2843,6 +2888,7 @@ function updateLanguageUi() {
   state.contentEditor?.refreshI18n();
   state.collabPanel?.refreshI18n();
   state.boardCanvas?.refreshI18n();
+  state.projectHome?.refreshLanguage?.();
   if (state.projectHub) {
     state.projectHub.refreshI18n();
   } else {
@@ -4893,6 +4939,16 @@ function initStudioControllers() {
         shouldExpand: (ctx) => Number(ctx?.rigCount) > 0,
       });
     }
+    if (dom.homeWorkspace) {
+      state.panelRegistry.register({
+        id: 'workspace-home',
+        slot: 'workspace-mode',
+        labelKey: 'mode.home',
+        order: 10,
+        element: dom.homeWorkspace,
+        tabButton: dom.modeHomeBtn ?? null,
+      });
+    }
     if (dom.boardWorkspace) {
       state.panelRegistry.register({
         id: 'workspace-board',
@@ -4904,6 +4960,75 @@ function initStudioControllers() {
       });
     }
     syncCharacterDirectorSectionUi(0);
+  }
+
+  if (dom.homeWorkspace && !state.projectHome) {
+    const finishProjectOpen = async (data, targetMode) => {
+      try {
+        clearUndoHistory();
+        renderFullAuditReport(dom.qaFullReport, null);
+        const alreadyTriggered = data?.version != null
+          && state.lastOpenedSceneVersion === data.version
+          && Boolean(state.pendingOpenLoadPromise);
+        if (data?.version != null) state.lastOpenedSceneVersion = data.version;
+        setWorkspaceMode(targetMode);
+        if (alreadyTriggered) {
+          await state.pendingOpenLoadPromise;
+        } else {
+          await loadActiveScene({ preserveFrame: false });
+        }
+        await refreshSceneList();
+      } finally {
+        state.pendingOpenTargetMode = null;
+        state.pendingOpenLoadPromise = null;
+      }
+    };
+    state.projectHome = new ProjectHomeController({
+      rootEl: dom.homeWorkspace,
+      t,
+      buildHeaders: buildCreatorHeaders,
+      onBeforeOpen: (mode) => {
+        state.pendingOpenTargetMode = mode === 'board' ? 'board' : 'stage';
+        state.pendingOpenLoadPromise = null;
+      },
+      onOpenAbort: () => {
+        state.pendingOpenTargetMode = null;
+        state.pendingOpenLoadPromise = null;
+      },
+      onOpenInStage: async (data) => {
+        await finishProjectOpen(data, 'stage');
+      },
+      onOpenInBoard: async (data) => {
+        await finishProjectOpen(data, 'board');
+      },
+      onOpenLegacyScene: async (sceneRelPath) => {
+        state.pendingOpenTargetMode = 'stage';
+        state.pendingOpenLoadPromise = null;
+        let res;
+        let data = {};
+        try {
+          res = await fetch('/api/scene/select', {
+            method: 'POST',
+            headers: buildCreatorHeaders(),
+            body: JSON.stringify({ scenePath: sceneRelPath }),
+          });
+          data = await res.json().catch(() => ({}));
+        } catch (err) {
+          state.pendingOpenTargetMode = null;
+          state.pendingOpenLoadPromise = null;
+          setStatus(`Scene switch failed: ${err?.message || 'network error'}`, true);
+          return;
+        }
+        if (!res.ok) {
+          state.pendingOpenTargetMode = null;
+          state.pendingOpenLoadPromise = null;
+          setStatus(`Scene switch failed: ${data.error || res.status}`, true);
+          return;
+        }
+        await finishProjectOpen(data, 'stage');
+      },
+      onStatus: (msg, isError = false) => setStatus(msg, isError),
+    });
   }
 
   if (dom.boardWorkspace && !state.boardCanvas) {
@@ -5448,17 +5573,23 @@ function bindEvents() {
     state.commandPalette?.toggle();
   });
 
+  dom.modeHomeBtn?.addEventListener('click', () => setWorkspaceMode('home'));
   dom.modeStageBtn?.addEventListener('click', () => setWorkspaceMode('stage'));
   dom.modeBoardBtn?.addEventListener('click', () => setWorkspaceMode('board'));
   dom.workspaceModeToggle?.addEventListener('keydown', (ev) => {
     if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft' || ev.key === 'Home' || ev.key === 'End') {
       ev.preventDefault();
       ev.stopPropagation();
-      const next = ev.key === 'Home'
-        ? 'stage'
-        : (ev.key === 'End' ? 'board' : (state.workspaceMode === 'board' ? 'stage' : 'board'));
+      const order = ['home', 'stage', 'board'];
+      const curIdx = Math.max(0, order.indexOf(state.workspaceMode));
+      let next = state.workspaceMode;
+      if (ev.key === 'Home') next = 'home';
+      else if (ev.key === 'End') next = 'board';
+      else if (ev.key === 'ArrowRight') next = order[(curIdx + 1) % order.length];
+      else if (ev.key === 'ArrowLeft') next = order[(curIdx - 1 + order.length) % order.length];
       setWorkspaceMode(next);
-      (next === 'board' ? dom.modeBoardBtn : dom.modeStageBtn)?.focus();
+      const btnMap = { home: dom.modeHomeBtn, stage: dom.modeStageBtn, board: dom.modeBoardBtn };
+      btnMap[next]?.focus();
     }
   });
 
@@ -5651,6 +5782,10 @@ function bindEvents() {
     }
 
     if (mod && !ev.altKey && key === 'k') {
+      if (state.projectHome?.isModalOpen || document.querySelector('.fm-w12-modal-backdrop:not([hidden])')) {
+        ev.preventDefault();
+        return;
+      }
       ev.preventDefault();
       state.commandPalette?.toggle();
       return;
@@ -5661,6 +5796,10 @@ function bindEvents() {
         ev.preventDefault();
         state.commandPalette.close();
       }
+      return;
+    }
+
+    if (state.workspaceMode === 'home') {
       return;
     }
 
@@ -6023,13 +6162,20 @@ function bindEvents() {
     if (info?.version != null && info.version === state.lastOpenedSceneVersion) {
       return;
     }
-    if (state.pendingLocalOpen && info?.version != null) {
+    const localTargetMode = state.pendingOpenTargetMode;
+    if ((localTargetMode || state.pendingLocalOpen) && info?.version != null) {
       state.lastOpenedSceneVersion = info.version;
     }
-    const preserveFrame = state.pendingLocalOpen ? false : !Boolean(info?.scenePath);
-    loadActiveScene({ preserveFrame }).catch((err) => {
+    const preserveFrame = (state.pendingLocalOpen || Boolean(localTargetMode)) ? false : !Boolean(info?.scenePath);
+    if (info?.scenePath && state.workspaceMode === 'home') {
+      setWorkspaceMode(localTargetMode || 'stage');
+    }
+    const loadPromise = loadActiveScene({ preserveFrame }).catch((err) => {
       setStatus(`Reload failed: ${err?.message || 'error'}`, true);
     });
+    if (localTargetMode) {
+      state.pendingOpenLoadPromise = loadPromise;
+    }
   });
   es.addEventListener('scene-reloaded', (ev) => {
     let info = null;
@@ -6253,6 +6399,15 @@ function bindEvents() {
     }
     state.boardCanvas?.handleServerUpdate(info || {});
   });
+  es.addEventListener('project-updated', (ev) => {
+    let info = null;
+    try {
+      info = JSON.parse(ev.data || '{}');
+    } catch {
+      info = null;
+    }
+    state.projectHome?.handleServerUpdate?.(info || {});
+  });
   es.addEventListener('scene-created', () => {
     refreshSceneList().catch(() => {});
   });
@@ -6318,6 +6473,10 @@ function bindEvents() {
       state.collabPanel.dispose();
       state.collabPanel = null;
     }
+    if (state.projectHome) {
+      state.projectHome.dispose();
+      state.projectHome = null;
+    }
     if (state.eventSource) {
       try {
         state.eventSource.close();
@@ -6364,7 +6523,11 @@ function bindEvents() {
 
 bindEvents();
 initStudioControllers();
-setWorkspaceMode('stage');
+const _initParams = new URLSearchParams(window.location.search || '');
+const _initialMode = (_initParams.get('view') === 'home' || (_initParams.get('desktop') === '1' && !_initParams.get('scene')))
+  ? 'home'
+  : 'stage';
+setWorkspaceMode(_initialMode);
 updateLanguageUi();
 updateDesktopControlsUi();
 updateUndoRedoUi();
