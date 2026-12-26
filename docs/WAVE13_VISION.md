@@ -1,8 +1,8 @@
 # Wave 13 Vision — Unified 2D+3D Character World, State Machines, Video-to-Motion, VFX Compositing & Procedural Graph Engine
 
-- **Status:** Forward Architectural Vision (Permanent Engineering Memory — **Not** Wave 12 Scope)
-- **Date:** 2026-12-25
-- **Companion Blueprint:** [WAVE12_DEEP_RESEARCH.md](WAVE12_DEEP_RESEARCH.md) · [ADR-055](adr/055-wave12-creative-suite-architecture.md)
+- **Status:** Forward Architectural Vision (Activated in Wave 13 — see [WAVE13_DEEP_RESEARCH.md](WAVE13_DEEP_RESEARCH.md))
+- **Date:** 2026-12-26
+- **Companion Blueprint:** [WAVE13_DEEP_RESEARCH.md](WAVE13_DEEP_RESEARCH.md) · [ADR-067](adr/067-wave13-alan-becker-vfx-architecture.md) · [WAVE12_DEEP_RESEARCH.md](WAVE12_DEEP_RESEARCH.md) · [ADR-055](adr/055-wave12-creative-suite-architecture.md)
 - **Purpose:** Lock the user's long-term **Wave 13** creative vision now so Wave 12's Character Motion Designer (`fremion.motion/v2`) and Camera Director (`fremion.camera/v1`) never design dead ends that would require tearing down schemas or UI workflows later.
 
 ---
@@ -26,7 +26,7 @@ Wave 13 unites five flagship capabilities atop the **7-Pillar Character Capabili
 ### 2.1 Alan Becker 2D + 3D Unified Character World
 - Expressive 2D stick/vector actors performing seamlessly inside rich, smooth 3D camera spaces.
 - Camera transitions effortlessly between flat 2D didactic framing and smooth 3D parallax/orbit staging without jarring mode switches.
-- Grounded in Fremion's existing `Camera3D` projection contract (`projection: 'perspective' | 'orthographic'`, Euler/orbit angles `theta`, `phi`, `gamma`) so 2D rigs, pinned KaTeX callouts (`pinNodeTo3D`), and 3D props share one coherent coordinate space.
+- Grounded in Fremion's shipped `fremion.camera/v1` contract (`src/studio/w12/sidecars/camera-sidecar.js`: `projection: '2d' | 'perspective3d' | 'orthographic3d'`, `camera3d.orbit: { azimuthDeg, elevationDeg, distance }`) and `Camera3D` projection space so 2D rigs, pinned KaTeX callouts (`pinNodeTo3D`), and 3D props share one coherent coordinate space.
 
 ### 2.2 Rive-Inspired State Machines & Interactive Logic
 - Replace brittle linear clip concatenation with deterministic **state graphs**:
@@ -108,12 +108,14 @@ Wave 12 **must** preserve the following optional, validated, round-trip-safe sch
 | `jointConstraints` | `{ [boneKey]: { minAngle, maxAngle, twistLimit, rule } }` | All 10 `STICK_POSE_BONE_KEYS` audited in `W12-M7` (`rule`: `'hinge' \| 'ball' \| 'spine'`), clamped within `HARD_JOINT_LIMITS`. | Enforced continuously during IK, retargeting, and free acting. |
 
 ### 4.2 `fremion.camera/v1` (`<stem>.camera.json`)
-| Field | Type / Values | Wave 12 Contract | Wave 13 Activation |
+
+Synced verbatim with shipped `src/studio/w12/sidecars/camera-sidecar.js` (`ADR-060`, locked in `ADR-067`):
+
+| Field | Type / Values | Shipped Wave 12 / Wave 13 Contract | Wave 13 Activation |
 |---|---|---|---|
-| `space` | `'2d' \| '2.5d' \| '3d'` | Accepted & preserved (`default: '2d'`). | Enables unified 2D+3D world camera pathing. |
-| `projection` | `'perspective' \| 'orthographic'` | Validated enum matching `Camera3D`. | Directly feeds 3D projection matrices. |
-| `lens` | `{ fovDeg, near, far }` | Validated numeric ranges, stored losslessly. | Controls parallax/perspective depth & track matching. |
-| `orbit` | `{ theta, phi, gamma, distance, target }` | Validated tuple matching `Camera3D` spherical coordinates. | Live 3D camera director & match-move tracking import. |
+| `projection` | `'2d' \| 'perspective3d' \| 'orthographic3d'` | Validated enum on each camera entry (`cameras[]`). | Enables unified 2D+3D world camera pathing & match-move export. |
+| `framing` | `{ focalMm, aspectRatio, safeZones }` | Validated full-frame focal length (`12..300 mm`), aspect preset (`'16:9' \| '9:16' \| '1:1' \| '4:5' \| '2.39:1'`), and safe-zone overlay flags (`actionSafe`, `titleSafe`, `ruleOfThirds`, `centerCross`). | Controls lens framing, FOV hints, and editorial guides. |
+| `camera3d` | `{ controlMode, pos3d, target3d, up3d, fovDeg, near, far, orbit: { azimuthDeg, elevationDeg, distance } }` | Validated 3D camera object (`controlMode: 'orbit' \| 'position'`, 3-element `vec3` components in `[-100000, 100000]`, `fovDeg` in `[5, 160]`, `near` in `[0.01, 1000]`, `far >= near + 0.01` and `far <= 100000`, `azimuthDeg` in `[-3600, 3600]`, `elevationDeg` in `[-89.5, 89.5]`, `distance` in `[near + 0.05, 100000]`). | Live 3D camera director, `CharacterRig3D` staging & planar match-move tracking export. |
 
 ---
 

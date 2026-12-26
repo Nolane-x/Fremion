@@ -571,7 +571,8 @@ jobs:
             test/w12m5.libraries-design-system.test.js \
             test/w12m6.camera-director.test.js \
             test/w12m7.character-motion.test.js \
-            test/w12m8.render-workspace.test.js
+            test/w12m8.render-workspace.test.js \
+            test/w13m1.sidecar-parity-foundation.test.js
 
   linux-integration:
     name: Linux Chrome + FFmpeg Integration (ubuntu-latest / Node 22)

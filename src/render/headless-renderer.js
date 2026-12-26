@@ -26,32 +26,19 @@ import { resolveSceneSection } from '../core/scene.js';
 import { LAYOUT } from '../core/palette.js';
 import { Timeline } from '../core/timeline.js';
 import {
-  applyLayoutSidecar,
   resolveSidecarPath,
   validateLayoutSidecar,
   validateTimingsSidecar,
 } from '../studio/server.js';
 import {
-  applyContentSidecar,
-  validateContentSidecar,
-} from '../studio/content-sidecar.js';
-import {
-  applyWorkspaceSidecar,
-  validateWorkspaceSidecar,
-} from '../studio/w12/sidecars/layout-guides-eval.js';
-import {
-  applyDesignSystemSidecar,
-  validateDesignSystemDoc,
-} from '../studio/w12/sidecars/design-tokens-eval.js';
-import {
-  applyCameraSidecar,
-  applyCameraSidecarWithSampling,
+  applyAllSidecarsToScene,
+  evaluateSidecarsAtFrame,
   validateCameraSidecar,
-} from '../studio/w12/sidecars/camera-sidecar.js';
-import {
-  applyMotionSidecar,
+  validateContentSidecar,
+  validateDesignSystemDoc,
   validateMotionSidecar,
-} from '../studio/w12/sidecars/motion-sidecar.js';
+  validateWorkspaceSidecar,
+} from '../studio/w12/sidecars/sidecar-pipeline.js';
 import {
   assertNoExtendedOrDevicePrefix,
   normalizePathKey,
@@ -1079,77 +1066,32 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
 }
 
 /**
- * Apply validated timings, content, layout, and workspace sidecar overrides to an evaluated Stage & Timeline.
- * Order: timings -> content -> layout -> workspace (so content sees final fps, layout positions both scene
- * and studio-added nodes, and workspace applies persisted visibility/z-order deterministically).
+ * Apply validated sidecar overrides to an evaluated Stage & Timeline via the unified
+ * browser-safe pipeline (`SIDECAR_EVAL_ORDER`).
+ * Order: timings -> content -> designSystem -> layout -> workspace -> motion -> graph -> camera -> compositor.
  */
 export function applySidecarsToScene(stage, timeline, sidecars = {}) {
   const opts = sidecars && typeof sidecars === 'object' ? sidecars : {};
-  const rawTimings = opts.timingsSidecar ?? opts.timings ?? null;
-  const rawContent = opts.contentSidecar ?? opts.content ?? null;
-  const rawDesignSystem = opts.designSystemSidecar ?? opts.designSystem ?? null;
-  const rawLayout = opts.layoutSidecar ?? opts.layout ?? null;
-  const rawWorkspace = opts.workspaceSidecar ?? opts.workspace ?? null;
-  const rawCamera = opts.cameraSidecar ?? opts.camera ?? null;
-  const rawMotion = opts.motionSidecar ?? opts.motion ?? null;
-  const cameraFrame = Number.isFinite(opts.frame) ? opts.frame : 0;
-  const svgXmlBySrc = opts.contentSvgXmlBySrc ?? opts.svgXmlBySrc ?? {};
-
-  let appliedTimings = null;
-  if (rawTimings && typeof rawTimings === 'object') {
-    appliedTimings = validateTimingsSidecar(rawTimings);
-    if (timeline && typeof timeline.loadTimings === 'function') {
-      timeline.loadTimings(appliedTimings);
-    }
-  }
-
-  let appliedContent = null;
-  if (rawContent && typeof rawContent === 'object') {
-    appliedContent = validateContentSidecar(rawContent);
-    if (stage) {
-      applyContentSidecar(stage, timeline, appliedContent, { svgXmlBySrc });
-    }
-  }
-
-  let appliedDesignSystem = null;
-  if (rawDesignSystem && typeof rawDesignSystem === 'object') {
-    appliedDesignSystem = validateDesignSystemDoc(rawDesignSystem);
-    if (stage) {
-      applyDesignSystemSidecar(stage, appliedDesignSystem);
-    }
-  }
-
-  let appliedLayout = null;
-  if (rawLayout && typeof rawLayout === 'object') {
-    appliedLayout = validateLayoutSidecar(rawLayout, { stage });
-    applyLayoutSidecar(stage, timeline, appliedLayout);
-  }
-
-  let appliedWorkspace = null;
-  if (rawWorkspace && typeof rawWorkspace === 'object') {
-    appliedWorkspace = validateWorkspaceSidecar(rawWorkspace);
-    if (stage) {
-      applyWorkspaceSidecar(stage, appliedWorkspace);
-    }
-  }
-
-  let appliedMotion = null;
-  if (rawMotion && typeof rawMotion === 'object') {
-    appliedMotion = validateMotionSidecar(rawMotion);
-    if (stage) {
-      applyMotionSidecar(stage, appliedMotion, cameraFrame, { sceneFps: stage.fps ?? 60 });
-    }
-  }
-
-  let appliedCamera = null;
-  if (rawCamera && typeof rawCamera === 'object') {
-    appliedCamera = validateCameraSidecar(rawCamera);
-    if (stage) {
-      applyCameraSidecar(stage, appliedCamera, cameraFrame);
-    }
-  }
-
-  return { layout: appliedLayout, timings: appliedTimings, content: appliedContent, workspace: appliedWorkspace, designSystem: appliedDesignSystem, camera: appliedCamera, motion: appliedMotion };
+  return applyAllSidecarsToScene(stage, timeline, opts, {
+    validateTimings: validateTimingsSidecar,
+    validateLayout: validateLayoutSidecar,
+    strictTopLevel: true,
+    ...(opts.deferNearClip === true ? { deferNearClip: true } : {}),
+    ...(opts.skipDynamic === true ? { skipDynamic: true } : {}),
+    frame: opts.frame,
+    sceneFps: opts.sceneFps,
+    comp: opts.comp,
+    compCtx: opts.compCtx,
+    renderGate: opts.renderGate,
+    svgXmlBySrc: opts.contentSvgXmlBySrc ?? opts.svgXmlBySrc ?? {},
+    validate: opts.validate,
+    graph: opts.graph,
+    graphSidecar: opts.graphSidecar,
+    compositor: opts.compositor,
+    compositorSidecar: opts.compositorSidecar,
+    applyGraph: opts.applyGraph,
+    applyCompositor: opts.applyCompositor,
+  });
 }
 
 async function initializeHarnessInPage(cdp, {
@@ -1182,16 +1124,12 @@ async function initializeHarnessInPage(cdp, {
       activeCamera,
       activeMotion,
     ) => {
-      const [{ Composition, normalizeSceneModule }, { Timeline }, { createTimelineAudioBridge }, { quantizeFrame }, contentMod, workspaceMod, designSystemMod, cameraMod, motionMod, sceneMod] = await Promise.all([
+      const [{ Composition, normalizeSceneModule }, { Timeline }, { createTimelineAudioBridge }, { quantizeFrame }, sidecarPipeline, sceneMod] = await Promise.all([
         import('/src/core/composition.js'),
         import('/src/core/timeline.js'),
         import('/src/audio/offline-mixer.js'),
         import('/src/core/node.js'),
-        import('/src/studio/content-sidecar.js'),
-        import('/src/studio/w12/sidecars/layout-guides-eval.js'),
-        import('/src/studio/w12/sidecars/design-tokens-eval.js'),
-        import('/src/studio/w12/sidecars/camera-sidecar.js'),
-        import('/src/studio/w12/sidecars/motion-sidecar.js'),
+        import('/src/studio/w12/sidecars/sidecar-pipeline.js'),
         import('/__render_scene.js'),
       ]);
 
@@ -1223,183 +1161,25 @@ async function initializeHarnessInPage(cdp, {
         readyOptions: { checkFonts: true, checkMedia: true },
       });
 
-      if (activeTimings && ctx.timeline && typeof ctx.timeline.loadTimings === 'function') {
-        ctx.timeline.loadTimings(activeTimings);
-      }
-      if (activeContent && ctx.stage) {
-        contentMod.applyContentSidecar(ctx.stage, ctx.timeline, activeContent, {
-          renderGate: ctx.renderGate,
-          svgXmlBySrc: activeContentSvgXml || {},
-        });
-      }
-      if (activeDesignSystem && ctx.stage) {
-        designSystemMod.applyDesignSystemSidecar(ctx.stage, activeDesignSystem);
-      }
-      if (activeLayout && ctx.stage) {
-        const nfcStr = (v) => (v === undefined || v === null ? '' : String(v).normalize('NFC'));
-        const nodesMap = activeLayout.nodes && typeof activeLayout.nodes === 'object' ? activeLayout.nodes : {};
-        const stageNodesById = new Map();
-        const collectNodes = (node, seen = new WeakSet()) => {
-          if (!node || seen.has(node)) return;
-          seen.add(node);
-          const id1 = nfcStr(node.id);
-          const id2 = nfcStr(node.meta?.fremion?.nodeId);
-          if (id1 && !stageNodesById.has(id1)) stageNodesById.set(id1, node);
-          if (id2 && !stageNodesById.has(id2)) stageNodesById.set(id2, node);
-          if (node._planeNodes instanceof Map) {
-            for (const pNode of node._planeNodes.values()) collectNodes(pNode, seen);
-          }
-          if (Array.isArray(node.children)) {
-            for (const ch of node.children) collectNodes(ch, seen);
-          }
-        };
-        collectNodes(ctx.stage.root);
-        collectNodes(ctx.stage.hud);
-        for (const [rawNodeId, rawPatch] of Object.entries(nodesMap)) {
-          if (!rawPatch || typeof rawPatch !== 'object' || !rawPatch.camera3d || typeof rawPatch.camera3d !== 'object') {
-            continue;
-          }
-          const nid = nfcStr(rawNodeId).trim();
-          const matchedNode = stageNodesById.get(nid) ?? null;
-          const nearClip = Number.isFinite(matchedNode?.camera3d?.nearClip) ? matchedNode.camera3d.nearClip : 0.25;
-          if (rawPatch.camera3d.zoom !== undefined) {
-            const zVal = rawPatch.camera3d.zoom;
-            if (typeof zVal !== 'number' || !Number.isFinite(zVal) || zVal <= 0) {
-              throw new RangeError(`Sidecar "${nid}".camera3d.zoom must be > 0, got ${zVal}`);
-            }
-          }
-          if (rawPatch.camera3d.distance !== undefined) {
-            const dVal = rawPatch.camera3d.distance;
-            if (typeof dVal !== 'number' || !Number.isFinite(dVal) || dVal <= nearClip) {
-              throw new RangeError(`Sidecar "${nid}".camera3d.distance (${dVal}) must be > nearClip (${nearClip})`);
-            }
-          }
-        }
-        const walkAndApply = (node) => {
-          if (!node) return;
-          const candidates = [nfcStr(node.id), nfcStr(node.meta?.fremion?.nodeId)].filter(Boolean);
-          let patch = null;
-          for (const key of candidates) {
-            if (Object.hasOwn(nodesMap, key)) {
-              patch = nodesMap[key];
-              break;
-            }
-          }
-          if (patch && typeof patch === 'object') {
-            for (const prop of ['x', 'y', 'scaleX', 'scaleY', 'rotation']) {
-              if (Number.isFinite(patch[prop])) {
-                node[prop] = patch[prop];
-                if (node._initialState && typeof node._initialState === 'object') {
-                  node._initialState[prop] = patch[prop];
-                }
-              }
-            }
-            if (node.camera3d && typeof node.camera3d === 'object') {
-              if (patch.camera3d && typeof patch.camera3d === 'object') {
-                const nearClip = Number.isFinite(node.camera3d.nearClip) ? node.camera3d.nearClip : 0.25;
-                const camEntries = [];
-                for (const cProp of ['phi', 'theta', 'gamma', 'zoom', 'distance']) {
-                  if (patch.camera3d[cProp] !== undefined) {
-                    const cVal = patch.camera3d[cProp];
-                    if (typeof cVal !== 'number' || !Number.isFinite(cVal)) {
-                      throw new RangeError(`Sidecar "${node.id}".camera3d.${cProp} must be a finite number`);
-                    }
-                    if (cProp === 'zoom' && cVal <= 0) {
-                      throw new RangeError(`Sidecar "${node.id}".camera3d.zoom must be > 0, got ${cVal}`);
-                    }
-                    if (cProp === 'distance' && cVal <= nearClip) {
-                      throw new RangeError(`Sidecar "${node.id}".camera3d.distance (${cVal}) must be > nearClip (${nearClip})`);
-                    }
-                    node.camera3d[cProp] = cVal;
-                    if (node.camera3d._initialState && typeof node.camera3d._initialState === 'object') {
-                      node.camera3d._initialState[cProp] = cVal;
-                    }
-                    if (node._initialCamera3d && typeof node._initialCamera3d === 'object') {
-                      node._initialCamera3d[cProp] = cVal;
-                    }
-                    if (node._initialState && typeof node._initialState === 'object') {
-                      node._initialState[cProp] = cVal;
-                    }
-                    camEntries.push([cProp, cVal]);
-                  }
-                }
-                if (camEntries.length > 0 && typeof node.addUpdater === 'function') {
-                  node.addUpdater((n) => {
-                    if (!n?.camera3d) return;
-                    for (let i = 0; i < camEntries.length; i++) {
-                      n.camera3d[camEntries[i][0]] = camEntries[i][1];
-                    }
-                  }, { priority: -1e9, id: '__fm_sidecar_camera3d' });
-                } else if (typeof node.removeUpdater === 'function') {
-                  node.removeUpdater('__fm_sidecar_camera3d');
-                }
-              } else if (typeof node.removeUpdater === 'function') {
-                node.removeUpdater('__fm_sidecar_camera3d');
-              }
-            }
-            if (typeof node.invalidateBounds === 'function') {
-              node.invalidateBounds();
-            }
-          }
-          if (node._planeNodes instanceof Map) {
-            for (const pNode of node._planeNodes.values()) walkAndApply(pNode);
-          }
-          if (Array.isArray(node.children)) {
-            for (const ch of node.children) walkAndApply(ch);
-          }
-        };
-        walkAndApply(ctx.stage.root);
-        walkAndApply(ctx.stage.hud);
-
-        const wpMap = activeLayout.waypoints && typeof activeLayout.waypoints === 'object' ? activeLayout.waypoints : {};
-        const wpLists = [
-          ctx.stage?.meta?.cameraJourney?.waypoints,
-          ctx.stage?.meta?.fremionSpatialWorld?.waypoints,
-          ctx.stage?.meta?.spatialWorld?.waypoints,
-        ];
-        for (const list of wpLists) {
-          if (!Array.isArray(list)) continue;
-          for (const wp of list) {
-            if (!wp || !wp.id) continue;
-            const wpKey = nfcStr(wp.id);
-            if (!Object.hasOwn(wpMap, wpKey)) continue;
-            const patch = wpMap[wpKey];
-            if (!patch || typeof patch !== 'object') continue;
-            if (Number.isFinite(patch.x)) wp.x = patch.x;
-            if (Number.isFinite(patch.y)) wp.y = patch.y;
-            if (Number.isFinite(patch.zoom) && patch.zoom > 0.05 && patch.zoom <= 10) wp.zoom = patch.zoom;
-            if (Number.isFinite(patch.rotation)) wp.rotation = patch.rotation;
-          }
-        }
-        if (ctx.timeline && ctx.stage?.camera && Array.isArray(ctx.timeline.tweens)) {
-          const camTweens = ctx.timeline.tweens.filter((tw) => tw.target === ctx.stage.camera);
-          camTweens.forEach((tw, idx) => {
-            const key = nfcStr(tw.label || `wp_${String(idx + 1).padStart(2, '0')}`);
-            const patch = Object.hasOwn(wpMap, key) ? wpMap[key] : null;
-            if (!patch) return;
-            if (Number.isFinite(patch.x) && tw.props.x !== undefined) tw.props.x = patch.x;
-            if (Number.isFinite(patch.y) && tw.props.y !== undefined) tw.props.y = patch.y;
-            if (Number.isFinite(patch.zoom) && tw.props.zoom !== undefined) tw.props.zoom = patch.zoom;
-            if (Number.isFinite(patch.rotation) && tw.props.rotation !== undefined) tw.props.rotation = patch.rotation;
-          });
-        }
-        ctx.timeline?.bake?.();
-      }
-      if (activeWorkspace && ctx.stage) {
-        workspaceMod.applyWorkspaceSidecar(ctx.stage, activeWorkspace);
-      }
-      if (activeMotion && ctx.stage) {
-        motionMod.applyMotionSidecar(ctx.stage, activeMotion, 0, { sceneFps: targetFps });
-      }
-      if (activeCamera && ctx.stage) {
-        cameraMod.applyCameraSidecarWithSampling(ctx.stage, activeCamera, 0, comp, ctx, {
-          afterRestore: () => {
-            if (activeMotion && ctx.stage) {
-              motionMod.applyMotionSidecar(ctx.stage, activeMotion, 0, { sceneFps: targetFps });
-            }
-          },
-        });
-      }
+      const activeSidecars = {
+        timings: activeTimings ?? null,
+        content: activeContent ?? null,
+        designSystem: activeDesignSystem ?? null,
+        layout: activeLayout ?? null,
+        workspace: activeWorkspace ?? null,
+        motion: activeMotion ?? null,
+        camera: activeCamera ?? null,
+        contentSvgXmlBySrc: activeContentSvgXml || {},
+      };
+      sidecarPipeline.applyAllSidecarsToScene(ctx.stage, ctx.timeline, activeSidecars, {
+        frame: 0,
+        sceneFps: targetFps,
+        comp,
+        compCtx: ctx,
+        renderGate: ctx.renderGate,
+        svgXmlBySrc: activeContentSvgXml || {},
+        validate: false,
+      });
 
       if (typeof document !== 'undefined' && document.fonts) {
         const preloadTasks = [];
@@ -1769,18 +1549,12 @@ async function initializeHarnessInPage(cdp, {
         const connectedBefore = countConnectedMathNodes();
 
         comp.evaluate(frame, ctx);
-        if (activeMotion && ctx.stage) {
-          motionMod.applyMotionSidecar(ctx.stage, activeMotion, frame, { sceneFps: targetFps });
-        }
-        if (activeCamera && ctx.stage) {
-          cameraMod.applyCameraSidecarWithSampling(ctx.stage, activeCamera, frame, comp, ctx, {
-            afterRestore: () => {
-              if (activeMotion && ctx.stage) {
-                motionMod.applyMotionSidecar(ctx.stage, activeMotion, frame, { sceneFps: targetFps });
-              }
-            },
-          });
-        }
+        sidecarPipeline.evaluateSidecarsAtFrame(ctx.stage, ctx.timeline, activeSidecars, frame, {
+          sceneFps: targetFps,
+          comp,
+          compCtx: ctx,
+          validate: false,
+        });
 
         let stateKey = null;
         if (useDedup) {
@@ -1838,18 +1612,12 @@ async function initializeHarnessInPage(cdp, {
         ) {
           invalidateStageFontBounds(ctx.stage);
           comp.evaluate(frame, ctx);
-          if (activeMotion && ctx.stage) {
-            motionMod.applyMotionSidecar(ctx.stage, activeMotion, frame, { sceneFps: targetFps });
-          }
-          if (activeCamera && ctx.stage) {
-            cameraMod.applyCameraSidecarWithSampling(ctx.stage, activeCamera, frame, comp, ctx, {
-              afterRestore: () => {
-                if (activeMotion && ctx.stage) {
-                  motionMod.applyMotionSidecar(ctx.stage, activeMotion, frame, { sceneFps: targetFps });
-                }
-              },
-            });
-          }
+          sidecarPipeline.evaluateSidecarsAtFrame(ctx.stage, ctx.timeline, activeSidecars, frame, {
+            sceneFps: targetFps,
+            comp,
+            compCtx: ctx,
+            validate: false,
+          });
           ctx.stage.renderFrame(canvasCtx, frame / targetFps, { frame });
           if (mathLayer && mathLayer.children.length > 0) void mathLayer.offsetHeight;
           if (!skipRaf) {
@@ -2037,13 +1805,30 @@ async function mixSceneAudioToWav(sceneDef, props, mixWavPath, range = null, aud
     timeline,
     audio: audioBridge,
   });
-  applySidecarsToScene(ctx.stage, ctx.timeline, {
+  const sidecarBundle = {
     layout: audioOpts.layout ?? null,
     timings: audioOpts.timings ?? null,
     content: audioOpts.content ?? null,
+    workspace: audioOpts.workspace ?? null,
+    designSystem: audioOpts.designSystem ?? null,
+    camera: audioOpts.camera ?? null,
+    motion: audioOpts.motion ?? null,
+    graph: audioOpts.graph ?? null,
+    compositor: audioOpts.compositor ?? null,
+    applyGraph: audioOpts.applyGraph,
+    applyCompositor: audioOpts.applyCompositor,
     contentSvgXmlBySrc: audioOpts.contentSvgXmlBySrc ?? {},
-  });
+  };
+  applySidecarsToScene(ctx.stage, ctx.timeline, { ...sidecarBundle, skipDynamic: true });
   comp.evaluate(0, ctx);
+  if (sidecarBundle.motion || sidecarBundle.camera || sidecarBundle.graph || sidecarBundle.compositor) {
+    evaluateSidecarsAtFrame(ctx.stage, ctx.timeline, sidecarBundle, 0, {
+      sceneFps: sceneDef.fps,
+      comp,
+      compCtx: ctx,
+      validate: false,
+    });
+  }
 
   const sampleBank = new FallbackSampleBank({
     sampleRate: 48000,
@@ -3141,6 +2926,10 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
       layout: sidecars.layout,
       timings: sidecars.timings,
       content: sidecars.content,
+      workspace: sidecars.workspace,
+      designSystem: sidecars.designSystem,
+      camera: sidecars.camera,
+      motion: sidecars.motion,
       contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
     });
 

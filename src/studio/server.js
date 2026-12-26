@@ -69,6 +69,7 @@ import { RenderQueueStore } from './w12/render-queue-store.js';
 import { createRenderQueueRoutes } from './w12/render-routes.js';
 import { WorkspaceLayoutStore } from './w12/workspace-layout-store.js';
 import { createWorkspaceLayoutRoutes } from './w12/workspace-layout-routes.js';
+import { evaluateSidecarsAtFrame } from './w12/sidecars/sidecar-pipeline.js';
 import {
   PROJECT_TEMPLATES,
   buildTemplateSceneSource,
@@ -444,17 +445,35 @@ export function resolveSidecarPath(scenePath, kind, customPath = null) {
 const FORBIDDEN_SIDECAR_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SIDECAR_CAMERA3D_UPDATER_ID = '__fm_sidecar_camera3d';
 
-function collectStageNodesById(stage) {
-  const byId = new Map();
-  if (!stage) return byId;
+function assertNoForbiddenLayoutOwnKeys(obj, label) {
+  for (const rawKey of Object.getOwnPropertyNames(obj)) {
+    const normKey = nfc(rawKey).trim();
+    if (FORBIDDEN_SIDECAR_KEYS.has(rawKey) || FORBIDDEN_SIDECAR_KEYS.has(normKey)) {
+      throw makeHttpError(400, `Forbidden ${label} "${rawKey}" in layout sidecar`);
+    }
+    if (!Object.prototype.propertyIsEnumerable.call(obj, rawKey)) {
+      throw makeHttpError(400, `Non-enumerable ${label} "${rawKey}" is not allowed in layout sidecar`);
+    }
+  }
+}
+
+function collectStageMaxNearClipById(stage) {
+  const maxNear = new Map();
+  if (!stage) return maxNear;
   const visited = new WeakSet();
   const walk = (node) => {
     if (!node || visited.has(node)) return;
     visited.add(node);
-    const id1 = nfc(node.id);
-    const id2 = nfc(node.meta?.fremion?.nodeId);
-    if (id1 && !byId.has(id1)) byId.set(id1, node);
-    if (id2 && !byId.has(id2)) byId.set(id2, node);
+    const nc = node.camera3d && typeof node.camera3d === 'object' && Number.isFinite(node.camera3d.nearClip)
+      ? node.camera3d.nearClip
+      : null;
+    if (nc !== null) {
+      for (const id of [nfc(node.id).trim(), nfc(node.meta?.fremion?.nodeId).trim()]) {
+        if (!id) continue;
+        const prev = maxNear.get(id);
+        if (prev === undefined || nc > prev) maxNear.set(id, nc);
+      }
+    }
     if (node._planeNodes instanceof Map) {
       for (const pNode of node._planeNodes.values()) walk(pNode);
     }
@@ -464,15 +483,27 @@ function collectStageNodesById(stage) {
   };
   walk(stage.root);
   walk(stage.hud);
-  return byId;
+  return maxNear;
+}
+
+function buildNormalizedLayoutPatchMap(rawMap) {
+  const norm = new Map();
+  if (!rawMap || typeof rawMap !== 'object') return norm;
+  for (const [rawKey, val] of Object.entries(rawMap)) {
+    const key = nfc(rawKey).trim();
+    if (!key || FORBIDDEN_SIDECAR_KEYS.has(rawKey) || FORBIDDEN_SIDECAR_KEYS.has(key)) continue;
+    norm.set(key, val);
+  }
+  return norm;
 }
 
 export function validateLayoutSidecar(payload, opts = {}) {
   if (!isPlainObject(payload)) {
     throw makeHttpError(400, 'Layout sidecar must be a JSON object');
   }
+  assertNoForbiddenLayoutOwnKeys(payload, 'top-level key');
   const allowedTop = new Set(['version', 'nodes', 'waypoints']);
-  for (const key of Object.keys(payload)) {
+  for (const key of Object.getOwnPropertyNames(payload)) {
     if (!allowedTop.has(key)) {
       throw makeHttpError(400, `Unknown top-level field in layout sidecar: "${key}"`);
     }
@@ -481,12 +512,13 @@ export function validateLayoutSidecar(payload, opts = {}) {
     throw makeHttpError(400, `Layout sidecar version must be 1, got ${payload.version}`);
   }
 
-  const stageNodesById = opts?.stage ? collectStageNodesById(opts.stage) : null;
+  const maxNearClipById = opts?.stage ? collectStageMaxNearClipById(opts.stage) : null;
   const outNodes = {};
   if (payload.nodes !== undefined) {
     if (!isPlainObject(payload.nodes)) {
       throw makeHttpError(400, 'Layout sidecar "nodes" must be an object');
     }
+    assertNoForbiddenLayoutOwnKeys(payload.nodes, 'node id');
     const allowedNodeProps = new Set(['x', 'y', 'scaleX', 'scaleY', 'rotation', 'camera3d']);
     const allowedCamera3dProps = new Set(['phi', 'theta', 'gamma', 'zoom', 'distance']);
     for (const [rawId, val] of Object.entries(payload.nodes)) {
@@ -497,6 +529,7 @@ export function validateLayoutSidecar(payload, opts = {}) {
       if (!id || !isPlainObject(val)) {
         throw makeHttpError(400, `Invalid node transform entry "${rawId}"`);
       }
+      assertNoForbiddenLayoutOwnKeys(val, `node transform property on "${id}"`);
       const clean = {};
       for (const [prop, num] of Object.entries(val)) {
         if (!allowedNodeProps.has(prop)) {
@@ -506,10 +539,8 @@ export function validateLayoutSidecar(payload, opts = {}) {
           if (!isPlainObject(num)) {
             throw makeHttpError(400, `Node "${id}".camera3d must be a plain object`);
           }
-          const matchedNode = stageNodesById?.get(id) ?? null;
-          const nearClip = Number.isFinite(matchedNode?.camera3d?.nearClip)
-            ? matchedNode.camera3d.nearClip
-            : 0.25;
+          assertNoForbiddenLayoutOwnKeys(num, `camera3d property on "${id}"`);
+          const nearClip = maxNearClipById?.has(id) ? maxNearClipById.get(id) : 0.25;
           const cleanCam = {};
           for (const [cProp, cVal] of Object.entries(num)) {
             if (!allowedCamera3dProps.has(cProp)) {
@@ -549,6 +580,7 @@ export function validateLayoutSidecar(payload, opts = {}) {
     if (!isPlainObject(payload.waypoints)) {
       throw makeHttpError(400, 'Layout sidecar "waypoints" must be an object');
     }
+    assertNoForbiddenLayoutOwnKeys(payload.waypoints, 'waypoint id');
     const allowedWpProps = new Set(['x', 'y', 'zoom', 'rotation']);
     for (const [rawId, val] of Object.entries(payload.waypoints)) {
       const id = nfc(rawId).trim();
@@ -558,6 +590,7 @@ export function validateLayoutSidecar(payload, opts = {}) {
       if (!id || !isPlainObject(val)) {
         throw makeHttpError(400, `Invalid waypoint entry "${rawId}"`);
       }
+      assertNoForbiddenLayoutOwnKeys(val, `waypoint property on "${id}"`);
       const clean = {};
       for (const [prop, num] of Object.entries(val)) {
         if (!allowedWpProps.has(prop)) {
@@ -880,15 +913,43 @@ export function applyLayoutSidecar(stage, timeline, layout) {
   if (!layout || typeof layout !== 'object') return;
 
   const nodesMap = layout.nodes && typeof layout.nodes === 'object' ? layout.nodes : {};
+  const wpMap = layout.waypoints && typeof layout.waypoints === 'object' ? layout.waypoints : {};
+  const normNodesMap = buildNormalizedLayoutPatchMap(nodesMap);
+  const normWpMap = buildNormalizedLayoutPatchMap(wpMap);
+
+  if (stage) {
+    const maxNearClipById = collectStageMaxNearClipById(stage);
+    for (const [rawNodeId, rawPatch] of Object.entries(nodesMap)) {
+      if (!rawPatch || typeof rawPatch !== 'object' || !rawPatch.camera3d || typeof rawPatch.camera3d !== 'object') {
+        continue;
+      }
+      const nid = nfc(rawNodeId).trim();
+      const nearClip = maxNearClipById.has(nid) ? maxNearClipById.get(nid) : 0.25;
+      for (const cProp of ['phi', 'theta', 'gamma', 'zoom', 'distance']) {
+        if (rawPatch.camera3d[cProp] === undefined) continue;
+        const cVal = rawPatch.camera3d[cProp];
+        if (typeof cVal !== 'number' || !Number.isFinite(cVal)) {
+          throw makeHttpError(400, `Node "${nid}".camera3d.${cProp} must be a finite number`);
+        }
+        if (cProp === 'zoom' && cVal <= 0) {
+          throw makeHttpError(400, `Node "${nid}".camera3d.zoom must be > 0, got ${cVal}`);
+        }
+        if (cProp === 'distance' && cVal <= nearClip) {
+          throw makeHttpError(400, `Node "${nid}".camera3d.distance (${cVal}) must be > nearClip (${nearClip})`);
+        }
+      }
+    }
+  }
+
   const visited = new WeakSet();
   const walkAndApply = (node) => {
     if (!node || visited.has(node)) return;
     visited.add(node);
-    const candidates = [nfc(node.id), nfc(node.meta?.fremion?.nodeId)].filter(Boolean);
+    const candidates = [nfc(node.id).trim(), nfc(node.meta?.fremion?.nodeId).trim()].filter(Boolean);
     let patch = null;
     for (const key of candidates) {
-      if (Object.hasOwn(nodesMap, key)) {
-        patch = nodesMap[key];
+      if (normNodesMap.has(key)) {
+        patch = normNodesMap.get(key);
         break;
       }
     }
@@ -975,7 +1036,6 @@ export function applyLayoutSidecar(stage, timeline, layout) {
     }
   }
 
-  const wpMap = layout.waypoints && typeof layout.waypoints === 'object' ? layout.waypoints : {};
   const wpLists = [
     stage?.meta?.cameraJourney?.waypoints,
     stage?.meta?.fremionSpatialWorld?.waypoints,
@@ -985,9 +1045,8 @@ export function applyLayoutSidecar(stage, timeline, layout) {
     if (!Array.isArray(list)) continue;
     for (const wp of list) {
       if (!wp || !wp.id) continue;
-      const wpKey = nfc(wp.id);
-      if (!Object.hasOwn(wpMap, wpKey)) continue;
-      const patch = wpMap[wpKey];
+      const wpKey = nfc(wp.id).trim();
+      const patch = normWpMap.get(wpKey) ?? null;
       if (!patch || typeof patch !== 'object') continue;
       if (Number.isFinite(patch.x)) wp.x = patch.x;
       if (Number.isFinite(patch.y)) wp.y = patch.y;
@@ -999,9 +1058,9 @@ export function applyLayoutSidecar(stage, timeline, layout) {
   if (timeline && stage?.camera && Array.isArray(timeline.tweens)) {
     const camTweens = timeline.tweens.filter((tw) => tw.target === stage.camera);
     camTweens.forEach((tw, idx) => {
-      const key = nfc(tw.label || `wp_${String(idx + 1).padStart(2, '0')}`);
-      const patch = Object.hasOwn(wpMap, key) ? wpMap[key] : null;
-      if (!patch) return;
+      const key = nfc(tw.label || `wp_${String(idx + 1).padStart(2, '0')}`).trim();
+      const patch = normWpMap.get(key) ?? null;
+      if (!patch || typeof patch !== 'object') return;
       if (Number.isFinite(patch.x) && tw.props.x !== undefined) tw.props.x = patch.x;
       if (Number.isFinite(patch.y) && tw.props.y !== undefined) tw.props.y = patch.y;
       if (Number.isFinite(patch.zoom) && tw.props.zoom !== undefined) tw.props.zoom = patch.zoom;
@@ -1945,8 +2004,16 @@ export async function startStudioServer(scenePath, opts = {}) {
       const audioBridge = createTimelineAudioBridge(timeline);
       const comp = new Composition(sceneDef);
       const ctx = await comp.setup(sceneDef.props || {}, { timeline, audio: audioBridge });
-      applySidecarsToScene(ctx.stage, ctx.timeline, sidecars);
+      applySidecarsToScene(ctx.stage, ctx.timeline, { ...sidecars, skipDynamic: true });
       comp.evaluate(0, ctx);
+      if (sidecars.motion || sidecars.camera || sidecars.graph || sidecars.compositor) {
+        evaluateSidecarsAtFrame(ctx.stage, ctx.timeline, sidecars, 0, {
+          sceneFps: sceneDef.fps,
+          comp,
+          compCtx: ctx,
+          validate: false,
+        });
+      }
 
       const sampleBank = createRenderSampleBank(sceneDef.sceneDir);
       const mixer = new OfflineMixer({ sampleRate: 48000, sampleBank, peakSafe: true });

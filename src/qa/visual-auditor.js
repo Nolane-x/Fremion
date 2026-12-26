@@ -6031,25 +6031,46 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
   let contentSidecar = opts.contentSidecar !== undefined
     ? opts.contentSidecar
     : (opts.content !== undefined ? opts.content : undefined);
-  let contentSvgXmlBySrc = {};
+  let workspaceSidecar = opts.workspaceSidecar !== undefined
+    ? opts.workspaceSidecar
+    : (opts.workspace !== undefined ? opts.workspace : undefined);
+  let designSystemSidecar = opts.designSystemSidecar !== undefined
+    ? opts.designSystemSidecar
+    : (opts.designSystem !== undefined ? opts.designSystem : undefined);
+  let cameraSidecar = opts.cameraSidecar !== undefined
+    ? opts.cameraSidecar
+    : (opts.camera !== undefined ? opts.camera : undefined);
+  let motionSidecar = opts.motionSidecar !== undefined
+    ? opts.motionSidecar
+    : (opts.motion !== undefined ? opts.motion : undefined);
+  if (opts.contentSvgXmlBySrc !== undefined && opts.contentSvgXmlBySrc !== null && !isPlainSidecarObject(opts.contentSvgXmlBySrc)) {
+    throw new TypeError('runVisualAudit option "contentSvgXmlBySrc" must be a plain object');
+  }
+  const inlineContentSvgXml = opts.contentSvgXmlBySrc ?? {};
+  let contentSvgXmlBySrc = { ...inlineContentSvgXml };
 
-  if (
-    scenePath
-    && (
-      layoutSidecar === undefined
-      || timingsSidecar === undefined
-      || contentSidecar === undefined
-      || typeof layoutSidecar === 'string'
-      || typeof timingsSidecar === 'string'
-      || typeof contentSidecar === 'string'
-      || (layoutSidecar && typeof layoutSidecar === 'object')
-      || (timingsSidecar && typeof timingsSidecar === 'object')
-      || (contentSidecar && typeof contentSidecar === 'object')
-      || opts.layoutPath
+  const shouldResolveFromDisk = Boolean(scenePath) && (
+    [
+      layoutSidecar,
+      timingsSidecar,
+      contentSidecar,
+      workspaceSidecar,
+      designSystemSidecar,
+      cameraSidecar,
+      motionSidecar,
+    ].some((v) => v === undefined || typeof v === 'string' || (v && typeof v === 'object'))
+    || Boolean(
+      opts.layoutPath
       || opts.timingsPath
       || opts.contentPath
+      || opts.workspacePath
+      || opts.designSystemPath
+      || opts.cameraPath
+      || opts.motionPath,
     )
-  ) {
+  );
+
+  if (shouldResolveFromDisk) {
     const { resolveSceneSidecars } = await import('../render/headless-renderer.js');
     const resolvedSidecars = await resolveSceneSidecars(scenePath, {
       layout: layoutSidecar,
@@ -6058,30 +6079,116 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       timingsPath: opts.timingsPath,
       content: contentSidecar,
       contentPath: opts.contentPath,
+      workspace: workspaceSidecar,
+      workspacePath: opts.workspacePath,
+      designSystem: designSystemSidecar,
+      designSystemPath: opts.designSystemPath,
+      camera: cameraSidecar,
+      cameraPath: opts.cameraPath,
+      motion: motionSidecar,
+      motionPath: opts.motionPath,
       deferNearClip: true,
     });
     layoutSidecar = resolvedSidecars.layout;
     timingsSidecar = resolvedSidecars.timings;
     contentSidecar = resolvedSidecars.content;
-    contentSvgXmlBySrc = resolvedSidecars.contentSvgXmlBySrc ?? {};
+    workspaceSidecar = resolvedSidecars.workspace;
+    designSystemSidecar = resolvedSidecars.designSystem;
+    cameraSidecar = resolvedSidecars.camera;
+    motionSidecar = resolvedSidecars.motion;
+    contentSvgXmlBySrc = {
+      ...(resolvedSidecars.contentSvgXmlBySrc ?? {}),
+      ...inlineContentSvgXml,
+    };
   } else {
-    if (layoutSidecar && typeof layoutSidecar === 'object') {
-      const { validateLayoutSidecar } = await import('../studio/server.js');
-      layoutSidecar = validateLayoutSidecar(layoutSidecar, { deferNearClip: true });
-    } else if (layoutSidecar === false) {
+    for (const [name, val] of [
+      ['layout', layoutSidecar],
+      ['layoutPath', opts.layoutPath],
+      ['timings', timingsSidecar],
+      ['timingsPath', opts.timingsPath],
+      ['content', contentSidecar],
+      ['contentPath', opts.contentPath],
+      ['workspace', workspaceSidecar],
+      ['workspacePath', opts.workspacePath],
+      ['designSystem', designSystemSidecar],
+      ['designSystemPath', opts.designSystemPath],
+      ['camera', cameraSidecar],
+      ['cameraPath', opts.cameraPath],
+      ['motion', motionSidecar],
+      ['motionPath', opts.motionPath],
+    ]) {
+      if (typeof val === 'string') {
+        throw new TypeError(
+          `runVisualAudit option "${name}" path string requires a scenePath (inline scene objects must pass a plain object or false)`,
+        );
+      }
+    }
+    const hasInlineLayoutOrTimings = (layoutSidecar && typeof layoutSidecar === 'object')
+      || (timingsSidecar && typeof timingsSidecar === 'object');
+    const hasInlinePipelineSidecars = [
+      contentSidecar,
+      workspaceSidecar,
+      designSystemSidecar,
+      cameraSidecar,
+      motionSidecar,
+    ].some((v) => v && typeof v === 'object');
+    const serverMod = hasInlineLayoutOrTimings ? await import('../studio/server.js') : null;
+    const pipelineMod = hasInlinePipelineSidecars ? await import('../studio/w12/sidecars/sidecar-pipeline.js') : null;
+
+    if (layoutSidecar === false || layoutSidecar === undefined || layoutSidecar === null) {
       layoutSidecar = null;
+    } else if (typeof layoutSidecar === 'object' && !Array.isArray(layoutSidecar)) {
+      layoutSidecar = serverMod.validateLayoutSidecar(layoutSidecar, { deferNearClip: true });
+    } else {
+      throw new TypeError('runVisualAudit option "layout" must be a plain object, path string, or false');
     }
-    if (timingsSidecar && typeof timingsSidecar === 'object') {
-      const { validateTimingsSidecar } = await import('../studio/server.js');
-      timingsSidecar = validateTimingsSidecar(timingsSidecar);
-    } else if (timingsSidecar === false) {
+
+    if (timingsSidecar === false || timingsSidecar === undefined || timingsSidecar === null) {
       timingsSidecar = null;
+    } else if (typeof timingsSidecar === 'object' && !Array.isArray(timingsSidecar)) {
+      timingsSidecar = serverMod.validateTimingsSidecar(timingsSidecar);
+    } else {
+      throw new TypeError('runVisualAudit option "timings" must be a plain object, path string, or false');
     }
-    if (contentSidecar && typeof contentSidecar === 'object') {
-      const { validateContentSidecar } = await import('../studio/content-sidecar.js');
-      contentSidecar = validateContentSidecar(contentSidecar);
-    } else if (contentSidecar === false) {
+
+    if (contentSidecar === false || contentSidecar === undefined || contentSidecar === null) {
       contentSidecar = null;
+    } else if (typeof contentSidecar === 'object' && !Array.isArray(contentSidecar)) {
+      contentSidecar = pipelineMod.validateContentSidecar(contentSidecar);
+    } else {
+      throw new TypeError('runVisualAudit option "content" must be a plain object, path string, or false');
+    }
+
+    if (workspaceSidecar === false || workspaceSidecar === undefined || workspaceSidecar === null) {
+      workspaceSidecar = null;
+    } else if (typeof workspaceSidecar === 'object' && !Array.isArray(workspaceSidecar)) {
+      workspaceSidecar = pipelineMod.validateWorkspaceSidecar(workspaceSidecar);
+    } else {
+      throw new TypeError('runVisualAudit option "workspace" must be a plain object, path string, or false');
+    }
+
+    if (designSystemSidecar === false || designSystemSidecar === undefined || designSystemSidecar === null) {
+      designSystemSidecar = null;
+    } else if (typeof designSystemSidecar === 'object' && !Array.isArray(designSystemSidecar)) {
+      designSystemSidecar = pipelineMod.validateDesignSystemDoc(designSystemSidecar);
+    } else {
+      throw new TypeError('runVisualAudit option "designSystem" must be a plain object, path string, or false');
+    }
+
+    if (cameraSidecar === false || cameraSidecar === undefined || cameraSidecar === null) {
+      cameraSidecar = null;
+    } else if (typeof cameraSidecar === 'object' && !Array.isArray(cameraSidecar)) {
+      cameraSidecar = pipelineMod.validateCameraSidecar(cameraSidecar);
+    } else {
+      throw new TypeError('runVisualAudit option "camera" must be a plain object, path string, or false');
+    }
+
+    if (motionSidecar === false || motionSidecar === undefined || motionSidecar === null) {
+      motionSidecar = null;
+    } else if (typeof motionSidecar === 'object' && !Array.isArray(motionSidecar)) {
+      motionSidecar = pipelineMod.validateMotionSidecar(motionSidecar);
+    } else {
+      throw new TypeError('runVisualAudit option "motion" must be a plain object, path string, or false');
     }
   }
 
@@ -6411,10 +6518,11 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
     };
 
     // Setup Composition inside real Chrome DOM + preload scene-relevant fonts
-    await evalInPage(async (inputProps, resolvedMeta, activeLayout, activeTimings, activeContent, activeContentSvgXml) => {
-      const [{ Composition, normalizeSceneModule }, { auditSceneGeometry, auditVisualMomentum, auditSpatialPanWindows }, sceneMod] = await Promise.all([
+    await evalInPage(async (inputProps, resolvedMeta, activeSidecarsInput) => {
+      const [{ Composition, normalizeSceneModule }, { auditSceneGeometry, auditVisualMomentum, auditSpatialPanWindows }, sidecarPipeline, sceneMod] = await Promise.all([
         import('/src/core/composition.js'),
         import('/src/qa/visual-auditor.js'),
+        import('/src/studio/w12/sidecars/sidecar-pipeline.js'),
         import('/__audit_scene.js'),
       ]);
 
@@ -6441,102 +6549,44 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         readyOptions: { checkFonts: true, checkMedia: true },
       });
 
-      if (activeTimings && ctx.timeline && typeof ctx.timeline.loadTimings === 'function') {
-        ctx.timeline.loadTimings(activeTimings);
-      }
-      if (activeContent && ctx.stage) {
-        const contentMod = await import('/src/studio/content-sidecar.js');
-        contentMod.applyContentSidecar(ctx.stage, ctx.timeline, activeContent, {
-          renderGate: ctx.renderGate,
-          svgXmlBySrc: activeContentSvgXml || {},
+      const activeSidecars = activeSidecarsInput && typeof activeSidecarsInput === 'object'
+        ? activeSidecarsInput
+        : {};
+      const evaluateFrameWithSidecars = (fr) => {
+        comp.evaluate(fr, ctx);
+        sidecarPipeline.evaluateSidecarsAtFrame(ctx.stage, ctx.timeline, activeSidecars, fr, {
+          sceneFps: comp.fps,
+          comp,
+          compCtx: ctx,
+          validate: false,
         });
-      }
-      const applyActiveLayoutPatch = () => {
-        if (!activeLayout || !ctx.stage) return;
-        const nfcStr = (v) => (v === undefined || v === null ? '' : String(v).normalize('NFC'));
-        const nodesMap = activeLayout.nodes && typeof activeLayout.nodes === 'object' ? activeLayout.nodes : {};
-        const walkAndApply = (node) => {
-          if (!node) return;
-          const candidates = [nfcStr(node.id), nfcStr(node.meta?.fremion?.nodeId)].filter(Boolean);
-          let patch = null;
-          for (const key of candidates) {
-            if (Object.hasOwn(nodesMap, key)) {
-              patch = nodesMap[key];
-              break;
-            }
-          }
-          if (patch && typeof patch === 'object') {
-            for (const prop of ['x', 'y', 'scaleX', 'scaleY', 'rotation']) {
-              if (Number.isFinite(patch[prop])) {
-                node[prop] = patch[prop];
-                if (node._initialState && typeof node._initialState === 'object') {
-                  node._initialState[prop] = patch[prop];
-                }
-              }
-            }
-            if (patch.camera3d && typeof patch.camera3d === 'object' && node.camera3d && typeof node.camera3d === 'object') {
-              for (const cProp of ['phi', 'theta', 'gamma', 'zoom', 'distance']) {
-                if (Number.isFinite(patch.camera3d[cProp])) {
-                  if ((cProp === 'zoom' || cProp === 'distance') && patch.camera3d[cProp] <= 0) continue;
-                  node.camera3d[cProp] = patch.camera3d[cProp];
-                  if (node.camera3d._initialState && typeof node.camera3d._initialState === 'object') {
-                    node.camera3d._initialState[cProp] = patch.camera3d[cProp];
-                  }
-                  if (node._initialCamera3d && typeof node._initialCamera3d === 'object') {
-                    node._initialCamera3d[cProp] = patch.camera3d[cProp];
-                  }
-                }
-              }
-            }
-            if (typeof node.invalidateBounds === 'function') {
-              node.invalidateBounds();
-            }
-          }
-          if (node._planeNodes instanceof Map) {
-            for (const pNode of node._planeNodes.values()) walkAndApply(pNode);
-          }
-          if (Array.isArray(node.children)) {
-            for (const ch of node.children) walkAndApply(ch);
-          }
-        };
-        walkAndApply(ctx.stage.root);
-        walkAndApply(ctx.stage.hud);
-
-        const wpMap = activeLayout.waypoints && typeof activeLayout.waypoints === 'object' ? activeLayout.waypoints : {};
-        const wpLists = [
-          ctx.stage?.meta?.cameraJourney?.waypoints,
-          ctx.stage?.meta?.fremionSpatialWorld?.waypoints,
-          ctx.stage?.meta?.spatialWorld?.waypoints,
-        ];
-        for (const list of wpLists) {
-          if (!Array.isArray(list)) continue;
-          for (const wp of list) {
-            if (!wp || !wp.id) continue;
-            const wpKey = nfcStr(wp.id);
-            if (!Object.hasOwn(wpMap, wpKey)) continue;
-            const patch = wpMap[wpKey];
-            if (!patch || typeof patch !== 'object') continue;
-            if (Number.isFinite(patch.x)) wp.x = patch.x;
-            if (Number.isFinite(patch.y)) wp.y = patch.y;
-            if (Number.isFinite(patch.zoom) && patch.zoom > 0.05 && patch.zoom <= 10) wp.zoom = patch.zoom;
-            if (Number.isFinite(patch.rotation)) wp.rotation = patch.rotation;
-          }
+      };
+      const reapplyPostRelayoutSidecars = (fr = 0, { evaluateDynamic = true } = {}) => {
+        if (activeSidecars.layout && ctx.stage) {
+          sidecarPipeline.applyLayoutPatchToStage(ctx.stage, ctx.timeline, activeSidecars.layout);
         }
-        if (ctx.timeline && ctx.stage?.camera && Array.isArray(ctx.timeline.tweens)) {
-          const camTweens = ctx.timeline.tweens.filter((tw) => tw.target === ctx.stage.camera);
-          camTweens.forEach((tw, idx) => {
-            const key = nfcStr(tw.label || `wp_${String(idx + 1).padStart(2, '0')}`);
-            const patch = Object.hasOwn(wpMap, key) ? wpMap[key] : null;
-            if (!patch) return;
-            if (Number.isFinite(patch.x) && tw.props.x !== undefined) tw.props.x = patch.x;
-            if (Number.isFinite(patch.y) && tw.props.y !== undefined) tw.props.y = patch.y;
-            if (Number.isFinite(patch.zoom) && tw.props.zoom !== undefined) tw.props.zoom = patch.zoom;
-            if (Number.isFinite(patch.rotation) && tw.props.rotation !== undefined) tw.props.rotation = patch.rotation;
+        if (activeSidecars.workspace && ctx.stage) {
+          sidecarPipeline.applyWorkspaceSidecar(ctx.stage, activeSidecars.workspace);
+        }
+        if (evaluateDynamic) {
+          sidecarPipeline.evaluateSidecarsAtFrame(ctx.stage, ctx.timeline, activeSidecars, fr, {
+            sceneFps: comp.fps,
+            comp,
+            compCtx: ctx,
+            validate: false,
           });
         }
-        ctx.timeline?.bake?.();
       };
-      applyActiveLayoutPatch();
+
+      sidecarPipeline.applyAllSidecarsToScene(ctx.stage, ctx.timeline, activeSidecars, {
+        frame: 0,
+        sceneFps: comp.fps,
+        comp,
+        compCtx: ctx,
+        renderGate: ctx.renderGate,
+        svgXmlBySrc: activeSidecars.contentSvgXmlBySrc || {},
+        validate: false,
+      });
 
       const CANVAS_TEXT_TYPES = new Set([
         'TextNode',
@@ -6650,14 +6700,32 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         if (typeof ctx.stage?.relayout === 'function') {
           ctx.stage.relayout();
         }
-        applyActiveLayoutPatch();
+        reapplyPostRelayoutSidecars(0);
       }
 
       const canvas = document.getElementById('fm-stage');
       const canvasCtx = canvas.getContext('2d');
 
-      window.__cwAudit = { comp, ctx, canvasCtx, auditSceneGeometry, auditVisualMomentum, auditSpatialPanWindows, applyActiveLayoutPatch };
-    }, opts.inputProps || opts.props || {}, sceneMeta, layoutSidecar ?? null, timingsSidecar ?? null, contentSidecar ?? null, contentSvgXmlBySrc ?? {});
+      window.__cwAudit = {
+        comp,
+        ctx,
+        canvasCtx,
+        auditSceneGeometry,
+        auditVisualMomentum,
+        auditSpatialPanWindows,
+        evaluateFrameWithSidecars,
+        reapplyPostRelayoutSidecars,
+      };
+    }, opts.inputProps || opts.props || {}, sceneMeta, {
+      layout: layoutSidecar ?? null,
+      timings: timingsSidecar ?? null,
+      content: contentSidecar ?? null,
+      workspace: workspaceSidecar ?? null,
+      designSystem: designSystemSidecar ?? null,
+      camera: cameraSidecar ?? null,
+      motion: motionSidecar ?? null,
+      contentSvgXmlBySrc: contentSvgXmlBySrc ?? {},
+    });
 
     const pass1Combined = {
       passed: true,
@@ -6670,7 +6738,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
 
     for (const frame of sampledFrames) {
       const frameAudit = await evalInPage(async (f, auditOpts) => {
-        const { comp, ctx, canvasCtx, auditSceneGeometry } = window.__cwAudit;
+        const { comp, ctx, canvasCtx, auditSceneGeometry, evaluateFrameWithSidecars, reapplyPostRelayoutSidecars } = window.__cwAudit;
         const countLoadedFonts = () => {
           if (typeof document === 'undefined' || !document.fonts) return 0;
           let count = 0;
@@ -6704,7 +6772,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         const loadedBefore = countLoadedFonts();
         const connectedBefore = countConnectedMathNodes();
 
-        comp.evaluate(f, ctx);
+        evaluateFrameWithSidecars(f);
         ctx.stage.renderFrame(canvasCtx, f / comp.fps, { frame: f });
 
         const mathLayer = document.getElementById('fm-math-layer');
@@ -6744,17 +6812,17 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
           if (typeof ctx.stage?.relayout === 'function') {
             ctx.stage.relayout();
           }
-          if (typeof window.__cwAudit?.applyActiveLayoutPatch === 'function') {
-            window.__cwAudit.applyActiveLayoutPatch();
+          if (typeof reapplyPostRelayoutSidecars === 'function') {
+            reapplyPostRelayoutSidecars(f, { evaluateDynamic: false });
           }
-          comp.evaluate(f, ctx);
+          evaluateFrameWithSidecars(f);
           ctx.stage.renderFrame(canvasCtx, f / comp.fps, { frame: f });
           if (mathLayer) void mathLayer.offsetHeight;
         }
 
         const res = auditSceneGeometry(ctx.stage, ctx.timeline, [f], {
           ...auditOpts,
-          evaluateFrame: (fr) => comp.evaluate(fr, ctx),
+          evaluateFrame: (fr) => evaluateFrameWithSidecars(fr),
         });
 
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -6787,14 +6855,14 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
 
     if (opts.checkMomentum !== false) {
       const momentumRes = await evalInPage((momentumOpts) => {
-        const { comp, ctx, auditVisualMomentum } = window.__cwAudit;
+        const { ctx, auditVisualMomentum, evaluateFrameWithSidecars } = window.__cwAudit;
         if (!ctx?.timeline || typeof auditVisualMomentum !== 'function') {
           return { passed: true, maxStaticHoldSec: 0, staticIntervals: [], violations: [] };
         }
         return auditVisualMomentum(ctx.stage, ctx.timeline, {
           ...momentumOpts,
           restoreFrame: 0,
-          evaluateFrame: (fr) => comp.evaluate(fr, ctx),
+          evaluateFrame: (fr) => evaluateFrameWithSidecars(fr),
         });
       }, {
         warnHoldSec: opts.warnHoldSec,
@@ -6817,14 +6885,14 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
 
     if (opts.includeSpatialPan === true) {
       const panRes = await evalInPage((framesToAudit, panOpts) => {
-        const { comp, ctx, auditSpatialPanWindows } = window.__cwAudit;
+        const { comp, ctx, auditSpatialPanWindows, evaluateFrameWithSidecars } = window.__cwAudit;
         if (!ctx?.stage || typeof auditSpatialPanWindows !== 'function') {
           return { active: false, passed: true, violations: [], metrics: { windowCount: 0 } };
         }
         return auditSpatialPanWindows(ctx.stage, ctx.timeline, framesToAudit, {
           ...panOpts,
           durationInFrames: comp.durationInFrames,
-          evaluateFrame: (fr) => comp.evaluate(fr, ctx),
+          evaluateFrame: (fr) => evaluateFrameWithSidecars(fr),
         });
       }, sampledFrames, {
         safeX: opts.safeX,
@@ -7004,17 +7072,23 @@ function isPlainSidecarObject(val) {
   return proto === Object.prototype || proto === null;
 }
 
-function collectStageNodesById(stage, nfcStr) {
-  const byId = new Map();
-  if (!stage) return byId;
+function collectStageMaxNearClipById(stage, nfcStr) {
+  const maxNear = new Map();
+  if (!stage) return maxNear;
   const visited = new WeakSet();
   const walk = (node) => {
     if (!node || visited.has(node)) return;
     visited.add(node);
-    const id1 = nfcStr(node.id);
-    const id2 = nfcStr(node.meta?.fremion?.nodeId);
-    if (id1 && !byId.has(id1)) byId.set(id1, node);
-    if (id2 && !byId.has(id2)) byId.set(id2, node);
+    const nc = node.camera3d && typeof node.camera3d === 'object' && Number.isFinite(node.camera3d.nearClip)
+      ? node.camera3d.nearClip
+      : null;
+    if (nc !== null) {
+      for (const id of [nfcStr(node.id).trim(), nfcStr(node.meta?.fremion?.nodeId).trim()]) {
+        if (!id) continue;
+        const prev = maxNear.get(id);
+        if (prev === undefined || nc > prev) maxNear.set(id, nc);
+      }
+    }
     if (node._planeNodes instanceof Map) {
       for (const pNode of node._planeNodes.values()) walk(pNode);
     }
@@ -7024,20 +7098,45 @@ function collectStageNodesById(stage, nfcStr) {
   };
   walk(stage.root);
   walk(stage.hud);
-  return byId;
+  return maxNear;
 }
 
 /**
- * Browser-safe helper applying validated layout (including `camera3d` orbital overrides)
- * and timings sidecars onto an evaluated Stage & Timeline.
+ * Browser-safe synchronous helper applying validated `timings` and `layout`
+ * (including `camera3d` orbital overrides) sidecars onto an evaluated Stage & Timeline.
+ * Throws loudly if W11/W12/W13 sidecars (`content`, `designSystem`, `workspace`,
+ * `motion`, `camera`, `graph`, `compositor`) are passed here; use
+ * `applySidecarsToScene` from `src/render/headless-renderer.js` or
+ * `applyAllSidecarsToScene` from `src/studio/w12/sidecars/sidecar-pipeline.js`.
  */
 export function applySidecarsToScene(stage, timeline, sidecars = {}) {
   const opts = sidecars && typeof sidecars === 'object' ? sidecars : {};
+  const unsupportedKeys = [
+    ['content', opts.contentSidecar ?? opts.content],
+    ['designSystem', opts.designSystemSidecar ?? opts.designSystem],
+    ['workspace', opts.workspaceSidecar ?? opts.workspace],
+    ['motion', opts.motionSidecar ?? opts.motion],
+    ['camera', opts.cameraSidecar ?? opts.camera],
+    ['graph', opts.graphSidecar ?? opts.graph],
+    ['compositor', opts.compositorSidecar ?? opts.compositor],
+  ]
+    .filter(([, val]) => val !== null && val !== undefined)
+    .map(([name]) => name);
+  if (unsupportedKeys.length > 0) {
+    throw new Error(
+      `visual-auditor.js applySidecarsToScene only supports synchronous "timings" and "layout" sidecars; `
+      + `unsupported sidecar(s): ${unsupportedKeys.join(', ')}. `
+      + `Use applySidecarsToScene in src/render/headless-renderer.js or applyAllSidecarsToScene in src/studio/w12/sidecars/sidecar-pipeline.js.`,
+    );
+  }
   const rawTimings = opts.timingsSidecar ?? opts.timings ?? null;
   const rawLayout = opts.layoutSidecar ?? opts.layout ?? (opts.nodes || opts.waypoints ? opts : null);
 
   let appliedTimings = null;
-  if (rawTimings && typeof rawTimings === 'object' && !Array.isArray(rawTimings)) {
+  if (rawTimings !== null && rawTimings !== undefined) {
+    if (!isPlainSidecarObject(rawTimings)) {
+      throw new TypeError('Timings sidecar must be a plain object');
+    }
     appliedTimings = rawTimings;
     if (timeline && typeof timeline.loadTimings === 'function') {
       timeline.loadTimings(appliedTimings);
@@ -7050,15 +7149,42 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
       throw new TypeError('Layout sidecar must be a plain object');
     }
     const nfcStr = (v) => (v === undefined || v === null ? '' : String(v).normalize('NFC'));
-    if (rawLayout.nodes !== undefined && rawLayout.nodes !== null && !isPlainSidecarObject(rawLayout.nodes)) {
+    const assertNoForbiddenOwnKeys = (obj, label) => {
+      for (const rawKey of Object.getOwnPropertyNames(obj)) {
+        const normKey = nfcStr(rawKey).trim();
+        if (FORBIDDEN_SIDECAR_KEYS.has(rawKey) || FORBIDDEN_SIDECAR_KEYS.has(normKey)) {
+          throw new RangeError(`Forbidden ${label} "${rawKey}"`);
+        }
+        if (!Object.prototype.propertyIsEnumerable.call(obj, rawKey)) {
+          throw new RangeError(`Non-enumerable ${label} "${rawKey}" is not allowed`);
+        }
+      }
+    };
+    assertNoForbiddenOwnKeys(rawLayout, 'layout sidecar key');
+    if (sidecars.strictTopLevel !== false) {
+      const allowedTop = new Set(['version', 'nodes', 'waypoints']);
+      for (const key of Object.getOwnPropertyNames(rawLayout)) {
+        if (!allowedTop.has(key)) {
+          throw new RangeError(`Unknown top-level field in layout sidecar: "${key}"`);
+        }
+      }
+      if (rawLayout.version !== undefined && rawLayout.version !== 1) {
+        throw new RangeError(`Layout sidecar version must be 1, got ${rawLayout.version}`);
+      }
+    }
+    if (rawLayout.nodes !== undefined && !isPlainSidecarObject(rawLayout.nodes)) {
       throw new TypeError('Layout sidecar "nodes" must be a plain object');
     }
-    if (rawLayout.waypoints !== undefined && rawLayout.waypoints !== null && !isPlainSidecarObject(rawLayout.waypoints)) {
+    if (rawLayout.waypoints !== undefined && !isPlainSidecarObject(rawLayout.waypoints)) {
       throw new TypeError('Layout sidecar "waypoints" must be a plain object');
     }
     const nodesMap = rawLayout.nodes ?? {};
     const wpMap = rawLayout.waypoints ?? {};
-    const stageNodesById = collectStageNodesById(stage, nfcStr);
+    assertNoForbiddenOwnKeys(nodesMap, 'sidecar node id');
+    assertNoForbiddenOwnKeys(wpMap, 'sidecar waypoint id');
+    const maxNearClipById = collectStageMaxNearClipById(stage, nfcStr);
+    const normNodesMap = new Map();
+    const normWpMap = new Map();
 
     // Validate nodes & camera3d entries loudly
     for (const [rawNodeId, patch] of Object.entries(nodesMap)) {
@@ -7069,6 +7195,8 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
       if (!nodeId || !isPlainSidecarObject(patch)) {
         throw new TypeError(`Sidecar node "${rawNodeId}" must be a plain object`);
       }
+      assertNoForbiddenOwnKeys(patch, `sidecar transform field on "${nodeId}"`);
+      normNodesMap.set(nodeId, patch);
       for (const [prop, val] of Object.entries(patch)) {
         if (prop === 'camera3d') continue;
         if (!ALLOWED_NODE_TRANSFORM_KEYS.has(prop)) {
@@ -7078,14 +7206,12 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
           throw new RangeError(`Sidecar "${nodeId}".${prop} must be a finite number`);
         }
       }
-      if (patch.camera3d !== undefined && patch.camera3d !== null) {
+      if (patch.camera3d !== undefined) {
         if (!isPlainSidecarObject(patch.camera3d)) {
           throw new TypeError(`Sidecar node "${nodeId}".camera3d must be a plain object`);
         }
-        const matchedNode = stageNodesById.get(nodeId) ?? null;
-        const nearClip = Number.isFinite(matchedNode?.camera3d?.nearClip)
-          ? matchedNode.camera3d.nearClip
-          : 0.25;
+        assertNoForbiddenOwnKeys(patch.camera3d, `camera3d sidecar field on "${nodeId}"`);
+        const nearClip = maxNearClipById.has(nodeId) ? maxNearClipById.get(nodeId) : 0.25;
         for (const [k, v] of Object.entries(patch.camera3d)) {
           if (!ALLOWED_CAMERA3D_SIDECAR_KEYS.has(k)) {
             throw new RangeError(`Unknown camera3d sidecar field "${k}" on "${nodeId}"`);
@@ -7112,6 +7238,8 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
       if (!wpId || !isPlainSidecarObject(patch)) {
         throw new TypeError(`Sidecar waypoint "${rawWpId}" must be a plain object`);
       }
+      assertNoForbiddenOwnKeys(patch, `sidecar waypoint field on "${wpId}"`);
+      normWpMap.set(wpId, patch);
       for (const [prop, val] of Object.entries(patch)) {
         if (!ALLOWED_WAYPOINT_KEYS.has(prop)) {
           throw new RangeError(`Unknown sidecar waypoint field "${prop}" on "${wpId}"`);
@@ -7130,11 +7258,11 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
     const walkAndApply = (node) => {
       if (!node || visited.has(node)) return;
       visited.add(node);
-      const candidates = [nfcStr(node.id), nfcStr(node.meta?.fremion?.nodeId)].filter(Boolean);
+      const candidates = [nfcStr(node.id).trim(), nfcStr(node.meta?.fremion?.nodeId).trim()].filter(Boolean);
       let patch = null;
       for (const key of candidates) {
-        if (Object.hasOwn(nodesMap, key)) {
-          patch = nodesMap[key];
+        if (normNodesMap.has(key)) {
+          patch = normNodesMap.get(key);
           break;
         }
       }
@@ -7222,9 +7350,8 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
       if (!Array.isArray(list)) continue;
       for (const wp of list) {
         if (!wp || !wp.id) continue;
-        const wpKey = nfcStr(wp.id);
-        if (!Object.hasOwn(wpMap, wpKey)) continue;
-        const patch = wpMap[wpKey];
+        const wpKey = nfcStr(wp.id).trim();
+        const patch = normWpMap.get(wpKey) ?? null;
         if (!patch || typeof patch !== 'object') continue;
         if (Number.isFinite(patch.x)) wp.x = patch.x;
         if (Number.isFinite(patch.y)) wp.y = patch.y;
@@ -7235,9 +7362,9 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
     if (timeline && stage?.camera && Array.isArray(timeline.tweens)) {
       const camTweens = timeline.tweens.filter((tw) => tw.target === stage.camera);
       camTweens.forEach((tw, idx) => {
-        const key = nfcStr(tw.label || `wp_${String(idx + 1).padStart(2, '0')}`);
-        const patch = Object.hasOwn(wpMap, key) ? wpMap[key] : null;
-        if (!patch) return;
+        const key = nfcStr(tw.label || `wp_${String(idx + 1).padStart(2, '0')}`).trim();
+        const patch = normWpMap.get(key) ?? null;
+        if (!patch || typeof patch !== 'object') return;
         if (Number.isFinite(patch.x) && tw.props.x !== undefined) tw.props.x = patch.x;
         if (Number.isFinite(patch.y) && tw.props.y !== undefined) tw.props.y = patch.y;
         if (Number.isFinite(patch.zoom) && tw.props.zoom !== undefined) tw.props.zoom = patch.zoom;

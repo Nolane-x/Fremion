@@ -1,14 +1,14 @@
-# Fremion Studio — Multi-Phase Development Roadmap (Wave 1 → Wave 12.5)
+# Fremion Studio — Multi-Phase Development Roadmap (Wave 1 → Wave 13)
 
-**Document Status:** Wave 1 (`M1`–`M7`) through **Wave 12.5 (`W12.5-M1`–`W12.5-M3`, `v1.12.1`)** Shipped & Verified · **Wave 13** Forward Vision
-**Governance:** Controlled Scope Progression (R5) — Zero Hollow Shells, Contract-Locked Core, Anti-Bloat Entry Gates
-**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`066`) for locked contracts covering Wave 2 → Wave 12.5; Wave 6 (`ADR-021`–`ADR-025`) specified in [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md); Wave 12 (`ADR-055`–`ADR-063`) specified in [docs/WAVE12_DEEP_RESEARCH.md](WAVE12_DEEP_RESEARCH.md); Wave 13 forward vision preserved in [docs/WAVE13_VISION.md](WAVE13_VISION.md).
+**Document Status:** Wave 1 (`M1`–`M7`) through **Wave 12.5 (`W12.5-M1`–`W12.5-M3`, `v1.12.1`)** Shipped & Verified · **Wave 13 (`W13-M1` Completed, `W13-M2`–`W13-M10` Planned)**
+**Governance:** Controlled Scope Progression (R5) — Zero Hollow Shells, Contract-Locked Core, Anti-Bloat Entry Gates (with Bounded Gate G6 Amendment per [ADR-067](adr/067-wave13-alan-becker-vfx-architecture.md))
+**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`067`) for locked contracts covering Wave 2 → Wave 13 (`W13-M1`); Wave 6 (`ADR-021`–`ADR-025`) specified in [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md); Wave 12 (`ADR-055`–`ADR-063`) specified in [docs/WAVE12_DEEP_RESEARCH.md](WAVE12_DEEP_RESEARCH.md); Wave 13 (`ADR-067`–`ADR-076`) specified in [docs/WAVE13_DEEP_RESEARCH.md](WAVE13_DEEP_RESEARCH.md) & [docs/WAVE13_VISION.md](WAVE13_VISION.md).
 
 ---
 
 ## 1. Roadmap Architecture & Contract Stability
 
-Fremion Studio scales across twelve sequential **Waves** (with Wave 13 captured as forward vision):
+Fremion Studio scales across twelve shipped **Waves** plus active **Wave 13** (`W13-M1` Completed, `W13-M2`–`W13-M10` Planned):
 
 - **Wave 1 (`M1`–`M7`, Completed):** Establishes the immutable core contracts (`Composition`, `AudioEventGraph` & `VoiceoverAdapter`, `ExcalidrawCodec`, `VisualAuditReport`, `CLI & Studio`), bundles offline Vietnamese/KaTeX fonts, implements domain-native Math/Physics primitives, ships Studio + Headless 1080p60 MP4 export + 2-pass `VisualAuditor`, and proves the entire pipeline end-to-end with `scenes/wave1-physics-math/`.
 - **Wave 2 (Completed — Chemistry, Wave Optics, 3D Conics & Autonomous Self-Repair):** Adds specialized STEM visualization modules (`Molecule2D`, `VectorField2D`, `WaveOptics`, expanded `Iso3D`), closes the automated AI Director self-repair loop (`repairSceneBlueprint()` in `src/director/director-pipeline.js`) atop Wave 1 contracts, and ships `scenes/wave2-stem/`.
@@ -27,7 +27,7 @@ Fremion Studio scales across twelve sequential **Waves** (with Wave 13 captured 
 - **Wave 12 (Completed — Complete 12-System Creative Suite, `v1.12.0`, `W12-M1` → `W12-M9`):** Extends Studio cleanly via modular `src/studio/w12/`, browser-safe `src/studio/w12/sidecars/`, and `src/studio/ui/w12/` + `w12.css` across all 12 creative systems (Project History & Obsidian Editorial Ledger Home, Object & Layer Workspace, Asset & Media Manager, Camera Director, Character Motion Designer, Render Manager, Workspace Customization, Sequence & Shot Manager, Visual Composition & Layout Tools, Reusable Components, Design System Manager, Preview/Playback Theater) with zero new runtime dependencies, staged MCP expansion (`6/22` → `7/28` → `8/34`), explicit forward-compatible seams for [Wave 13](WAVE13_VISION.md), Tier 4 E2E `S21`, and `< 200 KB` `dist/fremion-studio.exe` (`v1.12.0`). See [docs/WAVE12_DEEP_RESEARCH.md](WAVE12_DEEP_RESEARCH.md) & [ADR-063](adr/063-wave12-integration-release-v1-12-0.md).
 - **Wave 12.5 (Completed — Studio UX Overhaul & Direct Workspaces, `v1.12.1`, `W12.5-M1` → `W12.5-M3`):** Promotes all 8 canonical workspaces into the topbar (`More ▾` responsive ARIA menu at `<= 1180px`, `Alt+1..8`), adds a 4-icon Left Utility Rail quick-access hub, turns `Character`, `Camera`, `Sequence`, and `Render` into direct non-blocking workspaces with degree-based (`°`) Character joint controls, human-friendly status labels, empty-rig CTA, eager project/selected asset thumbnail loading, `800×600` zoom clamping, CI suite `test/w12_5.studio-ux-overhaul.test.js`, `S21` responsive update, and `< 200 KB` `dist/fremion-studio.exe` (`v1.12.1`). See [ADR-064](adr/064-wave12-5-studio-topbar-navigation-rail.md), [ADR-065](adr/065-wave12-5-direct-workspaces-character-camera-sequence-render.md) & [ADR-066](adr/066-wave12-5-ux-overhaul-release-v1-12-1.md).
 
-**Dependency DAG:** `M1 -> M2 -> { M3, M4 } -> M5 -> M6 -> M7 -> Wave 2 -> Wave 3 -> Wave 4 -> Wave 5 -> Wave 6 -> Wave 7 -> Wave 8 -> Wave 9 -> Wave 10 -> Wave 11 -> Wave 12 (W12-M1..M9) -> Wave 12.5 (W12.5-M1..M3) -> Wave 13 (Vision)`.
+**Dependency DAG:** `M1 -> M2 -> { M3, M4 } -> M5 -> M6 -> M7 -> Wave 2 -> Wave 3 -> Wave 4 -> Wave 5 -> Wave 6 -> Wave 7 -> Wave 8 -> Wave 9 -> Wave 10 -> Wave 11 -> Wave 12 (W12-M1..M9) -> Wave 12.5 (W12.5-M1..M3) -> Wave 13 (W13-M1..M10)`.
 
 ---
 
@@ -198,9 +198,28 @@ Full blueprint, schemas, Nolane UI V12.1 reference record, AA contrast table, se
 
 ---
 
-## 11. R5 Anti-Bloat Entry Gates (Mandatory for All Wave 2 → Wave 10 Features)
+## 10.8. Wave 13 (`W13-M1` → `W13-M10`, `v1.13.0`, `ADR-067`–`ADR-076`)
 
-Before any Wave 2–10 module enters implementation, it must pass **all six** R5 architectural gates:
+Full blueprint, 7-pillar architecture, barrel growth map (`88` → `101`), MCP test-impact matrix (`8/34` → `10/46`), and risk register are specified in [docs/WAVE13_DEEP_RESEARCH.md](WAVE13_DEEP_RESEARCH.md).
+
+| Milestone | ADR | Status | Core Deliverables | Barrel | MCP |
+|---|---|---|---|---|---|
+| **`W13-M1`** | [ADR-067](adr/067-wave13-alan-becker-vfx-architecture.md) | **Completed** | **Architecture Lock & Unified Sidecar Parity Foundation:** `WAVE13_DEEP_RESEARCH.md`, `ADR-067`, `WAVE13_VISION.md` §4.2 sync, `ROADMAP.md` (incl. bounded Gate G6 amendment), browser-safe `sidecar-pipeline.js` (`SIDECAR_EVAL_ORDER`), unified `headless-renderer.js`, `visual-auditor.js`, `bin/fremion.js`, `test/w13m1.sidecar-parity-foundation.test.js`, CI `unit-matrix`. | `88` | `8/34` |
+| **`W13-M2`** | `ADR-068` | Planned | **Pillar 1 — `CharacterRig3D`:** Right-handed 2D↔3D bridge, `spaceBlend`, `RIG_ARCHETYPES`, 3D hinge/ball/spine limits, IK + FABRIK/CCD, `Viewport3D.collectDrawItems`. | `89` | `8/34` |
+| **`W13-M3`** | `ADR-069` | Planned | **Pillar 2 — `MotionStateMachine`:** Pre-baked O(log K) tape, zero-`eval` guard AST, 1D/2D blend trees, `STICK_BONE_GROUPS` layers, edge-triggered Foley, additive `fremion.motion/v2`. | `90` | `8/34` |
+| **`W13-M4`** | `ADR-070` | Planned | **Pillar 3 — Video-to-Motion:** Browser-safe `MotionRetargeter` (33-landmark JSON, One-Euro + Savitzky-Golay `w5/w7/w9`, foot lock, Douglas-Peucker `<= 512`) & Node-only `video-motion-extractor.js`. | `91` | `8/34` |
+| **`W13-M5`** | `ADR-071` | Planned | **Pillar 4 — Acting & Blocking:** `ProceduralLocomotion`, `PhysicalInteraction` (`PropGripTimeline`, `physicsBindings`), `CharacterBehavior` (`behaviorIntent`), `ChoreographyDirector` + spatial Foley. | `95` | `8/34` |
+| **`W13-M6`** | `ADR-072` | Planned | **Pillar 5 — VFX Compositing & Tracking:** `CompositorPipeline` (pure-JS separable box-blur, ban `ctx.filter`, Lift/Gamma/Gain, halation, `Stage._grainTiles`), `PlanarTracker` (NCC pyramid, Hartley DLT, `fremion.camera/v1` export), `compositor-sidecar.js`, Node-only `video-plate-io.js`. | `97` | `8/34` |
+| **`W13-M7`** | `ADR-073` | Planned | **Pillar 6 — Procedural Graph & Sims:** Strictly acyclic `src/core/procedural-graph.js` (injected operators), `FluidSim2D` (Stable Fluids, 20-iter Jacobi, 30-frame `128 KB` checkpoints), `ClothMesh2D`, `SoftBody2D`, Sutherland-Hodgman `VoronoiFracture2D`. | `100` | `8/34` |
+| **`W13-M8`** | `ADR-074` | Planned | **Pillars 6–7 — Graph Node & Studio UI:** `ProceduralGraphNode`, `graph-sidecar.js` (`fremion.graph/v1`, `.fremion-graph.json`), Wave 13 controls inside Wave 12.5's 8-mode topbar & direct split-workspaces (`Character` `Wave 13 (v2)` tab, `Camera`, `Stage` overlays, existing 5 `StudioPanelRegistry` slots). | `101` | `8/34` |
+| **`W13-M9`** | `ADR-075` | Planned | **Pillar 7 — MCP Evolution:** `8/34` → `10/46` (`fremion://compositor`, `fremion://graph`, 12 tools), `_assertAgentNonDestructiveSeams` HTTP `403` guards, atomic update of 6 MCP test files. | `101` | `10/46` |
+| **`W13-M10`** | `ADR-076` | Planned | **Pillar 7 — Flagship & Release:** `scenes/wave13-alan-becker-vfx/`, Tier 4 E2E `S22`, `v1.13.0` parity, rebuilt `< 200 KB` `dist/fremion-studio.exe`, docs sync. | `101` | `10/46` |
+
+---
+
+## 11. R5 Anti-Bloat Entry Gates (Mandatory for All Wave 2 → Wave 13 Features)
+
+Before any Wave 2–13 module enters implementation, it must pass **all six** R5 architectural gates:
 
 | Gate | Requirement | Rejection Criterion |
 |---|---|---|
@@ -209,7 +228,7 @@ Before any Wave 2–10 module enters implementation, it must pass **all six** R5
 | **G3. Seek-Invariance Determinism** | Passes randomized seek-order pixel/geometry hash test (`0 -> 500 -> 120 -> 500`). | Depends on `Math.random()`, wall-clock time, or mutable global counters. |
 | **G4. Visual QA Compliance** | Implements exact `getLocalBounds()`/`getWorldBounds()`/`getScreenBounds()` and obeys `#060608` + `<=2` accents + `>=60%` negative space. | Renders opaque unmeasured canvas blobs or decorative multi-color cards. |
 | **G5. Audio & Bilingual Support** | Exposes `Timeline` SFX hooks and supports `.normalize('NFC')` Vietnamese + KaTeX math. | Hardcodes English-only ASCII assumptions or silent uncoupled impacts. |
-| **G6. Non-Goal Justification** | Explicitly proves it is domain-native educational visualization, not NLE/3D/AI-slop creep. | Mimics general-purpose NLE timelines, LUT grading, or viral template generators. |
+| **G6. Non-Goal Justification** | Explicitly proves it is domain-native educational visualization, not NLE/3D/AI-slop creep. **Bounded Wave 13 Amendment ([ADR-067](adr/067-wave13-alan-becker-vfx-architecture.md)):** Deterministic pure-JS compositing, Bézier rotoscoping, NCC planar tracking + Hartley DLT homography, `fremion.camera/v1` match-move, Lift/Gamma/Gain grading, halation, and `Stage._grainTiles` film grain are authorized strictly for live-action + procedural educational explainers. | Mimics multi-track NLE timelines/ripple cutting, viral template generators, WebGL/Three.js renderers, bundled Python/ONNX/MediaPipe runtimes, or third-party plugin marketplaces. |
 
 ---
 

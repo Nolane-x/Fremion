@@ -59,6 +59,7 @@ import {
   renderSceneToMp4,
   resolveSceneSidecars,
 } from '../src/render/headless-renderer.js';
+import { evaluateSidecarsAtFrame } from '../src/studio/w12/sidecars/sidecar-pipeline.js';
 import { launchDesktopStudio } from '../src/studio/desktop-launcher.js';
 import {
   getStudioInstallStatus,
@@ -1169,6 +1170,7 @@ async function cmdAudit(args) {
   const sidecars = await resolveSceneSidecars(absScenePath, {
     timingsPath: parsed.options.timings,
     layoutPath: parsed.options.layout,
+    deferNearClip: true,
   });
 
   if (!parsed.options.full) {
@@ -1177,6 +1179,11 @@ async function cmdAudit(args) {
       layoutSidecar: sidecars.layout,
       timingsSidecar: sidecars.timings,
       contentSidecar: sidecars.content,
+      workspaceSidecar: sidecars.workspace,
+      designSystemSidecar: sidecars.designSystem,
+      cameraSidecar: sidecars.camera,
+      motionSidecar: sidecars.motion,
+      contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
     });
 
     if (parsed.options.out !== undefined) {
@@ -1234,9 +1241,24 @@ async function cmdAudit(args) {
     layout: sidecars.layout,
     timings: sidecars.timings,
     content: sidecars.content,
+    workspace: sidecars.workspace,
+    designSystem: sidecars.designSystem,
+    camera: sidecars.camera,
+    motion: sidecars.motion,
+    graph: sidecars.graph,
+    compositor: sidecars.compositor,
     contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
+    skipDynamic: true,
   });
   comp.evaluate(0, compCtx);
+  if (sidecars.motion || sidecars.camera || sidecars.graph || sidecars.compositor) {
+    evaluateSidecarsAtFrame(compCtx.stage, compCtx.timeline, sidecars, 0, {
+      sceneFps: sceneDef.fps,
+      comp,
+      compCtx,
+      validate: false,
+    });
+  }
 
   let visual;
   try {
@@ -1245,6 +1267,11 @@ async function cmdAudit(args) {
       layoutSidecar: sidecars.layout,
       timingsSidecar: sidecars.timings,
       contentSidecar: sidecars.content,
+      workspaceSidecar: sidecars.workspace,
+      designSystemSidecar: sidecars.designSystem,
+      cameraSidecar: sidecars.camera,
+      motionSidecar: sidecars.motion,
+      contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
       includeSpatialPan: true,
     });
     visual = {
@@ -1399,6 +1426,10 @@ async function cmdAudit(args) {
       layoutApplied: Boolean(sidecars.layout),
       timingsApplied: Boolean(sidecars.timings),
       contentApplied: Boolean(sidecars.content),
+      workspaceApplied: Boolean(sidecars.workspace),
+      designSystemApplied: Boolean(sidecars.designSystem),
+      cameraApplied: Boolean(sidecars.camera),
+      motionApplied: Boolean(sidecars.motion),
     },
     visual,
     audio,
