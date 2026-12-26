@@ -76,6 +76,7 @@ const WINDOWS_RESERVED_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
 const FORBIDDEN_USTAR_TYPEFLAGS = new Set(['1', '2', '3', '4', '6', 'x', 'g', 'X', 'L', 'K', 'S']);
 const ALLOWED_USTAR_TYPEFLAGS = new Set(['0', '\0', '5']);
 const EXCLUDED_PACKAGE_DIRS = new Set(['dist', 'node_modules', '.git']);
+const EXCLUDED_RUNTIME_ROOT_FILES = new Set(['render-queue.json', 'workspace-layouts.json']);
 const ALLOWED_RELINK_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif',
   '.wav', '.mp3', '.ogg', '.m4a', '.aac', '.flac',
@@ -1122,6 +1123,45 @@ export class ProjectStore {
     return journal;
   }
 
+  async _readExcludedRenderDirs(realProjectDir) {
+    const excluded = new Set(['renders']);
+    const rqPath = path.join(realProjectDir, 'render-queue.json');
+    let st;
+    try {
+      st = await fs.lstat(rqPath);
+    } catch {
+      return excluded;
+    }
+    if (st.isSymbolicLink() || !st.isFile() || st.nlink > 1 || st.size > 4_000_000) {
+      return excluded;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(await fs.readFile(rqPath, 'utf8'));
+    } catch {
+      return excluded;
+    }
+    const PROTECTED_PROJECT_ROOT_DIRS = new Set(['scenes', 'assets']);
+    const addSubdir = (raw) => {
+      if (typeof raw !== 'string') return;
+      const norm = nfc(raw).trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      if (!norm || norm === '.' || norm.includes('..') || /^[a-zA-Z]:/.test(norm)) return;
+      const lower = norm.toLowerCase();
+      if (PROTECTED_PROJECT_ROOT_DIRS.has(lower)) return;
+      excluded.add(lower);
+    };
+    if (parsed && typeof parsed === 'object') {
+      addSubdir(parsed.outputSubdir);
+      for (const list of [parsed.jobs, parsed.history]) {
+        if (!Array.isArray(list)) continue;
+        for (const item of list) {
+          addSubdir(item?.config?.outputSubdir);
+        }
+      }
+    }
+    return excluded;
+  }
+
   async _collectProjectFiles(projectDir, {
     includeMeta = false,
     includeHidden = false,
@@ -1129,6 +1169,7 @@ export class ProjectStore {
     skipped = null,
   } = {}) {
     const realProjectDir = canonicalizePath(projectDir);
+    const excludedRelDirs = await this._readExcludedRenderDirs(realProjectDir);
     const out = [];
 
     const walk = async (curDir, relPrefix) => {
@@ -1143,6 +1184,7 @@ export class ProjectStore {
         const name = entry.name;
         if (EXCLUDED_PACKAGE_DIRS.has(name)) continue;
         if (name.includes('.tmp-')) continue;
+        if (!relPrefix && EXCLUDED_RUNTIME_ROOT_FILES.has(name.toLowerCase())) continue;
         if (!includeMeta && name.toLowerCase() === PROJECT_META_DIR) continue;
         if (!includeHidden && name.startsWith('.') && name !== PROJECT_META_DIR) continue;
 
@@ -1159,6 +1201,7 @@ export class ProjectStore {
           continue;
         }
         if (st.isDirectory()) {
+          if (excludedRelDirs.has(rel.toLowerCase())) continue;
           await walk(abs, rel);
           continue;
         }

@@ -21,9 +21,20 @@ import { mulMatrix, transformPoint } from '../core/node.js';
 import { createDefaultAssetRegistry } from '../core/asset-registry.js';
 import { Composition, normalizeSceneModule, resolveSceneMetadata } from '../core/composition.js';
 import { Timeline } from '../core/timeline.js';
+import { applyTruePeakLimiter, DEFAULT_TRUE_PEAK_DB, masterAudioBuffer } from '../audio/loudness.js';
 import { createTimelineAudioBridge, OfflineMixer } from '../audio/offline-mixer.js';
 import { SampleBank } from '../audio/sample-bank.js';
+import { encodeWav } from '../audio/wav-encoder.js';
 import { killPidTreeAsync } from '../render/cdp-client.js';
+import { discoverFfmpegBinary } from '../render/ffmpeg-muxer.js';
+import {
+  applySidecarsToScene,
+  captureSceneFrames,
+  loadSceneDefinition,
+  renderSceneThumbnail,
+  resolveRenderRangeAndSection,
+  resolveSceneSidecars,
+} from '../render/headless-renderer.js';
 import { auditSceneGeometry, runVisualAudit } from '../qa/visual-auditor.js';
 import { auditAudioGraph, auditAudioMix } from '../qa/audio-auditor.js';
 import { auditSimulations } from '../qa/sim-auditor.js';
@@ -54,6 +65,10 @@ import { CameraSidecarStore } from './w12/camera-sidecar-store.js';
 import { createCameraRoutes } from './w12/camera-routes.js';
 import { MotionSidecarStore } from './w12/motion-sidecar-store.js';
 import { createMotionRoutes } from './w12/motion-routes.js';
+import { RenderQueueStore } from './w12/render-queue-store.js';
+import { createRenderQueueRoutes } from './w12/render-routes.js';
+import { WorkspaceLayoutStore } from './w12/workspace-layout-store.js';
+import { createWorkspaceLayoutRoutes } from './w12/workspace-layout-routes.js';
 import {
   PROJECT_TEMPLATES,
   buildTemplateSceneSource,
@@ -1653,6 +1668,47 @@ export async function startStudioServer(scenePath, opts = {}) {
   let renderStarting = false;
   let renderCancelling = false;
   let activeCancelPromise = null;
+  const legacyRenderIdleWaiters = new Set();
+  const isLegacyRenderBusy = () => Boolean(
+    renderStarting || renderCancelling || (activeRenderJob && activeRenderJob.status === 'running'),
+  );
+  const notifyLegacyRenderIdle = () => {
+    if (isLegacyRenderBusy()) return;
+    for (const wake of [...legacyRenderIdleWaiters]) {
+      legacyRenderIdleWaiters.delete(wake);
+      wake();
+    }
+  };
+  const waitForLegacyRenderIdle = async (signal = null) => {
+    while (isLegacyRenderBusy()) {
+      if (signal?.aborted) {
+        const abortErr = new Error('Cancelled by user');
+        abortErr.statusCode = 499;
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      await new Promise((resolve, reject) => {
+        const wake = () => {
+          if (signal) signal.removeEventListener('abort', onAbort);
+          resolve();
+        };
+        const onAbort = () => {
+          legacyRenderIdleWaiters.delete(wake);
+          const abortErr = new Error('Cancelled by user');
+          abortErr.statusCode = 499;
+          abortErr.name = 'AbortError';
+          reject(abortErr);
+        };
+        legacyRenderIdleWaiters.add(wake);
+        if (signal) signal.addEventListener('abort', onAbort, { once: true });
+        if (!isLegacyRenderBusy()) {
+          legacyRenderIdleWaiters.delete(wake);
+          if (signal) signal.removeEventListener('abort', onAbort);
+          resolve();
+        }
+      });
+    }
+  };
   let activeAuditRunning = false;
   let activeAuditController = null;
   let activeAuditPromise = null;
@@ -1732,6 +1788,649 @@ export async function startStudioServer(scenePath, opts = {}) {
       : [realRepoRoot]),
     queues: sharedStoreQueues,
     withSuppressedSidecarWrite: runSuppressedSidecarWrite,
+  });
+  const workspaceLayoutStore = new WorkspaceLayoutStore({
+    workspaceRoot: options.userLibraryRoot ?? options.workspaceRoot ?? realRepoRoot,
+    projectsRoot: projectStore.projectsRoot,
+    queues: sharedStoreQueues,
+  });
+
+  async function spawnTrackedProcess(binPath, args, { env = process.env, signal = null, onStdout = null, onStderr = null } = {}) {
+    if (signal?.aborted) {
+      const abortErr = new Error('Cancelled by user');
+      abortErr.statusCode = 499;
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    const child = spawn(binPath, args, {
+      cwd: REPO_ROOT,
+      env,
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderrBuf = '';
+    let killedByAbort = false;
+    const onAbort = () => {
+      killedByAbort = true;
+      if (child.pid) {
+        killPidTreeAsync(child.pid).catch(() => {});
+      }
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    child.stdout?.on('data', (chunk) => {
+      if (onStdout) onStdout(chunk.toString('utf8'));
+    });
+    child.stderr?.on('data', (chunk) => {
+      const text = chunk.toString('utf8');
+      stderrBuf = (stderrBuf + text).slice(-4096);
+      if (onStderr) onStderr(text);
+    });
+    try {
+      const code = await new Promise((resolve, reject) => {
+        child.once('error', reject);
+        child.once('close', (exitCode) => resolve(exitCode ?? 1));
+      });
+      if (killedByAbort || signal?.aborted) {
+        const abortErr = new Error('Cancelled by user');
+        abortErr.statusCode = 499;
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      if (code !== 0) {
+        throw new Error(stderrBuf.trim() || `Process exited with code ${code}`);
+      }
+      return { code, stderr: stderrBuf };
+    } finally {
+      if (signal) signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  async function executeRenderQueueJob({
+    job,
+    scenePath,
+    projectId,
+    outputAbsPath,
+    sequenceDirAbsPath,
+    signal,
+    onProgress,
+  }) {
+    const throwIfAborted = () => {
+      if (signal?.aborted) {
+        const abortErr = new Error('Cancelled by user');
+        abortErr.statusCode = 499;
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+    };
+    await waitForLegacyRenderIdle(signal);
+    throwIfAborted();
+
+    const cfg = job.config || {};
+    const cliBin = path.join(REPO_ROOT, 'bin', 'fremion.js');
+
+    if (job.format === 'bundle') {
+      if (!projectId) throw makeHttpError(400, 'Project bundle export requires a managed project');
+      await onProgress({ progress: 0.2, stage: 'preparing' });
+      throwIfAborted();
+      const pkg = await projectStore.packageProject(projectId, {
+        dryRun: false,
+        outPath: `${job.id}.tar.gz`,
+      });
+      try {
+        throwIfAborted();
+        await onProgress({ progress: 0.85, stage: 'encoding' });
+        await fs.copyFile(pkg.archivePath, outputAbsPath);
+      } finally {
+        if (pkg?.archivePath && path.resolve(pkg.archivePath) !== path.resolve(outputAbsPath)) {
+          await fs.unlink(pkg.archivePath).catch(() => {});
+        }
+      }
+      return {
+        byteSize: pkg.archiveBytes,
+        sha256: pkg.sha256,
+        durationFrames: job.durationFrames,
+        width: null,
+        height: null,
+        fps: null,
+      };
+    }
+
+    const resolveShotAbsPath = async (projId, sceneRelPath) => {
+      const resolved = await projectStore.resolveProjectScenePath(projId, sceneRelPath);
+      const absPath = typeof resolved === 'string' ? resolved : resolved?.absPath;
+      if (!absPath || typeof absPath !== 'string') {
+        throw makeHttpError(404, `Could not resolve shot scene "${sceneRelPath}"`);
+      }
+      return absPath;
+    };
+
+    const createRenderSampleBank = (sceneDir) => new class extends SampleBank {
+      async _decodeNodeFile(filePath) {
+        try {
+          return await super._decodeNodeFile(filePath);
+        } catch (err) {
+          if (typeof filePath === 'string' && !path.isAbsolute(filePath) && !/^file:/i.test(filePath) && err?.code === 'ENOENT') {
+            const origBase = this.baseDir;
+            try {
+              for (const base of [REPO_ROOT, path.join(REPO_ROOT, 'assets', 'sfx')]) {
+                if (!base || base === origBase) continue;
+                this.baseDir = base;
+                try {
+                  return await super._decodeNodeFile(filePath);
+                } catch (innerErr) {
+                  if (innerErr?.code !== 'ENOENT') throw innerErr;
+                }
+              }
+            } finally {
+              this.baseDir = origBase;
+            }
+          }
+          throw err;
+        }
+      }
+    }({ sampleRate: 48000, baseDir: sceneDir });
+
+    const mixSceneSegmentPcm = async (targetScenePath, { startFrame = null, endFrame = null, section = null, fpsOverride = null, mastering = false }) => {
+      const sceneDef = await loadSceneDefinition(targetScenePath, { fps: fpsOverride ?? undefined });
+      const sidecars = await resolveSceneSidecars(sceneDef.scenePath, {
+        deferNearClip: true,
+        repoRoot: REPO_ROOT,
+      });
+      throwIfAborted();
+      const timeline = new Timeline({
+        fps: sceneDef.fps,
+        duration: sceneDef.durationInFrames / sceneDef.fps,
+      });
+      const audioBridge = createTimelineAudioBridge(timeline);
+      const comp = new Composition(sceneDef);
+      const ctx = await comp.setup(sceneDef.props || {}, { timeline, audio: audioBridge });
+      applySidecarsToScene(ctx.stage, ctx.timeline, sidecars);
+      comp.evaluate(0, ctx);
+
+      const sampleBank = createRenderSampleBank(sceneDef.sceneDir);
+      const mixer = new OfflineMixer({ sampleRate: 48000, sampleBank, peakSafe: true });
+      const durationSec = sceneDef.durationInFrames / sceneDef.fps;
+      const mixed = await mixer.mix(timeline, {
+        durationSec,
+        mastering: mastering ? { targetLufs: -14, truePeakDb: -1.0 } : false,
+        peakSafe: true,
+      });
+      throwIfAborted();
+
+      let { left, right } = mixed;
+      let rangeInfo = { start: 0, end: sceneDef.durationInFrames - 1 };
+      if (section) {
+        rangeInfo = resolveRenderRangeAndSection(sceneDef, { section }).range;
+      } else if (startFrame !== null || endFrame !== null) {
+        rangeInfo = {
+          start: Math.max(0, startFrame ?? 0),
+          end: Math.min(sceneDef.durationInFrames - 1, endFrame ?? (sceneDef.durationInFrames - 1)),
+        };
+      }
+      if (rangeInfo.start > 0 || rangeInfo.end < sceneDef.durationInFrames - 1) {
+        const startSample = Math.max(0, Math.round((rangeInfo.start / sceneDef.fps) * 48000));
+        const countFrames = Math.max(1, rangeInfo.end - rangeInfo.start + 1);
+        const targetSamples = Math.max(1, Math.round((countFrames / sceneDef.fps) * 48000));
+        const sl = new Float32Array(targetSamples);
+        const sr = new Float32Array(targetSamples);
+        const copyLen = Math.min(targetSamples, Math.max(0, left.length - startSample));
+        if (copyLen > 0) {
+          sl.set(left.subarray(startSample, startSample + copyLen));
+          sr.set(right.subarray(startSample, startSample + copyLen));
+        }
+        left = sl;
+        right = sr;
+      }
+      return {
+        left,
+        right,
+        durationFrames: Math.max(1, rangeInfo.end - rangeInfo.start + 1),
+        fps: sceneDef.fps,
+      };
+    };
+
+    if (job.format === 'wav') {
+      await onProgress({ progress: 0.15, stage: 'preparing' });
+      throwIfAborted();
+      let left;
+      let right;
+      let durationFrames = 0;
+      let outFps = cfg.fps ?? 60;
+
+      if (cfg.scope === 'sequence') {
+        if (!projectId) throw makeHttpError(400, 'Sequence scope requires a managed project');
+        const plan = await sequenceStore.buildSequenceRenderPlan(projectId);
+        const shots = (plan.shots || []).filter((s) => s.trimLength > 0);
+        if (shots.length === 0) throw makeHttpError(400, 'Sequence has no playable shots');
+        const segs = [];
+        let totalSamples = 0;
+        for (let i = 0; i < shots.length; i += 1) {
+          throwIfAborted();
+          const shot = shots[i];
+          const shotScenePath = await resolveShotAbsPath(projectId, shot.sceneRelPath);
+          const seg = await mixSceneSegmentPcm(shotScenePath, {
+            startFrame: shot.inFrame,
+            endFrame: Math.max(shot.inFrame, shot.outFrame - 1),
+            fpsOverride: shot.fps ?? cfg.fps ?? undefined,
+            mastering: false,
+          });
+          segs.push(seg);
+          totalSamples += seg.left.length;
+          durationFrames += seg.durationFrames;
+          outFps = seg.fps;
+          await onProgress({ progress: 0.2 + ((i + 1) / shots.length) * 0.55, stage: 'rendering' });
+        }
+        left = new Float32Array(Math.max(1, totalSamples));
+        right = new Float32Array(Math.max(1, totalSamples));
+        let offset = 0;
+        for (const seg of segs) {
+          left.set(seg.left, offset);
+          right.set(seg.right, offset);
+          offset += seg.left.length;
+        }
+        outFps = Number.isInteger(cfg.fps) && cfg.fps > 0
+          ? cfg.fps
+          : (Number.isInteger(shots[0]?.fps) && shots[0].fps > 0 ? shots[0].fps : outFps);
+        durationFrames = Math.max(1, Math.round((totalSamples / 48000) * outFps));
+        if (cfg.mastering) {
+          masterAudioBuffer({ left, right, sampleRate: 48000 }, { targetLufs: -14, truePeakDb: -1.0, inPlace: true });
+        } else {
+          applyTruePeakLimiter({ left, right, sampleRate: 48000 }, { truePeakDb: DEFAULT_TRUE_PEAK_DB, inPlace: true });
+        }
+      } else {
+        await onProgress({ progress: 0.4, stage: 'rendering' });
+        const seg = await mixSceneSegmentPcm(scenePath, {
+          startFrame: cfg.scope === 'range' ? cfg.startFrame : null,
+          endFrame: cfg.scope === 'range' ? cfg.endFrame : null,
+          section: cfg.scope === 'section' ? cfg.section : null,
+          fpsOverride: cfg.fps ?? undefined,
+          mastering: Boolean(cfg.mastering),
+        });
+        left = seg.left;
+        right = seg.right;
+        durationFrames = seg.durationFrames;
+        outFps = seg.fps;
+      }
+
+      throwIfAborted();
+      await onProgress({ progress: 0.85, stage: 'encoding' });
+      const wavBytes = encodeWav({ left, right, sampleRate: 48000 }, { sampleRate: 48000, applyLimiter: false });
+      const tmpWav = `${outputAbsPath}.${process.pid}.tmp`;
+      try {
+        await fs.writeFile(tmpWav, wavBytes);
+        await fs.rename(tmpWav, outputAbsPath);
+      } catch (err) {
+        await fs.unlink(tmpWav).catch(() => {});
+        throw err;
+      }
+      return {
+        byteSize: wavBytes.byteLength,
+        sha256: createHash('sha256').update(wavBytes).digest('hex'),
+        durationFrames,
+        width: null,
+        height: null,
+        fps: outFps,
+      };
+    }
+
+    if (job.format === 'png-thumbnail') {
+      await onProgress({ progress: 0.15, stage: 'preparing' });
+      throwIfAborted();
+      let targetScene = scenePath;
+      let frame = Number.isInteger(cfg.frame) ? cfg.frame : 0;
+      if (cfg.scope === 'sequence') {
+        if (!projectId) throw makeHttpError(400, 'Sequence scope requires a managed project');
+        const plan = await sequenceStore.buildSequenceRenderPlan(projectId);
+        const firstShot = (plan.shots || []).find((s) => s.trimLength > 0);
+        if (!firstShot) throw makeHttpError(400, 'Sequence has no playable shots');
+        targetScene = await resolveShotAbsPath(projectId, firstShot.sceneRelPath);
+        frame = firstShot.inFrame;
+      }
+      await onProgress({ progress: 0.45, stage: 'rendering' });
+      try {
+        const res = await renderSceneThumbnail(targetScene, {
+          frame,
+          width: cfg.width ?? undefined,
+          height: cfg.height ?? undefined,
+          fps: cfg.fps ?? undefined,
+          outPath: outputAbsPath,
+          signal,
+        });
+        throwIfAborted();
+        return {
+          byteSize: res.bytes,
+          durationFrames: 1,
+          width: res.width,
+          height: res.height,
+          fps: cfg.fps ?? 60,
+        };
+      } catch (err) {
+        await fs.unlink(outputAbsPath).catch(() => {});
+        throw err;
+      }
+    }
+
+    if (job.format === 'png-sequence') {
+      await onProgress({ progress: 0.1, stage: 'preparing' });
+      throwIfAborted();
+      if (!sequenceDirAbsPath) throw makeHttpError(500, 'Missing sequence output directory');
+      await fs.mkdir(sequenceDirAbsPath, { recursive: true });
+      const manifestFrames = [];
+      let totalBytes = 0;
+      let outW = cfg.width ?? 1920;
+      let outH = cfg.height ?? 1080;
+      let outFps = cfg.fps ?? 60;
+
+      try {
+        if (cfg.scope === 'sequence') {
+          if (!projectId) throw makeHttpError(400, 'Sequence scope requires a managed project');
+          const plan = await sequenceStore.buildSequenceRenderPlan(projectId);
+          const shots = (plan.shots || []).filter((s) => s.trimLength > 0);
+          if (shots.length === 0) throw makeHttpError(400, 'Sequence has no playable shots');
+          let seqIdx = 0;
+          for (let si = 0; si < shots.length; si += 1) {
+            throwIfAborted();
+            const shot = shots[si];
+            const shotScenePath = await resolveShotAbsPath(projectId, shot.sceneRelPath);
+            const shotFps = Number.isFinite(shot.fps) && shot.fps > 0 ? shot.fps : 60;
+            const shotDef = await loadSceneDefinition(shotScenePath, {
+              width: cfg.width ?? undefined,
+              height: cfg.height ?? undefined,
+              fps: shotFps,
+            });
+            outW = shotDef.width;
+            outH = shotDef.height;
+            outFps = cfg.fps ?? shotFps;
+            const endF = Math.min(shotDef.durationInFrames - 1, Math.max(shot.inFrame, shot.outFrame - 1));
+            const nativeLen = Math.max(1, endF - shot.inFrame + 1);
+            const sampleFrames = [];
+            if (cfg.fps && cfg.fps !== shotFps) {
+              const targetCount = Math.max(1, Math.round(nativeLen * (cfg.fps / shotFps)));
+              for (let k = 0; k < targetCount; k += 1) {
+                sampleFrames.push(Math.min(endF, shot.inFrame + Math.floor((k * shotFps) / cfg.fps)));
+              }
+            } else {
+              for (let f = shot.inFrame; f <= endF; f += 1) sampleFrames.push(f);
+            }
+            const uniqueFrames = [...new Set(sampleFrames)];
+            const captured = await captureSceneFrames(shotScenePath, {
+              frames: uniqueFrames,
+              width: cfg.width ?? undefined,
+              height: cfg.height ?? undefined,
+              fps: shotFps,
+              signal,
+            });
+            const frameBufMap = new Map(captured.map((item) => [item.frame, item.buffer]));
+            for (const fIdx of sampleFrames) {
+              throwIfAborted();
+              const buf = frameBufMap.get(fIdx);
+              if (!buf) continue;
+              const fileName = `frame_${String(seqIdx).padStart(6, '0')}.png`;
+              await fs.writeFile(path.join(sequenceDirAbsPath, fileName), buf);
+              const h = createHash('sha256').update(buf).digest('hex');
+              totalBytes += buf.byteLength;
+              manifestFrames.push({ index: seqIdx, shotId: shot.id, frame: fIdx, file: fileName, bytes: buf.byteLength, sha256: h });
+              seqIdx += 1;
+            }
+            await onProgress({ progress: 0.15 + ((si + 1) / shots.length) * 0.75, stage: 'rendering' });
+          }
+        } else {
+          const sceneDef = await loadSceneDefinition(scenePath, {
+            width: cfg.width ?? undefined,
+            height: cfg.height ?? undefined,
+            fps: cfg.fps ?? undefined,
+          });
+          outW = sceneDef.width;
+          outH = sceneDef.height;
+          outFps = sceneDef.fps;
+          let rangeInfo;
+          if (cfg.scope === 'section' && cfg.section) {
+            rangeInfo = resolveRenderRangeAndSection(sceneDef, { section: cfg.section }).range;
+          } else if (cfg.scope === 'range') {
+            rangeInfo = {
+              start: cfg.startFrame ?? 0,
+              end: Math.min(sceneDef.durationInFrames - 1, cfg.endFrame ?? (sceneDef.durationInFrames - 1)),
+            };
+          } else if (cfg.scope === 'frame') {
+            const f = Math.min(sceneDef.durationInFrames - 1, cfg.frame ?? 0);
+            rangeInfo = { start: f, end: f };
+          } else {
+            rangeInfo = { start: 0, end: sceneDef.durationInFrames - 1 };
+          }
+          const frames = [];
+          for (let f = rangeInfo.start; f <= rangeInfo.end; f += 1) frames.push(f);
+          await onProgress({ progress: 0.3, stage: 'rendering' });
+          const captured = await captureSceneFrames(scenePath, {
+            frames,
+            width: cfg.width ?? undefined,
+            height: cfg.height ?? undefined,
+            fps: cfg.fps ?? undefined,
+            signal,
+          });
+          throwIfAborted();
+          for (let i = 0; i < captured.length; i += 1) {
+            throwIfAborted();
+            const fileName = `frame_${String(i).padStart(6, '0')}.png`;
+            const absFrame = path.join(sequenceDirAbsPath, fileName);
+            await fs.writeFile(absFrame, captured[i].buffer);
+            const h = createHash('sha256').update(captured[i].buffer).digest('hex');
+            totalBytes += captured[i].buffer.byteLength;
+            manifestFrames.push({ index: i, frame: captured[i].frame, file: fileName, bytes: captured[i].buffer.byteLength, sha256: h });
+            if (captured.length > 1) {
+              await onProgress({ progress: 0.3 + ((i + 1) / captured.length) * 0.6, stage: 'encoding' });
+            }
+          }
+        }
+        const manifestJson = Buffer.from(JSON.stringify({
+          schema: 'fremion.png-sequence/v1',
+          sceneId: job.sceneId,
+          width: outW,
+          height: outH,
+          fps: outFps,
+          frameCount: manifestFrames.length,
+          frames: manifestFrames,
+        }, null, 2), 'utf8');
+        throwIfAborted();
+        await fs.writeFile(outputAbsPath, manifestJson);
+        totalBytes += manifestJson.byteLength;
+        return {
+          byteSize: totalBytes,
+          sha256: createHash('sha256').update(manifestJson).digest('hex'),
+          durationFrames: manifestFrames.length,
+          width: outW,
+          height: outH,
+          fps: outFps,
+        };
+      } catch (err) {
+        await fs.rm(sequenceDirAbsPath, { recursive: true, force: true }).catch(() => {});
+        throw err;
+      }
+    }
+
+    // format === 'mp4'
+    const trackStdoutProgress = (baseFrac, spanFrac) => {
+      let buf = '';
+      return (text) => {
+        buf = (buf + text).slice(-2048);
+        const re = /FREMION_PROGRESS\s+(\d{1,3})%/g;
+        let latest = null;
+        let m;
+        while ((m = re.exec(buf)) !== null) latest = Number(m[1]);
+        const nl = buf.lastIndexOf('\n');
+        if (nl >= 0) buf = buf.slice(nl + 1);
+        if (latest !== null && Number.isFinite(latest)) {
+          const mapped = baseFrac + (Math.max(0, Math.min(99, latest)) / 100) * spanFrac;
+          onProgress({ progress: mapped, stage: latest >= 90 ? 'encoding' : 'rendering' }).catch(() => {});
+        }
+      };
+    };
+
+    const stripAudioIfNeeded = async (mp4File) => {
+      if (cfg.includeAudio !== false) return;
+      const ffmpegPath = await discoverFfmpegBinary();
+      const tmpNoAud = `${mp4File}.${process.pid}.noaud.mp4`;
+      try {
+        await spawnTrackedProcess(ffmpegPath, [
+          '-y', '-hide_banner', '-loglevel', 'error', '-i', mp4File, '-c:v', 'copy', '-an', tmpNoAud,
+        ], { signal });
+        await fs.rename(tmpNoAud, mp4File);
+      } catch (err) {
+        await fs.unlink(tmpNoAud).catch(() => {});
+        throw err;
+      }
+    };
+
+    if (cfg.scope === 'sequence') {
+      if (!projectId) throw makeHttpError(400, 'Sequence scope requires a managed project');
+      const plan = await sequenceStore.buildSequenceRenderPlan(projectId);
+      const shots = (plan.shots || []).filter((s) => s.trimLength > 0);
+      if (shots.length === 0) throw makeHttpError(400, 'Sequence has no playable shots');
+      const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fremion-seq-render-'));
+      try {
+        const chunkFiles = [];
+        let totalFrames = 0;
+        for (let i = 0; i < shots.length; i += 1) {
+          throwIfAborted();
+          const shot = shots[i];
+          const shotFps = Number.isFinite(shot.fps) && shot.fps > 0 ? shot.fps : 60;
+          const shotScenePath = await resolveShotAbsPath(projectId, shot.sceneRelPath);
+          const shotOut = path.join(tempDir, `shot_${String(i).padStart(4, '0')}.mp4`);
+          const baseFrac = i / shots.length;
+          const spanFrac = 0.85 / shots.length;
+          const cliArgs = [
+            cliBin, 'render', shotScenePath, '--out', shotOut,
+            '--start-frame', String(shot.inFrame),
+            '--end-frame', String(Math.max(shot.inFrame, shot.outFrame - 1)),
+            ...(cfg.width ? ['--width', String(cfg.width)] : []),
+            ...(cfg.height ? ['--height', String(cfg.height)] : []),
+            '--fps', String(shotFps),
+            ...(Number.isInteger(cfg.crf) ? ['--crf', String(cfg.crf)] : []),
+            ...(cfg.mastering === false ? ['--no-mastering'] : ['--mastering']),
+          ];
+          await spawnTrackedProcess(process.execPath, cliArgs, {
+            env: { ...process.env, FREMION_PROGRESS_LINES: '1' },
+            signal,
+            onStdout: trackStdoutProgress(baseFrac, spanFrac),
+          });
+          if (cfg.fps && cfg.fps !== shotFps) {
+            const ffmpegPath = await discoverFfmpegBinary();
+            const conformed = `${shotOut}.fps.mp4`;
+            await spawnTrackedProcess(ffmpegPath, [
+              '-y', '-hide_banner', '-loglevel', 'error',
+              '-i', shotOut,
+              '-vf', `fps=${cfg.fps}`,
+              '-c:v', 'libx264',
+              '-crf', String(Number.isInteger(cfg.crf) ? cfg.crf : 18),
+              '-pix_fmt', 'yuv420p',
+              ...(cfg.includeAudio === false ? ['-an'] : ['-c:a', 'copy']),
+              conformed,
+            ], { signal });
+            await fs.rename(conformed, shotOut);
+            totalFrames += Math.max(1, Math.round(shot.trimLength * (cfg.fps / shotFps)));
+          } else {
+            await stripAudioIfNeeded(shotOut);
+            totalFrames += shot.trimLength;
+          }
+          chunkFiles.push(shotOut);
+        }
+        throwIfAborted();
+        await onProgress({ progress: 0.9, stage: 'encoding' });
+        try {
+          if (chunkFiles.length === 1) {
+            await fs.copyFile(chunkFiles[0], outputAbsPath);
+          } else {
+            const ffmpegPath = await discoverFfmpegBinary();
+            const listPath = path.join(tempDir, 'concat.txt');
+            const listBody = chunkFiles.map((f) => `file '${f.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n');
+            await fs.writeFile(listPath, `${listBody}\n`, 'utf8');
+            const tmpOut = `${outputAbsPath}.${process.pid}.tmp.mp4`;
+            try {
+              await spawnTrackedProcess(ffmpegPath, [
+                '-y', '-hide_banner', '-loglevel', 'error',
+                '-f', 'concat', '-safe', '0', '-i', listPath,
+                '-c', 'copy',
+                tmpOut,
+              ], { signal });
+              await fs.rename(tmpOut, outputAbsPath);
+            } catch (err) {
+              await fs.unlink(tmpOut).catch(() => {});
+              throw err;
+            }
+          }
+          throwIfAborted();
+        } catch (err) {
+          await fs.unlink(outputAbsPath).catch(() => {});
+          throw err;
+        }
+        return {
+          durationFrames: totalFrames,
+          width: cfg.width ?? 1920,
+          height: cfg.height ?? 1080,
+          fps: cfg.fps ?? 60,
+        };
+      } finally {
+        await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+
+    await onProgress({ progress: 0.05, stage: 'preparing' });
+    let resolvedDurationFrames = job.durationFrames;
+    if (cfg.scope === 'section' && cfg.section) {
+      const secDef = await loadSceneDefinition(scenePath, {
+        width: cfg.width ?? undefined,
+        height: cfg.height ?? undefined,
+        fps: cfg.fps ?? undefined,
+      });
+      const secRange = resolveRenderRangeAndSection(secDef, { section: cfg.section }).range;
+      resolvedDurationFrames = secRange.end - secRange.start + 1;
+    }
+    const cliArgs = [
+      cliBin, 'render', scenePath, '--out', outputAbsPath,
+      ...(Number.isInteger(cfg.crf) ? ['--crf', String(cfg.crf)] : []),
+      ...(cfg.width ? ['--width', String(cfg.width)] : []),
+      ...(cfg.height ? ['--height', String(cfg.height)] : []),
+      ...(cfg.fps ? ['--fps', String(cfg.fps)] : []),
+      ...(cfg.mastering === false ? ['--no-mastering'] : ['--mastering']),
+      ...(cfg.scope === 'section' && cfg.section ? ['--section', cfg.section] : []),
+      ...(cfg.scope === 'range' && Number.isInteger(cfg.startFrame) ? ['--start-frame', String(cfg.startFrame)] : []),
+      ...(cfg.scope === 'range' && Number.isInteger(cfg.endFrame) ? ['--end-frame', String(cfg.endFrame)] : []),
+    ];
+    try {
+      await spawnTrackedProcess(process.execPath, cliArgs, {
+        env: { ...process.env, FREMION_PROGRESS_LINES: '1' },
+        signal,
+        onStdout: trackStdoutProgress(0.05, 0.85),
+      });
+      await stripAudioIfNeeded(outputAbsPath);
+    } catch (err) {
+      await fs.unlink(outputAbsPath).catch(() => {});
+      throw err;
+    }
+    return {
+      durationFrames: resolvedDurationFrames,
+      width: cfg.width ?? 1920,
+      height: cfg.height ?? 1080,
+      fps: cfg.fps ?? 60,
+    };
+  }
+
+  const renderQueueStore = new RenderQueueStore({
+    workspaceRoot: realRepoRoot,
+    projectsRoot: projectStore.projectsRoot,
+    getAllowedRoots: () => (activeState?.scenePath
+      ? [realRepoRoot, path.dirname(path.resolve(activeState.scenePath))]
+      : [realRepoRoot]),
+    queues: sharedStoreQueues,
+    projectStore,
+    sequenceStore,
+    renderExecutor: options.renderExecutor ?? executeRenderQueueJob,
+    canStartJob: () => !isLegacyRenderBusy(),
+    onUpdate: (evt) => {
+      if (!isClosed) {
+        broadcastSse('render-queue-updated', evt);
+      }
+    },
   });
   let sessionRegistered = false;
   let registeredUrl = null;
@@ -2106,18 +2805,18 @@ export async function startStudioServer(scenePath, opts = {}) {
   function resolveActiveProjectId(scenePath) {
     if (!scenePath || typeof scenePath !== 'string') return null;
     try {
-      const sceneDir = path.dirname(path.resolve(scenePath));
-      const parentDir = path.dirname(sceneDir);
-      const candidates = [sceneDir];
-      if (parentDir !== sceneDir) candidates.push(parentDir);
-      const realProjectsRoot = canonicalizePath(projectsRoot);
-      for (const dir of candidates) {
-        if (!isUnderDir(dir, projectsRoot)) continue;
-        if (canonicalizePath(dir) === realProjectsRoot) continue;
+      const realProjectsRoot = canonicalizePath(projectStore.projectsRoot);
+      let dir = path.dirname(path.resolve(scenePath));
+      for (let depth = 0; depth < 32; depth += 1) {
+        if (!isUnderDir(dir, projectStore.projectsRoot)) break;
+        if (canonicalizePath(dir) === realProjectsRoot) break;
         if (fsSync.existsSync(path.join(dir, 'fremion.project.json'))) {
           const base = path.basename(dir);
           if (base && base !== '.' && base !== '..' && !base.includes('/')) return nfc(base);
         }
+        const parent = path.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
       }
     } catch { /* ignore */ }
     return null;
@@ -3638,6 +4337,36 @@ export async function startStudioServer(scenePath, opts = {}) {
     verifyHumanMutation: _verifyHumanMutation,
     getActiveScenePath: () => activeState?.scenePath ?? null,
     getActiveSceneState: () => activeState,
+    broadcastSse,
+  });
+
+  const handleRenderQueueRoute = createRenderQueueRoutes({
+    renderQueueStore,
+    sendJson,
+    readRequestBody,
+    verifyCollabRead: _verifyCollabRead,
+    verifyHumanMutation: _verifyHumanMutation,
+    getActiveScenePath: () => activeState?.scenePath ?? null,
+    getActiveSceneMode: () => activeState?.mode ?? null,
+    getActiveSceneMeta: () => ({
+      id: nfc(activeState?.sceneDef?.id || ''),
+      width: activeState?.sceneDef?.width ?? 1920,
+      height: activeState?.sceneDef?.height ?? 1080,
+      fps: activeState?.sceneDef?.fps ?? 60,
+      durationInFrames: activeState?.sceneDef?.durationInFrames ?? 1,
+      sections: Array.isArray(activeState?.sceneDef?.sections) ? activeState.sceneDef.sections : [],
+    }),
+    getActiveProjectId: (sp) => resolveActiveProjectId(sp),
+  });
+
+  const handleWorkspaceLayoutRoute = createWorkspaceLayoutRoutes({
+    workspaceLayoutStore,
+    sendJson,
+    readRequestBody,
+    verifyCollabRead: _verifyCollabRead,
+    verifyHumanMutation: _verifyHumanMutation,
+    getActiveScenePath: () => activeState?.scenePath ?? null,
+    getActiveProjectId: (sp) => resolveActiveProjectId(sp),
     broadcastSse,
   });
 
@@ -5225,7 +5954,7 @@ export async function startStudioServer(scenePath, opts = {}) {
         }
         sendJson(res, 200, {
           ok: true,
-          busy: Boolean(renderStarting || renderCancelling || (activeRenderJob && activeRenderJob.status === 'running')),
+          busy: Boolean(renderStarting || renderCancelling || renderQueueStore.isBusy() || (activeRenderJob && activeRenderJob.status === 'running')),
           job: serializeRenderJob(activeRenderJob ?? lastRenderJob),
         });
         return;
@@ -5244,7 +5973,7 @@ export async function startStudioServer(scenePath, opts = {}) {
           });
           return;
         }
-        if (renderStarting || renderCancelling || (activeRenderJob && activeRenderJob.status === 'running')) {
+        if (renderStarting || renderCancelling || renderQueueStore.isBusy() || (activeRenderJob && activeRenderJob.status === 'running')) {
           sendJson(res, 409, {
             ok: false,
             error: 'A render job is already active',
@@ -5269,7 +5998,7 @@ export async function startStudioServer(scenePath, opts = {}) {
           });
           return;
         }
-        if (renderStarting || renderCancelling || (activeRenderJob && activeRenderJob.status === 'running')) {
+        if (renderStarting || renderCancelling || renderQueueStore.isBusy() || (activeRenderJob && activeRenderJob.status === 'running')) {
           sendJson(res, 409, {
             ok: false,
             error: 'A render job is already active',
@@ -5558,6 +6287,10 @@ export async function startStudioServer(scenePath, opts = {}) {
           lastRenderJob = job;
         } finally {
           renderStarting = false;
+          if (!isLegacyRenderBusy()) {
+            notifyLegacyRenderIdle();
+            renderQueueStore.kickPending();
+          }
         }
 
         const buildRenderSsePayload = (statusOverride = null, progressOverride = null, extra = {}) => ({
@@ -5606,6 +6339,8 @@ export async function startStudioServer(scenePath, opts = {}) {
           if (job.status !== 'running') return;
           if (activeRenderJob === job && !renderCancelling) {
             activeRenderJob = null;
+            notifyLegacyRenderIdle();
+            renderQueueStore.kickPending();
           }
           if (job.cancelled) {
             job.status = 'cancelled';
@@ -5673,6 +6408,8 @@ export async function startStudioServer(scenePath, opts = {}) {
             }
             renderCancelling = false;
             activeCancelPromise = null;
+            notifyLegacyRenderIdle();
+            renderQueueStore.kickPending();
           }
         })();
         await activeCancelPromise;
@@ -7467,6 +8204,14 @@ export async function startStudioServer(scenePath, opts = {}) {
         return;
       }
 
+      if (await handleRenderQueueRoute(req, res, pathname, parsedUrl)) {
+        return;
+      }
+
+      if (await handleWorkspaceLayoutRoute(req, res, pathname, parsedUrl)) {
+        return;
+      }
+
       if (await handleLibraryRoute(req, res, pathname, parsedUrl)) {
         return;
       }
@@ -7637,6 +8382,7 @@ export async function startStudioServer(scenePath, opts = {}) {
       if (cancelToAwait) {
         await cancelToAwait.catch(() => {});
       }
+      await renderQueueStore.dispose().catch(() => {});
       if (renderJobToKill && renderJobToKill.status === 'running') {
         renderJobToKill.cancelled = true;
         renderJobToKill.status = 'cancelled';
@@ -7648,6 +8394,7 @@ export async function startStudioServer(scenePath, opts = {}) {
           activeRenderJob = null;
         }
       }
+      notifyLegacyRenderIdle();
       if (auditToAwait) {
         await auditToAwait.catch(() => {});
       }

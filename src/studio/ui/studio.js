@@ -51,6 +51,8 @@ import { ComponentLibraryController } from '/w12/component-library-panel.js';
 import { DesignSystemPanelController } from '/w12/design-system-panel.js';
 import { CameraPanelController } from '/w12/camera-panel.js';
 import { MotionRigPanelController } from '/w12/motion-rig-panel.js';
+import { RenderQueuePanelController } from '/w12/render-queue-panel.js';
+import { DockLayoutManager } from '/w12/dock-layout-manager.js';
 import { applyDesignSystemSidecar } from '/src/studio/w12/sidecars/design-tokens-eval.js';
 import {
   analyzeNodeEditability,
@@ -156,6 +158,9 @@ const dom = {
   leftAssetsList: document.getElementById('left-assets-list'),
   openExportCenterBtn: document.getElementById('open-export-center-btn'),
   openExportCenterQaBtn: document.getElementById('open-export-center-qa-btn'),
+  openRenderQueueToolsBtn: document.getElementById('open-render-queue-tools-btn'),
+  openRenderQueueQaBtn: document.getElementById('open-render-queue-qa-btn'),
+  openWorkspaceLayoutBtn: document.getElementById('open-workspace-layout-btn'),
   stepBackBtn: document.getElementById('step-back-btn'),
   playBtn: document.getElementById('play-btn'),
   stepFwdBtn: document.getElementById('step-fwd-btn'),
@@ -317,6 +322,8 @@ const state = {
   designSystemDoc: null,
   cameraPanel: null,
   motionPanel: null,
+  renderQueuePanel: null,
+  dockLayout: null,
   lastSnappedDragPatch: null,
   boardCanvas: null,
   boardError: null,
@@ -2686,6 +2693,7 @@ function setLeftTab(tabName) {
       }
     }
   }
+  state.dockLayout?.onLeftDrawerChanged?.();
   updateStageScale();
 }
 
@@ -2794,6 +2802,7 @@ function setRightDockOpen(open) {
   if (dom.rightDockToggleBtn) {
     dom.rightDockToggleBtn.setAttribute('aria-pressed', String(state.rightDockOpen));
   }
+  state.dockLayout?.onRightDockChanged?.();
   updateStageScale();
 }
 
@@ -2978,6 +2987,8 @@ function updateLanguageUi() {
   state.designSystemPanel?.refreshLanguage?.();
   state.cameraPanel?.refreshLanguage?.();
   state.motionPanel?.refreshLanguage?.();
+  state.renderQueuePanel?.refreshLanguage?.();
+  state.dockLayout?.refreshLanguage?.();
   if (state.projectHub) {
     state.projectHub.refreshI18n();
   } else {
@@ -3113,6 +3124,31 @@ function buildPaletteCommands() {
         state.motionPanel?.open?.({ restoreFocusEl: document.activeElement });
       },
     },
+    {
+      id: 'open-render-queue',
+      groupLabel: gExport,
+      label: t('w12.render.openBtn'),
+      keywords: buildBilingualKeywords('w12.render.title', 'render queue export batch mp4 4k png wav bundle compare ket xuat hang doi'),
+      run: () => {
+        state.renderQueuePanel?.open?.({ restoreFocusEl: document.activeElement });
+      },
+    },
+    {
+      id: 'open-workspace-layouts',
+      groupLabel: gEdit,
+      label: t('w12.ws.openManager'),
+      keywords: buildBilingualKeywords('w12.ws.title', 'workspace layout preset dock panel float tuy chinh khong gian bo cuc'),
+      run: () => {
+        state.dockLayout?.open?.({ restoreFocusEl: document.activeElement });
+      },
+    },
+    ...['default', 'storyboard', 'character-animation', 'camera-layout', 'preview-review', 'production'].map((presetId) => ({
+      id: `ws-preset-${presetId}`,
+      groupLabel: gEdit,
+      label: `${t('w12.ws.title')}: ${t(`w12.ws.preset.${presetId}`)}`,
+      keywords: buildBilingualKeywords(`w12.ws.preset.${presetId}`, `workspace layout preset ${presetId} bo cuc`),
+      run: () => state.dockLayout?.applyPreset?.(presetId),
+    })),
     {
       id: 'board-add-frame',
       groupLabel: gBoard,
@@ -4156,6 +4192,7 @@ async function _loadActiveSceneImpl({ preserveFrame = true } = {}) {
     state.designSystemPanel?.load?.().catch(() => {}),
     state.cameraPanel?.load?.().catch(() => {}),
     state.motionPanel?.load?.().catch(() => {}),
+    state.dockLayout?.load?.().catch(() => {}),
   ]);
   if (loadSeq !== state.loadSeq) return;
   state.compositionGuides?.syncFromWorkspace?.();
@@ -6577,6 +6614,55 @@ function initStudioControllers() {
     });
   }
 
+  if (!state.renderQueuePanel) {
+    state.renderQueuePanel = new RenderQueuePanelController({
+      buildHeaders: buildCreatorHeaders,
+      getSceneMeta: () => ({
+        id: state.sceneMeta?.id || '',
+        width: state.width,
+        height: state.height,
+        fps: state.fps,
+        durationInFrames: state.durationInFrames,
+        sections: Array.isArray(state.sceneMeta?.sections) ? state.sceneMeta.sections : [],
+      }),
+      onStatus: (msg, severity) => setStatus(msg, severity === 'error'),
+    });
+  }
+
+  if (!state.dockLayout) {
+    state.dockLayout = new DockLayoutManager({
+      buildHeaders: buildCreatorHeaders,
+      workspaceMainEl: dom.workspaceMain,
+      leftDrawerEl: dom.leftDrawer,
+      rightDockEl: dom.inspectorPanel,
+      timelineBarEl: dom.timelineBar,
+      timelineResizerEl: dom.timelineResizer,
+      setWorkspaceMode: (m) => setWorkspaceMode(m),
+      getWorkspaceMode: () => state.workspaceMode,
+      setLeftTab: (tb) => setLeftTab(tb),
+      getLeftTab: () => state.activeLeftTab,
+      isLeftDrawerOpen: () => Boolean(dom.leftDrawer && !dom.leftDrawer.hidden),
+      setRightTab: (tb) => setRightTab(tb),
+      getRightTab: () => state.activeRightTab,
+      setRightDockOpen: (open) => setRightDockOpen(open),
+      isRightDockOpen: () => Boolean(state.rightDockOpen),
+      isSafeGridOn: () => Boolean(state.showGrid),
+      setSafeGrid: (on) => {
+        state.showGrid = Boolean(on);
+        dom.safeGridBtn?.setAttribute('aria-pressed', String(state.showGrid));
+        renderCurrentFrame();
+      },
+      panelRegistry: state.panelRegistry,
+      onLayoutChanged: () => {
+        updateStageScale();
+        state.waveform?.resize();
+        state.minimap?.resize();
+        state.minimap?.draw();
+      },
+      onStatus: (msg, severity) => setStatus(msg, severity === 'error'),
+    });
+  }
+
   if (!state.commandPalette) {
     state.commandPalette = new CommandPaletteController({
       getCommands: () => buildPaletteCommands(),
@@ -6785,6 +6871,18 @@ function bindEvents() {
     state.projectHub?.openExportCenter('mp4');
   });
 
+  dom.openRenderQueueToolsBtn?.addEventListener('click', () => {
+    state.renderQueuePanel?.open?.({ restoreFocusEl: dom.openRenderQueueToolsBtn });
+  });
+
+  dom.openRenderQueueQaBtn?.addEventListener('click', () => {
+    state.renderQueuePanel?.open?.({ restoreFocusEl: dom.openRenderQueueQaBtn });
+  });
+
+  dom.openWorkspaceLayoutBtn?.addEventListener('click', () => {
+    state.dockLayout?.open?.({ restoreFocusEl: dom.openWorkspaceLayoutBtn });
+  });
+
   dom.characterDirectorToggleBtn?.addEventListener('click', () => {
     if (!state.panelRegistry) return;
     const collapsed = state.panelRegistry.toggleSection('character-director-section');
@@ -6832,10 +6930,14 @@ function bindEvents() {
   }
 
   if (dom.timelineResizer && dom.timelineBar) {
-    const applyTimelineHeight = (nextH) => {
+    const applyTimelineHeight = (nextH, persist = false) => {
       const { minH, maxH } = getTimelineHeightBounds();
       const clamped = clampInt(nextH, minH, maxH);
-      dom.timelineBar.style.height = `${clamped}px`;
+      if (state.dockLayout) {
+        state.dockLayout.setTimelineHeight(clamped, { persist });
+      } else {
+        dom.timelineBar.style.setProperty('--fm-w12-timeline-h', `${clamped}px`);
+      }
       dom.timelineResizer.setAttribute('aria-valuemin', String(minH));
       dom.timelineResizer.setAttribute('aria-valuemax', String(maxH));
       dom.timelineResizer.setAttribute('aria-valuenow', String(clamped));
@@ -6849,13 +6951,16 @@ function bindEvents() {
       const startY = ev.clientY;
       const startH = dom.timelineBar.getBoundingClientRect().height || 180;
       const pid = ev.pointerId;
+      let moved = false;
       try {
         dom.timelineResizer.setPointerCapture?.(pid);
       } catch {
         // synthetic PointerEvent fallback
       }
       const onMove = (moveEv) => {
-        applyTimelineHeight(startH + (startY - moveEv.clientY));
+        if (!moved && Math.abs(moveEv.clientY - startY) < 1) return;
+        moved = true;
+        applyTimelineHeight(startH + (startY - moveEv.clientY), false);
       };
       const onUp = () => {
         window.removeEventListener('pointermove', onMove);
@@ -6869,6 +6974,9 @@ function bindEvents() {
         } catch {
           // ignore
         }
+        if (moved) {
+          applyTimelineHeight(dom.timelineBar.getBoundingClientRect().height || 180, true);
+        }
       };
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
@@ -6881,7 +6989,7 @@ function bindEvents() {
       ev.preventDefault();
       const step = ev.shiftKey ? 36 : 12;
       const curH = dom.timelineBar.getBoundingClientRect().height || 180;
-      applyTimelineHeight(curH + (ev.key === 'ArrowUp' ? step : -step));
+      applyTimelineHeight(curH + (ev.key === 'ArrowUp' ? step : -step), true);
     });
   }
 
@@ -6939,7 +7047,7 @@ function bindEvents() {
     }
 
     if (mod && !ev.altKey && key === 'k') {
-      if (state.sequencePanel?.isOpen || state.motionPanel?.isOpen || state.projectHome?.isModalOpen || document.querySelector('.fm-w12-modal-backdrop:not([hidden])')) {
+      if (state.sequencePanel?.isOpen || state.motionPanel?.isOpen || state.renderQueuePanel?.isOpen || state.dockLayout?.isModalOpen || state.projectHome?.isModalOpen || document.querySelector('.fm-w12-modal-backdrop:not([hidden])')) {
         ev.preventDefault();
         return;
       }
@@ -6956,7 +7064,7 @@ function bindEvents() {
       return;
     }
 
-    if (state.sequencePanel?.isOpen || state.motionPanel?.isOpen) {
+    if (state.sequencePanel?.isOpen || state.motionPanel?.isOpen || state.renderQueuePanel?.isOpen || state.dockLayout?.isModalOpen) {
       return;
     }
 
@@ -7627,6 +7735,16 @@ function bindEvents() {
   es.addEventListener('motion-updated', () => {
     state.motionPanel?.handleServerUpdate?.();
   });
+  es.addEventListener('render-queue-updated', (ev) => {
+    let info = null;
+    try { info = JSON.parse(ev.data || '{}'); } catch { info = null; }
+    state.renderQueuePanel?.handleServerUpdate?.(info || null);
+  });
+  es.addEventListener('workspace-layout-updated', (ev) => {
+    let info = null;
+    try { info = JSON.parse(ev.data || '{}'); } catch { info = null; }
+    state.dockLayout?.handleServerUpdate?.(info || null);
+  });
   es.addEventListener('scene-created', () => {
     refreshSceneList().catch(() => {});
   });
@@ -7731,6 +7849,14 @@ function bindEvents() {
     if (state.motionPanel) {
       state.motionPanel.dispose();
       state.motionPanel = null;
+    }
+    if (state.renderQueuePanel) {
+      state.renderQueuePanel.dispose();
+      state.renderQueuePanel = null;
+    }
+    if (state.dockLayout) {
+      state.dockLayout.dispose();
+      state.dockLayout = null;
     }
     if (state.eventSource) {
       try {

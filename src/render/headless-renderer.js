@@ -1924,17 +1924,50 @@ export async function closeSceneHarnessResources(cdp, harnessServer, primaryErro
   }
 }
 
+function throwIfRenderAborted(signal) {
+  if (signal?.aborted) {
+    const err = signal.reason instanceof Error
+      ? signal.reason
+      : new Error('Cancelled by user');
+    if (err.name !== 'AbortError') err.name = 'AbortError';
+    if (!Number.isInteger(err.statusCode)) err.statusCode = 499;
+    throw err;
+  }
+}
+
 async function withSceneCdpHarness(sceneDef, opts, fn) {
   let harnessServer = null;
   let cdp = null;
   let primaryError = null;
+  const pendingCloses = [];
+  const signal = opts.signal || null;
+
+  const closeCurrent = (err = null) => {
+    const c = cdp;
+    const h = harnessServer;
+    cdp = null;
+    harnessServer = null;
+    if (!c && !h) return Promise.resolve();
+    const p = closeSceneHarnessResources(c, h, err);
+    pendingCloses.push(p);
+    return p;
+  };
+
+  const onAbort = () => {
+    const abortErr = signal?.reason instanceof Error ? signal.reason : new Error('Cancelled by user');
+    closeCurrent(abortErr).catch(() => {});
+  };
 
   try {
+    throwIfRenderAborted(signal);
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
     harnessServer = await startRenderHarnessServer({
       sceneDef,
       rawSource: opts.rawSource,
       repoRoot: opts.repoRoot ?? REPO_ROOT,
     });
+    throwIfRenderAborted(signal);
 
     const commandTimeoutMs = opts.commandTimeoutMs ?? opts.cdpTimeoutMs ?? DEFAULT_CDP_COMMAND_TIMEOUT_MS;
     const proxyDims = computeProxyDimensions(sceneDef.width, sceneDef.height, opts.proxy ?? 1);
@@ -1949,10 +1982,12 @@ async function withSceneCdpHarness(sceneDef, opts, fn) {
       disableGpu: opts.disableGpu,
       workspacePrefix: opts.workspacePrefix || 'fremion-render-',
     });
+    throwIfRenderAborted(signal);
 
     await cdp.navigate(`${harnessServer.baseUrl}/__render_harness.html`, {
       timeoutMs: commandTimeoutMs,
     });
+    throwIfRenderAborted(signal);
     await initializeHarnessInPage(cdp, {
       sceneDef,
       props: opts.props ?? sceneDef.props,
@@ -1966,13 +2001,28 @@ async function withSceneCdpHarness(sceneDef, opts, fn) {
       contentSvgXmlBySrc: opts.contentSvgXmlBySrc ?? null,
     });
     assertNoPageExceptions(cdp, 'scene setup');
+    throwIfRenderAborted(signal);
 
     return await fn(cdp);
   } catch (err) {
+    if (signal?.aborted) {
+      try {
+        throwIfRenderAborted(signal);
+      } catch (abortErr) {
+        primaryError = abortErr;
+        throw abortErr;
+      }
+    }
     primaryError = err;
     throw err;
   } finally {
-    await closeSceneHarnessResources(cdp, harnessServer, primaryError);
+    if (signal) signal.removeEventListener('abort', onAbort);
+    const finalClose = closeCurrent(primaryError);
+    if (primaryError) {
+      await Promise.allSettled([...pendingCloses, finalClose]);
+    } else {
+      await Promise.all([...pendingCloses, finalClose]);
+    }
   }
 }
 
@@ -2048,6 +2098,8 @@ async function mixSceneAudioToWav(sceneDef, props, mixWavPath, range = null, aud
  */
 export async function captureSceneFrames(scenePath, opts = {}) {
   const options = opts && typeof opts === 'object' ? opts : {};
+  const signal = options.signal || null;
+  throwIfRenderAborted(signal);
   const sceneDef = options._sceneDef
     ?? (await loadSceneDefinition(scenePath, {
       width: options.width,
@@ -2055,6 +2107,7 @@ export async function captureSceneFrames(scenePath, opts = {}) {
       fps: options.fps,
       props: options.props,
     }));
+  throwIfRenderAborted(signal);
 
   const frames = options.frames === undefined ? [0] : options.frames;
   if (!Array.isArray(frames) || frames.length === 0) {
@@ -2119,9 +2172,12 @@ export async function captureSceneFrames(scenePath, opts = {}) {
     async (cdp) => {
     const captured = [];
     for (const frame of frames) {
+      throwIfRenderAborted(signal);
       await cdp.evaluate((f) => window.__fremionRenderFrame(f), frame);
+      throwIfRenderAborted(signal);
       assertNoPageExceptions(cdp, `frame ${frame}`);
       const buffer = await cdp.captureScreenshot({ optimizeForSpeed: true });
+      throwIfRenderAborted(signal);
       captured.push({ frame, buffer });
     }
     return captured;
@@ -2133,9 +2189,11 @@ export async function captureSceneFrames(scenePath, opts = {}) {
  */
 export async function renderSceneThumbnail(scenePath, opts = {}) {
   const options = opts && typeof opts === 'object' ? opts : {};
+  const signal = options.signal || null;
   if (!options.outPath || typeof options.outPath !== 'string' || !options.outPath.trim()) {
     throw new TypeError('renderSceneThumbnail requires a non-empty string outPath');
   }
+  throwIfRenderAborted(signal);
 
   const sceneDef = await loadSceneDefinition(scenePath, {
     width: options.width,
@@ -2143,6 +2201,7 @@ export async function renderSceneThumbnail(scenePath, opts = {}) {
     fps: options.fps,
     props: options.props,
   });
+  throwIfRenderAborted(signal);
 
   const frame = options.frame === undefined ? 0 : options.frame;
   if (!Number.isInteger(frame) || frame < 0 || frame >= sceneDef.durationInFrames) {
@@ -2154,9 +2213,11 @@ export async function renderSceneThumbnail(scenePath, opts = {}) {
   const resolvedOutPath = path.resolve(options.outPath);
   const [{ buffer }] = await captureSceneFrames(sceneDef.scenePath, {
     ...options,
+    signal,
     _sceneDef: sceneDef,
     frames: [frame],
   });
+  throwIfRenderAborted(signal);
 
   const outDir = path.dirname(resolvedOutPath);
   await fs.mkdir(outDir, { recursive: true });
@@ -2166,7 +2227,9 @@ export async function renderSceneThumbnail(scenePath, opts = {}) {
   );
 
   try {
+    throwIfRenderAborted(signal);
     await fs.writeFile(tmpOutPath, buffer);
+    throwIfRenderAborted(signal);
     await renameWithRetry(tmpOutPath, resolvedOutPath);
   } catch (err) {
     await fs.rm(tmpOutPath, { force: true }).catch(() => {});
