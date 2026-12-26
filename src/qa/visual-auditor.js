@@ -5294,6 +5294,9 @@ import * as StickActionLibraryMod from '/src/primitives/stick-action-library.js'
 import * as CharacterRig3DMod from '/src/primitives/character-rig-3d.js';
 import * as MotionStateMachineMod from '/src/primitives/motion-state-machine.js';
 import * as MotionRetargeterMod from '/src/primitives/motion-retargeter.js';
+import * as ProceduralLocomotionMod from '/src/primitives/procedural-locomotion.js';
+import * as PhysicalInteractionMod from '/src/primitives/physical-interaction.js';
+import * as CharacterBehaviorMod from '/src/primitives/character-behavior.js';
 import * as SpringRibbonMod from '/src/primitives/spring-ribbon.js';
 import * as InkStrokeMod from '/src/primitives/ink-stroke.js';
 import * as TransformMatchingMathMod from '/src/primitives/transform-matching-math.js';
@@ -5329,6 +5332,7 @@ import * as AgentSim2DMod from '/src/sim/agent-sim-2d.js';
 import * as AlgoTraceMod from '/src/sim/algo-trace.js';
 import * as NeuralNetVizMod from '/src/sim/neural-net-viz.js';
 ${includeSpatialWorld ? "import * as SpatialWorldMod from '/src/director/spatial-world.js';" : 'const SpatialWorldMod = {};'}
+import * as ChoreographyDirectorMod from '/src/director/choreography-director.js';
 
 const { Camera } = CameraMod;
 const { CHOREO_EFFECT, all, chain, sequence, waitFor, waitUntil, runChoreography, animationGroup, laggedStart, laggedStartMap, succession } = ChoreographyMod;

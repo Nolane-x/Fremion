@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 91 M2-M5 + Wave 2-13 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 95 M2-M5 + Wave 2-13 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,7 +53,7 @@ test('src/index.js re-exports every public named symbol from all 91 M2-M5 + Wave
     }
   }
 
-  assert.equal(moduleCount, 91, `Expected 91 modules across M2-M5 and Wave 2-13, found ${moduleCount}`);
+  assert.equal(moduleCount, 95, `Expected 95 modules across M2-M5 and Wave 2-13, found ${moduleCount}`);
   assert.ok(expectedExports.size >= 200, `Expected >= 200 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
@@ -144,6 +144,15 @@ test('src/index.js re-exports every public named symbol from all 91 M2-M5 + Wave
     'fillOcclusionGaps', 'detectFootContactWindows', 'lockFootContacts',
     'retargetLandmarksToPose', 'simplifyKeyframesDouglasPeucker',
     'extractSilhouetteFeaturesFromRgba', 'retargetPoseStreamToMotion', 'retargetSilhouetteStreamToMotion',
+    'LOCOMOTION_MODES', 'DEFAULT_LOCOMOTION_CONFIG', 'bakeLocomotionPlan', 'ProceduralLocomotion', 'createProceduralLocomotion',
+    'GRIP_MODES', 'PHYSICS_BINDING_MODES', 'MAX_PHYSICS_BINDINGS_LIMIT', 'validatePhysicsBinding',
+    'evaluateAnalyticSpringStep', 'evaluateAnalyticSpringSegment', 'PropGripTimeline', 'PhysicsBindingSolver',
+    'createPropGripTimeline', 'createPhysicsBindingSolver',
+    'BEHAVIOR_MOODS', 'BEHAVIOR_MOOD_NAMES', 'DEFAULT_PERSONALITY', 'normalizeBehaviorIntent',
+    'resolveBehaviorExpression', 'evaluateAnticipationBeat', 'scheduleReactionBeat',
+    'evaluateBehaviorAtFrame', 'applyBehaviorToRig', 'CharacterBehavior', 'createCharacterBehavior',
+    'DEFAULT_CHOREOGRAPHY_CONFIG', 'resolveActorAudioTarget', 'resolvePersonalSpaceSeparation',
+    'computeActorSightlines', 'ChoreographyDirector', 'createChoreographyDirector',
     'SpringRibbon', 'createVerletRibbon',
     'INK_MODES', 'computeVariableWidthStroke', 'InkStroke',
     'autoInstrumentLatex', 'matchMathTokens', 'matchStructuralElements', 'TransformMatchingMath', 'MathDerivation', 'transformMatchingMath', 'indicatePart', 'circumscribePart',
@@ -236,7 +245,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 92, `Expected >= 92 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 96, `Expected >= 96 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {
