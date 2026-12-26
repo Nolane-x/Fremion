@@ -50,6 +50,7 @@ import { AssetBrowserV2Controller } from '/w12/asset-browser-v2.js';
 import { ComponentLibraryController } from '/w12/component-library-panel.js';
 import { DesignSystemPanelController } from '/w12/design-system-panel.js';
 import { CameraPanelController } from '/w12/camera-panel.js';
+import { MotionRigPanelController } from '/w12/motion-rig-panel.js';
 import { applyDesignSystemSidecar } from '/src/studio/w12/sidecars/design-tokens-eval.js';
 import {
   analyzeNodeEditability,
@@ -315,6 +316,7 @@ const state = {
   designSystemPanel: null,
   designSystemDoc: null,
   cameraPanel: null,
+  motionPanel: null,
   lastSnappedDragPatch: null,
   boardCanvas: null,
   boardError: null,
@@ -370,6 +372,8 @@ const state = {
   audioPrepareChain: Promise.resolve(),
   sceneVersion: 0,
   lastOpenedSceneVersion: null,
+  activeSceneLoadPromise: null,
+  activeSceneLoadVersion: null,
   pendingLocalOpen: false,
   pendingOpenTargetMode: null,
   pendingOpenLoadPromise: null,
@@ -2290,14 +2294,17 @@ function renderCurrentFrame() {
     }
   }
 
+  state.motionPanel?.restoreIfInactive?.();
   state.cameraPanel?.restoreIfInactive?.();
   state.comp.evaluate(frame, state.compCtx);
   applyTrackerOverridesAndReevaluate(frame, t);
   applyCamera3dOverrides(state.compCtx.stage, frame, t);
+  state.motionPanel?.applyAtFrame?.(frame);
   state.cameraPanel?.applyAtFrame?.(frame, state.comp, state.compCtx, {
     afterRestore: () => {
       applyTrackerOverridesAndReevaluate(frame, t);
       applyCamera3dOverrides(state.compCtx.stage, frame, t);
+      state.motionPanel?.applyAtFrame?.(frame);
     },
   });
   applyCharacterOverrides();
@@ -2315,6 +2322,7 @@ function renderCurrentFrame() {
   state.waveform?.draw();
   state.gizmo?.render();
   state.cameraPanel?.renderOverlay?.();
+  state.motionPanel?.renderOverlay?.();
   state.minimap?.draw();
   state.collabPanel?.renderCanvasPins();
   renderQaPass(frame);
@@ -2969,6 +2977,7 @@ function updateLanguageUi() {
   state.componentLibrary?.refreshLanguage?.();
   state.designSystemPanel?.refreshLanguage?.();
   state.cameraPanel?.refreshLanguage?.();
+  state.motionPanel?.refreshLanguage?.();
   if (state.projectHub) {
     state.projectHub.refreshI18n();
   } else {
@@ -3093,6 +3102,15 @@ function buildPaletteCommands() {
       keywords: buildBilingualKeywords('w12.cam.title', 'camera director keyframe bezier shot 3d path may quay quy dao'),
       run: () => {
         state.cameraPanel?.open?.({ restoreFocusEl: document.activeElement });
+      },
+    },
+    {
+      id: 'open-motion-designer',
+      groupLabel: gScenes,
+      label: t('w12.motion.title'),
+      keywords: buildBilingualKeywords('w12.motion.title', 'character motion rig ik fk pose layer clip nhan vat chuyen dong'),
+      run: () => {
+        state.motionPanel?.open?.({ restoreFocusEl: document.activeElement });
       },
     },
     {
@@ -3865,7 +3883,20 @@ function applyLayoutToStage(stage, timeline, layout, { isBaseReset = false, pres
   timeline?.bake?.();
 }
 
-async function loadActiveScene({ preserveFrame = true } = {}) {
+function loadActiveScene(opts = {}) {
+  const version = opts?.version !== undefined ? opts.version : state.lastOpenedSceneVersion;
+  const p = _loadActiveSceneImpl(opts);
+  state.activeSceneLoadPromise = p;
+  state.activeSceneLoadVersion = version;
+  p.finally(() => {
+    if (state.activeSceneLoadPromise === p) {
+      state.activeSceneLoadPromise = null;
+    }
+  }).catch(() => {});
+  return p;
+}
+
+async function _loadActiveSceneImpl({ preserveFrame = true } = {}) {
   const loadSeq = ++state.loadSeq;
   state.contentApplySeq += 1;
   state.pendingLocalContentVersions.clear();
@@ -4082,6 +4113,7 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
 
   if (sceneChanged) {
     state.cameraPanel?.resetForSceneSwitch?.();
+    state.motionPanel?.resetForSceneSwitch?.();
   }
   renderMarkers();
   renderCurrentFrame();
@@ -4111,7 +4143,6 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
   } else {
     state.collabPanel?.clearPreview({ silent: true });
   }
-  document.documentElement.dataset.fmReady = 'true';
   if (state.sceneMeta?.relPath) {
     state.projectHub?.cacheSceneMeta(state.sceneMeta.relPath, {
       width: state.width,
@@ -4120,15 +4151,20 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
       durationInFrames: state.durationInFrames,
     });
   }
-  await state.objectWorkspace?.loadWorkspace?.({ sceneKey: state.sceneMeta?.relPath || state.sceneMeta?.id || '' }).catch(() => {});
+  await Promise.all([
+    state.objectWorkspace?.loadWorkspace?.({ sceneKey: state.sceneMeta?.relPath || state.sceneMeta?.id || '' }).catch(() => {}),
+    state.designSystemPanel?.load?.().catch(() => {}),
+    state.cameraPanel?.load?.().catch(() => {}),
+    state.motionPanel?.load?.().catch(() => {}),
+  ]);
+  if (loadSeq !== state.loadSeq) return;
   state.compositionGuides?.syncFromWorkspace?.();
-  await state.designSystemPanel?.load?.().catch(() => {});
-  await state.cameraPanel?.load?.().catch(() => {});
   state.projectHub?.onSceneLoaded?.({ preserveFrame });
   state.contentEditor?.setSelectedNode?.(state.gizmo?.selected?.kind === 'node' ? state.gizmo.selected.id : null);
   state.contentEditor?.refresh?.({ force: true, resetDirty: true });
   state.collabPanel?.scheduleHumanPresence({ status: 'idle', immediate: true });
   setStatusKey('status.loadedScene', { id });
+  document.documentElement.dataset.fmReady = 'true';
 }
 
 function applyTimelineMetaUpdate(meta) {
@@ -4657,7 +4693,7 @@ function initStudioControllers() {
           waypoints: kind === 'waypoint' ? { [id]: patch } : {},
         };
         applyLayoutToStage(state.compCtx.stage, state.compCtx.timeline, rawPreviewLayout, { preserveMissingCamera3d: true });
-        if (kind === 'node' && state.compositionGuides && Number.isFinite(patch.x) && Number.isFinite(patch.y)) {
+        if (kind === 'node' && state.compositionGuides && !state.gizmo?.snapEnabled && Number.isFinite(patch.x) && Number.isFinite(patch.y)) {
           const node = state.objectWorkspace?.findNodeById?.(id);
           if (node) {
             const cam = state.compCtx?.stage?.camera ?? state.compCtx?.camera ?? null;
@@ -5602,7 +5638,9 @@ function initStudioControllers() {
           if (data?.version != null) {
             state.lastOpenedSceneVersion = data.version;
           }
-          await loadActiveScene({ preserveFrame: false });
+          await loadActiveScene({ preserveFrame: false, version: data?.version ?? null });
+        } else if (state.activeSceneLoadPromise && state.activeSceneLoadVersion === data.version) {
+          await state.activeSceneLoadPromise;
         }
         await refreshSceneList();
         setStatusKey('status.newSceneCreated', { path: nfc(data?.relPath || data?.id || 'scene') });
@@ -6524,6 +6562,21 @@ function initStudioControllers() {
     });
   }
 
+  if (!state.motionPanel) {
+    state.motionPanel = new MotionRigPanelController({
+      panelRegistry: state.panelRegistry,
+      buildHeaders: buildCreatorHeaders,
+      getStage: () => state.compCtx?.stage ?? null,
+      getCurrentFrame: () => state.currentFrame,
+      getFps: () => state.fps,
+      getDurationInFrames: () => state.durationInFrames,
+      seekToFrame: (f) => seekToFrame(f),
+      renderStage: () => renderCurrentFrame(),
+      stageScaleBoxEl: document.getElementById('stage-scale-box'),
+      onStatus: (msg, severity) => setStatus(msg, severity === 'error'),
+    });
+  }
+
   if (!state.commandPalette) {
     state.commandPalette = new CommandPaletteController({
       getCommands: () => buildPaletteCommands(),
@@ -6886,7 +6939,7 @@ function bindEvents() {
     }
 
     if (mod && !ev.altKey && key === 'k') {
-      if (state.sequencePanel?.isOpen || state.projectHome?.isModalOpen || document.querySelector('.fm-w12-modal-backdrop:not([hidden])')) {
+      if (state.sequencePanel?.isOpen || state.motionPanel?.isOpen || state.projectHome?.isModalOpen || document.querySelector('.fm-w12-modal-backdrop:not([hidden])')) {
         ev.preventDefault();
         return;
       }
@@ -6903,7 +6956,7 @@ function bindEvents() {
       return;
     }
 
-    if (state.sequencePanel?.isOpen) {
+    if (state.sequencePanel?.isOpen || state.motionPanel?.isOpen) {
       return;
     }
 
@@ -7446,7 +7499,7 @@ function bindEvents() {
     }
     clearUndoHistory();
     renderFullAuditReport(dom.qaFullReport, null);
-    const loadPromise = loadActiveScene({ preserveFrame: false });
+    const loadPromise = loadActiveScene({ preserveFrame: false, version: info?.version ?? null });
     const switchSeq = state.loadSeq;
     loadPromise
       .then(() => {
@@ -7571,6 +7624,9 @@ function bindEvents() {
   es.addEventListener('camera-updated', () => {
     state.cameraPanel?.handleServerUpdate?.();
   });
+  es.addEventListener('motion-updated', () => {
+    state.motionPanel?.handleServerUpdate?.();
+  });
   es.addEventListener('scene-created', () => {
     refreshSceneList().catch(() => {});
   });
@@ -7671,6 +7727,10 @@ function bindEvents() {
     if (state.cameraPanel) {
       state.cameraPanel.dispose();
       state.cameraPanel = null;
+    }
+    if (state.motionPanel) {
+      state.motionPanel.dispose();
+      state.motionPanel = null;
     }
     if (state.eventSource) {
       try {

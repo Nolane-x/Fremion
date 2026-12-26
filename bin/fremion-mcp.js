@@ -61,6 +61,12 @@ export const MCP_RESOURCES = Object.freeze([
     description: 'Managed Fremion projects under projects/, legacy scenes/* discovery entries, and template metadata.',
     mimeType: 'application/json',
   },
+  {
+    uri: 'fremion://character-motion',
+    name: 'Character Motion Sidecar',
+    description: 'Active scene fremion.motion/v2 sidecar, discovered StickCharacterRig rigs, constraints, layers, clips, poses, and Wave 13 seams.',
+    mimeType: 'application/json',
+  },
 ]);
 
 export const MCP_TOOLS = Object.freeze([
@@ -466,6 +472,123 @@ export const MCP_TOOLS = Object.freeze([
         outPath: { type: 'string', description: 'Optional safe relative .tar.gz output path under dist/packages/.' },
       },
       required: ['projectId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_character_get_rig',
+    description: 'List discovered StickCharacterRig actors or inspect one rig (joints, constraints, layers, clips, and Wave 13 seams).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        rigId: { type: 'string', minLength: 1, description: 'Optional rigId filter.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_character_set_pose',
+    description: 'Set bone angles, expression, or facing on a character rig, deterministically clamped by anatomical jointConstraints.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        rigId: { type: 'string', minLength: 1, description: 'Target StickCharacterRig ID.' },
+        pose: { type: 'object', description: 'Partial or full pose angles in radians.' },
+        expression: {
+          type: 'string',
+          enum: ['neutral', 'curious', 'focused', 'excited', 'shocked', 'proud', 'thinking'],
+        },
+        facing: { type: 'integer', enum: [-1, 1] },
+        fps: { type: 'integer', enum: [12, 24, 30, 45, 60] },
+        mirrorLR: { type: 'boolean', default: false, description: 'Mirror left/right limb pose angles deterministically.' },
+        space: { type: 'string', enum: ['2d', '2.5d', '3d'] },
+        lookAt: { type: 'object' },
+        ikTargets: { type: 'object' },
+      },
+      required: ['rigId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_character_add_keyframe',
+    description: 'Append a motion keyframe on a character layer at an exact integer frame with easing (never wipes existing keyframes).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        rigId: { type: 'string', minLength: 1, description: 'Target StickCharacterRig ID.' },
+        layerId: { type: 'string', minLength: 1, description: 'Optional target layer ID (defaults to layer_base).' },
+        frame: { type: 'integer', minimum: 0, description: 'Exact integer frame index.' },
+        pose: { type: 'object', description: 'Partial or full pose angles in radians.' },
+        expression: {
+          type: 'string',
+          enum: ['neutral', 'curious', 'focused', 'excited', 'shocked', 'proud', 'thinking'],
+        },
+        facing: { type: 'integer', enum: [-1, 1] },
+        easing: { type: 'string', default: 'power3.inOut' },
+        lookAt: { type: 'object' },
+        ikTargets: { type: 'object' },
+      },
+      required: ['rigId', 'frame'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_character_apply_action',
+    description: 'Append a reusable action clip instance (walk, wave, point, jump, etc.) with speed, trim, loop, reverse, blend, and weight.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        rigId: { type: 'string', minLength: 1, description: 'Target StickCharacterRig ID.' },
+        actionId: { type: 'string', minLength: 1, description: 'Built-in or library action ID.' },
+        name: { type: 'string', maxLength: 80 },
+        startFrame: { type: 'integer', minimum: 0, default: 0 },
+        durationFrames: { type: 'integer', minimum: 1 },
+        speed: { type: 'number', minimum: 0.1, maximum: 8, default: 1 },
+        trimIn: { type: 'number', minimum: 0, maximum: 0.99, default: 0 },
+        trimOut: { type: 'number', minimum: 0.01, maximum: 1, default: 1 },
+        loop: { type: 'boolean', default: false },
+        reverse: { type: 'boolean', default: false },
+        blendInFrames: { type: 'integer', minimum: 0, default: 6 },
+        blendOutFrames: { type: 'integer', minimum: 0, default: 6 },
+        weight: { type: 'number', minimum: 0, maximum: 1, default: 1 },
+        mode: { type: 'string', enum: ['override', 'additive'], default: 'override' },
+        boneGroup: { type: 'string', default: 'all' },
+      },
+      required: ['rigId', 'actionId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_character_save_pose',
+    description: 'Save a named pose to the project sidecar pose library or personal workspace pose library.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', minLength: 1, maxLength: 80 },
+        id: { type: 'string', minLength: 1, maxLength: 80 },
+        category: { type: 'string', maxLength: 48, default: 'Custom' },
+        tags: { type: 'array', items: { type: 'string' } },
+        pose: { type: 'object', description: 'Pose bone angles in radians.' },
+        expression: {
+          type: 'string',
+          enum: ['neutral', 'curious', 'focused', 'excited', 'shocked', 'proud', 'thinking'],
+          default: 'neutral',
+        },
+        scope: { type: 'string', enum: ['project', 'personal'], default: 'project' },
+      },
+      required: ['name', 'pose'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_character_capture_preview',
+    description: 'Capture a live PNG preview frame reflecting the active fremion.motion/v2 character motion sidecar.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        frame: { type: 'integer', minimum: 0, default: 0, description: 'Integer frame index to capture.' },
+        rigId: { type: 'string', minLength: 1, description: 'Optional rigId metadata tag.' },
+      },
       additionalProperties: false,
     },
   },
@@ -1011,6 +1134,72 @@ export function createMcpDispatcher(cliOpts = {}) {
         return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
       }
 
+      case 'studio_character_get_rig': {
+        const data = await studioRequest('GET', '/api/motion/rigs');
+        if (a.rigId) {
+          const rig = Array.isArray(data.rigs) ? data.rigs.find((r) => r.rigId === a.rigId) : null;
+          const character = Array.isArray(data.characters) ? data.characters.find((c) => c.rigId === a.rigId || c.id === a.rigId) : null;
+          return {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({ ...data, rig: rig || null, character: character || null, rigs: rig ? [rig] : [], characters: character ? [character] : [] }, null, 2),
+            }],
+          };
+        }
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_character_set_pose': {
+        const rid = encodeURIComponent(a.rigId);
+        const body = {};
+        for (const k of ['pose', 'expression', 'facing', 'fps', 'mirrorLR', 'space', 'lookAt', 'ikTargets']) {
+          if (a[k] !== undefined) body[k] = a[k];
+        }
+        const data = await studioRequest('POST', `/api/motion/characters/${rid}/pose`, body);
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_character_add_keyframe': {
+        const body = { rigId: a.rigId, frame: a.frame };
+        for (const k of ['layerId', 'pose', 'expression', 'facing', 'easing', 'lookAt', 'ikTargets']) {
+          if (a[k] !== undefined) body[k] = a[k];
+        }
+        const data = await studioRequest('POST', '/api/motion/keyframes', body);
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_character_apply_action': {
+        const body = { rigId: a.rigId, actionId: a.actionId };
+        for (const k of ['name', 'startFrame', 'durationFrames', 'speed', 'trimIn', 'trimOut', 'loop', 'reverse', 'blendInFrames', 'blendOutFrames', 'weight', 'mode', 'boneGroup']) {
+          if (a[k] !== undefined) body[k] = a[k];
+        }
+        const data = await studioRequest('POST', '/api/motion/clips', body);
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_character_save_pose': {
+        const body = { name: a.name, pose: a.pose, scope: a.scope || 'project' };
+        for (const k of ['id', 'category', 'tags', 'expression']) {
+          if (a[k] !== undefined) body[k] = a[k];
+        }
+        const data = await studioRequest('POST', '/api/motion/poses', body);
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_character_capture_preview': {
+        const frame = a.frame ?? 0;
+        const png = await studioRequest('POST', '/api/motion/preview.png', {
+          frame,
+          ...(a.rigId !== undefined ? { rigId: a.rigId } : {}),
+        }, { expectBinary: true });
+        return {
+          content: [
+            { type: 'image', data: png.toString('base64'), mimeType: 'image/png' },
+            { type: 'text', text: `Captured character motion preview frame ${frame}${a.rigId ? ` (rig ${a.rigId})` : ''} (${png.byteLength} bytes PNG)` },
+          ],
+        };
+      }
+
       default: {
         const err = new Error(`Unknown MCP tool "${name}"`);
         err.code = -32601;
@@ -1035,6 +1224,8 @@ export function createMcpDispatcher(cliOpts = {}) {
         return await studioRequest('GET', '/api/board');
       case 'fremion://projects':
         return await studioRequest('GET', '/api/projects');
+      case 'fremion://character-motion':
+        return await studioRequest('GET', '/api/motion');
       default: {
         const err = new Error(`Unknown resource URI "${uri}"`);
         err.code = -32002;

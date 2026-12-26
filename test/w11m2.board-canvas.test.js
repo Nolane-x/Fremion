@@ -889,13 +889,22 @@ describe('W11-M2 / ADR-050 — Interactive Infinite Board Canvas in Headless Chr
           canvas.dispatchEvent(mk('pointermove', rect.width - 10, rect.height - 10, 1));
           canvas.dispatchEvent(mk('pointerup', rect.width - 10, rect.height - 10, 0));
 
-          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', ctrlKey: true, bubbles: true, cancelable: true }));
-          await new Promise((r) => setTimeout(r, 250));
-          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }));
-          await new Promise((r) => setTimeout(r, 250));
+          const waitApi = async (predicate) => {
+            const deadline = performance.now() + 5000;
+            while (performance.now() < deadline) {
+              const res = await (await fetch('/api/board')).json();
+              const els = res.board.elements.filter((e) => !e.isDeleted);
+              if (predicate(els)) return els;
+              await new Promise((r) => setTimeout(r, 40));
+            }
+            const res = await (await fetch('/api/board')).json();
+            return res.board.elements.filter((e) => !e.isDeleted);
+          };
 
-          const after = await (await fetch('/api/board')).json();
-          const els = after.board.elements.filter((e) => !e.isDeleted);
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', ctrlKey: true, bubbles: true, cancelable: true }));
+          await waitApi((els) => els.length === 2);
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }));
+          const els = await waitApi((items) => items.some((e) => e.x > 240));
           return { count: els.length, xs: els.map((e) => e.x) };
         });
         assert.equal(afterDupNudge.count, 2, 'Ctrl+D duplicate should create a second element');

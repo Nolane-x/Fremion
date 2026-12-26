@@ -379,10 +379,15 @@ export function resolveAuthorizedSceneDir(rawScenePath, customRootOrRoots = null
   };
 }
 
+export {
+  canonicalizePath,
+};
+
 export default {
   ILLEGAL_SEGMENT_CHARS_RE,
   WINDOWS_RESERVED_BASENAME_RE,
   DEFAULT_FORBIDDEN_SEGMENTS,
+  canonicalizePath,
   normalizePathKey,
   isUnderDir,
   isStrictlyUnderDir,

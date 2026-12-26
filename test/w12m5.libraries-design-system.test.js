@@ -31,6 +31,7 @@ import {
   computeContrastRatio,
 } from '../src/studio/w12/sidecars/design-tokens-eval.js';
 import { validateContentSidecar } from '../src/studio/content-sidecar.js';
+import { canonicalizePath } from '../src/studio/w12/path-guard.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -358,7 +359,7 @@ describe('W12-M5 System 2: AssetIndexStore', () => {
       const origWriteAtomic = store._writeAtomic.bind(store);
       let writeCount = 0;
       store._writeAtomic = async (filePath, data) => {
-        if (filePath === refB) {
+        if (canonicalizePath(filePath) === canonicalizePath(refB)) {
           writeCount += 1;
           throw new Error('simulated disk failure on second ref file');
         }
@@ -735,7 +736,7 @@ describe('W12-M5 System 10: DesignSystemStore & browser-safe design-tokens-eval.
       await fs.mkdir(sceneDirInProj, { recursive: true });
       const resolvedProjDs = store._resolveFile({ scenePath: path.join(sceneDirInProj, 'ep1.js') });
       assert.equal(path.basename(resolvedProjDs), 'design-system.json');
-      assert.equal(path.dirname(resolvedProjDs), ws.projDir);
+      assert.equal(path.dirname(resolvedProjDs), canonicalizePath(ws.projDir));
 
       // M3: patching a built-in theme auto-forks cleanly instead of silently vanishing on switch
       await store.activateTheme({ projectId: 'beta' }, 'obsidian-editorial');

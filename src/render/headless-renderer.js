@@ -10,6 +10,7 @@
  */
 
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -47,6 +48,10 @@ import {
   applyCameraSidecarWithSampling,
   validateCameraSidecar,
 } from '../studio/w12/sidecars/camera-sidecar.js';
+import {
+  applyMotionSidecar,
+  validateMotionSidecar,
+} from '../studio/w12/sidecars/motion-sidecar.js';
 import {
   assertNoExtendedOrDevicePrefix,
   normalizePathKey,
@@ -319,6 +324,30 @@ function mapResolvedPathToHttp(fsPath, suffix, { repoRoot, sceneDir, whitelisted
   }
   if (isPathInside(assetsRoot, fsPath)) {
     return `/assets/${toPosix(path.relative(assetsRoot, fsPath))}${suffix}`;
+  }
+  let realFs = null;
+  try {
+    realFs = fsSync.realpathSync(fsPath);
+  } catch {
+    realFs = null;
+  }
+  if (realFs) {
+    try {
+      const realSrcRoot = fsSync.realpathSync(srcRoot);
+      if (isPathInside(realSrcRoot, realFs)) {
+        return `/src/${toPosix(path.relative(realSrcRoot, realFs))}${suffix}`;
+      }
+    } catch {
+      // Non-existent or inaccessible srcRoot; fall through cleanly.
+    }
+    try {
+      const realAssetsRoot = fsSync.realpathSync(assetsRoot);
+      if (isPathInside(realAssetsRoot, realFs)) {
+        return `/assets/${toPosix(path.relative(realAssetsRoot, realFs))}${suffix}`;
+      }
+    } catch {
+      // Non-existent or inaccessible assetsRoot; fall through cleanly.
+    }
   }
   if (sceneDir && isPathInside(sceneDir, fsPath)) {
     return `/__scene_dir/${toPosix(path.relative(sceneDir, fsPath))}${suffix}`;
@@ -841,6 +870,7 @@ async function readAndValidateSidecarFile(filePath, kind, label = `${kind} sidec
   else if (kind === 'workspace') validated = validateWorkspaceSidecar(parsed);
   else if (kind === 'designSystem') validated = validateDesignSystemDoc(parsed);
   else if (kind === 'camera') validated = validateCameraSidecar(parsed);
+  else if (kind === 'motion') validated = validateMotionSidecar(parsed);
   else validated = validateTimingsSidecar(parsed);
   const sha256 = crypto.createHash('sha256').update(rawBytes).digest('hex');
   return { path: filePath, data: validated, sha256 };
@@ -871,7 +901,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     ...(options.deferNearClip === true ? { deferNearClip: true } : {}),
   };
 
-  const kindLabel = (k) => (k === 'layout' ? 'Layout' : (k === 'content' ? 'Content' : (k === 'workspace' ? 'Workspace' : (k === 'designSystem' ? 'DesignSystem' : (k === 'camera' ? 'Camera' : 'Timings')))));
+  const kindLabel = (k) => (k === 'layout' ? 'Layout' : (k === 'content' ? 'Content' : (k === 'workspace' ? 'Workspace' : (k === 'designSystem' ? 'DesignSystem' : (k === 'camera' ? 'Camera' : (k === 'motion' ? 'Motion' : 'Timings'))))));
 
   const resolveSingle = async (kind) => {
     const explicitOpt = options[kind];
@@ -897,6 +927,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
       else if (kind === 'workspace') validated = validateWorkspaceSidecar(explicitOpt);
       else if (kind === 'designSystem') validated = validateDesignSystemDoc(explicitOpt);
       else if (kind === 'camera') validated = validateCameraSidecar(explicitOpt);
+      else if (kind === 'motion') validated = validateMotionSidecar(explicitOpt);
       else validated = validateTimingsSidecar(explicitOpt);
       const sha256 = crypto.createHash('sha256').update(JSON.stringify(validated)).digest('hex');
       return { path: null, data: validated, sha256, source: 'inline' };
@@ -1000,13 +1031,14 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     return { ...loaded, source: 'auto' };
   };
 
-  const [layoutRes, timingsRes, contentRes, workspaceRes, designSystemRes, cameraRes] = await Promise.all([
+  const [layoutRes, timingsRes, contentRes, workspaceRes, designSystemRes, cameraRes, motionRes] = await Promise.all([
     resolveSingle('layout'),
     resolveSingle('timings'),
     resolveSingle('content'),
     resolveSingle('workspace'),
     resolveSingle('designSystem'),
     resolveSingle('camera'),
+    resolveSingle('motion'),
   ]);
 
   const contentSvgXmlBySrc = contentRes.data
@@ -1038,6 +1070,10 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     cameraPath: cameraRes.path,
     cameraSha256: cameraRes.sha256,
     cameraSource: cameraRes.source,
+    motion: motionRes.data,
+    motionPath: motionRes.path,
+    motionSha256: motionRes.sha256,
+    motionSource: motionRes.source,
     contentSvgXmlBySrc,
   };
 }
@@ -1055,6 +1091,7 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
   const rawLayout = opts.layoutSidecar ?? opts.layout ?? null;
   const rawWorkspace = opts.workspaceSidecar ?? opts.workspace ?? null;
   const rawCamera = opts.cameraSidecar ?? opts.camera ?? null;
+  const rawMotion = opts.motionSidecar ?? opts.motion ?? null;
   const cameraFrame = Number.isFinite(opts.frame) ? opts.frame : 0;
   const svgXmlBySrc = opts.contentSvgXmlBySrc ?? opts.svgXmlBySrc ?? {};
 
@@ -1096,6 +1133,14 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
     }
   }
 
+  let appliedMotion = null;
+  if (rawMotion && typeof rawMotion === 'object') {
+    appliedMotion = validateMotionSidecar(rawMotion);
+    if (stage) {
+      applyMotionSidecar(stage, appliedMotion, cameraFrame, { sceneFps: stage.fps ?? 60 });
+    }
+  }
+
   let appliedCamera = null;
   if (rawCamera && typeof rawCamera === 'object') {
     appliedCamera = validateCameraSidecar(rawCamera);
@@ -1104,7 +1149,7 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
     }
   }
 
-  return { layout: appliedLayout, timings: appliedTimings, content: appliedContent, workspace: appliedWorkspace, designSystem: appliedDesignSystem, camera: appliedCamera };
+  return { layout: appliedLayout, timings: appliedTimings, content: appliedContent, workspace: appliedWorkspace, designSystem: appliedDesignSystem, camera: appliedCamera, motion: appliedMotion };
 }
 
 async function initializeHarnessInPage(cdp, {
@@ -1116,6 +1161,7 @@ async function initializeHarnessInPage(cdp, {
   workspaceSidecar = null,
   designSystemSidecar = null,
   cameraSidecar = null,
+  motionSidecar = null,
   contentSvgXmlBySrc = null,
 }) {
   await cdp.evaluate(
@@ -1134,8 +1180,9 @@ async function initializeHarnessInPage(cdp, {
       activeWorkspace,
       activeDesignSystem,
       activeCamera,
+      activeMotion,
     ) => {
-      const [{ Composition, normalizeSceneModule }, { Timeline }, { createTimelineAudioBridge }, { quantizeFrame }, contentMod, workspaceMod, designSystemMod, cameraMod, sceneMod] = await Promise.all([
+      const [{ Composition, normalizeSceneModule }, { Timeline }, { createTimelineAudioBridge }, { quantizeFrame }, contentMod, workspaceMod, designSystemMod, cameraMod, motionMod, sceneMod] = await Promise.all([
         import('/src/core/composition.js'),
         import('/src/core/timeline.js'),
         import('/src/audio/offline-mixer.js'),
@@ -1144,6 +1191,7 @@ async function initializeHarnessInPage(cdp, {
         import('/src/studio/w12/sidecars/layout-guides-eval.js'),
         import('/src/studio/w12/sidecars/design-tokens-eval.js'),
         import('/src/studio/w12/sidecars/camera-sidecar.js'),
+        import('/src/studio/w12/sidecars/motion-sidecar.js'),
         import('/__render_scene.js'),
       ]);
 
@@ -1340,8 +1388,17 @@ async function initializeHarnessInPage(cdp, {
       if (activeWorkspace && ctx.stage) {
         workspaceMod.applyWorkspaceSidecar(ctx.stage, activeWorkspace);
       }
+      if (activeMotion && ctx.stage) {
+        motionMod.applyMotionSidecar(ctx.stage, activeMotion, 0, { sceneFps: targetFps });
+      }
       if (activeCamera && ctx.stage) {
-        cameraMod.applyCameraSidecarWithSampling(ctx.stage, activeCamera, 0, comp, ctx);
+        cameraMod.applyCameraSidecarWithSampling(ctx.stage, activeCamera, 0, comp, ctx, {
+          afterRestore: () => {
+            if (activeMotion && ctx.stage) {
+              motionMod.applyMotionSidecar(ctx.stage, activeMotion, 0, { sceneFps: targetFps });
+            }
+          },
+        });
       }
 
       if (typeof document !== 'undefined' && document.fonts) {
@@ -1712,8 +1769,17 @@ async function initializeHarnessInPage(cdp, {
         const connectedBefore = countConnectedMathNodes();
 
         comp.evaluate(frame, ctx);
+        if (activeMotion && ctx.stage) {
+          motionMod.applyMotionSidecar(ctx.stage, activeMotion, frame, { sceneFps: targetFps });
+        }
         if (activeCamera && ctx.stage) {
-          cameraMod.applyCameraSidecarWithSampling(ctx.stage, activeCamera, frame, comp, ctx);
+          cameraMod.applyCameraSidecarWithSampling(ctx.stage, activeCamera, frame, comp, ctx, {
+            afterRestore: () => {
+              if (activeMotion && ctx.stage) {
+                motionMod.applyMotionSidecar(ctx.stage, activeMotion, frame, { sceneFps: targetFps });
+              }
+            },
+          });
         }
 
         let stateKey = null;
@@ -1772,8 +1838,17 @@ async function initializeHarnessInPage(cdp, {
         ) {
           invalidateStageFontBounds(ctx.stage);
           comp.evaluate(frame, ctx);
+          if (activeMotion && ctx.stage) {
+            motionMod.applyMotionSidecar(ctx.stage, activeMotion, frame, { sceneFps: targetFps });
+          }
           if (activeCamera && ctx.stage) {
-            cameraMod.applyCameraSidecarWithSampling(ctx.stage, activeCamera, frame, comp, ctx);
+            cameraMod.applyCameraSidecarWithSampling(ctx.stage, activeCamera, frame, comp, ctx, {
+              afterRestore: () => {
+                if (activeMotion && ctx.stage) {
+                  motionMod.applyMotionSidecar(ctx.stage, activeMotion, frame, { sceneFps: targetFps });
+                }
+              },
+            });
           }
           ctx.stage.renderFrame(canvasCtx, frame / targetFps, { frame });
           if (mathLayer && mathLayer.children.length > 0) void mathLayer.offsetHeight;
@@ -1804,6 +1879,7 @@ async function initializeHarnessInPage(cdp, {
     workspaceSidecar ?? null,
     designSystemSidecar ?? null,
     cameraSidecar ?? null,
+    motionSidecar ?? null,
   );
 }
 
@@ -1886,6 +1962,7 @@ async function withSceneCdpHarness(sceneDef, opts, fn) {
       workspaceSidecar: opts.workspaceSidecar ?? null,
       designSystemSidecar: opts.designSystemSidecar ?? null,
       cameraSidecar: opts.cameraSidecar ?? null,
+      motionSidecar: opts.motionSidecar ?? null,
       contentSvgXmlBySrc: opts.contentSvgXmlBySrc ?? null,
     });
     assertNoPageExceptions(cdp, 'scene setup');
@@ -2004,6 +2081,8 @@ export async function captureSceneFrames(scenePath, opts = {}) {
     designSystemPath: options.designSystemPath,
     camera: options.cameraSidecar !== undefined ? options.cameraSidecar : options.camera,
     cameraPath: options.cameraPath,
+    motion: options.motionSidecar !== undefined ? options.motionSidecar : options.motion,
+    motionPath: options.motionPath,
     deferNearClip: true,
     repoRoot: options.repoRoot ?? REPO_ROOT,
   });
@@ -2014,6 +2093,7 @@ export async function captureSceneFrames(scenePath, opts = {}) {
     workspace: resolvedSidecars.workspace,
     designSystem: resolvedSidecars.designSystem,
     camera: resolvedSidecars.camera,
+    motion: resolvedSidecars.motion,
     contentSvgXmlBySrc: options.contentSvgXmlBySrc ?? resolvedSidecars.contentSvgXmlBySrc ?? {},
   };
 
@@ -2033,6 +2113,7 @@ export async function captureSceneFrames(scenePath, opts = {}) {
       workspaceSidecar: sidecars.workspace,
       designSystemSidecar: sidecars.designSystem,
       cameraSidecar: sidecars.camera,
+      motionSidecar: sidecars.motion,
       contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
     },
     async (cdp) => {
@@ -2582,6 +2663,8 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
     designSystemPath: params?.designSystemPath ?? opts?.designSystemPath,
     camera: params?.camera ?? opts?.camera,
     cameraPath: params?.cameraPath ?? opts?.cameraPath,
+    motion: params?.motion ?? opts?.motion,
+    motionPath: params?.motionPath ?? opts?.motionPath,
     deferNearClip: true,
     repoRoot,
   });
@@ -2615,6 +2698,7 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
       workspaceSidecarSha256: sidecars.workspaceSha256 ?? null,
       designSystemSidecarSha256: sidecars.designSystemSha256 ?? null,
       cameraSidecarSha256: sidecars.cameraSha256 ?? null,
+      motionSidecarSha256: sidecars.motionSha256 ?? null,
       contentSvgXmlSha256: (() => {
         const map = sidecars.contentSvgXmlBySrc;
         if (!map || typeof map !== 'object') return null;
@@ -2960,6 +3044,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     designSystemPath: options.designSystemPath,
     camera: options.camera,
     cameraPath: options.cameraPath,
+    motion: options.motion,
+    motionPath: options.motionPath,
     deferNearClip: true,
     repoRoot: options.repoRoot ?? REPO_ROOT,
   });
@@ -3009,6 +3095,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
           workspaceSidecar: sidecars.workspace,
           designSystemSidecar: sidecars.designSystem,
           cameraSidecar: sidecars.camera,
+          motionSidecar: sidecars.motion,
           contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
         },
         async (cdp) => {
@@ -3113,6 +3200,10 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
         workspacePath: options.workspacePath,
         designSystem: options.designSystem,
         designSystemPath: options.designSystemPath,
+        camera: options.camera,
+        cameraPath: options.cameraPath,
+        motion: options.motion,
+        motionPath: options.motionPath,
       },
       effectiveProps,
       { repoRoot: options.repoRoot ?? REPO_ROOT },
@@ -3215,6 +3306,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
                 workspaceSidecar: sidecars.workspace,
                 designSystemSidecar: sidecars.designSystem,
                 cameraSidecar: sidecars.camera,
+                motionSidecar: sidecars.motion,
                 contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
               },
               async (cdp) => {

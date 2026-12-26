@@ -52,6 +52,8 @@ import { DesignSystemStore } from './w12/design-system-store.js';
 import { createLibraryRoutes } from './w12/library-routes.js';
 import { CameraSidecarStore } from './w12/camera-sidecar-store.js';
 import { createCameraRoutes } from './w12/camera-routes.js';
+import { MotionSidecarStore } from './w12/motion-sidecar-store.js';
+import { createMotionRoutes } from './w12/motion-routes.js';
 import {
   PROJECT_TEMPLATES,
   buildTemplateSceneSource,
@@ -275,8 +277,8 @@ export function resolveSidecarPath(scenePath, kind, customPath = null) {
   if (typeof scenePath !== 'string' || !scenePath.trim() || scenePath.includes('\0')) {
     throw makeHttpError(400, 'Invalid scenePath for sidecar resolution');
   }
-  if (kind !== 'layout' && kind !== 'timings' && kind !== 'content' && kind !== 'workspace' && kind !== 'design-system' && kind !== 'camera') {
-    throw new RangeError(`Sidecar kind must be "layout", "timings", "content", "workspace", "design-system", or "camera", got ${String(kind)}`);
+  if (kind !== 'layout' && kind !== 'timings' && kind !== 'content' && kind !== 'workspace' && kind !== 'design-system' && kind !== 'camera' && kind !== 'motion') {
+    throw new RangeError(`Sidecar kind must be "layout", "timings", "content", "workspace", "design-system", "camera", or "motion", got ${String(kind)}`);
   }
 
   const requiredSuffix = `.${kind}.json`;
@@ -1716,6 +1718,14 @@ export async function startStudioServer(scenePath, opts = {}) {
     queues: sharedStoreQueues,
   });
   const cameraStore = new CameraSidecarStore({
+    workspaceRoot: realRepoRoot,
+    getAllowedRoots: () => (activeState?.scenePath
+      ? [realRepoRoot, path.dirname(path.resolve(activeState.scenePath))]
+      : [realRepoRoot]),
+    queues: sharedStoreQueues,
+    withSuppressedSidecarWrite: runSuppressedSidecarWrite,
+  });
+  const motionStore = new MotionSidecarStore({
     workspaceRoot: realRepoRoot,
     getAllowedRoots: () => (activeState?.scenePath
       ? [realRepoRoot, path.dirname(path.resolve(activeState.scenePath))]
@@ -3616,6 +3626,18 @@ export async function startStudioServer(scenePath, opts = {}) {
     verifyCreatorMutation: _verifyCreatorMutation,
     verifyHumanMutation: _verifyHumanMutation,
     getActiveScenePath: () => activeState?.scenePath ?? null,
+    broadcastSse,
+  });
+
+  const handleMotionRoute = createMotionRoutes({
+    motionStore,
+    sendJson,
+    readRequestBody,
+    verifyCollabRead: _verifyCollabRead,
+    verifyCreatorMutation: _verifyCreatorMutation,
+    verifyHumanMutation: _verifyHumanMutation,
+    getActiveScenePath: () => activeState?.scenePath ?? null,
+    getActiveSceneState: () => activeState,
     broadcastSse,
   });
 
@@ -7441,6 +7463,10 @@ export async function startStudioServer(scenePath, opts = {}) {
         return;
       }
 
+      if (await handleMotionRoute(req, res, pathname)) {
+        return;
+      }
+
       if (await handleLibraryRoute(req, res, pathname, parsedUrl)) {
         return;
       }
@@ -7519,9 +7545,10 @@ export async function startStudioServer(scenePath, opts = {}) {
       const timingsBase = path.basename(resolveSidecarPath(sceneInfo.absScenePath, 'timings'));
       const contentBase = path.basename(resolveSidecarPath(sceneInfo.absScenePath, 'content'));
       const cameraBase = path.basename(resolveSidecarPath(sceneInfo.absScenePath, 'camera'));
+      const motionBase = path.basename(resolveSidecarPath(sceneInfo.absScenePath, 'motion'));
       const isCaseInsensitiveFs = process.platform === 'win32' || process.platform === 'darwin';
       const watchNames = new Set(
-        [sceneBase, layoutBase, timingsBase, contentBase, cameraBase].map((n) => (isCaseInsensitiveFs ? n.toLowerCase() : n)),
+        [sceneBase, layoutBase, timingsBase, contentBase, cameraBase, motionBase].map((n) => (isCaseInsensitiveFs ? n.toLowerCase() : n)),
       );
 
       const watcher = fsSync.watch(watchDir, { persistent: false }, (_eventType, rawFilename) => {

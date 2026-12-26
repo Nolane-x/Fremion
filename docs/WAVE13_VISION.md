@@ -101,11 +101,11 @@ Wave 12 **must** preserve the following optional, validated, round-trip-safe sch
 | Field | Type / Values | Wave 12 Contract | Wave 13 Activation |
 |---|---|---|---|
 | `space` | `'2d' \| '2.5d' \| '3d'` | Accepted & preserved (`default: '2d'`). | Unlocks 3D bone transforms & world-space contact planes. |
-| `stateMachine` | `null \| { version, states[], transitions[], inputs[], layers[] }` | Validated structure shell, persisted losslessly & round-tripped via MCP. | Executed by deterministic Rive-style state-graph runtime. |
-| `retargetSource` | `null \| { kind, sourceId, landmarkSchema, mapping, confidenceMeta }` | Stored as provenance metadata (`kind: 'manual' \| 'video-pose' \| 'motion-lib'`). | Populated by offline Video-to-Motion pipeline (MediaPipe Holistic–class landmarks). |
-| `behaviorIntent` | `null \| { mood, gazeTargetId, energy, curiosity, hesitation, personalitySeed }` | Stored & editable as director metadata; read by AI Co-Op context. | Drives Character Behavior pillar (#5) and procedural acting layers. |
-| `physicsBindings` | `[] \| [{ socket, targetId, mode, stiffness, damping, seed }]` | Validated reference list persisted cleanly. | Coupled to pre-baked XPBD/cloth/soft-body/rigid-body solvers. |
-| `jointConstraints` | `null \| { bones: { [key]: { minAngle, maxAngle, twistLimit, rule } } }` | Schema stub audited against `STICK_POSE_BONE_KEYS` in `W12-M7`. | Enforced continuously during IK, retargeting, and free acting. |
+| `stateMachine` | `null \| { id, states: [{ id, label, clipId, actionId, isInitial }], transitions: [{ id, from, to, condition, durationFrames, easing }], params: { [key]: boolean \| number \| string } }` | Validated structure shell, persisted losslessly & round-tripped via MCP. | Executed by deterministic Rive-style state-graph runtime. |
+| `retargetSource` | `null \| { kind, sourceRef, confidenceMin, fps, mapping: { [landmark]: boneOrSocket } }` | Stored as provenance metadata (`kind: 'manual' \| 'video-pose' \| 'motion-lib'`). | Populated by offline Video-to-Motion pipeline (MediaPipe Holistic–class landmarks). |
+| `behaviorIntent` | `null \| { mood, focusTargetId, energy, notes }` | Stored & editable as director metadata; read by AI Co-Op context. | Drives Character Behavior pillar (#5) and procedural acting layers. |
+| `physicsBindings` | `[] \| [{ socket, targetId, mode, stiffness, damping, seed }]` | Validated reference list persisted cleanly (`socket` in 16 `STICK_PROP_SOCKETS`, `mode`: `'follow' \| 'cloth' \| 'rigid' \| 'spring' \| 'contact'`). | Coupled to pre-baked XPBD/cloth/soft-body/rigid-body solvers. |
+| `jointConstraints` | `{ [boneKey]: { minAngle, maxAngle, twistLimit, rule } }` | All 10 `STICK_POSE_BONE_KEYS` audited in `W12-M7` (`rule`: `'hinge' \| 'ball' \| 'spine'`), clamped within `HARD_JOINT_LIMITS`. | Enforced continuously during IK, retargeting, and free acting. |
 
 ### 4.2 `fremion.camera/v1` (`<stem>.camera.json`)
 | Field | Type / Values | Wave 12 Contract | Wave 13 Activation |

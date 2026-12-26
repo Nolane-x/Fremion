@@ -1520,13 +1520,14 @@ describe('W11-M1: Studio HTTP Board REST/SSE Endpoints & Auth', () => {
   });
 });
 
-describe('W11-M1: MCP Server (`7` resources, `28` tools, storyboard + project tools)', () => {
-  it('exposes fremion://board & fremion://projects (7 resources) and 28 tools with version 1.11.0, handling live stdio + mock PNG image block', async () => {
+describe('W11-M1: MCP Server (`8` resources, `34` tools, storyboard + project + character motion tools)', () => {
+  it('exposes fremion://board, fremion://projects & fremion://character-motion (8 resources) and 34 tools with version 1.11.0, handling live stdio + mock PNG image block', async () => {
     assert.equal(MCP_SERVER_INFO.version, '1.11.0');
-    assert.equal(MCP_RESOURCES.length, 7);
+    assert.equal(MCP_RESOURCES.length, 8);
     assert.ok(MCP_RESOURCES.some((r) => r.uri === 'fremion://board'));
     assert.ok(MCP_RESOURCES.some((r) => r.uri === 'fremion://projects'));
-    assert.equal(MCP_TOOLS.length, 28);
+    assert.ok(MCP_RESOURCES.some((r) => r.uri === 'fremion://character-motion'));
+    assert.equal(MCP_TOOLS.length, 34);
     for (const name of ['studio_board_get', 'studio_board_draw', 'studio_board_capture_png', 'studio_board_compile']) {
       assert.ok(MCP_TOOLS.some((t) => t.name === name), `Missing MCP tool ${name}`);
     }
@@ -1708,9 +1709,9 @@ describe('W11-M1: MCP Server (`7` resources, `28` tools, storyboard + project to
       try {
         await rpc('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'w11m1', version: '1.0.0' } });
         const listRes = await rpc('resources/list');
-        assert.equal(listRes.result.resources.length, 7);
+        assert.equal(listRes.result.resources.length, 8);
         const listTools = await rpc('tools/list');
-        assert.equal(listTools.result.tools.length, 28);
+        assert.equal(listTools.result.tools.length, 34);
 
         const drawRes = await rpc('tools/call', {
           name: 'studio_board_draw',

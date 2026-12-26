@@ -3656,6 +3656,480 @@
   }
 }
 
+/* Wave 12 System 4 — Character Motion Designer & Interactive Rig/IK/FK Overlay (`W12-M7`, `ADR-061`) */
+.fm-w12-motion-launch-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 0 10px;
+  border-bottom: 1px solid #242429;
+  margin-bottom: 8px;
+}
+
+.fm-w12-motion-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 28;
+}
+
+.fm-w12-motion-bone {
+  stroke: #60a5fa;
+  stroke-width: 2.5;
+  stroke-dasharray: 6 3;
+  opacity: 0.92;
+  pointer-events: none;
+}
+
+.fm-w12-motion-joint {
+  fill: #18181f;
+  stroke: #f5f5f7;
+  stroke-width: 2;
+  pointer-events: none;
+}
+
+.fm-w12-motion-joint.is-root {
+  fill: #eab308;
+  stroke: #060608;
+}
+
+.fm-w12-motion-ik-handle {
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.fm-w12-motion-ik-handle:active {
+  cursor: grabbing;
+}
+
+.fm-w12-motion-ik-hit {
+  fill: rgba(234, 179, 8, 0.14);
+  stroke: rgba(234, 179, 8, 0.55);
+  stroke-width: 1.5;
+}
+
+.fm-w12-motion-ik-dot.is-hand {
+  fill: #eab308;
+  stroke: #060608;
+  stroke-width: 2;
+}
+
+.fm-w12-motion-ik-dot.is-foot {
+  fill: #60a5fa;
+  stroke: #060608;
+  stroke-width: 2;
+}
+
+.fm-w12-motion-ik-label {
+  fill: #f5f5f7;
+  stroke: #060608;
+  stroke-width: 6px;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 28px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.fm-w12-motion-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 960;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+  background: rgba(6, 6, 8, 0.78);
+}
+
+.fm-w12-motion-backdrop[hidden] {
+  display: none;
+}
+
+.fm-w12-motion-modal {
+  box-sizing: border-box;
+  max-width: min(920px, calc(100vw - 24px));
+  width: min(94vw, 920px);
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 0;
+  background: #0e0e12;
+  border: 1px solid #32323a;
+  overflow: hidden;
+}
+
+.fm-w12-motion-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid #242429;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.fm-w12-motion-title-wrap {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.fm-w12-motion-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: #f5f5f7;
+}
+
+.fm-w12-motion-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+}
+
+.fm-w12-motion-tabs .fm-w12-lib-tab {
+  font-size: 11px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.fm-w12-motion-close {
+  flex: 0 0 auto;
+  min-width: 30px;
+  padding: 4px 8px;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.fm-w12-motion-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  scrollbar-width: thin;
+  scrollbar-color: #32323a #0e0e12;
+}
+
+.fm-w12-motion-body::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.fm-w12-motion-body::-webkit-scrollbar-track {
+  background: #0e0e12;
+}
+
+.fm-w12-motion-body::-webkit-scrollbar-thumb {
+  background: #32323a;
+  border: 1px solid #0e0e12;
+}
+
+.fm-w12-motion-body::-webkit-scrollbar-thumb:hover {
+  background: #52525b;
+}
+
+.fm-w12-motion-con-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.fm-w12-motion-rig-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  background: #18181f;
+  border: 1px solid #242429;
+}
+
+.fm-w12-motion-fieldset {
+  margin: 0;
+  padding: 12px;
+  border: 1px solid #242429;
+  background: #121217;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.fm-w12-motion-legend {
+  padding: 0 6px;
+  font-size: 11px;
+  font-family: "JetBrains Mono", Consolas, monospace;
+  color: #a1a1aa;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.fm-w12-motion-grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.fm-w12-motion-grid3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.fm-w12-motion-grid4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.fm-w12-motion-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.fm-w12-motion-lbl {
+  font-size: 11px;
+  color: #a1a1aa;
+  font-weight: 500;
+}
+
+.fm-w12-motion-mono {
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 11px;
+  color: #8f8f98;
+  font-variant-numeric: tabular-nums;
+}
+
+.fm-w12-motion-badge {
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 11px;
+  color: #8f8f98;
+  border: 1px solid #242429;
+  background: #0e0e12;
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+
+.fm-w12-motion-btn-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.fm-w12-motion-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fm-w12-motion-slider-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.fm-w12-motion-range {
+  width: 100%;
+  accent-color: #eab308;
+}
+
+.fm-w12-motion-weight {
+  max-width: 110px;
+}
+
+.fm-w12-motion-con-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 74px 74px;
+  align-items: center;
+  gap: 6px;
+}
+
+.fm-w12-motion-num {
+  padding: 4px 6px;
+  font-size: 11px;
+}
+
+.fm-w12-motion-select {
+  min-width: 120px;
+  font-size: 12px;
+}
+
+.fm-w12-motion-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fm-w12-motion-item {
+  padding: 8px;
+  border: 1px solid #242429;
+  background: #18181f;
+}
+
+.fm-w12-motion-item.is-selected {
+  border-color: #eab308;
+}
+
+.fm-w12-motion-item-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fm-w12-motion-kf-row {
+  padding: 6px 8px;
+  background: #18181f;
+  border: 1px solid #242429;
+}
+
+.fm-w12-motion-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: #f5f5f7;
+}
+
+.fm-w12-motion-pose-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 8px;
+}
+
+.fm-w12-motion-pose-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  background: #18181f;
+  border: 1px solid #242429;
+}
+
+.fm-w12-motion-pose-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: #f5f5f7;
+}
+
+.fm-w12-motion-search {
+  width: 100%;
+  font-size: 12px;
+}
+
+.fm-w12-motion-w13-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: #18181f;
+  border: 1px solid #60a5fa;
+  border-left-width: 3px;
+}
+
+.fm-w12-motion-w13-badge {
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: #60a5fa;
+  white-space: nowrap;
+}
+
+.fm-w12-motion-textarea {
+  width: 100%;
+  font-size: 12px;
+  resize: vertical;
+}
+
+.fm-w12-motion-confirm-text {
+  font-size: 11px;
+  color: #f87171;
+  font-weight: 500;
+}
+
+.fm-w12-motion-empty {
+  margin: 0;
+  font-size: 12px;
+  color: #8f8f98;
+}
+
+.fm-w12-motion-weight-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fm-w12-motion-add-btn-wrap {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+@media (max-width: 820px) {
+  .fm-w12-motion-ik-label {
+    font-size: 40px;
+    stroke-width: 7px;
+  }
+  .fm-w12-motion-header {
+    gap: 6px;
+    padding: 8px 10px;
+  }
+  .fm-w12-motion-title {
+    font-size: 12px;
+  }
+  .fm-w12-motion-tabs {
+    gap: 4px;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    scrollbar-width: none;
+  }
+  .fm-w12-motion-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .fm-w12-motion-tabs .fm-w12-lib-tab {
+    padding: 4px 6px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .fm-w12-motion-grid4,
+  .fm-w12-motion-grid3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .fm-w12-motion-grid2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .fm-w12-motion-con-row {
+    grid-template-columns: minmax(0, 1fr) 68px 68px;
+  }
+  .fm-w12-motion-select {
+    min-width: 0;
+  }
+}
+
 /* Reduced Motion Accessibility */
 @media (prefers-reduced-motion: reduce) {
   .fm-home-ai-status.is-live .fm-home-ai-dot {
@@ -3672,7 +4146,9 @@
   .fm-w12-lib-tab,
   .fm-w12-asset-card,
   .fm-w12-comp-card,
-  .fm-w12-cam-preset-btn {
+  .fm-w12-cam-preset-btn,
+  .fm-w12-motion-pose-card,
+  .fm-w12-motion-item {
     transition: none;
   }
 }
