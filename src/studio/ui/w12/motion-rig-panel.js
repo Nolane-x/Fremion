@@ -143,6 +143,7 @@ export class MotionRigPanelController {
     this.renderStage = this._hasRenderStage ? opts.renderStage : (() => {});
     this.stageScaleBoxEl = opts.stageScaleBoxEl ?? document.getElementById('stage-scale-box');
     this.onStatus = opts.onStatus ?? (() => {});
+    this.onClose = typeof opts.onClose === 'function' ? opts.onClose : null;
 
     this._ac = new AbortController();
     this._isOpen = false;
@@ -843,15 +844,18 @@ export class MotionRigPanelController {
     this._closeBtn?.focus();
   }
 
-  close() {
+  close({ restoreFocus = true } = {}) {
+    if (!this._isOpen) return;
     this._isOpen = false;
     this._confirmMode = null;
     this._confirmTriggerKey = null;
     if (this._backdropEl) this._backdropEl.hidden = true;
-    if (this._restoreFocusEl && typeof this._restoreFocusEl.focus === 'function') {
-      try { this._restoreFocusEl.focus(); } catch { /* ignore */ }
-    }
+    const target = this._restoreFocusEl;
     this._restoreFocusEl = null;
+    if (restoreFocus && target && typeof target.focus === 'function' && target.isConnected) {
+      try { target.focus(); } catch { /* ignore */ }
+    }
+    this.onClose?.();
   }
 
   _switchTab(tabId) {

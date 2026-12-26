@@ -118,6 +118,12 @@ function clampInt(val, min, max) {
   return Math.max(min, Math.min(max, Math.round(n)));
 }
 
+const WORKSPACE_MODE_ORDER = ['home', 'sequence', 'board', 'stage', 'character', 'camera', 'preview', 'render'];
+const SECONDARY_WORKSPACE_MODES = new Set(['sequence', 'character', 'camera', 'render']);
+const MODE_MORE_MQL = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+  ? window.matchMedia('(max-width: 1180px)')
+  : null;
+
 const dom = {
   sceneTitle: document.getElementById('scene-title'),
   sceneSwitcher: document.getElementById('scene-switcher'),
@@ -125,9 +131,15 @@ const dom = {
   cmdPaletteBtn: document.getElementById('cmd-palette-btn'),
   workspaceModeToggle: document.getElementById('workspace-mode-toggle'),
   modeHomeBtn: document.getElementById('mode-home-btn'),
-  modeStageBtn: document.getElementById('mode-stage-btn'),
+  modeSequenceBtn: document.getElementById('mode-sequence-btn'),
   modeBoardBtn: document.getElementById('mode-board-btn'),
+  modeStageBtn: document.getElementById('mode-stage-btn'),
+  modeCharacterBtn: document.getElementById('mode-character-btn'),
+  modeCameraBtn: document.getElementById('mode-camera-btn'),
   modePreviewBtn: document.getElementById('mode-preview-btn'),
+  modeRenderBtn: document.getElementById('mode-render-btn'),
+  modeMoreBtn: document.getElementById('mode-more-btn'),
+  workspaceModeMoreMenu: document.getElementById('workspace-mode-more-menu'),
   homeWorkspace: document.getElementById('project-home-workspace'),
   workspaceMain: document.getElementById('fm-workspace-main'),
   previewWorkspace: document.getElementById('preview-workspace'),
@@ -311,6 +323,7 @@ const state = {
   activeRightTab: 'inspector',
   rightDockOpen: true,
   workspaceMode: 'stage',
+  modeBarCompact: null,
   projectHome: null,
   sequencePanel: null,
   previewTheater: null,
@@ -2712,38 +2725,203 @@ function setLeftTab(tabName) {
   updateStageScale();
 }
 
+function getModeButtonsMap() {
+  return {
+    home: dom.modeHomeBtn,
+    sequence: dom.modeSequenceBtn,
+    board: dom.modeBoardBtn,
+    stage: dom.modeStageBtn,
+    character: dom.modeCharacterBtn,
+    camera: dom.modeCameraBtn,
+    preview: dom.modePreviewBtn,
+    render: dom.modeRenderBtn,
+  };
+}
+
+function isModeMoreMenuOpen() {
+  return Boolean(dom.workspaceModeMoreMenu && !dom.workspaceModeMoreMenu.hidden);
+}
+
+function getModeMoreItems() {
+  if (!dom.workspaceModeMoreMenu) return [];
+  return Array.from(dom.workspaceModeMoreMenu.querySelectorAll('[data-workspace-mode]'));
+}
+
+function closeModeMoreMenu({ restoreFocus = false } = {}) {
+  if (dom.workspaceModeMoreMenu) {
+    dom.workspaceModeMoreMenu.hidden = true;
+  }
+  if (dom.modeMoreBtn) {
+    dom.modeMoreBtn.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && !dom.modeMoreBtn.hidden) {
+      dom.modeMoreBtn.focus();
+    }
+  }
+}
+
+function openModeMoreMenu({ focusActive = true } = {}) {
+  if (!state.modeBarCompact || !dom.workspaceModeMoreMenu || !dom.modeMoreBtn) return;
+  const items = getModeMoreItems();
+  if (!items.length) return;
+  dom.workspaceModeMoreMenu.hidden = false;
+  dom.modeMoreBtn.setAttribute('aria-expanded', 'true');
+  if (focusActive) {
+    const activeItem = items.find((el) => el.dataset.workspaceMode === state.workspaceMode) || items[0];
+    activeItem?.focus();
+  }
+}
+
+function syncModeButtonStates() {
+  const buttons = getModeButtonsMap();
+  const isCompact = Boolean(state.modeBarCompact);
+  const current = state.workspaceMode;
+  const secondaryActive = SECONDARY_WORKSPACE_MODES.has(current);
+
+  for (const mode of WORKSPACE_MODE_ORDER) {
+    const btn = buttons[mode];
+    if (!btn) continue;
+    const isAct = current === mode;
+    const inMoreMenu = isCompact && SECONDARY_WORKSPACE_MODES.has(mode);
+    btn.classList.toggle('is-active', isAct);
+    if (inMoreMenu) {
+      btn.setAttribute('role', 'menuitem');
+      btn.removeAttribute('aria-selected');
+      btn.setAttribute('tabindex', '-1');
+      if (isAct) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    } else {
+      btn.setAttribute('role', 'tab');
+      btn.removeAttribute('aria-current');
+      btn.setAttribute('aria-selected', String(isAct));
+      const fallbackTab = isCompact && secondaryActive && mode === 'home';
+      btn.setAttribute('tabindex', (isAct || fallbackTab) ? '0' : '-1');
+    }
+  }
+
+  if (dom.modeMoreBtn) {
+    dom.modeMoreBtn.classList.toggle('is-active', secondaryActive);
+  }
+}
+
+function syncModeBarOverflow({ force = false } = {}) {
+  if (!dom.workspaceModeToggle || !dom.workspaceModeMoreMenu || !dom.modeMoreBtn) return;
+  const isCompact = Boolean(MODE_MORE_MQL ? MODE_MORE_MQL.matches : window.innerWidth <= 1180);
+  if (!force && state.modeBarCompact === isCompact) {
+    syncModeButtonStates();
+    return;
+  }
+  state.modeBarCompact = isCompact;
+  const buttons = getModeButtonsMap();
+  const prevActive = document.activeElement;
+  const secondaryModeBtns = new Set([...SECONDARY_WORKSPACE_MODES].map((m) => buttons[m]).filter(Boolean));
+
+  const remapRestoreTarget = (el, panelMode) => {
+    if (!el) return el;
+    if (isCompact && secondaryModeBtns.has(el)) return dom.modeMoreBtn;
+    if (!isCompact && el === dom.modeMoreBtn) return buttons[panelMode] || dom.modeStageBtn;
+    return el;
+  };
+  if (state.sequencePanel?.isOpen) {
+    state.sequencePanel._returnFocusEl = remapRestoreTarget(state.sequencePanel._returnFocusEl, 'sequence');
+  }
+  if (state.motionPanel?.isOpen) {
+    state.motionPanel._restoreFocusEl = remapRestoreTarget(state.motionPanel._restoreFocusEl, 'character');
+  }
+  if (state.cameraPanel?.isOpen) {
+    state.cameraPanel._restoreFocusEl = remapRestoreTarget(state.cameraPanel._restoreFocusEl, 'camera');
+  }
+  if (state.renderQueuePanel?.isOpen) {
+    state.renderQueuePanel._restoreFocusEl = remapRestoreTarget(state.renderQueuePanel._restoreFocusEl, 'render');
+  }
+
+  if (isCompact) {
+    for (const mode of WORKSPACE_MODE_ORDER) {
+      const btn = buttons[mode];
+      if (!btn) continue;
+      const targetParent = SECONDARY_WORKSPACE_MODES.has(mode)
+        ? dom.workspaceModeMoreMenu
+        : dom.workspaceModeToggle;
+      targetParent.appendChild(btn);
+    }
+    dom.modeMoreBtn.hidden = false;
+  } else {
+    closeModeMoreMenu({ restoreFocus: false });
+    for (const mode of WORKSPACE_MODE_ORDER) {
+      const btn = buttons[mode];
+      if (!btn) continue;
+      dom.workspaceModeToggle.appendChild(btn);
+    }
+    dom.modeMoreBtn.hidden = true;
+    dom.workspaceModeMoreMenu.hidden = true;
+  }
+
+  syncModeButtonStates();
+
+  if (isCompact && secondaryModeBtns.has(prevActive) && !dom.modeMoreBtn.hidden) {
+    dom.modeMoreBtn.focus();
+  } else if (!isCompact && prevActive === dom.modeMoreBtn) {
+    (buttons[state.workspaceMode] || dom.modeStageBtn)?.focus();
+  } else if (!isCompact && secondaryModeBtns.has(prevActive) && !prevActive.hidden) {
+    prevActive.focus();
+  }
+}
+
+function syncSecondaryClosedToStage(mode) {
+  if (state.workspaceMode !== mode) return;
+  state.workspaceMode = 'stage';
+  document.documentElement.dataset.fmWorkspaceMode = 'stage';
+  syncModeButtonStates();
+  updateUndoRedoUi();
+}
+
+function closeSecondaryWorkspacePanels({ except = null } = {}) {
+  if (except !== 'sequence' && state.sequencePanel?.isOpen) {
+    state.sequencePanel.close({ restoreFocus: false });
+  }
+  if (except !== 'character' && state.motionPanel?.isOpen) {
+    state.motionPanel.close({ restoreFocus: false });
+  }
+  if (except !== 'camera' && state.cameraPanel?.isOpen) {
+    state.cameraPanel.close({ restoreFocus: false });
+  }
+  if (except !== 'render' && state.renderQueuePanel?.isOpen) {
+    state.renderQueuePanel.close({ restoreFocus: false });
+  }
+}
+
+function isAnyBlockingModalOpen() {
+  return Boolean(
+    state.projectHub?.isModalOpen
+    || state.boardCanvas?.isModalOpen
+    || state.contentEditor?.isAddModalOpen
+    || state.timelineEditor?.isPopoverOpen
+    || state.sequencePanel?.isOpen
+    || state.sequencePanel?.isModalOpen
+    || state.cameraPanel?.isOpen
+    || state.motionPanel?.isOpen
+    || state.renderQueuePanel?.isOpen
+    || state.assetBrowserV2?.isOpen
+    || state.componentLibrary?.isOpen
+    || state.designSystemPanel?.isOpen
+    || state.dockLayout?.isModalOpen
+    || state.projectHome?.isModalOpen
+    || document.querySelector('.fm-w12-modal-backdrop:not([hidden])'),
+  );
+}
+
 function setWorkspaceMode(mode, opts = {}) {
-  const next = mode === 'board'
-    ? 'board'
-    : (mode === 'home' ? 'home' : (mode === 'preview' ? 'preview' : 'stage'));
+  const next = WORKSPACE_MODE_ORDER.includes(mode) ? mode : 'stage';
+  closeModeMoreMenu({ restoreFocus: false });
   state.workspaceMode = next;
   document.documentElement.dataset.fmWorkspaceMode = next;
 
   const isHome = next === 'home';
   const isBoard = next === 'board';
   const isPreview = next === 'preview';
-  const isStage = next === 'stage';
+  const isSecondary = SECONDARY_WORKSPACE_MODES.has(next);
 
-  if (dom.modeHomeBtn) {
-    dom.modeHomeBtn.classList.toggle('is-active', isHome);
-    dom.modeHomeBtn.setAttribute('aria-selected', String(isHome));
-    dom.modeHomeBtn.setAttribute('tabindex', isHome ? '0' : '-1');
-  }
-  if (dom.modeStageBtn) {
-    dom.modeStageBtn.classList.toggle('is-active', isStage);
-    dom.modeStageBtn.setAttribute('aria-selected', String(isStage));
-    dom.modeStageBtn.setAttribute('tabindex', isStage ? '0' : '-1');
-  }
-  if (dom.modeBoardBtn) {
-    dom.modeBoardBtn.classList.toggle('is-active', isBoard);
-    dom.modeBoardBtn.setAttribute('aria-selected', String(isBoard));
-    dom.modeBoardBtn.setAttribute('tabindex', isBoard ? '0' : '-1');
-  }
-  if (dom.modePreviewBtn) {
-    dom.modePreviewBtn.classList.toggle('is-active', isPreview);
-    dom.modePreviewBtn.setAttribute('aria-selected', String(isPreview));
-    dom.modePreviewBtn.setAttribute('tabindex', isPreview ? '0' : '-1');
-  }
+  syncModeButtonStates();
+  closeSecondaryWorkspacePanels({ except: isSecondary ? next : null });
 
   if (isHome) {
     if (state.isPlaying) pausePlayback();
@@ -2805,6 +2983,20 @@ function setWorkspaceMode(mode, opts = {}) {
     state.minimap?.resize();
     state.minimap?.draw();
     renderCurrentFrame();
+
+    if (isSecondary) {
+      const buttons = getModeButtonsMap();
+      const restoreFocusEl = state.modeBarCompact ? dom.modeMoreBtn : (buttons[next] || null);
+      if (next === 'sequence' && !state.sequencePanel?.isOpen) {
+        state.sequencePanel?.open?.({ restoreFocusEl });
+      } else if (next === 'character' && !state.motionPanel?.isOpen) {
+        state.motionPanel?.open?.({ restoreFocusEl });
+      } else if (next === 'camera' && !state.cameraPanel?.isOpen) {
+        state.cameraPanel?.open?.({ restoreFocusEl });
+      } else if (next === 'render' && !state.renderQueuePanel?.isOpen) {
+        state.renderQueuePanel?.open?.({ restoreFocusEl });
+      }
+    }
   }
   updateUndoRedoUi();
 }
@@ -3065,6 +3257,13 @@ function buildPaletteCommands() {
         setWorkspaceMode('stage');
         state.timelineEditor?.openPanel(document.getElementById('timeline-editor-toggle-btn'));
       },
+    },
+    {
+      id: 'mode-home',
+      groupLabel: gBoard,
+      label: t('cmd.modeHome'),
+      keywords: buildBilingualKeywords('cmd.modeHome', 'home project launcher obsidian ledger du an'),
+      run: () => setWorkspaceMode('home'),
     },
     {
       id: 'mode-board',
@@ -5426,6 +5625,7 @@ function initStudioControllers() {
         state.previewTheater?.handleSequenceUpdated?.(seq?.projectId ? { projectId: seq.projectId } : {});
       },
       onStatus: (msg, isError = false) => setStatus(msg, isError),
+      onClose: () => syncSecondaryClosedToStage('sequence'),
     });
   }
 
@@ -6613,6 +6813,7 @@ function initStudioControllers() {
       renderStage: () => renderCurrentFrame(),
       stageScaleBoxEl: document.getElementById('stage-scale-box'),
       onStatus: (msg, severity) => setStatus(msg, severity === 'error'),
+      onClose: () => syncSecondaryClosedToStage('camera'),
     });
   }
 
@@ -6628,6 +6829,7 @@ function initStudioControllers() {
       renderStage: () => renderCurrentFrame(),
       stageScaleBoxEl: document.getElementById('stage-scale-box'),
       onStatus: (msg, severity) => setStatus(msg, severity === 'error'),
+      onClose: () => syncSecondaryClosedToStage('character'),
     });
   }
 
@@ -6643,6 +6845,7 @@ function initStudioControllers() {
         sections: Array.isArray(state.sceneMeta?.sections) ? state.sceneMeta.sections : [],
       }),
       onStatus: (msg, severity) => setStatus(msg, severity === 'error'),
+      onClose: () => syncSecondaryClosedToStage('render'),
     });
   }
 
@@ -6833,26 +7036,113 @@ function bindEvents() {
     state.commandPalette?.toggle();
   });
 
-  dom.modeHomeBtn?.addEventListener('click', () => setWorkspaceMode('home'));
-  dom.modeStageBtn?.addEventListener('click', () => setWorkspaceMode('stage'));
-  dom.modeBoardBtn?.addEventListener('click', () => setWorkspaceMode('board'));
-  dom.modePreviewBtn?.addEventListener('click', () => setWorkspaceMode('preview'));
+  const modeButtons = getModeButtonsMap();
+  for (const mode of WORKSPACE_MODE_ORDER) {
+    modeButtons[mode]?.addEventListener('click', () => {
+      closeModeMoreMenu({ restoreFocus: false });
+      setWorkspaceMode(mode);
+    });
+  }
+
   dom.workspaceModeToggle?.addEventListener('keydown', (ev) => {
+    if (ev.isComposing || ev.keyCode === 229) return;
     if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft' || ev.key === 'Home' || ev.key === 'End') {
+      const visibleBtns = Array.from(dom.workspaceModeToggle.querySelectorAll('[data-workspace-mode]'));
+      if (!visibleBtns.length) return;
       ev.preventDefault();
       ev.stopPropagation();
-      const order = ['home', 'stage', 'board', 'preview'];
-      const curIdx = Math.max(0, order.indexOf(state.workspaceMode));
-      let next = state.workspaceMode;
-      if (ev.key === 'Home') next = 'home';
-      else if (ev.key === 'End') next = 'preview';
-      else if (ev.key === 'ArrowRight') next = order[(curIdx + 1) % order.length];
-      else if (ev.key === 'ArrowLeft') next = order[(curIdx - 1 + order.length) % order.length];
+      const order = visibleBtns.map((el) => el.dataset.workspaceMode);
+      const focusedIdx = visibleBtns.indexOf(document.activeElement);
+      const curIdx = focusedIdx !== -1 ? focusedIdx : Math.max(0, order.indexOf(state.workspaceMode));
+      let nextIdx = curIdx;
+      if (ev.key === 'Home') nextIdx = 0;
+      else if (ev.key === 'End') nextIdx = visibleBtns.length - 1;
+      else if (ev.key === 'ArrowRight') nextIdx = (curIdx + 1) % visibleBtns.length;
+      else if (ev.key === 'ArrowLeft') nextIdx = (curIdx - 1 + visibleBtns.length) % visibleBtns.length;
+      const next = order[nextIdx];
+      visibleBtns[nextIdx]?.focus();
       setWorkspaceMode(next);
-      const btnMap = { home: dom.modeHomeBtn, stage: dom.modeStageBtn, board: dom.modeBoardBtn, preview: dom.modePreviewBtn };
-      btnMap[next]?.focus();
     }
   });
+
+  dom.modeMoreBtn?.addEventListener('click', () => {
+    if (isModeMoreMenuOpen()) {
+      closeModeMoreMenu({ restoreFocus: false });
+    } else {
+      openModeMoreMenu({ focusActive: true });
+    }
+  });
+
+  dom.modeMoreBtn?.addEventListener('keydown', (ev) => {
+    if (ev.isComposing || ev.keyCode === 229) return;
+    if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!isModeMoreMenuOpen()) {
+        openModeMoreMenu({ focusActive: true });
+      } else {
+        getModeMoreItems()[0]?.focus();
+      }
+    } else if (ev.key === 'Escape' && isModeMoreMenuOpen()) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeModeMoreMenu({ restoreFocus: true });
+    }
+  });
+
+  dom.workspaceModeMoreMenu?.addEventListener('keydown', (ev) => {
+    if (ev.isComposing || ev.keyCode === 229) return;
+    const items = getModeMoreItems();
+    if (!items.length) return;
+    const curIdx = items.indexOf(document.activeElement);
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      items[(curIdx + 1 + items.length) % items.length]?.focus();
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      items[(curIdx <= 0 ? items.length - 1 : curIdx - 1)]?.focus();
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      items[0]?.focus();
+    } else if (ev.key === 'End') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      items[items.length - 1]?.focus();
+    } else if (ev.key === 'Enter' || ev.key === ' ') {
+      const target = items[curIdx >= 0 ? curIdx : 0];
+      if (!target) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const mode = target.dataset.workspaceMode;
+      closeModeMoreMenu({ restoreFocus: false });
+      setWorkspaceMode(mode);
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeModeMoreMenu({ restoreFocus: true });
+    } else if (ev.key === 'Tab') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeModeMoreMenu({ restoreFocus: true });
+    }
+  });
+
+  const handleModeMorePointerDown = (ev) => {
+    if (!isModeMoreMenuOpen()) return;
+    const target = ev.target;
+    if (dom.modeMoreBtn?.contains(target) || dom.workspaceModeMoreMenu?.contains(target)) {
+      return;
+    }
+    closeModeMoreMenu({ restoreFocus: false });
+  };
+  document.addEventListener('pointerdown', handleModeMorePointerDown);
+
+  const handleModeMqlChange = () => syncModeBarOverflow();
+  MODE_MORE_MQL?.addEventListener?.('change', handleModeMqlChange);
+  syncModeBarOverflow({ force: true });
 
   dom.langToggleBtn?.addEventListener('click', () => {
     toggleLocale();
@@ -6868,6 +7158,20 @@ function bindEvents() {
   });
 
   dom.leftRail?.addEventListener('click', (ev) => {
+    const quickBtn = ev.target?.closest?.('[data-quick-tool]');
+    if (quickBtn) {
+      const tool = quickBtn.dataset.quickTool;
+      if (tool === 'assets-v2') {
+        state.assetBrowserV2?.open?.({ restoreFocusEl: quickBtn });
+      } else if (tool === 'components') {
+        state.componentLibrary?.open?.({ restoreFocusEl: quickBtn });
+      } else if (tool === 'design-system') {
+        state.designSystemPanel?.open?.({ restoreFocusEl: quickBtn });
+      } else if (tool === 'layouts') {
+        state.dockLayout?.open?.({ restoreFocusEl: quickBtn });
+      }
+      return;
+    }
     const btn = ev.target?.closest?.('[data-left-tab]');
     if (!btn) return;
     setLeftTab(btn.dataset.leftTab);
@@ -7065,7 +7369,7 @@ function bindEvents() {
     }
 
     if (mod && !ev.altKey && key === 'k') {
-      if (state.sequencePanel?.isOpen || state.motionPanel?.isOpen || state.renderQueuePanel?.isOpen || state.dockLayout?.isModalOpen || state.projectHome?.isModalOpen || document.querySelector('.fm-w12-modal-backdrop:not([hidden])')) {
+      if (isAnyBlockingModalOpen()) {
         ev.preventDefault();
         return;
       }
@@ -7082,8 +7386,31 @@ function bindEvents() {
       return;
     }
 
-    if (state.sequencePanel?.isOpen || state.motionPanel?.isOpen || state.renderQueuePanel?.isOpen || state.dockLayout?.isModalOpen) {
+    if (isAnyBlockingModalOpen()) {
       return;
+    }
+
+    if (ev.altKey && !mod && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) {
+      const altDigit = /^[1-8]$/.exec(rawKey);
+      if (altDigit) {
+        const tEl = ev.target?.nodeType === 1 ? ev.target : ev.target?.parentElement;
+        const inEditable = Boolean(
+          tEl && (
+            tEl.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]')
+            || tEl.isContentEditable
+          ),
+        );
+        if (!inEditable) {
+          const nextMode = WORKSPACE_MODE_ORDER[Number(altDigit[0]) - 1];
+          if (nextMode) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            closeModeMoreMenu({ restoreFocus: false });
+            setWorkspaceMode(nextMode);
+            return;
+          }
+        }
+      }
     }
 
     if (state.workspaceMode === 'home') {
@@ -7448,7 +7775,11 @@ function bindEvents() {
     const ro = new ResizeObserver(() => updateStageScale());
     ro.observe(dom.stageViewport);
   }
-  window.addEventListener('resize', updateStageScale);
+  const handleWindowResize = () => {
+    syncModeBarOverflow();
+    updateStageScale();
+  };
+  window.addEventListener('resize', handleWindowResize);
   window.addEventListener('load', updateStageScale);
 
   const es = new EventSource('/api/events');
@@ -7804,6 +8135,9 @@ function bindEvents() {
 
   const cleanup = () => {
     pausePlayback();
+    document.removeEventListener('pointerdown', handleModeMorePointerDown);
+    MODE_MORE_MQL?.removeEventListener?.('change', handleModeMqlChange);
+    window.removeEventListener('resize', handleWindowResize);
     if (state.boardCanvas) {
       state.boardCanvas.dispose();
       state.boardCanvas = null;

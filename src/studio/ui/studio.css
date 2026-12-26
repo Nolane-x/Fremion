@@ -60,7 +60,10 @@ body {
 
 /* Zone 1: Top Command Bar (44px) */
 .fm-toolbar {
+  position: relative;
+  z-index: 40;
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -76,7 +79,7 @@ body {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 1 1 0;
+  flex: 1 1 auto;
 }
 
 .fm-brand-mark {
@@ -135,6 +138,14 @@ body {
   flex-shrink: 0;
 }
 
+.fm-mode-bar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .fm-mode-toggle {
   display: inline-flex;
   align-items: center;
@@ -142,6 +153,88 @@ body {
   border: 1px solid var(--fm-border-strong);
   background: var(--fm-bg);
   flex-shrink: 0;
+}
+
+.fm-mode-more-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--fm-border-strong);
+  border-radius: 0;
+  background: var(--fm-bg);
+  color: var(--fm-ink-muted);
+  font-family: var(--fm-font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.fm-mode-more-btn:hover {
+  color: var(--fm-ink);
+  background: var(--fm-bg-subtle);
+}
+
+.fm-mode-more-btn.is-active {
+  color: var(--fm-amber);
+  border-color: var(--fm-amber);
+  background: rgba(234, 179, 8, 0.14);
+}
+
+.fm-mode-more-btn:focus-visible {
+  outline: 1.5px solid var(--fm-amber);
+  outline-offset: -1.5px;
+}
+
+.fm-mode-more-dot {
+  display: none;
+  width: 6px;
+  height: 6px;
+  background: var(--fm-amber);
+  flex-shrink: 0;
+}
+
+.fm-mode-more-btn.is-active .fm-mode-more-dot {
+  display: inline-block;
+}
+
+.fm-mode-more-caret {
+  font-size: 10px;
+  line-height: 1;
+}
+
+.fm-mode-more-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 120;
+  min-width: 164px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  background: var(--fm-bg-elevated);
+  border: 1px solid var(--fm-border-strong);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.72);
+}
+
+.fm-mode-more-menu .fm-mode-btn {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  justify-content: flex-start;
+  border-left: none;
+  font-size: 12px;
+}
+
+.fm-mode-more-menu .fm-mode-btn + .fm-mode-btn {
+  border-left: none;
+  border-top: 1px solid var(--fm-border);
 }
 
 .fm-mode-btn {
@@ -255,7 +348,7 @@ body {
   align-items: center;
   justify-content: flex-end;
   gap: 5px;
-  flex: 1 1 0;
+  flex: 0 0 auto;
   min-width: 0;
 }
 
@@ -363,6 +456,16 @@ body {
   padding: 6px 4px;
   background: var(--fm-bg-elevated);
   border-right: 1px solid var(--fm-border);
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.fm-rail-sep {
+  width: 24px;
+  height: 1px;
+  background: var(--fm-border-strong);
+  margin: 4px 0;
+  flex-shrink: 0;
 }
 
 .fm-rail-btn {
@@ -2970,15 +3073,16 @@ body {
 
 @media (max-width: 960px) {
   .fm-toolbar {
-    flex-wrap: wrap;
-    padding: 4px 8px;
-    gap: 5px;
-    min-height: 0;
+    flex-wrap: nowrap;
+    padding: 4px 6px;
+    gap: 4px;
+    min-height: 40px;
+    overflow: visible;
   }
 
   .fm-brand {
-    flex: 1 1 100%;
-    gap: 6px;
+    flex: 0 1 auto;
+    gap: 4px;
   }
 
   .fm-scene-title {
@@ -2986,11 +3090,12 @@ body {
   }
 
   .fm-scene-switcher {
-    max-width: 150px;
+    max-width: 92px;
+    min-width: 56px;
   }
 
   .fm-toolbar-center {
-    flex: 0 1 auto;
+    flex: 0 0 auto;
     min-width: 0;
     gap: 4px;
   }
@@ -3000,8 +3105,8 @@ body {
   }
 
   .fm-mode-btn {
-    padding: 0 7px;
-    font-size: 10.5px;
+    padding: 0 6px;
+    font-size: 11px;
   }
 
   .fm-presence-pill {
@@ -3011,9 +3116,9 @@ body {
   }
 
   .fm-controls {
-    flex: 1 1 auto;
-    flex-wrap: wrap;
-    gap: 4px;
+    flex: 0 1 auto;
+    flex-wrap: nowrap;
+    gap: 3px;
   }
 
   .fm-controls .fm-btn-label {
@@ -3029,10 +3134,19 @@ body {
     width: 100%;
     height: 32px;
     flex-direction: row;
+    flex-wrap: nowrap;
     justify-content: flex-start;
     padding: 2px 6px;
     border-right: none;
     border-bottom: 1px solid var(--fm-border);
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .fm-rail-sep {
+    width: 1px;
+    height: 18px;
+    margin: 0 3px;
   }
 
   .fm-rail-btn {
@@ -3041,6 +3155,7 @@ body {
     flex-direction: row;
     padding: 2px 8px;
     gap: 4px;
+    flex-shrink: 0;
   }
 
   .fm-rail-label {

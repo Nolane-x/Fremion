@@ -160,6 +160,7 @@ export class SequencePanelController {
     onPreviewSequence = async () => {},
     onStatus = () => {},
     onSequenceChanged = () => {},
+    onClose = () => {},
   } = {}) {
     this.rootEl = rootEl;
     this.panelRegistry = panelRegistry;
@@ -169,6 +170,7 @@ export class SequencePanelController {
     this.onPreviewSequence = onPreviewSequence;
     this.onStatus = onStatus;
     this.onSequenceChanged = onSequenceChanged;
+    this.onClose = onClose;
 
     this.isOpen = false;
     this.isModalOpen = false;
@@ -227,6 +229,7 @@ export class SequencePanelController {
   }
 
   close({ restoreFocus = true } = {}) {
+    const wasOpen = this.isOpen;
     this._closeModal({ restoreFocus: false });
     this.isOpen = false;
     document.removeEventListener('keydown', this._boundKeyDown, true);
@@ -234,8 +237,13 @@ export class SequencePanelController {
       this.rootEl.hidden = true;
       clearEl(this.rootEl);
     }
-    if (restoreFocus && this._returnFocusEl && typeof this._returnFocusEl.focus === 'function') {
-      try { this._returnFocusEl.focus(); } catch { /* ignore */ }
+    const target = this._returnFocusEl;
+    this._returnFocusEl = null;
+    if (restoreFocus && target && typeof target.focus === 'function' && target.isConnected) {
+      try { target.focus(); } catch { /* ignore */ }
+    }
+    if (wasOpen) {
+      this.onClose?.();
     }
   }
 
@@ -326,6 +334,9 @@ export class SequencePanelController {
   render({ focusCheckId = null } = {}) {
     if (!this.rootEl || !this.isOpen) return;
     const prevCheckId = focusCheckId || document.activeElement?.dataset?.shotCheck || null;
+    const prevModalFocus = (this.isModalOpen && this.modalEl && this.modalEl.contains(document.activeElement))
+      ? document.activeElement
+      : null;
     clearEl(this.rootEl);
 
     const shell = el('div', { className: 'fm-seq-shell', dataset: { projectId: this.projectId || '' } });
@@ -364,7 +375,6 @@ export class SequencePanelController {
     this.rootEl.appendChild(shell);
 
     if (this.isModalOpen && this.modalEl) {
-      const prevModalFocus = this.modalEl.contains(document.activeElement) ? document.activeElement : null;
       this.rootEl.appendChild(this.modalEl);
       prevModalFocus?.focus?.();
     } else if (prevCheckId) {

@@ -102,10 +102,12 @@ export class RenderQueuePanelController {
     buildHeaders = () => ({}),
     getSceneMeta = () => ({}),
     onStatus = () => {},
+    onClose = null,
   } = {}) {
     this._buildHeaders = buildHeaders;
     this._getSceneMeta = getSceneMeta;
     this._onStatus = onStatus;
+    this._onClose = typeof onClose === 'function' ? onClose : null;
 
     this.isOpen = false;
     this._activeTab = 'new';
@@ -298,7 +300,7 @@ export class RenderQueuePanelController {
     }
   }
 
-  close() {
+  close({ restoreFocus = true } = {}) {
     if (!this.isOpen) return;
     this.isOpen = false;
     this._inlineConfirm = null;
@@ -306,9 +308,10 @@ export class RenderQueuePanelController {
     window.removeEventListener('keydown', this._keyHandler, true);
     const target = this._restoreFocusEl;
     this._restoreFocusEl = null;
-    if (target && typeof target.focus === 'function' && target.isConnected) {
+    if (restoreFocus && target && typeof target.focus === 'function' && target.isConnected) {
       target.focus();
     }
+    this._onClose?.();
   }
 
   setTab(tabId) {

@@ -159,6 +159,7 @@ export class CameraPanelController {
     this.renderStage = this._hasRenderStage ? opts.renderStage : (() => {});
     this.stageScaleBoxEl = opts.stageScaleBoxEl ?? document.getElementById('stage-scale-box');
     this.onStatus = opts.onStatus ?? (() => {});
+    this.onClose = typeof opts.onClose === 'function' ? opts.onClose : null;
 
     this._ac = new AbortController();
     this._isOpen = false;
@@ -856,19 +857,22 @@ export class CameraPanelController {
     this._closeBtn?.focus();
   }
 
-  close() {
+  close({ restoreFocus = true } = {}) {
+    if (!this._isOpen) return;
     this._isOpen = false;
     this._confirmMode = null;
     this._confirmReturnFocusId = null;
     this._backdrop.hidden = true;
-    if (this._restoreFocusEl && typeof this._restoreFocusEl.focus === 'function') {
+    const target = this._restoreFocusEl;
+    this._restoreFocusEl = null;
+    if (restoreFocus && target && typeof target.focus === 'function' && target.isConnected) {
       try {
-        this._restoreFocusEl.focus();
+        target.focus();
       } catch {
         // ignore detached focus target
       }
     }
-    this._restoreFocusEl = null;
+    this.onClose?.();
   }
 
   _setTab(tabId) {

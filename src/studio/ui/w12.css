@@ -1131,7 +1131,18 @@
   }
 }
 
-/* Compact Topbar Guard for 3-tab Home|Stage|Board at <= 1360px (incl. 1280x720 desktopMode) */
+/* Responsive Topbar Budget for 8-Mode Switcher + More Menu (W12.5-M1 / ADR-064) */
+@media (max-width: 1480px) {
+  .fm-controls .fm-btn-label,
+  .fm-toolbar-center .fm-kbd {
+    display: none;
+  }
+
+  .fm-mode-btn {
+    padding: 0 7px;
+  }
+}
+
 @media (max-width: 1360px) {
   .fm-toolbar {
     gap: 6px;
@@ -1147,21 +1158,17 @@
     min-width: 68px;
   }
 
-  .fm-scene-meta {
-    margin-right: 6px;
-    font-size: 11px;
+  .fm-scene-meta,
+  #cmd-palette-btn > span {
+    display: none;
+  }
+
+  .fm-cmd-trigger {
+    padding: 0 6px;
   }
 
   .fm-toolbar-center {
-    gap: 6px;
-  }
-
-  .fm-toolbar-center .fm-kbd {
-    display: none;
-  }
-
-  .fm-controls .fm-btn-label {
-    display: none;
+    gap: 5px;
   }
 
   .fm-mode-btn {
@@ -1176,13 +1183,13 @@
   }
 }
 
-@media (max-width: 860px) {
+@media (max-width: 1180px) {
   .fm-toolbar {
     flex-wrap: nowrap;
     min-height: 40px;
     padding: 4px 6px;
     gap: 4px;
-    overflow: hidden;
+    overflow: visible;
   }
 
   .fm-brand {
@@ -1237,6 +1244,22 @@
     padding: 0 6px;
     font-size: 11px;
     white-space: nowrap;
+  }
+}
+
+@media (max-width: 860px) {
+  .fm-controls .fm-btn {
+    padding: 3px 5px;
+    font-size: 11px;
+  }
+
+  .fm-controls {
+    gap: 3px;
+  }
+
+  .fm-mode-more-btn {
+    padding: 0 6px;
+    font-size: 11px;
   }
 }
 
