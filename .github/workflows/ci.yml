@@ -420,8 +420,8 @@ jobs:
               queue.push(target);
             }
           }
-          if (visited.size < 90) {
-            throw new Error(`Expected >= 90 modules in src/index.js static graph, found ${visited.size}`);
+          if (visited.size < 91) {
+            throw new Error(`Expected >= 91 modules in src/index.js static graph, found ${visited.size}`);
           }
 
           // 3. Zero personal Windows/POSIX home path leaks across tracked source/config/docs/tests
@@ -573,7 +573,8 @@ jobs:
             test/w12m7.character-motion.test.js \
             test/w12m8.render-workspace.test.js \
             test/w13m1.sidecar-parity-foundation.test.js \
-            test/w13m2.character-rig-3d.test.js
+            test/w13m2.character-rig-3d.test.js \
+            test/w13m3.motion-state-machine.test.js
 
   linux-integration:
     name: Linux Chrome + FFmpeg Integration (ubuntu-latest / Node 22)

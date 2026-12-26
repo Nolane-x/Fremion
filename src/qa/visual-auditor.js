@@ -5292,6 +5292,7 @@ import * as StickCharacterRigMod from '/src/primitives/stick-character-rig.js';
 import * as StickKinematicsMod from '/src/primitives/stick-kinematics.js';
 import * as StickActionLibraryMod from '/src/primitives/stick-action-library.js';
 import * as CharacterRig3DMod from '/src/primitives/character-rig-3d.js';
+import * as MotionStateMachineMod from '/src/primitives/motion-state-machine.js';
 import * as SpringRibbonMod from '/src/primitives/spring-ribbon.js';
 import * as InkStrokeMod from '/src/primitives/ink-stroke.js';
 import * as TransformMatchingMathMod from '/src/primitives/transform-matching-math.js';
@@ -5361,6 +5362,7 @@ const { StickCharacterRig, STICK_POSE_BONE_KEYS, STICK_BONE_GROUPS, STICK_PROP_S
 const { VALID_CHARACTER_FPS, CHARACTER_EXPRESSIONS, validateCharacterFps, validateCharacterExpression, quantizeCharacterFrame, quantizeCharacterTime, evaluatePoseTrack, computeVolumePreservingScale, clampGroundY, normalizeFootLockConfig, solveFootLockTargets } = StickKinematicsMod;
 const { POSE_SCHEMA_VERSION, ACTION_SCHEMA_VERSION, validatePosePreset, validateActionClip, PoseActionLibrary, loadPosePreset, loadActionClip, applyPosePreset, playCharacterAction, sequenceCharacterActions } = StickActionLibraryMod;
 const { RIG_ARCHETYPE_NAMES, RIG_ARCHETYPES, JOINT_CONSTRAINT_RULES_3D, DEFAULT_JOINT_CONSTRAINTS_3D, HARD_JOINT_LIMITS_3D, CHARACTER_RIG_3D_SHADING, rig2DToWorld3D, world3DToRig2D, enforceJointConstraint3D, clampPose3D, solveTwoBoneIK3D, solveFabrikChain3D, CharacterRig3D, createCharacterRig3D } = CharacterRig3DMod;
+const { FORBIDDEN_GUARD_IDENTIFIERS, BLEND_TREE_TYPES, STATE_MACHINE_DEFAULTS, parseGuardExpression, evaluateGuardAst, compileGuardExpression, evaluateBlendTree1D, evaluateBlendTree2D, evaluateBlendTree, blendMotionLayers, MotionStateMachine, createMotionStateMachine } = MotionStateMachineMod;
 const { SpringRibbon, createVerletRibbon } = SpringRibbonMod;
 const { INK_MODES, computeVariableWidthStroke, InkStroke } = InkStrokeMod;
 const { autoInstrumentLatex, matchMathTokens, matchStructuralElements, TransformMatchingMath, MathDerivation, transformMatchingMath, indicatePart, circumscribePart } = TransformMatchingMathMod;

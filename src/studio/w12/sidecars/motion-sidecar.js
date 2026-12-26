@@ -22,6 +22,14 @@ import {
   solveTwoBoneIK,
 } from '../../../primitives/stick-character-rig.js';
 import { quantizeCharacterFrame } from '../../../primitives/stick-kinematics.js';
+import {
+  FORBIDDEN_GUARD_IDENTIFIERS,
+  BLEND_TREE_TYPES,
+  STATE_MACHINE_DEFAULTS,
+  parseGuardExpression,
+  createMotionStateMachine,
+} from '../../../primitives/motion-state-machine.js';
+import { resolveFoleyPreset } from '../../../audio/foley.js';
 
 export const MOTION_SCHEMA = 'fremion.motion/v2';
 
@@ -369,6 +377,7 @@ export const BUILTIN_MOTION_ACTIONS = Object.freeze([
 ]);
 
 const ACTION_MAP = new Map(BUILTIN_MOTION_ACTIONS.map((a) => [a.id, a]));
+const BUILTIN_ACTIONS_DICT = Object.freeze(Object.fromEntries(BUILTIN_MOTION_ACTIONS.map((a) => [a.id, a])));
 const BONE_KEY_SET = new Set(STICK_POSE_BONE_KEYS);
 const BONE_GROUP_SET = new Set(Object.keys(STICK_BONE_GROUPS));
 const SOCKET_SET = new Set(STICK_PROP_SOCKETS);
@@ -379,6 +388,11 @@ const LAYER_MODE_SET = new Set(LAYER_MODES);
 const RETARGET_KIND_SET = new Set(RETARGET_KINDS);
 const PHYSICS_MODE_SET = new Set(PHYSICS_MODES);
 const JOINT_RULE_SET = new Set(JOINT_RULES);
+const ALLOWED_RULES_BY_HARD_RULE = Object.freeze({
+  hinge: new Set(['hinge']),
+  spine: new Set(['spine', 'ball']),
+  ball: new Set(['ball']),
+});
 const POSE_SOURCE_SET = new Set(POSE_SOURCES);
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/;
@@ -401,15 +415,55 @@ const CLIP_KEYS = new Set([
   'weight', 'mode', 'boneGroup',
 ]);
 const POSE_ENTRY_KEYS = new Set(['id', 'name', 'category', 'tags', 'pose', 'expression', 'source']);
-const SM_KEYS = new Set(['id', 'states', 'transitions', 'params']);
-const SM_STATE_KEYS = new Set(['id', 'label', 'clipId', 'actionId', 'isInitial']);
-const SM_TRANS_KEYS = new Set(['id', 'from', 'to', 'condition', 'durationFrames', 'easing']);
+const SM_KEYS = new Set([
+  'id', 'states', 'transitions', 'params',
+  'enabled', 'seed', 'blendTrees', 'layers', 'triggers', 'events', 'fps', 'durationFrames',
+]);
+const SM_STATE_KEYS = new Set([
+  'id', 'label', 'clipId', 'actionId', 'isInitial',
+  'blendTreeId', 'pose', 'pose3d', 'expression', 'loop', 'speed', 'durationFrames',
+  'onEnterSfx', 'onExitSfx', 'footPlantSfx',
+]);
+const SM_TRANS_KEYS = new Set([
+  'id', 'from', 'to', 'condition', 'durationFrames', 'easing',
+  'priority', 'trigger', 'hasExitTime', 'exitTime', 'onTransitionSfx', 'interruptible',
+]);
+const SM_EVENT_KEYS = new Set(['frame', 'type', 'name', 'value']);
+const SM_LAYER_KEYS = new Set(['id', 'enabled', 'boneGroup', 'mode', 'weight', 'pose', 'pose3d', 'blendTreeId', 'clipId', 'actionId', 'expression']);
+const SM_SFX_KEYS = new Set(['preset', 'id', 'gain', 'volume', 'pitch', 'pan']);
+const SM_SFX_SCHEDULE_KEYS = new Set(['preset', 'id', 'gain', 'volume', 'pitch', 'pan', 'frames', 'u', 'intervalFrames', 'offsetFrames']);
+const FORBIDDEN_GUARD_ID_SET = new Set(FORBIDDEN_GUARD_IDENTIFIERS);
+const SM_POSE3D_CH_KEYS = new Set(['abduction', 'twist']);
+const SM_BLEND_TREE_SET = new Set(BLEND_TREE_TYPES);
 const RETARGET_KEYS = new Set(['kind', 'sourceRef', 'confidenceMin', 'fps', 'mapping']);
 const BEHAVIOR_KEYS = new Set(['mood', 'focusTargetId', 'energy', 'notes']);
 const PHYSICS_KEYS = new Set(['socket', 'targetId', 'mode', 'stiffness', 'damping', 'seed']);
 
 const BASE_RIG_SNAPSHOTS = new WeakMap();
 const SIDECAR_ACTIVE_STAGES = new WeakMap();
+const SM_MACHINE_CACHE = new Map();
+const SM_MACHINE_CACHE_MAX = 64;
+
+function stableStringify(val) {
+  if (val === null || val === undefined) return 'null';
+  const t = typeof val;
+  if (t === 'number') return Number.isFinite(val) ? String(normZero(val)) : 'null';
+  if (t === 'boolean' || t === 'string') return JSON.stringify(val);
+  if (Array.isArray(val)) {
+    return `[${val.map((item) => stableStringify(item)).join(',')}]`;
+  }
+  if (t === 'object') {
+    const keys = Object.keys(val).sort();
+    const parts = [];
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (val[k] === undefined) continue;
+      parts.push(`${JSON.stringify(k)}:${stableStringify(val[k])}`);
+    }
+    return `{${parts.join(',')}}`;
+  }
+  return 'null';
+}
 
 function nfc(v) {
   return v === undefined || v === null ? '' : String(v).normalize('NFC');
@@ -624,6 +678,13 @@ export function validateJointConstraints(raw, label = 'jointConstraints') {
     if (!JOINT_RULE_SET.has(rule)) {
       throw makeError(400, `${label}.${bone}.rule must be one of ${JOINT_RULES.join(', ')}`);
     }
+    const allowedRules = ALLOWED_RULES_BY_HARD_RULE[hard.rule];
+    if (!allowedRules || !allowedRules.has(rule)) {
+      throw makeError(
+        400,
+        `${label}.${bone}.rule "${rule}" is incompatible with "${bone}" (${hard.rule}); allowed: ${allowedRules ? [...allowedRules].join(', ') : hard.rule}`,
+      );
+    }
     out[bone] = { minAngle, maxAngle, twistLimit, rule };
   }
   return out;
@@ -686,10 +747,298 @@ function validateLookAt(raw, label = 'lookAt', { allowNullObject = false } = {})
   };
 }
 
+function assertSmIdent(raw, label, maxLen = 64) {
+  if (typeof raw !== 'string') {
+    throw makeError(400, `${label} must be a string identifier`);
+  }
+  const clean = nfc(raw).trim();
+  if (!clean) {
+    throw makeError(400, `${label} must be a non-empty string`);
+  }
+  if (clean.length > maxLen) {
+    throw makeError(400, `${label} exceeds max length ${maxLen}`);
+  }
+  if (FORBIDDEN_GUARD_ID_SET.has(clean)) {
+    throw makeError(400, `Forbidden identifier "${clean}" in ${label}`);
+  }
+  return clean;
+}
+
+function assertSmOptionalRef(raw, label, maxLen = 80) {
+  if (raw === null) return null;
+  return assertSmIdent(raw, label, maxLen);
+}
+
+function validateSmSfx(raw, label, { allowSchedule = false } = {}) {
+  if (raw === null) return null;
+  if (typeof raw === 'string') {
+    const clean = nfc(raw).trim();
+    const preset = resolveFoleyPreset(clean);
+    if (!preset) {
+      throw makeError(400, `${label} references unknown foley preset "${clean}"`);
+    }
+    return preset;
+  }
+  assertObjectWithAllowedKeys(raw, allowSchedule ? SM_SFX_SCHEDULE_KEYS : SM_SFX_KEYS, label);
+  const presetName = nfc(raw.preset ?? raw.id).trim();
+  const preset = resolveFoleyPreset(presetName);
+  if (!preset) {
+    throw makeError(400, `${label}.preset references unknown foley preset "${presetName}"`);
+  }
+  const out = { preset };
+  if (raw.gain !== undefined && raw.volume !== undefined) {
+    throw makeError(400, `${label} must not specify both "gain" and "volume"`);
+  }
+  if (raw.gain !== undefined) out.gain = assertFiniteNumber(raw.gain, `${label}.gain`, { min: 0, max: 2 });
+  if (raw.volume !== undefined) out.volume = assertFiniteNumber(raw.volume, `${label}.volume`, { min: 0, max: 2 });
+  if (raw.pitch !== undefined) out.pitch = assertFiniteNumber(raw.pitch, `${label}.pitch`, { min: 0.25, max: 4.0 });
+  if (raw.pan !== undefined) out.pan = assertFiniteNumber(raw.pan, `${label}.pan`, { min: -1, max: 1 });
+  if (allowSchedule) {
+    if (raw.frames !== undefined) {
+      if (!Array.isArray(raw.frames)) throw makeError(400, `${label}.frames must be an array`);
+      out.frames = raw.frames.map((f, i) => assertNonNegInt(f, `${label}.frames[${i}]`, 100_000));
+    }
+    if (raw.u !== undefined) {
+      if (!Array.isArray(raw.u)) throw makeError(400, `${label}.u must be an array`);
+      out.u = raw.u.map((v, i) => assertFiniteNumber(v, `${label}.u[${i}]`, { min: 0, max: 1 }));
+    }
+    if (raw.intervalFrames !== undefined) out.intervalFrames = assertPosInt(raw.intervalFrames, `${label}.intervalFrames`, 100_000);
+    if (raw.offsetFrames !== undefined) out.offsetFrames = assertNonNegInt(raw.offsetFrames, `${label}.offsetFrames`, 100_000);
+  }
+  return out;
+}
+
+function validateSmPose3d(raw, label) {
+  if (raw === null) return null;
+  assertObjectWithAllowedKeys(raw, BONE_KEY_SET, label);
+  const out = {};
+  for (const bone of Object.getOwnPropertyNames(raw)) {
+    const ch = raw[bone];
+    if (ch === undefined || ch === null) continue;
+    assertObjectWithAllowedKeys(ch, SM_POSE3D_CH_KEYS, `${label}.${bone}`);
+    const entry = {};
+    if (ch.abduction !== undefined) {
+      const abd = assertFiniteNumber(ch.abduction, `${label}.${bone}.abduction`, { min: -Math.PI, max: Math.PI });
+      if (HARD_JOINT_LIMITS[bone].rule === 'hinge' && abd !== 0) {
+        throw makeError(400, `${label}.${bone}.abduction must be 0 for hinge joint "${bone}"`);
+      }
+      entry.abduction = abd;
+    }
+    if (ch.twist !== undefined) entry.twist = assertFiniteNumber(ch.twist, `${label}.${bone}.twist`, { min: -Math.PI, max: Math.PI });
+    out[bone] = entry;
+  }
+  return out;
+}
+
+function validateSmBlendTreeItem(item, type, label) {
+  if (!isPlainObject(item)) throw makeError(400, `${label} must be a plain object`);
+  assertSafeKeysDeep(item, label);
+  const allowed = new Set(['id', 'clipId', 'actionId', 'pose', 'pose3d', 'expression', 'speed', ...(type === '1d' ? ['threshold'] : ['x', 'y'])]);
+  assertObjectWithAllowedKeys(item, allowed, label);
+  const out = {};
+  if (item.id !== undefined) out.id = assertSafeId(item.id, `${label}.id`);
+  if (item.clipId !== undefined) out.clipId = assertSmOptionalRef(item.clipId, `${label}.clipId`);
+  if (item.actionId !== undefined) out.actionId = assertSmOptionalRef(item.actionId, `${label}.actionId`);
+  if (item.pose !== undefined) out.pose = validatePose(item.pose, `${label}.pose`, { allowPartial: true });
+  if (item.pose3d !== undefined) out.pose3d = validateSmPose3d(item.pose3d, `${label}.pose3d`);
+  if (item.expression !== undefined && item.expression !== null) {
+    const cleanExpr = nfc(item.expression).trim();
+    if (!EXPRESSION_SET.has(cleanExpr)) {
+      throw makeError(400, `${label}.expression "${cleanExpr}" must be one of ${CHARACTER_EXPRESSIONS.join(', ')}`);
+    }
+    out.expression = cleanExpr;
+  }
+  if (item.speed !== undefined) out.speed = assertFiniteNumber(item.speed, `${label}.speed`, { min: 0.01, max: 16 });
+  if (type === '1d') {
+    out.threshold = assertFiniteNumber(item.threshold, `${label}.threshold`, { min: -10000, max: 10000 });
+  } else {
+    out.x = assertFiniteNumber(item.x, `${label}.x`, { min: -10000, max: 10000 });
+    out.y = assertFiniteNumber(item.y, `${label}.y`, { min: -10000, max: 10000 });
+  }
+  return out;
+}
+
+function validateSmBlendTrees(raw, label) {
+  const validateOne = (bt, btIdHint, oneLabel) => {
+    if (!isPlainObject(bt)) throw makeError(400, `${oneLabel} must be a plain object`);
+    const type = typeof bt.type === 'string' ? nfc(bt.type).trim() : '';
+    if (!SM_BLEND_TREE_SET.has(type)) {
+      throw makeError(400, `${oneLabel}.type must be one of ${BLEND_TREE_TYPES.join(', ')}`);
+    }
+    const listKey = type === '1d' ? 'stops' : 'nodes';
+    const altKey = type === '1d' ? 'nodes' : 'stops';
+    if (Object.hasOwn(bt, altKey) && bt[altKey] !== undefined) {
+      throw makeError(400, `${oneLabel} of type "${type}" must use "${listKey}", not "${altKey}"`);
+    }
+    const allowed = new Set(['id', 'type', listKey, ...(type === '1d' ? ['param', 'defaultValue'] : ['paramX', 'paramY', 'defaultX', 'defaultY'])]);
+    assertObjectWithAllowedKeys(bt, allowed, oneLabel);
+    const rawItems = bt[listKey];
+    if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 64) {
+      throw makeError(400, `${oneLabel}.${listKey} must be an array with 1..64 entries`);
+    }
+    const out = { type };
+    if (bt.id !== undefined) out.id = assertSafeId(bt.id, `${oneLabel}.id`);
+    else if (btIdHint) out.id = assertSafeId(btIdHint, `${oneLabel}.id`);
+    if (type === '1d') {
+      if (bt.param !== undefined) out.param = assertSmIdent(bt.param, `${oneLabel}.param`, 64);
+      if (bt.defaultValue !== undefined) out.defaultValue = assertFiniteNumber(bt.defaultValue, `${oneLabel}.defaultValue`);
+      out.stops = rawItems.map((it, idx) => validateSmBlendTreeItem(it, '1d', `${oneLabel}.stops[${idx}]`));
+    } else {
+      if (bt.paramX !== undefined) out.paramX = assertSmIdent(bt.paramX, `${oneLabel}.paramX`, 64);
+      if (bt.paramY !== undefined) out.paramY = assertSmIdent(bt.paramY, `${oneLabel}.paramY`, 64);
+      if (bt.defaultX !== undefined) out.defaultX = assertFiniteNumber(bt.defaultX, `${oneLabel}.defaultX`);
+      if (bt.defaultY !== undefined) out.defaultY = assertFiniteNumber(bt.defaultY, `${oneLabel}.defaultY`);
+      out.nodes = rawItems.map((it, idx) => validateSmBlendTreeItem(it, '2d', `${oneLabel}.nodes[${idx}]`));
+    }
+    return out;
+  };
+
+  if (Array.isArray(raw)) {
+    if (raw.length > 32) throw makeError(400, `${label} must have <= 32 blendTrees`);
+    const ids = new Set();
+    const out = raw.map((bt, idx) => {
+      const valid = validateOne(bt, `bt_${idx}`, `${label}[${idx}]`);
+      if (ids.has(valid.id)) throw makeError(400, `Duplicate blendTree id "${valid.id}" in ${label}`);
+      ids.add(valid.id);
+      return valid;
+    });
+    return { value: out, ids };
+  }
+  if (isPlainObject(raw)) {
+    const out = {};
+    const ids = new Set();
+    for (const k of Object.getOwnPropertyNames(raw)) {
+      if (FORBIDDEN_KEYS.has(k)) throw makeError(400, `Forbidden key "${k}" in ${label}`);
+      const safeK = assertSafeId(k, `${label}.${k}`);
+      const valid = validateOne(raw[k], safeK, `${label}.${k}`);
+      if (ids.has(valid.id)) throw makeError(400, `Duplicate blendTree id "${valid.id}" in ${label}`);
+      ids.add(valid.id);
+      out[safeK] = valid;
+    }
+    return { value: out, ids };
+  }
+  throw makeError(400, `${label} must be an array or plain object`);
+}
+
+function validateSmLayers(raw, label, blendTreeIds) {
+  if (!Array.isArray(raw) || raw.length > MAX_LAYERS_PER_CHAR) {
+    throw makeError(400, `${label} must be an array with <= ${MAX_LAYERS_PER_CHAR} items`);
+  }
+  return raw.map((layer, idx) => {
+    assertObjectWithAllowedKeys(layer, SM_LAYER_KEYS, `${label}[${idx}]`);
+    const out = {};
+    if (layer.id !== undefined) out.id = assertSafeId(layer.id, `${label}[${idx}].id`);
+    if (layer.enabled !== undefined) out.enabled = assertBoolean(layer.enabled, `${label}[${idx}].enabled`);
+    if (layer.boneGroup !== undefined) {
+      const bg = nfc(layer.boneGroup).trim();
+      if (!BONE_GROUP_SET.has(bg)) {
+        throw makeError(400, `${label}[${idx}].boneGroup "${bg}" must be one of ${Object.keys(STICK_BONE_GROUPS).join(', ')}`);
+      }
+      out.boneGroup = bg;
+    }
+    if (layer.mode !== undefined) {
+      const mode = nfc(layer.mode).trim();
+      if (!LAYER_MODE_SET.has(mode)) throw makeError(400, `${label}[${idx}].mode must be 'override' or 'additive'`);
+      out.mode = mode;
+    }
+    if (layer.weight !== undefined) out.weight = assertFiniteNumber(layer.weight, `${label}[${idx}].weight`, { min: 0, max: 1 });
+    if (layer.pose !== undefined) out.pose = validatePose(layer.pose, `${label}[${idx}].pose`, { allowPartial: true });
+    if (layer.pose3d !== undefined) out.pose3d = validateSmPose3d(layer.pose3d, `${label}[${idx}].pose3d`);
+    if (layer.blendTreeId !== undefined) {
+      if (layer.blendTreeId === null) {
+        out.blendTreeId = null;
+      } else {
+        const btid = assertSmIdent(layer.blendTreeId, `${label}[${idx}].blendTreeId`, 80);
+        if (!blendTreeIds.has(btid)) {
+          throw makeError(400, `${label}[${idx}].blendTreeId "${btid}" does not exist in blendTrees`);
+        }
+        out.blendTreeId = btid;
+      }
+    }
+    if (layer.clipId !== undefined) out.clipId = assertSmOptionalRef(layer.clipId, `${label}[${idx}].clipId`);
+    if (layer.actionId !== undefined) out.actionId = assertSmOptionalRef(layer.actionId, `${label}[${idx}].actionId`);
+    if (layer.expression !== undefined) {
+      if (layer.expression === null) {
+        out.expression = null;
+      } else {
+        const cleanExpr = nfc(layer.expression).trim();
+        if (!EXPRESSION_SET.has(cleanExpr)) {
+          throw makeError(400, `${label}[${idx}].expression "${cleanExpr}" must be one of ${CHARACTER_EXPRESSIONS.join(', ')}`);
+        }
+        out.expression = cleanExpr;
+      }
+    }
+    return out;
+  });
+}
+
+function validateSmEvents(raw, label, declaredTriggerSet = null) {
+  if (!Array.isArray(raw) || raw.length > 1024) {
+    throw makeError(400, `${label} must be an array with <= 1024 items`);
+  }
+  return raw.map((ev, idx) => {
+    assertObjectWithAllowedKeys(ev, SM_EVENT_KEYS, `${label}[${idx}]`);
+    const frame = assertNonNegInt(ev.frame, `${label}[${idx}].frame`, 10_000_000);
+    const type = typeof ev.type === 'string' ? nfc(ev.type).trim() : '';
+    if (type !== 'setParam' && type !== 'trigger') {
+      throw makeError(400, `${label}[${idx}].type must be 'setParam' or 'trigger'`);
+    }
+    const name = assertSmIdent(ev.name, `${label}[${idx}].name`, 64);
+    if (type === 'trigger' && declaredTriggerSet && !declaredTriggerSet.has(name)) {
+      throw makeError(400, `${label}[${idx}].name "${name}" is not declared in triggers`);
+    }
+    const out = { frame, type, name };
+    if (type === 'setParam') {
+      const v = ev.value;
+      if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) {
+        out.value = normZero(v);
+      } else if (typeof v === 'string') {
+        const nv = nfc(v);
+        if (nv.length > 160) {
+          throw makeError(400, `${label}[${idx}].value exceeds max string length 160`);
+        }
+        out.value = nv;
+      } else {
+        throw makeError(400, `${label}[${idx}].value must be boolean, finite number, or string`);
+      }
+    }
+    return out;
+  });
+}
+
+function validateSmTriggers(raw, label) {
+  if (!Array.isArray(raw) || raw.length > 128) {
+    throw makeError(400, `${label} must be an array with <= 128 trigger names`);
+  }
+  const seen = new Set();
+  return raw.map((t, idx) => {
+    const clean = assertSmIdent(t, `${label}[${idx}]`, 64);
+    if (seen.has(clean)) throw makeError(400, `Duplicate trigger "${clean}" in ${label}`);
+    seen.add(clean);
+    return clean;
+  });
+}
+
 export function validateStateMachine(raw, label = 'stateMachine') {
   if (raw === undefined || raw === null) return null;
   assertObjectWithAllowedKeys(raw, SM_KEYS, label);
   const id = assertSafeId(raw.id || 'sm_main', `${label}.id`);
+
+  let validatedBlendTrees;
+  let blendTreeIds = new Set();
+  if (raw.blendTrees !== undefined) {
+    const btRes = validateSmBlendTrees(raw.blendTrees, `${label}.blendTrees`);
+    validatedBlendTrees = btRes.value;
+    blendTreeIds = btRes.ids;
+  }
+
+  let validatedTriggers;
+  let declaredTriggerSet = null;
+  if (raw.triggers !== undefined) {
+    validatedTriggers = validateSmTriggers(raw.triggers, `${label}.triggers`);
+    declaredTriggerSet = new Set(validatedTriggers);
+  }
+
   const statesRaw = raw.states === undefined ? [] : raw.states;
   if (!Array.isArray(statesRaw) || statesRaw.length > MAX_STATE_MACHINE_STATES) {
     throw makeError(400, `${label}.states must be an array with <= ${MAX_STATE_MACHINE_STATES} items`);
@@ -700,13 +1049,50 @@ export function validateStateMachine(raw, label = 'stateMachine') {
     const sid = assertSafeId(st.id, `${label}.states[${idx}].id`);
     if (stateIds.has(sid)) throw makeError(400, `Duplicate stateMachine state id "${sid}"`);
     stateIds.add(sid);
-    return {
+    const outState = {
       id: sid,
       label: nfc(st.label ?? sid).trim().slice(0, 80) || sid,
-      clipId: st.clipId !== undefined && st.clipId !== null ? nfc(st.clipId).trim().slice(0, 80) : null,
-      actionId: st.actionId !== undefined && st.actionId !== null ? nfc(st.actionId).trim().slice(0, 80) : null,
+      clipId: st.clipId !== undefined && st.clipId !== null ? assertSmIdent(st.clipId, `${label}.states[${idx}].clipId`, 80) : null,
+      actionId: st.actionId !== undefined && st.actionId !== null ? assertSmIdent(st.actionId, `${label}.states[${idx}].actionId`, 80) : null,
       isInitial: st.isInitial === true,
     };
+    if (st.blendTreeId !== undefined) {
+      if (st.blendTreeId === null) {
+        outState.blendTreeId = null;
+      } else {
+        const btid = assertSmIdent(st.blendTreeId, `${label}.states[${idx}].blendTreeId`, 80);
+        if (!blendTreeIds.has(btid)) {
+          throw makeError(400, `${label}.states[${idx}].blendTreeId "${btid}" does not exist in blendTrees`);
+        }
+        outState.blendTreeId = btid;
+      }
+    }
+    if (st.pose !== undefined) {
+      outState.pose = validatePose(st.pose, `${label}.states[${idx}].pose`, { allowPartial: true });
+    }
+    if (st.pose3d !== undefined) {
+      outState.pose3d = validateSmPose3d(st.pose3d, `${label}.states[${idx}].pose3d`);
+    }
+    if (st.expression !== undefined) {
+      if (st.expression === null) {
+        outState.expression = null;
+      } else {
+        const cleanExpr = nfc(st.expression).trim();
+        if (!EXPRESSION_SET.has(cleanExpr)) {
+          throw makeError(400, `${label}.states[${idx}].expression "${cleanExpr}" must be one of ${CHARACTER_EXPRESSIONS.join(', ')}`);
+        }
+        outState.expression = cleanExpr;
+      }
+    }
+    if (st.loop !== undefined) outState.loop = assertBoolean(st.loop, `${label}.states[${idx}].loop`);
+    if (st.speed !== undefined) outState.speed = assertFiniteNumber(st.speed, `${label}.states[${idx}].speed`, { min: 0.01, max: 16 });
+    if (st.durationFrames !== undefined) {
+      outState.durationFrames = st.durationFrames === null ? null : assertPosInt(st.durationFrames, `${label}.states[${idx}].durationFrames`, 100_000);
+    }
+    if (st.onEnterSfx !== undefined) outState.onEnterSfx = validateSmSfx(st.onEnterSfx, `${label}.states[${idx}].onEnterSfx`);
+    if (st.onExitSfx !== undefined) outState.onExitSfx = validateSmSfx(st.onExitSfx, `${label}.states[${idx}].onExitSfx`);
+    if (st.footPlantSfx !== undefined) outState.footPlantSfx = validateSmSfx(st.footPlantSfx, `${label}.states[${idx}].footPlantSfx`, { allowSchedule: true });
+    return outState;
   });
 
   const transRaw = raw.transitions === undefined ? [] : raw.transitions;
@@ -719,19 +1105,54 @@ export function validateStateMachine(raw, label = 'stateMachine') {
     const tid = assertSafeId(tr.id, `${label}.transitions[${idx}].id`);
     if (transIds.has(tid)) throw makeError(400, `Duplicate stateMachine transition id "${tid}"`);
     transIds.add(tid);
-    const from = assertSafeId(tr.from, `${label}.transitions[${idx}].from`);
+    const from = tr.from === '*' ? '*' : assertSafeId(tr.from, `${label}.transitions[${idx}].from`);
     const to = assertSafeId(tr.to, `${label}.transitions[${idx}].to`);
-    if (!stateIds.has(from) || !stateIds.has(to)) {
+    if ((from !== '*' && !stateIds.has(from)) || !stateIds.has(to)) {
       throw makeError(400, `${label}.transitions[${idx}] references unknown state (${from} -> ${to})`);
     }
-    return {
+    if (tr.condition !== undefined && tr.condition !== null && typeof tr.condition !== 'string') {
+      throw makeError(400, `${label}.transitions[${idx}].condition must be a string`);
+    }
+    const condition = tr.condition === undefined || tr.condition === null ? '' : nfc(tr.condition).trim();
+    if (condition.length > 0) {
+      try {
+        parseGuardExpression(condition);
+      } catch (err) {
+        throw makeError(400, `Invalid guard expression in ${label}.transitions[${idx}].condition: ${err.message}`);
+      }
+    }
+    const outTrans = {
       id: tid,
       from,
       to,
-      condition: nfc(tr.condition ?? '').trim().slice(0, 200),
+      condition,
       durationFrames: tr.durationFrames !== undefined ? assertNonNegInt(tr.durationFrames, `${label}.transitions[${idx}].durationFrames`, 3600) : 12,
       easing: tr.easing !== undefined ? assertEasingName(tr.easing, `${label}.transitions[${idx}].easing`) : 'power3.inOut',
     };
+    if (tr.priority !== undefined) outTrans.priority = assertFiniteNumber(tr.priority, `${label}.transitions[${idx}].priority`, { min: -10000, max: 10000 });
+    if (tr.trigger !== undefined) {
+      if (tr.trigger === null) {
+        outTrans.trigger = null;
+      } else if (typeof tr.trigger !== 'string') {
+        throw makeError(400, `${label}.transitions[${idx}].trigger must be a string or null`);
+      } else {
+        const trimmedTrigger = nfc(tr.trigger).trim();
+        if (trimmedTrigger === '') {
+          outTrans.trigger = null;
+        } else {
+          const validTrigger = assertSmIdent(trimmedTrigger, `${label}.transitions[${idx}].trigger`, 64);
+          if (declaredTriggerSet && !declaredTriggerSet.has(validTrigger)) {
+            throw makeError(400, `${label}.transitions[${idx}].trigger "${validTrigger}" is not declared in triggers`);
+          }
+          outTrans.trigger = validTrigger;
+        }
+      }
+    }
+    if (tr.hasExitTime !== undefined) outTrans.hasExitTime = assertBoolean(tr.hasExitTime, `${label}.transitions[${idx}].hasExitTime`);
+    if (tr.exitTime !== undefined) outTrans.exitTime = assertFiniteNumber(tr.exitTime, `${label}.transitions[${idx}].exitTime`, { min: 0, max: 1 });
+    if (tr.onTransitionSfx !== undefined) outTrans.onTransitionSfx = validateSmSfx(tr.onTransitionSfx, `${label}.transitions[${idx}].onTransitionSfx`);
+    if (tr.interruptible !== undefined) outTrans.interruptible = assertBoolean(tr.interruptible, `${label}.transitions[${idx}].interruptible`);
+    return outTrans;
   });
 
   const params = {};
@@ -740,16 +1161,35 @@ export function validateStateMachine(raw, label = 'stateMachine') {
       throw makeError(400, `${label}.params must be a plain object`);
     }
     for (const k of Object.getOwnPropertyNames(raw.params)) {
-      if (FORBIDDEN_KEYS.has(k)) throw makeError(400, `Forbidden key "${k}" in ${label}.params`);
+      const cleanKey = assertSmIdent(k, `${label}.params.${k}`, 64);
+      if (Object.hasOwn(params, cleanKey)) {
+        throw makeError(400, `Duplicate trimmed param key "${cleanKey}" in ${label}.params`);
+      }
       const v = raw.params[k];
-      if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) || typeof v === 'string') {
-        params[nfc(k).slice(0, 64)] = typeof v === 'string' ? nfc(v).slice(0, 160) : normZero(v);
+      if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) {
+        params[cleanKey] = normZero(v);
+      } else if (typeof v === 'string') {
+        const nv = nfc(v);
+        if (nv.length > 160) {
+          throw makeError(400, `${label}.params.${cleanKey} exceeds max string length 160`);
+        }
+        params[cleanKey] = nv;
       } else {
-        throw makeError(400, `${label}.params.${k} must be boolean, finite number, or string`);
+        throw makeError(400, `${label}.params.${cleanKey} must be boolean, finite number, or string`);
       }
     }
   }
-  return { id, states, transitions, params };
+
+  const out = { id, states, transitions, params };
+  if (raw.enabled !== undefined) out.enabled = assertBoolean(raw.enabled, `${label}.enabled`);
+  if (raw.seed !== undefined) out.seed = assertNonNegInt(raw.seed, `${label}.seed`, 4_294_967_295);
+  if (raw.blendTrees !== undefined) out.blendTrees = validatedBlendTrees;
+  if (raw.layers !== undefined) out.layers = validateSmLayers(raw.layers, `${label}.layers`, blendTreeIds);
+  if (raw.triggers !== undefined) out.triggers = validatedTriggers;
+  if (raw.events !== undefined) out.events = validateSmEvents(raw.events, `${label}.events`, declaredTriggerSet);
+  if (raw.fps !== undefined) out.fps = assertFiniteNumber(raw.fps, `${label}.fps`, { min: 1, max: 240 });
+  if (raw.durationFrames !== undefined) out.durationFrames = assertPosInt(raw.durationFrames, `${label}.durationFrames`, 1_000_000);
+  return out;
 }
 
 export function validateRetargetSource(raw, label = 'retargetSource') {
@@ -1240,6 +1680,72 @@ function applyWeightedPose(targetPose, sourcePose, weight, mode, boneGroup, base
   }
 }
 
+function evaluateCharacterStateMachine(charDoc, qFrame, sceneFps, explicitDurationFrames) {
+  const sm = charDoc.stateMachine;
+  const smFps = Number.isFinite(sm.fps) && sm.fps > 0 ? sm.fps : sceneFps;
+  const defaultSpan = STATE_MACHINE_DEFAULTS.durationFrames;
+  const effDuration = Number.isInteger(explicitDurationFrames) && explicitDurationFrames >= 1
+    ? explicitDurationFrames
+    : (Number.isInteger(sm.durationFrames) && sm.durationFrames >= 1
+      ? sm.durationFrames
+      : Math.max(defaultSpan, Math.ceil((qFrame + 1) / defaultSpan) * defaultSpan));
+  const clips = Array.isArray(charDoc.clips) ? charDoc.clips : [];
+  const sig = stableStringify({
+    sm,
+    sceneFps: smFps,
+    durationFrames: effDuration,
+    jointConstraints: charDoc.jointConstraints ?? null,
+    clips,
+    basePose: charDoc.basePose ?? null,
+  });
+
+  let machine = SM_MACHINE_CACHE.get(sig);
+  if (machine) {
+    // Refresh LRU recency order on cache hit.
+    SM_MACHINE_CACHE.delete(sig);
+    SM_MACHINE_CACHE.set(sig, machine);
+  } else {
+    const clipMap = new Map(clips.filter(Boolean).map((c) => [c.id, c]));
+    const clipResolver = (clipId, localFrame, ctx) => {
+      const clip = clipMap.get(clipId);
+      if (!clip) return null;
+      if (clip.enabled === false || clip.weight <= 0) {
+        return { pose: null, pose3d: null, expression: null, skipped: true };
+      }
+      const actionDef = ACTION_MAP.get(clip.actionId);
+      if (!actionDef) return null;
+      const effDur = Math.max(1, clip.durationFrames ?? actionDef.defaultDurationFrames ?? 60);
+      const speed = (clip.speed ?? 1) * (ctx?.speed ?? 1);
+      const loop = ctx?.loop === false
+        ? false
+        : (clip.loop !== undefined ? Boolean(clip.loop) : Boolean(ctx?.loop ?? true));
+      let rawU = (localFrame * speed) / effDur;
+      rawU = loop ? (rawU - Math.floor(rawU)) : clamp(rawU, 0, 1);
+      if (clip.reverse) rawU = 1 - rawU;
+      const trimIn = clamp(clip.trimIn ?? 0, 0, 0.99);
+      const trimOut = clamp(clip.trimOut ?? 1, trimIn + 0.01, 1);
+      return sampleActionAtU(actionDef, lerp(trimIn, trimOut, rawU));
+    };
+
+    machine = createMotionStateMachine({
+      ...sm,
+      fps: smFps,
+      durationFrames: effDuration,
+      actions: BUILTIN_ACTIONS_DICT,
+      clips: clipResolver,
+      jointConstraints: charDoc.jointConstraints ?? null,
+    });
+    machine.bake();
+    SM_MACHINE_CACHE.set(sig, machine);
+    if (SM_MACHINE_CACHE.size > SM_MACHINE_CACHE_MAX) {
+      const oldestKey = SM_MACHINE_CACHE.keys().next().value;
+      SM_MACHINE_CACHE.delete(oldestKey);
+    }
+  }
+
+  return machine.evaluateAtFrame(qFrame);
+}
+
 /**
  * Pure integer-frame character motion evaluator.
  * Strictly zero mutable state / frame-order accumulators -> forward & backward seek are bit-identical!
@@ -1308,6 +1814,29 @@ export function evaluateMotionCharacterAtFrame(charDoc, frame = 0, opts = {}) {
     if (clip.mode === 'override' && effW >= 0.5 && sample.expression) {
       if (sample.expression !== 'neutral' || expression !== 'neutral') {
         expression = sample.expression;
+        expressionOverridden = true;
+      }
+    }
+  }
+
+  // 1.5. Evaluate optional Wave 13 MotionStateMachine when explicitly enabled
+  if (
+    charDoc.stateMachine
+    && charDoc.stateMachine.enabled === true
+    && Array.isArray(charDoc.stateMachine.states)
+    && charDoc.stateMachine.states.length > 0
+  ) {
+    const smRes = evaluateCharacterStateMachine(charDoc, qFrame, sceneFps, opts.durationFrames);
+    if (smRes.hasExplicitPose !== false) {
+      for (const bone of STICK_POSE_BONE_KEYS) {
+        if (Number.isFinite(smRes.pose[bone])) {
+          pose[bone] = normZero(smRes.pose[bone]);
+        }
+      }
+    }
+    if (smRes.hasExplicitExpression !== false && smRes.expression && EXPRESSION_SET.has(smRes.expression)) {
+      if (smRes.expression !== 'neutral' || expression !== 'neutral') {
+        expression = smRes.expression;
         expressionOverridden = true;
       }
     }
@@ -1649,6 +2178,13 @@ export function applyMotionSidecar(stage, doc, frame = 0, opts = {}) {
   const rigs = collectStageRigNodes(stage);
   const applied = [];
 
+  const stageDuration = [
+    opts.durationFrames,
+    stage?.durationInFrames,
+    stage?.timeline?.durationInFrames,
+    stage?.meta?.durationFrames,
+  ].find((v) => Number.isInteger(v) && v >= 1);
+
   for (const rig of rigs) {
     const rid = nfc(rig.id);
     const altId = nfc(rig.meta?.fremion?.nodeId);
@@ -1662,6 +2198,7 @@ export function applyMotionSidecar(stage, doc, frame = 0, opts = {}) {
     const snap = BASE_RIG_SNAPSHOTS.get(rig);
     const evalRes = evaluateMotionCharacterAtFrame(charDoc, frame, {
       sceneFps: opts.sceneFps ?? stage.fps ?? 60,
+      ...(stageDuration !== undefined ? { durationFrames: stageDuration } : {}),
     });
     if (!evalRes.active) {
       restoreRigBase(rig);

@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 89 M2-M5 + Wave 2-13 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 90 M2-M5 + Wave 2-13 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,7 +53,7 @@ test('src/index.js re-exports every public named symbol from all 89 M2-M5 + Wave
     }
   }
 
-  assert.equal(moduleCount, 89, `Expected 89 modules across M2-M5 and Wave 2-13, found ${moduleCount}`);
+  assert.equal(moduleCount, 90, `Expected 90 modules across M2-M5 and Wave 2-13, found ${moduleCount}`);
   assert.ok(expectedExports.size >= 200, `Expected >= 200 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
@@ -134,6 +134,10 @@ test('src/index.js re-exports every public named symbol from all 89 M2-M5 + Wave
     'HARD_JOINT_LIMITS_3D', 'CHARACTER_RIG_3D_SHADING', 'rig2DToWorld3D', 'world3DToRig2D',
     'enforceJointConstraint3D', 'clampPose3D', 'solveTwoBoneIK3D', 'solveFabrikChain3D',
     'CharacterRig3D', 'createCharacterRig3D',
+    'FORBIDDEN_GUARD_IDENTIFIERS', 'BLEND_TREE_TYPES', 'STATE_MACHINE_DEFAULTS',
+    'parseGuardExpression', 'evaluateGuardAst', 'compileGuardExpression',
+    'evaluateBlendTree1D', 'evaluateBlendTree2D', 'evaluateBlendTree',
+    'blendMotionLayers', 'MotionStateMachine', 'createMotionStateMachine',
     'SpringRibbon', 'createVerletRibbon',
     'INK_MODES', 'computeVariableWidthStroke', 'InkStroke',
     'autoInstrumentLatex', 'matchMathTokens', 'matchStructuralElements', 'TransformMatchingMath', 'MathDerivation', 'transformMatchingMath', 'indicatePart', 'circumscribePart',
@@ -226,7 +230,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 90, `Expected >= 90 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 91, `Expected >= 91 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {
