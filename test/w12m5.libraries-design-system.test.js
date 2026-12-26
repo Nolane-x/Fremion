@@ -753,11 +753,13 @@ describe('W12-M5 System 10: DesignSystemStore & browser-safe design-tokens-eval.
     }
   });
 
-  it('wires designSystemSidecarSha256 cleanly in headless-renderer.js', async () => {
+  it('wires designSystemSidecarSha256 cleanly in headless-renderer.js via sidecar-pipeline.js', async () => {
     const rendererSrc = await fs.readFile(path.join(REPO_ROOT, 'src/render/headless-renderer.js'), 'utf8');
+    const pipelineSrc = await fs.readFile(path.join(REPO_ROOT, 'src/studio/w12/sidecars/sidecar-pipeline.js'), 'utf8');
     assert.ok(rendererSrc.includes('designSystemSidecarSha256'));
-    assert.ok(rendererSrc.includes('applyDesignSystemSidecar'));
-    assert.ok(rendererSrc.includes('/src/studio/w12/sidecars/design-tokens-eval.js'));
+    assert.ok(rendererSrc.includes('/src/studio/w12/sidecars/sidecar-pipeline.js'));
+    assert.ok(pipelineSrc.includes('applyDesignSystemSidecar'));
+    assert.ok(pipelineSrc.includes('./design-tokens-eval.js'));
   });
 
   it('enforces recursive UI static hygiene on all new W12-M5 UI modules', async () => {
