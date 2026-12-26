@@ -27,7 +27,14 @@ export { DESIGN_SYSTEM_SCHEMA };
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const FORBIDDEN_CASE_SEGMENTS = new Set(['.fremion', 'fremion.project.json']);
-const WINDOWS_RESERVED_RE = /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]|CONIN\$|CONOUT\$|CLOCK\$)(?:\s*\.|\s*$)/i;
+import {
+  ILLEGAL_SEGMENT_CHARS_RE,
+  WINDOWS_RESERVED_BASENAME_RE,
+  isUnderDir,
+  isStrictlyUnderDir,
+  assertNoSymlinkOrHardlink as _assertNoSymlinkOrHardlink,
+  resolveAuthorizedSceneDir,
+} from './path-guard.js';
 const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/;
 const MAX_DS_BYTES = 2 * 1024 * 1024;
 
@@ -47,25 +54,8 @@ function isPlainObject(val) {
   return proto === Object.prototype || proto === null;
 }
 
-function normalizeKey(p) {
-  const abs = path.resolve(p);
-  return (process.platform === 'win32' || process.platform === 'darwin') ? abs.toLowerCase() : abs;
-}
-
-function isUnderDir(target, baseDir) {
-  const nt = normalizeKey(target);
-  const nb = normalizeKey(baseDir);
-  if (nt === nb) return true;
-  const sep = nb.endsWith(path.sep) ? '' : path.sep;
-  return nt.startsWith(nb + sep);
-}
-
-function isStrictlyUnderDir(target, baseDir) {
-  const nt = normalizeKey(target);
-  const nb = normalizeKey(baseDir);
-  if (nt === nb) return false;
-  const sep = nb.endsWith(path.sep) ? '' : path.sep;
-  return nt.startsWith(nb + sep);
+function assertNoSymlinkOrHardlink(absPath, stopDir = null) {
+  return _assertNoSymlinkOrHardlink(absPath, stopDir, 'design system path');
 }
 
 function assertSafeProjectId(rawProjectId) {
@@ -81,62 +71,13 @@ function assertSafeProjectId(rawProjectId) {
   if (projectId.includes('/') || projectId.includes('\\') || projectId.includes('\0')) {
     throw makeError(403, 'Invalid projectId');
   }
-  if (/[<>:"|?*\x00-\x1f]/.test(projectId)) {
+  if (ILLEGAL_SEGMENT_CHARS_RE.test(projectId) || /[\x00-\x1f]/.test(projectId)) {
     throw makeError(400, `Illegal characters in projectId "${projectId}"`);
   }
-  if (WINDOWS_RESERVED_RE.test(projectId) || FORBIDDEN_CASE_SEGMENTS.has(projectId.toLowerCase())) {
+  if (WINDOWS_RESERVED_BASENAME_RE.test(projectId) || FORBIDDEN_CASE_SEGMENTS.has(projectId.toLowerCase())) {
     throw makeError(403, 'Forbidden projectId');
   }
   return projectId;
-}
-
-function validateRawSegments(rawPath, label = 'path') {
-  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
-    throw makeError(400, `Invalid ${label}`);
-  }
-  if (/^[a-zA-Z]:(?![\\/])/.test(rawPath)) throw makeError(403, `Forbidden drive-relative ${label}`);
-  if (/%2e%2e|%00/i.test(rawPath)) throw makeError(403, `Forbidden encoded traversal in ${label}`);
-  const stripped = rawPath.replace(/^[a-zA-Z]:[\\/]/, '').replace(/^\\\\[^\\/]+[\\/][^\\/]+/, '');
-  for (const seg of stripped.split(/[\\/]+/)) {
-    if (!seg) continue;
-    if (seg === '..') throw makeError(403, `Forbidden path traversal in ${label}`);
-    if (seg.includes(':')) throw makeError(403, `Forbidden NTFS ADS in ${label}`);
-    if (WINDOWS_RESERVED_RE.test(seg)) throw makeError(403, `Forbidden reserved segment "${seg}"`);
-    if (FORBIDDEN_CASE_SEGMENTS.has(seg.toLowerCase())) throw makeError(403, `Forbidden protected segment "${seg}"`);
-    if (seg !== '.' && (seg.endsWith('.') || seg.endsWith(' '))) {
-      throw makeError(403, `Forbidden trailing dot or space in "${seg}"`);
-    }
-  }
-}
-
-function assertNoSymlinkOrHardlink(absPath, stopDir = null) {
-  const normStop = stopDir ? normalizeKey(stopDir) : null;
-  const chain = [];
-  let cur = path.resolve(absPath);
-  while (true) {
-    chain.push(cur);
-    if (normStop && normalizeKey(cur) === normStop) break;
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
-  chain.reverse();
-  for (let i = 0; i < chain.length; i += 1) {
-    const segPath = chain[i];
-    let st;
-    try {
-      st = fsSync.lstatSync(segPath);
-    } catch (err) {
-      if (err?.code === 'ENOENT') continue;
-      throw err;
-    }
-    if (st.isSymbolicLink()) {
-      throw makeError(403, `Symlinks are forbidden for design system path: ${path.basename(segPath)}`);
-    }
-    if (i === chain.length - 1 && st.isFile() && st.nlink > 1) {
-      throw makeError(403, `Hardlinks are forbidden for design system file: ${path.basename(segPath)}`);
-    }
-  }
 }
 
 export class DesignSystemStore {
@@ -186,19 +127,8 @@ export class DesignSystemStore {
     }
 
     if (scenePath) {
-      validateRawSegments(scenePath, 'scenePath');
-      const absScene = path.resolve(scenePath);
-      const rawSceneDir = path.dirname(absScene);
       const allowedRoots = this._getSceneAllowedRoots();
-      const matchedRoot = allowedRoots.find((r) => isUnderDir(rawSceneDir, r));
-      if (!matchedRoot) {
-        throw makeError(403, 'Scene directory escapes authorized root');
-      }
-      assertNoSymlinkOrHardlink(rawSceneDir, matchedRoot);
-      const realSceneDir = canonicalizePath(rawSceneDir);
-      if (!allowedRoots.some((r) => isUnderDir(realSceneDir, r))) {
-        throw makeError(403, 'Scene directory escapes authorized root');
-      }
+      const { absScenePath, realSceneDir, matchedRealRoot } = resolveAuthorizedSceneDir(scenePath, allowedRoots, { label: 'scenePath' });
       // Align with AssetIndexStore & ComponentStore: when parentDir has fremion.project.json, prefer project-level design-system.json
       const parentDir = path.dirname(realSceneDir);
       if (
@@ -206,14 +136,15 @@ export class DesignSystemStore {
         && (isStrictlyUnderDir(parentDir, this.projectsRoot) || isStrictlyUnderDir(parentDir, this.workspaceRoot))
         && fsSync.existsSync(path.join(parentDir, 'fremion.project.json'))
       ) {
-        assertNoSymlinkOrHardlink(parentDir, matchedRoot);
+        assertNoSymlinkOrHardlink(parentDir, matchedRealRoot);
+        assertNoSymlinkOrHardlink(path.join(parentDir, 'fremion.project.json'), parentDir);
         const realParent = canonicalizePath(parentDir);
         const projSidecar = path.join(realParent, 'design-system.json');
         assertNoSymlinkOrHardlink(projSidecar, realParent);
         return projSidecar;
       }
-      const ext = path.extname(absScene);
-      const stem = path.basename(absScene, ext);
+      const ext = path.extname(absScenePath);
+      const stem = path.basename(absScenePath, ext);
       if (!stem || stem === '.' || stem === '..' || FORBIDDEN_CASE_SEGMENTS.has(stem.toLowerCase())) {
         throw makeError(400, `Invalid scene stem "${stem}"`);
       }

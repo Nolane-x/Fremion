@@ -49,6 +49,7 @@ import { CompositionGuidesController } from '/w12/composition-guides.js';
 import { AssetBrowserV2Controller } from '/w12/asset-browser-v2.js';
 import { ComponentLibraryController } from '/w12/component-library-panel.js';
 import { DesignSystemPanelController } from '/w12/design-system-panel.js';
+import { CameraPanelController } from '/w12/camera-panel.js';
 import { applyDesignSystemSidecar } from '/src/studio/w12/sidecars/design-tokens-eval.js';
 import {
   analyzeNodeEditability,
@@ -313,6 +314,7 @@ const state = {
   componentLibrary: null,
   designSystemPanel: null,
   designSystemDoc: null,
+  cameraPanel: null,
   lastSnappedDragPatch: null,
   boardCanvas: null,
   boardError: null,
@@ -2288,9 +2290,16 @@ function renderCurrentFrame() {
     }
   }
 
+  state.cameraPanel?.restoreIfInactive?.();
   state.comp.evaluate(frame, state.compCtx);
   applyTrackerOverridesAndReevaluate(frame, t);
   applyCamera3dOverrides(state.compCtx.stage, frame, t);
+  state.cameraPanel?.applyAtFrame?.(frame, state.comp, state.compCtx, {
+    afterRestore: () => {
+      applyTrackerOverridesAndReevaluate(frame, t);
+      applyCamera3dOverrides(state.compCtx.stage, frame, t);
+    },
+  });
   applyCharacterOverrides();
   applyProxyCanvasDimensions();
   canvasCtx.save();
@@ -2305,6 +2314,7 @@ function renderCurrentFrame() {
   applyCharacterOverrides();
   state.waveform?.draw();
   state.gizmo?.render();
+  state.cameraPanel?.renderOverlay?.();
   state.minimap?.draw();
   state.collabPanel?.renderCanvasPins();
   renderQaPass(frame);
@@ -2958,6 +2968,7 @@ function updateLanguageUi() {
   state.assetBrowserV2?.refreshLanguage?.();
   state.componentLibrary?.refreshLanguage?.();
   state.designSystemPanel?.refreshLanguage?.();
+  state.cameraPanel?.refreshLanguage?.();
   if (state.projectHub) {
     state.projectHub.refreshI18n();
   } else {
@@ -3073,6 +3084,15 @@ function buildPaletteCommands() {
       keywords: buildBilingualKeywords('w12.ds.title', 'design system style token theme palette thiet ke'),
       run: () => {
         state.designSystemPanel?.open?.({ restoreFocusEl: document.activeElement });
+      },
+    },
+    {
+      id: 'open-camera-director',
+      groupLabel: gScenes,
+      label: t('w12.cam.title'),
+      keywords: buildBilingualKeywords('w12.cam.title', 'camera director keyframe bezier shot 3d path may quay quy dao'),
+      run: () => {
+        state.cameraPanel?.open?.({ restoreFocusEl: document.activeElement });
       },
     },
     {
@@ -4060,6 +4080,9 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
     resetOverrides: !preserveFrame,
   });
 
+  if (sceneChanged) {
+    state.cameraPanel?.resetForSceneSwitch?.();
+  }
   renderMarkers();
   renderCurrentFrame();
 
@@ -4100,6 +4123,7 @@ async function loadActiveScene({ preserveFrame = true } = {}) {
   await state.objectWorkspace?.loadWorkspace?.({ sceneKey: state.sceneMeta?.relPath || state.sceneMeta?.id || '' }).catch(() => {});
   state.compositionGuides?.syncFromWorkspace?.();
   await state.designSystemPanel?.load?.().catch(() => {});
+  await state.cameraPanel?.load?.().catch(() => {});
   state.projectHub?.onSceneLoaded?.({ preserveFrame });
   state.contentEditor?.setSelectedNode?.(state.gizmo?.selected?.kind === 'node' ? state.gizmo.selected.id : null);
   state.contentEditor?.refresh?.({ force: true, resetDirty: true });
@@ -6485,6 +6509,21 @@ function initStudioControllers() {
     });
   }
 
+  if (!state.cameraPanel) {
+    state.cameraPanel = new CameraPanelController({
+      panelRegistry: state.panelRegistry,
+      buildHeaders: buildCreatorHeaders,
+      getStage: () => state.compCtx?.stage ?? null,
+      getCurrentFrame: () => state.currentFrame,
+      getFps: () => state.fps,
+      getDurationInFrames: () => state.durationInFrames,
+      seekToFrame: (f) => seekToFrame(f),
+      renderStage: () => renderCurrentFrame(),
+      stageScaleBoxEl: document.getElementById('stage-scale-box'),
+      onStatus: (msg, severity) => setStatus(msg, severity === 'error'),
+    });
+  }
+
   if (!state.commandPalette) {
     state.commandPalette = new CommandPaletteController({
       getCommands: () => buildPaletteCommands(),
@@ -7529,6 +7568,9 @@ function bindEvents() {
   es.addEventListener('design-system-updated', () => {
     state.designSystemPanel?.handleServerUpdate?.();
   });
+  es.addEventListener('camera-updated', () => {
+    state.cameraPanel?.handleServerUpdate?.();
+  });
   es.addEventListener('scene-created', () => {
     refreshSceneList().catch(() => {});
   });
@@ -7625,6 +7667,10 @@ function bindEvents() {
     if (state.designSystemPanel) {
       state.designSystemPanel.dispose();
       state.designSystemPanel = null;
+    }
+    if (state.cameraPanel) {
+      state.cameraPanel.dispose();
+      state.cameraPanel = null;
     }
     if (state.eventSource) {
       try {

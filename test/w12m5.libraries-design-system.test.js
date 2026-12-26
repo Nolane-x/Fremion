@@ -777,4 +777,70 @@ describe('W12-M5 System 10: DesignSystemStore & browser-safe design-tokens-eval.
       assert.equal(/https?:\/\//.test(content), false, `${rel} must not reference external URLs`);
     }
   });
+
+  it('allows uncanonicalized aliasRoot -> realWs and rejects evil-link & dot-link (.fremion) across all 3 M5 stores', async () => {
+    const outer = await fs.mkdtemp(path.join(os.tmpdir(), 'fremion-w12m5-alias-'));
+    try {
+      const realWs = path.join(outer, 'real-ws');
+      const projectsRoot = path.join(realWs, 'projects');
+      const realSceneDir = path.join(realWs, 'scene-real', 'nested');
+      const dotDir = path.join(realWs, '.fremion', 'nested');
+      const outsideDir = path.join(outer, 'outside', 'nested');
+      await fs.mkdir(projectsRoot, { recursive: true });
+      await fs.mkdir(realSceneDir, { recursive: true });
+      await fs.mkdir(dotDir, { recursive: true });
+      await fs.mkdir(outsideDir, { recursive: true });
+      await fs.writeFile(path.join(realSceneDir, 'scene.js'), 'export default {};\n', 'utf8');
+      await fs.writeFile(path.join(dotDir, 'scene.js'), 'export default {};\n', 'utf8');
+      await fs.writeFile(path.join(outsideDir, 'scene.js'), 'export default {};\n', 'utf8');
+
+      const aliasRoot = path.join(outer, 'alias-ws');
+      const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+      await fs.symlink(realWs, aliasRoot, linkType);
+
+      let evilCreated = false;
+      let dotLinkCreated = false;
+      try {
+        await fs.symlink(path.join(outer, 'outside'), path.join(realWs, 'evil-link'), linkType);
+        evilCreated = true;
+      } catch { /* OS may forbid */ }
+      try {
+        await fs.symlink(path.join(realWs, '.fremion'), path.join(realWs, 'dot-link'), linkType);
+        dotLinkCreated = true;
+      } catch { /* OS may forbid */ }
+
+      const assetStore = new AssetIndexStore({ workspaceRoot: realWs, projectsRoot, assetsRoot: path.join(REPO_ROOT, 'assets') });
+      const dsStore = new DesignSystemStore({ workspaceRoot: realWs, projectsRoot });
+      const cmpStore = new ComponentStore({ workspaceRoot: realWs, projectsRoot, assetsRoot: path.join(REPO_ROOT, 'assets') });
+
+      // Valid scene reached through uncanonicalized aliasRoot MUST PASS across all 3 stores
+      const validAliasScene = path.join(aliasRoot, 'scene-real', 'nested', 'scene.js');
+      assert.equal(assetStore._resolveScopeDir({ scenePath: validAliasScene }).projectId, null);
+      assert.ok(dsStore._resolveFile({ scenePath: validAliasScene }).endsWith('scene.design-system.json'));
+      assert.ok(cmpStore._resolveProjectFile({ scenePath: validAliasScene }).filePath.endsWith('components.json'));
+
+      // Extended device prefixes rejected 403
+      assert.throws(() => assetStore._resolveScopeDir({ scenePath: `\\\\?\\${validAliasScene}` }), (err) => err.statusCode === 403);
+      assert.throws(() => dsStore._resolveFile({ scenePath: `\\\\.\\${validAliasScene}` }), (err) => err.statusCode === 403);
+      assert.throws(() => cmpStore._resolveProjectFile({ scenePath: `\\\\?\\${validAliasScene}` }), (err) => err.statusCode === 403);
+
+      // Symlink escaping root rejected 403 across all 3 stores
+      if (evilCreated) {
+        const evilAliasScene = path.join(aliasRoot, 'evil-link', 'nested', 'scene.js');
+        assert.throws(() => assetStore._resolveScopeDir({ scenePath: evilAliasScene }), (err) => err.statusCode === 403);
+        assert.throws(() => dsStore._resolveFile({ scenePath: evilAliasScene }), (err) => err.statusCode === 403);
+        assert.throws(() => cmpStore._resolveProjectFile({ scenePath: evilAliasScene }), (err) => err.statusCode === 403);
+      }
+
+      // Symlink targeting `.fremion` rejected 403 across all 3 stores
+      if (dotLinkCreated) {
+        const dotAliasScene = path.join(aliasRoot, 'dot-link', 'nested', 'scene.js');
+        assert.throws(() => assetStore._resolveScopeDir({ scenePath: dotAliasScene }), (err) => err.statusCode === 403);
+        assert.throws(() => dsStore._resolveFile({ scenePath: dotAliasScene }), (err) => err.statusCode === 403);
+        assert.throws(() => cmpStore._resolveProjectFile({ scenePath: dotAliasScene }), (err) => err.statusCode === 403);
+      }
+    } finally {
+      await fs.rm(outer, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }).catch(() => {});
+    }
+  });
 });

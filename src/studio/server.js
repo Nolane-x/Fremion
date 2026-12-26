@@ -50,6 +50,8 @@ import { AssetIndexStore } from './w12/asset-index-store.js';
 import { ComponentStore } from './w12/component-store.js';
 import { DesignSystemStore } from './w12/design-system-store.js';
 import { createLibraryRoutes } from './w12/library-routes.js';
+import { CameraSidecarStore } from './w12/camera-sidecar-store.js';
+import { createCameraRoutes } from './w12/camera-routes.js';
 import {
   PROJECT_TEMPLATES,
   buildTemplateSceneSource,
@@ -256,7 +258,8 @@ function safeDecodePathParam(raw) {
   }
 }
 
-const WINDOWS_RESERVED_BASENAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\s*\.|\s*$)/i;
+const WINDOWS_RESERVED_BASENAME_RE = /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]|CONIN\$|CONOUT\$|CLOCK\$)(?:\s*\.|\s*$)/i;
+const ILLEGAL_SEGMENT_CHARS_RE = /[<>:"|?*]/;
 
 function isDefaultSidecarPath(sidecarPath, scenePath, kind) {
   return normalizePathKey(sidecarPath) === normalizePathKey(resolveSidecarPath(scenePath, kind));
@@ -272,8 +275,8 @@ export function resolveSidecarPath(scenePath, kind, customPath = null) {
   if (typeof scenePath !== 'string' || !scenePath.trim() || scenePath.includes('\0')) {
     throw makeHttpError(400, 'Invalid scenePath for sidecar resolution');
   }
-  if (kind !== 'layout' && kind !== 'timings' && kind !== 'content' && kind !== 'workspace' && kind !== 'design-system') {
-    throw new RangeError(`Sidecar kind must be "layout", "timings", "content", "workspace", or "design-system", got ${String(kind)}`);
+  if (kind !== 'layout' && kind !== 'timings' && kind !== 'content' && kind !== 'workspace' && kind !== 'design-system' && kind !== 'camera') {
+    throw new RangeError(`Sidecar kind must be "layout", "timings", "content", "workspace", "design-system", or "camera", got ${String(kind)}`);
   }
 
   const requiredSuffix = `.${kind}.json`;
@@ -317,21 +320,24 @@ export function resolveSidecarPath(scenePath, kind, customPath = null) {
       throw makeHttpError(400, `Sidecar path for "${kind}" must not end with a directory separator`);
     }
 
-    // Reject drive-relative paths like `C:foo.json` and NTFS ADS streams anywhere in the path
+    // Reject extended/device prefixes, drive-relative paths, and inspect every segment for illegal chars
+    if (/^(?:\\\\[?.]|\/\/[?.])(?:[\\/]|$)/.test(decoded)) {
+      throw makeHttpError(403, 'Forbidden extended or device path prefix in sidecar path');
+    }
     if (/^[a-zA-Z]:(?![\\/])/.test(decoded)) {
-      throw makeHttpError(403, 'Forbidden drive-relative sidecar path');
+      throw makeHttpError(403, `Forbidden drive-relative sidecar path or illegal character ":" in segment "${decoded}"`);
     }
-    const withoutDriveRoot = decoded.replace(/^[a-zA-Z]:[\\/]/, '');
-    if (withoutDriveRoot.includes(':')) {
-      throw makeHttpError(403, 'Forbidden NTFS alternate data stream in sidecar path');
-    }
+    const withoutDriveRoot = decoded.replace(/^[a-zA-Z]:[\\/]/, '').replace(/^\\\\[^\\/]+[\\/][^\\/]+/, '');
 
-    // Inspect EVERY path segment (intermediate AND final) for Windows reserved names or trailing dot/space
+    // Inspect EVERY path segment (intermediate AND final) for illegal chars, Windows reserved names, or trailing dot/space
     const rawSegments = withoutDriveRoot.split(/[\\/]+/);
     for (const seg of rawSegments) {
       if (!seg) continue;
       if (seg === '..') {
         throw makeHttpError(403, 'Forbidden path traversal in sidecar path');
+      }
+      if (ILLEGAL_SEGMENT_CHARS_RE.test(seg)) {
+        throw makeHttpError(403, `Forbidden illegal character in sidecar path segment "${seg}"`);
       }
       if (WINDOWS_RESERVED_BASENAME_RE.test(seg)) {
         throw makeHttpError(403, `Forbidden reserved filename segment "${seg}" in sidecar path`);
@@ -1709,6 +1715,14 @@ export async function startStudioServer(scenePath, opts = {}) {
       : [realRepoRoot]),
     queues: sharedStoreQueues,
   });
+  const cameraStore = new CameraSidecarStore({
+    workspaceRoot: realRepoRoot,
+    getAllowedRoots: () => (activeState?.scenePath
+      ? [realRepoRoot, path.dirname(path.resolve(activeState.scenePath))]
+      : [realRepoRoot]),
+    queues: sharedStoreQueues,
+    withSuppressedSidecarWrite: runSuppressedSidecarWrite,
+  });
   let sessionRegistered = false;
   let registeredUrl = null;
   let sessionStartedAt = null;
@@ -1873,14 +1887,36 @@ export async function startStudioServer(scenePath, opts = {}) {
     return validateTimingsSidecar(parsed);
   }
 
+  async function runSuppressedSidecarWrite(filePath, fn) {
+    const key = normalizePathKey(filePath);
+    suppressedSidecarWrites.set(key, (suppressedSidecarWrites.get(key) ?? 0) + 1);
+    let result;
+    try {
+      result = await fn();
+    } catch (err) {
+      const cur = suppressedSidecarWrites.get(key) ?? 0;
+      if (cur <= 1) suppressedSidecarWrites.delete(key);
+      else suppressedSidecarWrites.set(key, cur - 1);
+      throw err;
+    }
+    const t = setTimeout(() => {
+      suppressionTimers.delete(t);
+      const cur = suppressedSidecarWrites.get(key) ?? 0;
+      if (cur <= 1) suppressedSidecarWrites.delete(key);
+      else suppressedSidecarWrites.set(key, cur - 1);
+    }, 300);
+    t.unref?.();
+    suppressionTimers.add(t);
+    return result;
+  }
+
   async function writeSidecarAtomic(filePath, dataObj) {
     const key = normalizePathKey(filePath);
     const prevQueue = sidecarWriteQueues.get(key) ?? Promise.resolve();
     const run = prevQueue
       .catch(() => {})
-      .then(async () => {
+      .then(() => runSuppressedSidecarWrite(filePath, async () => {
         const dir = path.dirname(filePath);
-        suppressedSidecarWrites.set(key, (suppressedSidecarWrites.get(key) ?? 0) + 1);
         const tmpPath = path.join(dir, `.${path.basename(filePath)}.tmp.${process.pid}.${++writeSeq}`);
         const json = `${JSON.stringify(dataObj, null, 2)}\n`;
         try {
@@ -1903,21 +1939,9 @@ export async function startStudioServer(scenePath, opts = {}) {
           }
         } catch (err) {
           await fs.unlink(tmpPath).catch(() => {});
-          const cur = suppressedSidecarWrites.get(key) ?? 0;
-          if (cur <= 1) suppressedSidecarWrites.delete(key);
-          else suppressedSidecarWrites.set(key, cur - 1);
           throw err;
         }
-
-        const t = setTimeout(() => {
-          suppressionTimers.delete(t);
-          const cur = suppressedSidecarWrites.get(key) ?? 0;
-          if (cur <= 1) suppressedSidecarWrites.delete(key);
-          else suppressedSidecarWrites.set(key, cur - 1);
-        }, 300);
-        t.unref?.();
-        suppressionTimers.add(t);
-      });
+      }));
 
     sidecarWriteQueues.set(key, run);
     try {
@@ -3575,6 +3599,17 @@ export async function startStudioServer(scenePath, opts = {}) {
 
   const handleWorkspaceRoute = createWorkspaceRoutes({
     workspaceStore,
+    sendJson,
+    readRequestBody,
+    verifyCollabRead: _verifyCollabRead,
+    verifyCreatorMutation: _verifyCreatorMutation,
+    verifyHumanMutation: _verifyHumanMutation,
+    getActiveScenePath: () => activeState?.scenePath ?? null,
+    broadcastSse,
+  });
+
+  const handleCameraRoute = createCameraRoutes({
+    cameraStore,
     sendJson,
     readRequestBody,
     verifyCollabRead: _verifyCollabRead,
@@ -7402,6 +7437,10 @@ export async function startStudioServer(scenePath, opts = {}) {
         return;
       }
 
+      if (await handleCameraRoute(req, res, pathname)) {
+        return;
+      }
+
       if (await handleLibraryRoute(req, res, pathname, parsedUrl)) {
         return;
       }
@@ -7479,14 +7518,16 @@ export async function startStudioServer(scenePath, opts = {}) {
       const layoutBase = path.basename(resolveSidecarPath(sceneInfo.absScenePath, 'layout'));
       const timingsBase = path.basename(resolveSidecarPath(sceneInfo.absScenePath, 'timings'));
       const contentBase = path.basename(resolveSidecarPath(sceneInfo.absScenePath, 'content'));
+      const cameraBase = path.basename(resolveSidecarPath(sceneInfo.absScenePath, 'camera'));
+      const isCaseInsensitiveFs = process.platform === 'win32' || process.platform === 'darwin';
       const watchNames = new Set(
-        [sceneBase, layoutBase, timingsBase, contentBase].map((n) => (process.platform === 'win32' ? n.toLowerCase() : n)),
+        [sceneBase, layoutBase, timingsBase, contentBase, cameraBase].map((n) => (isCaseInsensitiveFs ? n.toLowerCase() : n)),
       );
 
       const watcher = fsSync.watch(watchDir, { persistent: false }, (_eventType, rawFilename) => {
         if (isClosed) return;
         const fname = rawFilename ? String(rawFilename) : '';
-        const cmpName = process.platform === 'win32' ? fname.toLowerCase() : fname;
+        const cmpName = isCaseInsensitiveFs ? fname.toLowerCase() : fname;
         if (fname && !watchNames.has(cmpName)) return;
 
         if (fname) {

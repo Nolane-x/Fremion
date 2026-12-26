@@ -42,6 +42,16 @@ import {
   applyDesignSystemSidecar,
   validateDesignSystemDoc,
 } from '../studio/w12/sidecars/design-tokens-eval.js';
+import {
+  applyCameraSidecar,
+  applyCameraSidecarWithSampling,
+  validateCameraSidecar,
+} from '../studio/w12/sidecars/camera-sidecar.js';
+import {
+  assertNoExtendedOrDevicePrefix,
+  normalizePathKey,
+  walkRejectSymlinksBelow,
+} from '../studio/w12/path-guard.js';
 import { canonicalizePath } from '../studio/board-store.js';
 import { parseSafeJson } from '../studio/w12/project-store.js';
 import {
@@ -830,6 +840,7 @@ async function readAndValidateSidecarFile(filePath, kind, label = `${kind} sidec
   else if (kind === 'content') validated = validateContentSidecar(parsed, opts);
   else if (kind === 'workspace') validated = validateWorkspaceSidecar(parsed);
   else if (kind === 'designSystem') validated = validateDesignSystemDoc(parsed);
+  else if (kind === 'camera') validated = validateCameraSidecar(parsed);
   else validated = validateTimingsSidecar(parsed);
   const sha256 = crypto.createHash('sha256').update(rawBytes).digest('hex');
   return { path: filePath, data: validated, sha256 };
@@ -860,7 +871,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     ...(options.deferNearClip === true ? { deferNearClip: true } : {}),
   };
 
-  const kindLabel = (k) => (k === 'layout' ? 'Layout' : (k === 'content' ? 'Content' : (k === 'workspace' ? 'Workspace' : (k === 'designSystem' ? 'DesignSystem' : 'Timings'))));
+  const kindLabel = (k) => (k === 'layout' ? 'Layout' : (k === 'content' ? 'Content' : (k === 'workspace' ? 'Workspace' : (k === 'designSystem' ? 'DesignSystem' : (k === 'camera' ? 'Camera' : 'Timings')))));
 
   const resolveSingle = async (kind) => {
     const explicitOpt = options[kind];
@@ -885,6 +896,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
       else if (kind === 'content') validated = validateContentSidecar(explicitOpt);
       else if (kind === 'workspace') validated = validateWorkspaceSidecar(explicitOpt);
       else if (kind === 'designSystem') validated = validateDesignSystemDoc(explicitOpt);
+      else if (kind === 'camera') validated = validateCameraSidecar(explicitOpt);
       else validated = validateTimingsSidecar(explicitOpt);
       const sha256 = crypto.createHash('sha256').update(JSON.stringify(validated)).digest('hex');
       return { path: null, data: validated, sha256, source: 'inline' };
@@ -904,7 +916,21 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
       if (/%2e%2e/i.test(rawPath)) {
         throw new Error(`Invalid ${kind} sidecar path: encoded traversal is forbidden`);
       }
+      assertNoExtendedOrDevicePrefix(rawPath, `${kind} sidecar path`);
       const absExplicit = path.resolve(rawPath);
+      const rawSceneDir = path.dirname(absScenePath);
+      // Only treat `sceneDir` / `rawSceneDir` as a trusted alias prefix when `absExplicit`
+      // is literally under it (never match an arbitrary symlink that merely targets `sceneDir`).
+      const normExplicit = normalizePathKey(absExplicit);
+      const isUnderBase = (base) => {
+        const nb = normalizePathKey(base);
+        const sep = nb.endsWith(path.sep) ? '' : path.sep;
+        return normExplicit.startsWith(nb + sep);
+      };
+      const explicitAnchor = isUnderBase(sceneDir)
+        ? sceneDir
+        : (isUnderBase(rawSceneDir) ? rawSceneDir : null);
+      walkRejectSymlinksBelow(absExplicit, explicitAnchor, `${kindLabel(kind)} sidecar`, { includeLeaf: false });
       let st;
       try {
         st = await fs.lstat(absExplicit);
@@ -974,12 +1000,13 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     return { ...loaded, source: 'auto' };
   };
 
-  const [layoutRes, timingsRes, contentRes, workspaceRes, designSystemRes] = await Promise.all([
+  const [layoutRes, timingsRes, contentRes, workspaceRes, designSystemRes, cameraRes] = await Promise.all([
     resolveSingle('layout'),
     resolveSingle('timings'),
     resolveSingle('content'),
     resolveSingle('workspace'),
     resolveSingle('designSystem'),
+    resolveSingle('camera'),
   ]);
 
   const contentSvgXmlBySrc = contentRes.data
@@ -1007,6 +1034,10 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     designSystemPath: designSystemRes.path,
     designSystemSha256: designSystemRes.sha256,
     designSystemSource: designSystemRes.source,
+    camera: cameraRes.data,
+    cameraPath: cameraRes.path,
+    cameraSha256: cameraRes.sha256,
+    cameraSource: cameraRes.source,
     contentSvgXmlBySrc,
   };
 }
@@ -1023,6 +1054,8 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
   const rawDesignSystem = opts.designSystemSidecar ?? opts.designSystem ?? null;
   const rawLayout = opts.layoutSidecar ?? opts.layout ?? null;
   const rawWorkspace = opts.workspaceSidecar ?? opts.workspace ?? null;
+  const rawCamera = opts.cameraSidecar ?? opts.camera ?? null;
+  const cameraFrame = Number.isFinite(opts.frame) ? opts.frame : 0;
   const svgXmlBySrc = opts.contentSvgXmlBySrc ?? opts.svgXmlBySrc ?? {};
 
   let appliedTimings = null;
@@ -1063,7 +1096,15 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
     }
   }
 
-  return { layout: appliedLayout, timings: appliedTimings, content: appliedContent, workspace: appliedWorkspace, designSystem: appliedDesignSystem };
+  let appliedCamera = null;
+  if (rawCamera && typeof rawCamera === 'object') {
+    appliedCamera = validateCameraSidecar(rawCamera);
+    if (stage) {
+      applyCameraSidecar(stage, appliedCamera, cameraFrame);
+    }
+  }
+
+  return { layout: appliedLayout, timings: appliedTimings, content: appliedContent, workspace: appliedWorkspace, designSystem: appliedDesignSystem, camera: appliedCamera };
 }
 
 async function initializeHarnessInPage(cdp, {
@@ -1074,6 +1115,7 @@ async function initializeHarnessInPage(cdp, {
   contentSidecar = null,
   workspaceSidecar = null,
   designSystemSidecar = null,
+  cameraSidecar = null,
   contentSvgXmlBySrc = null,
 }) {
   await cdp.evaluate(
@@ -1091,8 +1133,9 @@ async function initializeHarnessInPage(cdp, {
       activeContentSvgXml,
       activeWorkspace,
       activeDesignSystem,
+      activeCamera,
     ) => {
-      const [{ Composition, normalizeSceneModule }, { Timeline }, { createTimelineAudioBridge }, { quantizeFrame }, contentMod, workspaceMod, designSystemMod, sceneMod] = await Promise.all([
+      const [{ Composition, normalizeSceneModule }, { Timeline }, { createTimelineAudioBridge }, { quantizeFrame }, contentMod, workspaceMod, designSystemMod, cameraMod, sceneMod] = await Promise.all([
         import('/src/core/composition.js'),
         import('/src/core/timeline.js'),
         import('/src/audio/offline-mixer.js'),
@@ -1100,6 +1143,7 @@ async function initializeHarnessInPage(cdp, {
         import('/src/studio/content-sidecar.js'),
         import('/src/studio/w12/sidecars/layout-guides-eval.js'),
         import('/src/studio/w12/sidecars/design-tokens-eval.js'),
+        import('/src/studio/w12/sidecars/camera-sidecar.js'),
         import('/__render_scene.js'),
       ]);
 
@@ -1295,6 +1339,9 @@ async function initializeHarnessInPage(cdp, {
       }
       if (activeWorkspace && ctx.stage) {
         workspaceMod.applyWorkspaceSidecar(ctx.stage, activeWorkspace);
+      }
+      if (activeCamera && ctx.stage) {
+        cameraMod.applyCameraSidecarWithSampling(ctx.stage, activeCamera, 0, comp, ctx);
       }
 
       if (typeof document !== 'undefined' && document.fonts) {
@@ -1665,6 +1712,9 @@ async function initializeHarnessInPage(cdp, {
         const connectedBefore = countConnectedMathNodes();
 
         comp.evaluate(frame, ctx);
+        if (activeCamera && ctx.stage) {
+          cameraMod.applyCameraSidecarWithSampling(ctx.stage, activeCamera, frame, comp, ctx);
+        }
 
         let stateKey = null;
         if (useDedup) {
@@ -1722,6 +1772,9 @@ async function initializeHarnessInPage(cdp, {
         ) {
           invalidateStageFontBounds(ctx.stage);
           comp.evaluate(frame, ctx);
+          if (activeCamera && ctx.stage) {
+            cameraMod.applyCameraSidecarWithSampling(ctx.stage, activeCamera, frame, comp, ctx);
+          }
           ctx.stage.renderFrame(canvasCtx, frame / targetFps, { frame });
           if (mathLayer && mathLayer.children.length > 0) void mathLayer.offsetHeight;
           if (!skipRaf) {
@@ -1750,6 +1803,7 @@ async function initializeHarnessInPage(cdp, {
     contentSvgXmlBySrc ?? null,
     workspaceSidecar ?? null,
     designSystemSidecar ?? null,
+    cameraSidecar ?? null,
   );
 }
 
@@ -1831,6 +1885,7 @@ async function withSceneCdpHarness(sceneDef, opts, fn) {
       contentSidecar: opts.contentSidecar ?? null,
       workspaceSidecar: opts.workspaceSidecar ?? null,
       designSystemSidecar: opts.designSystemSidecar ?? null,
+      cameraSidecar: opts.cameraSidecar ?? null,
       contentSvgXmlBySrc: opts.contentSvgXmlBySrc ?? null,
     });
     assertNoPageExceptions(cdp, 'scene setup');
@@ -1947,6 +2002,8 @@ export async function captureSceneFrames(scenePath, opts = {}) {
     workspacePath: options.workspacePath,
     designSystem: options.designSystemSidecar !== undefined ? options.designSystemSidecar : options.designSystem,
     designSystemPath: options.designSystemPath,
+    camera: options.cameraSidecar !== undefined ? options.cameraSidecar : options.camera,
+    cameraPath: options.cameraPath,
     deferNearClip: true,
     repoRoot: options.repoRoot ?? REPO_ROOT,
   });
@@ -1956,6 +2013,7 @@ export async function captureSceneFrames(scenePath, opts = {}) {
     content: resolvedSidecars.content,
     workspace: resolvedSidecars.workspace,
     designSystem: resolvedSidecars.designSystem,
+    camera: resolvedSidecars.camera,
     contentSvgXmlBySrc: options.contentSvgXmlBySrc ?? resolvedSidecars.contentSvgXmlBySrc ?? {},
   };
 
@@ -1974,6 +2032,7 @@ export async function captureSceneFrames(scenePath, opts = {}) {
       contentSidecar: sidecars.content,
       workspaceSidecar: sidecars.workspace,
       designSystemSidecar: sidecars.designSystem,
+      cameraSidecar: sidecars.camera,
       contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
     },
     async (cdp) => {
@@ -2521,6 +2580,8 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
     workspacePath: params?.workspacePath ?? opts?.workspacePath,
     designSystem: params?.designSystem ?? opts?.designSystem,
     designSystemPath: params?.designSystemPath ?? opts?.designSystemPath,
+    camera: params?.camera ?? opts?.camera,
+    cameraPath: params?.cameraPath ?? opts?.cameraPath,
     deferNearClip: true,
     repoRoot,
   });
@@ -2553,6 +2614,7 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
       contentSidecarSha256: sidecars.contentSha256 ?? null,
       workspaceSidecarSha256: sidecars.workspaceSha256 ?? null,
       designSystemSidecarSha256: sidecars.designSystemSha256 ?? null,
+      cameraSidecarSha256: sidecars.cameraSha256 ?? null,
       contentSvgXmlSha256: (() => {
         const map = sidecars.contentSvgXmlBySrc;
         if (!map || typeof map !== 'object') return null;
@@ -2896,6 +2958,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     workspacePath: options.workspacePath,
     designSystem: options.designSystem,
     designSystemPath: options.designSystemPath,
+    camera: options.camera,
+    cameraPath: options.cameraPath,
     deferNearClip: true,
     repoRoot: options.repoRoot ?? REPO_ROOT,
   });
@@ -2944,6 +3008,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
           contentSidecar: sidecars.content,
           workspaceSidecar: sidecars.workspace,
           designSystemSidecar: sidecars.designSystem,
+          cameraSidecar: sidecars.camera,
           contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
         },
         async (cdp) => {
@@ -3149,6 +3214,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
                 contentSidecar: sidecars.content,
                 workspaceSidecar: sidecars.workspace,
                 designSystemSidecar: sidecars.designSystem,
+                cameraSidecar: sidecars.camera,
                 contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
               },
               async (cdp) => {

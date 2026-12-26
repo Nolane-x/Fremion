@@ -28,7 +28,15 @@ export const COMPONENTS_SCHEMA = 'fremion.components/v1';
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const FORBIDDEN_CASE_SEGMENTS = new Set(['.fremion', 'fremion.project.json']);
-const WINDOWS_RESERVED_RE = /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]|CONIN\$|CONOUT\$|CLOCK\$)(?:\s*\.|\s*$)/i;
+import {
+  ILLEGAL_SEGMENT_CHARS_RE,
+  WINDOWS_RESERVED_BASENAME_RE,
+  isUnderDir,
+  isStrictlyUnderDir,
+  validateRawSegments,
+  assertNoSymlinkOrHardlink as _assertNoSymlinkOrHardlink,
+  resolveAuthorizedSceneDir,
+} from './path-guard.js';
 const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/;
 const MAX_COMPONENTS_BYTES = 4 * 1024 * 1024;
 const ALLOWED_SCOPES = new Set(['builtin', 'project', 'personal']);
@@ -63,25 +71,8 @@ function cloneSafe(val) {
   return val;
 }
 
-function normalizeKey(p) {
-  const abs = path.resolve(p);
-  return (process.platform === 'win32' || process.platform === 'darwin') ? abs.toLowerCase() : abs;
-}
-
-function isUnderDir(target, baseDir) {
-  const nt = normalizeKey(target);
-  const nb = normalizeKey(baseDir);
-  if (nt === nb) return true;
-  const sep = nb.endsWith(path.sep) ? '' : path.sep;
-  return nt.startsWith(nb + sep);
-}
-
-function isStrictlyUnderDir(target, baseDir) {
-  const nt = normalizeKey(target);
-  const nb = normalizeKey(baseDir);
-  if (nt === nb) return false;
-  const sep = nb.endsWith(path.sep) ? '' : path.sep;
-  return nt.startsWith(nb + sep);
+function assertNoSymlinkOrHardlink(absPath, stopDir = null) {
+  return _assertNoSymlinkOrHardlink(absPath, stopDir, 'component store path');
 }
 
 function assertSafeProjectId(rawProjectId) {
@@ -97,10 +88,10 @@ function assertSafeProjectId(rawProjectId) {
   if (projectId.includes('/') || projectId.includes('\\') || projectId.includes('\0')) {
     throw makeError(403, 'Invalid projectId');
   }
-  if (/[<>:"|?*\x00-\x1f]/.test(projectId)) {
+  if (ILLEGAL_SEGMENT_CHARS_RE.test(projectId) || /[\x00-\x1f]/.test(projectId)) {
     throw makeError(400, `Illegal characters in projectId "${projectId}"`);
   }
-  if (WINDOWS_RESERVED_RE.test(projectId) || FORBIDDEN_CASE_SEGMENTS.has(projectId.toLowerCase())) {
+  if (WINDOWS_RESERVED_BASENAME_RE.test(projectId) || FORBIDDEN_CASE_SEGMENTS.has(projectId.toLowerCase())) {
     throw makeError(403, 'Forbidden projectId');
   }
   return projectId;
@@ -127,52 +118,6 @@ function validateSpecWithContentSchema(spec, label, { allowPartialOverrides = nu
   probe.id = '__cmp_validate__';
   delete probe.meta;
   validateContentSidecar({ version: 1, addedNodes: [probe] });
-}
-
-function assertNoSymlinkOrHardlink(absPath, stopDir = null) {
-  const normStop = stopDir ? normalizeKey(stopDir) : null;
-  const chain = [];
-  let cur = path.resolve(absPath);
-  while (true) {
-    chain.push(cur);
-    if (normStop && normalizeKey(cur) === normStop) break;
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
-  chain.reverse();
-  for (let i = 0; i < chain.length; i += 1) {
-    const segPath = chain[i];
-    let st;
-    try {
-      st = fsSync.lstatSync(segPath);
-    } catch (err) {
-      if (err?.code === 'ENOENT') continue;
-      throw err;
-    }
-    if (st.isSymbolicLink()) {
-      throw makeError(403, `Symlinks are forbidden for component store path: ${path.basename(segPath)}`);
-    }
-    if (i === chain.length - 1 && st.isFile() && st.nlink > 1) {
-      throw makeError(403, `Hardlinks are forbidden for component store file: ${path.basename(segPath)}`);
-    }
-  }
-}
-
-function validateRawSegments(rawPath, label = 'path') {
-  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
-    throw makeError(400, `Invalid ${label}`);
-  }
-  if (/^[a-zA-Z]:(?![\\/])/.test(rawPath)) throw makeError(403, `Forbidden drive-relative ${label}`);
-  if (/%2e%2e|%00/i.test(rawPath)) throw makeError(403, `Forbidden encoded traversal in ${label}`);
-  const stripped = rawPath.replace(/^[a-zA-Z]:[\\/]/, '').replace(/^\\\\[^\\/]+[\\/][^\\/]+/, '');
-  for (const seg of stripped.split(/[\\/]+/)) {
-    if (!seg) continue;
-    if (seg === '..') throw makeError(403, `Forbidden traversal in ${label}`);
-    if (seg.includes(':')) throw makeError(403, `Forbidden NTFS ADS in ${label}`);
-    if (WINDOWS_RESERVED_RE.test(seg)) throw makeError(403, `Forbidden reserved filename "${seg}"`);
-    if (FORBIDDEN_CASE_SEGMENTS.has(seg.toLowerCase())) throw makeError(403, `Forbidden protected segment "${seg}"`);
-  }
 }
 
 function assertCleanId(raw, label = 'id') {
@@ -546,26 +491,16 @@ export class ComponentStore {
       return { rootDir: realDir, filePath: path.join(realDir, 'components.json') };
     }
     if (scenePath) {
-      validateRawSegments(scenePath, 'scenePath');
-      const absScene = path.resolve(scenePath);
-      const rawSceneDir = path.dirname(absScene);
       const allowedRoots = this._getSceneAllowedRoots();
-      const matchedRoot = allowedRoots.find((r) => isUnderDir(rawSceneDir, r));
-      if (!matchedRoot) {
-        throw makeError(403, 'Scene directory escapes authorized root');
-      }
-      assertNoSymlinkOrHardlink(rawSceneDir, matchedRoot);
-      const realDir = canonicalizePath(rawSceneDir);
-      if (!allowedRoots.some((r) => isUnderDir(realDir, r))) {
-        throw makeError(403, 'Scene directory escapes authorized root');
-      }
+      const { realSceneDir: realDir, matchedRealRoot } = resolveAuthorizedSceneDir(scenePath, allowedRoots, { label: 'scenePath' });
       const parentDir = path.dirname(realDir);
       if (
         parentDir !== realDir
         && (isStrictlyUnderDir(parentDir, this.projectsRoot) || isStrictlyUnderDir(parentDir, this.workspaceRoot))
         && fsSync.existsSync(path.join(parentDir, 'fremion.project.json'))
       ) {
-        assertNoSymlinkOrHardlink(parentDir, matchedRoot);
+        assertNoSymlinkOrHardlink(parentDir, matchedRealRoot);
+        assertNoSymlinkOrHardlink(path.join(parentDir, 'fremion.project.json'), parentDir);
         return { rootDir: parentDir, filePath: path.join(parentDir, 'components.json') };
       }
       return { rootDir: realDir, filePath: path.join(realDir, 'components.json') };

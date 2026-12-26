@@ -568,7 +568,8 @@ jobs:
             test/w12m2.project-manager.test.js \
             test/w12m3.sequence-store.test.js \
             test/w12m4.workspace-layout-tools.test.js \
-            test/w12m5.libraries-design-system.test.js
+            test/w12m5.libraries-design-system.test.js \
+            test/w12m6.camera-director.test.js
 
   linux-integration:
     name: Linux Chrome + FFmpeg Integration (ubuntu-latest / Node 22)
@@ -650,7 +651,8 @@ jobs:
             test/w12m2.project-home-ui.test.js \
             test/w12m3.sequence-preview-ui.test.js \
             test/w12m4.object-layout-ui.test.js \
-            test/w12m5.libraries-ui.test.js
+            test/w12m5.libraries-ui.test.js \
+            test/w12m6.camera-director-ui.test.js
 
   windows-desktop:
     name: Windows Desktop Studio EXE (windows-latest / Node 22)

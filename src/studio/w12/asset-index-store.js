@@ -45,7 +45,16 @@ const ENGINE_FILE_BASENAMES = new Set([
   'fremion.project.json',
 ]);
 const ENGINE_SIDECAR_RE = /\.(?:layout|timings|content|workspace|camera|motion|design-system|collab)\.json$/i;
-const WINDOWS_RESERVED_RE = /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]|CONIN\$|CONOUT\$|CLOCK\$)(?:\s*\.|\s*$)/i;
+import {
+  ILLEGAL_SEGMENT_CHARS_RE,
+  WINDOWS_RESERVED_BASENAME_RE,
+  normalizePathKey as normalizeKey,
+  isUnderDir,
+  isStrictlyUnderDir,
+  validateRawSegments,
+  assertNoSymlinkOrHardlink as _assertNoSymlinkOrHardlink,
+  resolveAuthorizedSceneDir,
+} from './path-guard.js';
 const JS_META_RE = /['"`;()+{}$\\\r\n]/;
 const MAX_MEDIA_DIMENSION = 32768;
 const MAX_INDEX_FOLDERS = 200;
@@ -65,29 +74,8 @@ function isSafeAssetId(rawId) {
   return true;
 }
 
-function normalizeKey(p) {
-  const abs = path.resolve(p);
-  return (process.platform === 'win32' || process.platform === 'darwin') ? abs.toLowerCase() : abs;
-}
-
-function toPosixRel(baseDir, targetPath) {
-  return path.relative(baseDir, targetPath).split(path.sep).join('/');
-}
-
-function isUnderDir(target, baseDir) {
-  const nt = normalizeKey(target);
-  const nb = normalizeKey(baseDir);
-  if (nt === nb) return true;
-  const sep = nb.endsWith(path.sep) ? '' : path.sep;
-  return nt.startsWith(nb + sep);
-}
-
-function isStrictlyUnderDir(target, baseDir) {
-  const nt = normalizeKey(target);
-  const nb = normalizeKey(baseDir);
-  if (nt === nb) return false;
-  const sep = nb.endsWith(path.sep) ? '' : path.sep;
-  return nt.startsWith(nb + sep);
+function assertNoSymlinkOrHardlink(absPath, stopDir = null) {
+  return _assertNoSymlinkOrHardlink(absPath, stopDir, 'asset path');
 }
 
 function assertMutableMediaRelPath(relPath, { requireImportable = false } = {}) {
@@ -164,66 +152,8 @@ function sha256Hex(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
-function validateRawSegments(rawPath, label = 'path', { allowProtected = false, rejectDotAndEmpty = false } = {}) {
-  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
-    throw makeError(400, `Invalid ${label}`);
-  }
-  if (/^[a-zA-Z]:(?![\\/])/.test(rawPath)) {
-    throw makeError(403, `Forbidden drive-relative ${label}`);
-  }
-  if (/%2e%2e|%00/i.test(rawPath)) {
-    throw makeError(403, `Forbidden encoded traversal in ${label}`);
-  }
-  const stripped = rawPath.replace(/^[a-zA-Z]:[\\/]/, '').replace(/^\\\\[^\\/]+[\\/][^\\/]+/, '');
-  for (const seg of stripped.split(/[\\/]/)) {
-    if (!seg) {
-      if (rejectDotAndEmpty) throw makeError(403, `Forbidden empty path segment in ${label}`);
-      continue;
-    }
-    if (seg === '.') {
-      if (rejectDotAndEmpty) throw makeError(403, `Forbidden dot path segment in ${label}`);
-      continue;
-    }
-    if (seg === '..') throw makeError(403, `Forbidden path traversal in ${label}`);
-    if (seg.includes(':')) throw makeError(403, `Forbidden NTFS alternate data stream in ${label}`);
-    if (WINDOWS_RESERVED_RE.test(seg)) throw makeError(403, `Forbidden reserved filename "${seg}" in ${label}`);
-    if (!allowProtected && FORBIDDEN_CASE_SEGMENTS.has(seg.toLowerCase())) {
-      throw makeError(403, `Forbidden protected path segment "${seg}" in ${label}`);
-    }
-    if (seg.endsWith('.') || seg.endsWith(' ')) {
-      throw makeError(403, `Forbidden trailing dot or space in "${seg}"`);
-    }
-  }
-}
-
-function assertNoSymlinkOrHardlink(absPath, stopDir = null) {
-  const normStop = stopDir ? normalizeKey(stopDir) : null;
-  const chain = [];
-  let cur = path.resolve(absPath);
-  while (true) {
-    chain.push(cur);
-    if (normStop && normalizeKey(cur) === normStop) break;
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
-  chain.reverse();
-  for (let i = 0; i < chain.length; i += 1) {
-    const segPath = chain[i];
-    let st;
-    try {
-      st = fsSync.lstatSync(segPath);
-    } catch (err) {
-      if (err?.code === 'ENOENT') continue;
-      throw err;
-    }
-    if (st.isSymbolicLink()) {
-      throw makeError(403, `Symlinks are forbidden for asset path: ${path.basename(segPath)}`);
-    }
-    if (i === chain.length - 1 && st.isFile() && st.nlink > 1) {
-      throw makeError(403, `Hardlinks are forbidden for asset file: ${path.basename(segPath)}`);
-    }
-  }
+function toPosixRel(baseDir, targetPath) {
+  return path.relative(baseDir, targetPath).split(path.sep).join('/');
 }
 
 function assertCleanRelName(rawName, label = 'filename') {
@@ -235,7 +165,7 @@ function assertCleanRelName(rawName, label = 'filename') {
   if (JS_META_RE.test(name)) {
     throw makeError(400, `Disallowed metacharacter in ${label}: "${name}"`);
   }
-  if (/[<>:"|?*\x00-\x1f]/.test(name) || WINDOWS_RESERVED_RE.test(name)) {
+  if (ILLEGAL_SEGMENT_CHARS_RE.test(name) || /[\x00-\x1f]/.test(name) || WINDOWS_RESERVED_BASENAME_RE.test(name)) {
     throw makeError(400, `Illegal characters in ${label}: "${name}"`);
   }
   if (FORBIDDEN_CASE_SEGMENTS.has(name.toLowerCase())) {
@@ -658,19 +588,8 @@ export class AssetIndexStore {
     }
 
     if (scenePath) {
-      validateRawSegments(scenePath, 'scenePath');
-      const absScene = path.resolve(scenePath);
-      const rawSceneDir = path.dirname(absScene);
       const allowedRoots = this._getSceneAllowedRoots();
-      const matchedRoot = allowedRoots.find((r) => isUnderDir(rawSceneDir, r));
-      if (!matchedRoot) {
-        throw makeError(403, 'Scene directory escapes authorized root');
-      }
-      assertNoSymlinkOrHardlink(rawSceneDir, matchedRoot);
-      const realSceneDir = canonicalizePath(rawSceneDir);
-      if (!allowedRoots.some((r) => isUnderDir(realSceneDir, r))) {
-        throw makeError(403, 'Scene directory escapes authorized root');
-      }
+      const { realSceneDir, matchedRealRoot } = resolveAuthorizedSceneDir(scenePath, allowedRoots, { label: 'scenePath' });
       // If parent directory has fremion.project.json, prefer project root!
       const parentDir = path.dirname(realSceneDir);
       if (
@@ -678,7 +597,8 @@ export class AssetIndexStore {
         && (isStrictlyUnderDir(parentDir, this.projectsRoot) || isStrictlyUnderDir(parentDir, this.workspaceRoot))
         && fsSync.existsSync(path.join(parentDir, 'fremion.project.json'))
       ) {
-        assertNoSymlinkOrHardlink(parentDir, matchedRoot);
+        assertNoSymlinkOrHardlink(parentDir, matchedRealRoot);
+        assertNoSymlinkOrHardlink(path.join(parentDir, 'fremion.project.json'), parentDir);
         return { rootDir: parentDir, mediaDir: path.join(parentDir, 'media'), indexPath: path.join(parentDir, 'assets.index.json'), projectId: path.basename(parentDir) };
       }
       return { rootDir: realSceneDir, mediaDir: path.join(realSceneDir, 'media'), indexPath: path.join(realSceneDir, 'assets.index.json'), projectId: null };
