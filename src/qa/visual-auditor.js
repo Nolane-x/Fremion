@@ -680,6 +680,12 @@ function collectNodeChromaticColors(node) {
               }
             }
           }
+        } else if (oType === 'CharacterRig3D') {
+          add(obj.stroke);
+          const normFill = typeof obj.fill === 'string' ? obj.fill.trim().toLowerCase() : '';
+          if (normFill && normFill !== 'none' && normFill !== 'transparent') add(obj.fill);
+          if (obj.showAccentBand) add(obj.accentColor);
+          if (obj.showExpression !== false && obj.expressionColor) add(obj.expressionColor);
         } else {
           for (const key of ['color', 'stroke', 'fill', 'normalColor']) {
             if (typeof obj[key] === 'string') add(obj[key]);
@@ -1882,6 +1888,70 @@ function captureForegroundSignatures(stage, brief, tSample) {
             obj._vertices instanceof Float64Array ? obj._vertices.length : 0,
             Number.isFinite(vertChecksum) ? Number(vertChecksum.toFixed(4)) : 0,
           ]);
+          if (obj.type === 'CharacterRig3D') {
+            const rigEntry = objects3dState[objects3dState.length - 1];
+            const strHash = (val) => {
+              const s = String(val ?? '');
+              let h = 0;
+              for (let si = 0; si < s.length; si++) {
+                h = (h * 31 + s.charCodeAt(si)) % 1000003;
+              }
+              return h;
+            };
+            let skelChecksum = 0;
+            let evalSpaceBlend = Number.isFinite(obj.spaceBlend) ? Number(obj.spaceBlend) : 1;
+            let evalExpr = obj.expression ?? '';
+            let evalFacing = obj.facing === -1 ? -1 : 1;
+            if (typeof obj.solveSkeleton === 'function') {
+              const skel = obj.solveSkeleton(tSample, stage?.fps ?? LAYOUT.fps ?? 60);
+              if (skel && Number.isFinite(skel.spaceBlend)) evalSpaceBlend = skel.spaceBlend;
+              if (skel && typeof skel.expression === 'string') evalExpr = skel.expression;
+              if (skel && (skel.facing === -1 || skel.facing === 1)) evalFacing = skel.facing;
+              const jMap = skel?.joints;
+              if (jMap && typeof jMap === 'object') {
+                let jIdx = 1;
+                for (const key of Object.keys(jMap)) {
+                  const jp = jMap[key];
+                  if (Array.isArray(jp)) {
+                    skelChecksum += (Number(jp[0]) || 0) * (jIdx * 1.13)
+                      + (Number(jp[1]) || 0) * (jIdx * 1.37)
+                      + (Number(jp[2]) || 0) * (jIdx * 1.71);
+                  }
+                  jIdx += 1;
+                }
+              }
+              const headFwd = skel?._headAxes?.forward;
+              if (Array.isArray(headFwd)) {
+                skelChecksum += (Number(headFwd[0]) || 0) * 19.31
+                  + (Number(headFwd[1]) || 0) * 23.47
+                  + (Number(headFwd[2]) || 0) * 29.63;
+              }
+              const p3d = skel?.pose3d;
+              if (p3d && typeof p3d === 'object' && evalSpaceBlend > 0) {
+                let bIdx = 1;
+                for (const key of Object.keys(p3d)) {
+                  const ch = p3d[key];
+                  if (ch && typeof ch === 'object') {
+                    skelChecksum += ((Number(ch.abduction) || 0) * (bIdx * 0.73)
+                      + (Number(ch.twist) || 0) * (bIdx * 0.97)) * evalSpaceBlend;
+                  }
+                  bIdx += 1;
+                }
+              }
+            }
+            rigEntry.push(
+              evalSpaceBlend,
+              evalFacing,
+              obj.showAccentBand ? 1 : 0,
+              obj.showExpression !== false ? 1 : 0,
+              obj.showShadow ? 1 : 0,
+              obj.groundZ !== null && obj.groundZ !== undefined ? 1 : 0,
+              Number.isFinite(obj.groundZ) ? Number(obj.groundZ) : 0,
+              strHash(evalExpr),
+              strHash(obj.headShading),
+              Number.isFinite(skelChecksum) ? Number(skelChecksum.toFixed(4)) : 0,
+            );
+          }
         }
       }
       nodes.set(node.id, { id: node.id, props, joints, objects3dState, allowStatic });
@@ -5221,6 +5291,7 @@ import * as Molecule2DMod from '/src/primitives/molecule-2d.js';
 import * as StickCharacterRigMod from '/src/primitives/stick-character-rig.js';
 import * as StickKinematicsMod from '/src/primitives/stick-kinematics.js';
 import * as StickActionLibraryMod from '/src/primitives/stick-action-library.js';
+import * as CharacterRig3DMod from '/src/primitives/character-rig-3d.js';
 import * as SpringRibbonMod from '/src/primitives/spring-ribbon.js';
 import * as InkStrokeMod from '/src/primitives/ink-stroke.js';
 import * as TransformMatchingMathMod from '/src/primitives/transform-matching-math.js';
@@ -5289,6 +5360,7 @@ const { Molecule2D, BOND_TYPES, ORBITAL_TYPES, createReactionCoordinatePlot, syn
 const { StickCharacterRig, STICK_POSE_BONE_KEYS, STICK_BONE_GROUPS, STICK_PROP_SOCKETS, STICK_POSES, normalizeBoneMask, normalizePartialPoseInput, solveTwoBoneIK } = StickCharacterRigMod;
 const { VALID_CHARACTER_FPS, CHARACTER_EXPRESSIONS, validateCharacterFps, validateCharacterExpression, quantizeCharacterFrame, quantizeCharacterTime, evaluatePoseTrack, computeVolumePreservingScale, clampGroundY, normalizeFootLockConfig, solveFootLockTargets } = StickKinematicsMod;
 const { POSE_SCHEMA_VERSION, ACTION_SCHEMA_VERSION, validatePosePreset, validateActionClip, PoseActionLibrary, loadPosePreset, loadActionClip, applyPosePreset, playCharacterAction, sequenceCharacterActions } = StickActionLibraryMod;
+const { RIG_ARCHETYPE_NAMES, RIG_ARCHETYPES, JOINT_CONSTRAINT_RULES_3D, DEFAULT_JOINT_CONSTRAINTS_3D, HARD_JOINT_LIMITS_3D, CHARACTER_RIG_3D_SHADING, rig2DToWorld3D, world3DToRig2D, enforceJointConstraint3D, clampPose3D, solveTwoBoneIK3D, solveFabrikChain3D, CharacterRig3D, createCharacterRig3D } = CharacterRig3DMod;
 const { SpringRibbon, createVerletRibbon } = SpringRibbonMod;
 const { INK_MODES, computeVariableWidthStroke, InkStroke } = InkStrokeMod;
 const { autoInstrumentLatex, matchMathTokens, matchStructuralElements, TransformMatchingMath, MathDerivation, transformMatchingMath, indicatePart, circumscribePart } = TransformMatchingMathMod;

@@ -74,7 +74,7 @@ All `13` new browser-safe modules added across `W13-M2` → `W13-M8` (Node-only 
   - `ball` (shoulders/hips: swing-twist decomposition with elliptical cone + axial twist clamps)
   - `spine` (pelvis→torso→head coupled twist/bend limits)
 - **Solver Stack:** Exact clamped analytical 2-bone law-of-cosines IK (zero NaNs at coincident/over-extended targets) with deterministic constrained **FABRIK / CCD fallback** for multi-link spine/reach chains (`maxIterations` bounded, strict residual tolerance).
-- **Unified Depth Integration:** Implements `Viewport3D.collectDrawItems(renderCtx, items)` so actors interleave accurately behind/in front of `Mesh3D` props, `ParametricSurface3D`, and `ThreeDAxes` using Painter's sort + `layerBias`.
+- **Unified Depth Integration:** Implements `CharacterRig3D.collectDrawItems(renderCtx, items)` (called by `Viewport3D.collectSortedDrawItems`) so actors interleave accurately behind/in front of `Mesh3D` props, `ParametricSurface3D`, and `ThreeDAxes` using Painter's sort + `layerBias`.
 
 ### Pillar 2 — Rive-Inspired Deterministic State Machine (`MotionStateMachine`, `W13-M3` / `ADR-069`)
 - **Seek-Safe Pre-Baked Transition Tape:** Compiles the state graph (`states`, `transitions`, `params`, timeline event impulses) into an immutable integer-frame tape evaluated via **O(log K) binary search**. Seeking `0 → 1800 → 120 → 1800` produces bit-identical poses and transition blends with zero accumulated `dt` state.
@@ -168,7 +168,7 @@ W13-M1 ─► W13-M7 ───────────────────�
 | Milestone | ADR | Pillar(s) | Primary Deliverables | Barrel | MCP | Status |
 |---|---|---|---|---|---|---|
 | **`W13-M1`** | [ADR-067](adr/067-wave13-alan-becker-vfx-architecture.md) | Foundation | `WAVE13_DEEP_RESEARCH.md`, `ADR-067`, `WAVE13_VISION.md` §4.2 sync, `ROADMAP.md`, browser-safe `sidecar-pipeline.js`, unified `headless-renderer.js` (`mixSceneAudioToWav`, `renderSceneToMp4`, 3 harness sites), `src/studio/server.js` (`mixSceneSegmentPcm`, `validateLayoutSidecar`), `src/qa/visual-auditor.js`, `bin/fremion.js`, `test/w13m1.sidecar-parity-foundation.test.js`, `.github/workflows/ci.yml` | `88` | `8/34` | **Completed** |
-| **`W13-M2`** | `ADR-068` | Pillar 1 | `src/primitives/character-rig-3d.js` (`CharacterRig3D`, `RIG_ARCHETYPES`, `spaceBlend`, 3D hinge/ball/spine constraints, IK + FABRIK/CCD, `Viewport3D.collectDrawItems`) | `89` | `8/34` | Planned |
+| **`W13-M2`** | [ADR-068](adr/068-wave13-character-rig-3d.md) | Pillar 1 | `src/primitives/character-rig-3d.js` (`CharacterRig3D`, `RIG_ARCHETYPES`, `spaceBlend`, 3D hinge/ball/spine constraints, IK + FABRIK/CCD, `CharacterRig3D.collectDrawItems` called by `Viewport3D.collectSortedDrawItems`) | `89` | `8/34` | **Completed** |
 | **`W13-M3`** | `ADR-069` | Pillar 2 | `src/primitives/motion-state-machine.js` (pre-baked O(log K) tape, zero-`eval` guard AST, 1D/2D blend trees, `STICK_BONE_GROUPS` layers, edge-triggered Foley, additive `fremion.motion/v2`) | `90` | `8/34` | Planned |
 | **`W13-M4`** | `ADR-070` | Pillar 3 | `src/primitives/motion-retargeter.js` (33-landmark MediaPipe/generic JSON, One-Euro + Savitzky-Golay `w5/w7/w9`, foot lock, Douglas-Peucker `<= 512`), Node-only `src/render/video-motion-extractor.js` | `91` | `8/34` | Planned |
 | **`W13-M5`** | `ADR-071` | Pillar 4 | `procedural-locomotion.js` (`φ(s)=s/strideLength`), `physical-interaction.js` (`PropGripTimeline`, `physicsBindings`), `character-behavior.js` (`behaviorIntent`), `choreography-director.js` (multi-actor blocking + spatial Foley) | `95` | `8/34` | Planned |

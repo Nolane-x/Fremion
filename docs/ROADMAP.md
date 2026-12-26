@@ -1,8 +1,8 @@
 # Fremion Studio — Multi-Phase Development Roadmap (Wave 1 → Wave 13)
 
-**Document Status:** Wave 1 (`M1`–`M7`) through **Wave 12.5 (`W12.5-M1`–`W12.5-M3`, `v1.12.1`)** Shipped & Verified · **Wave 13 (`W13-M1` Completed, `W13-M2`–`W13-M10` Planned)**
+**Document Status:** Wave 1 (`M1`–`M7`) through **Wave 12.5 (`W12.5-M1`–`W12.5-M3`, `v1.12.1`)** Shipped & Verified · **Wave 13 (`W13-M1`–`W13-M2` Completed, `W13-M3`–`W13-M10` Planned)**
 **Governance:** Controlled Scope Progression (R5) — Zero Hollow Shells, Contract-Locked Core, Anti-Bloat Entry Gates (with Bounded Gate G6 Amendment per [ADR-067](adr/067-wave13-alan-becker-vfx-architecture.md))
-**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`067`) for locked contracts covering Wave 2 → Wave 13 (`W13-M1`); Wave 6 (`ADR-021`–`ADR-025`) specified in [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md); Wave 12 (`ADR-055`–`ADR-063`) specified in [docs/WAVE12_DEEP_RESEARCH.md](WAVE12_DEEP_RESEARCH.md); Wave 13 (`ADR-067`–`ADR-076`) specified in [docs/WAVE13_DEEP_RESEARCH.md](WAVE13_DEEP_RESEARCH.md) & [docs/WAVE13_VISION.md](WAVE13_VISION.md).
+**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`068`) for locked contracts covering Wave 2 → Wave 13 (`W13-M2`); Wave 6 (`ADR-021`–`ADR-025`) specified in [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md); Wave 12 (`ADR-055`–`ADR-063`) specified in [docs/WAVE12_DEEP_RESEARCH.md](WAVE12_DEEP_RESEARCH.md); Wave 13 (`ADR-067`–`ADR-076`) specified in [docs/WAVE13_DEEP_RESEARCH.md](WAVE13_DEEP_RESEARCH.md) & [docs/WAVE13_VISION.md](WAVE13_VISION.md).
 
 ---
 
@@ -205,7 +205,7 @@ Full blueprint, 7-pillar architecture, barrel growth map (`88` → `101`), MCP t
 | Milestone | ADR | Status | Core Deliverables | Barrel | MCP |
 |---|---|---|---|---|---|
 | **`W13-M1`** | [ADR-067](adr/067-wave13-alan-becker-vfx-architecture.md) | **Completed** | **Architecture Lock & Unified Sidecar Parity Foundation:** `WAVE13_DEEP_RESEARCH.md`, `ADR-067`, `WAVE13_VISION.md` §4.2 sync, `ROADMAP.md` (incl. bounded Gate G6 amendment), browser-safe `sidecar-pipeline.js` (`SIDECAR_EVAL_ORDER`), unified `headless-renderer.js`, `visual-auditor.js`, `bin/fremion.js`, `test/w13m1.sidecar-parity-foundation.test.js`, CI `unit-matrix`. | `88` | `8/34` |
-| **`W13-M2`** | `ADR-068` | Planned | **Pillar 1 — `CharacterRig3D`:** Right-handed 2D↔3D bridge, `spaceBlend`, `RIG_ARCHETYPES`, 3D hinge/ball/spine limits, IK + FABRIK/CCD, `Viewport3D.collectDrawItems`. | `89` | `8/34` |
+| **`W13-M2`** | [ADR-068](adr/068-wave13-character-rig-3d.md) | **Completed** | **Pillar 1 — `CharacterRig3D`:** Right-handed 2D↔3D bridge, `spaceBlend`, `RIG_ARCHETYPES`, 3D hinge/ball/spine limits, IK + FABRIK/CCD, `CharacterRig3D.collectDrawItems` (called by `Viewport3D.collectSortedDrawItems`). | `89` | `8/34` |
 | **`W13-M3`** | `ADR-069` | Planned | **Pillar 2 — `MotionStateMachine`:** Pre-baked O(log K) tape, zero-`eval` guard AST, 1D/2D blend trees, `STICK_BONE_GROUPS` layers, edge-triggered Foley, additive `fremion.motion/v2`. | `90` | `8/34` |
 | **`W13-M4`** | `ADR-070` | Planned | **Pillar 3 — Video-to-Motion:** Browser-safe `MotionRetargeter` (33-landmark JSON, One-Euro + Savitzky-Golay `w5/w7/w9`, foot lock, Douglas-Peucker `<= 512`) & Node-only `video-motion-extractor.js`. | `91` | `8/34` |
 | **`W13-M5`** | `ADR-071` | Planned | **Pillar 4 — Acting & Blocking:** `ProceduralLocomotion`, `PhysicalInteraction` (`PropGripTimeline`, `physicsBindings`), `CharacterBehavior` (`behaviorIntent`), `ChoreographyDirector` + spatial Foley. | `95` | `8/34` |
