@@ -60,6 +60,7 @@ export * from './primitives/stick-kinematics.js';
 export * from './primitives/stick-action-library.js';
 export * from './primitives/character-rig-3d.js';
 export * from './primitives/motion-state-machine.js';
+export * from './primitives/motion-retargeter.js';
 export * from './primitives/ink-stroke.js';
 export * from './primitives/transform-matching-math.js';
 export * from './primitives/code-block.js';
