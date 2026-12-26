@@ -236,6 +236,7 @@ const RAW_DICTIONARY = {
     'char.scheduleAction': 'Lên lịch',
     'char.noFilterMatch': 'Không có tư thế hoặc hành động khớp bộ lọc',
     'char.rigCount': '{count} rig',
+    'char.rigCountOne': '{count} rig',
     'char.expandSection': 'Mở rộng Đạo diễn nhân vật',
     'char.collapseSection': 'Thu gọn Đạo diễn nhân vật',
 
@@ -2085,6 +2086,7 @@ const RAW_DICTIONARY = {
     'char.scheduleAction': 'Schedule Action',
     'char.noFilterMatch': 'No poses or actions match current filter',
     'char.rigCount': '{count} rigs',
+    'char.rigCountOne': '{count} rig',
     'char.expandSection': 'Expand Character Director',
     'char.collapseSection': 'Collapse Character Director',
 

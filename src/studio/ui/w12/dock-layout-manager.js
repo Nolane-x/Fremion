@@ -91,6 +91,7 @@ export class DockLayoutManager {
     panelRegistry = null,
     onLayoutChanged = () => {},
     onStatus = () => {},
+    onStatusKey = null,
   } = {}) {
     this._buildHeaders = buildHeaders;
     this._workspaceMain = workspaceMainEl || document.getElementById('fm-workspace-main');
@@ -112,6 +113,7 @@ export class DockLayoutManager {
     this._panelRegistry = panelRegistry;
     this._onLayoutChanged = onLayoutChanged;
     this._onStatus = onStatus;
+    this._onStatusKey = typeof onStatusKey === 'function' ? onStatusKey : null;
 
     this.isModalOpen = false;
     this._state = null;
@@ -721,7 +723,8 @@ export class DockLayoutManager {
 
   toggleRightFloat() {
     if (this._isCompact()) {
-      this._onStatus(t('w12.ws.floatSuspendedCompact'), 'info');
+      if (this._onStatusKey) this._onStatusKey('w12.ws.floatSuspendedCompact', {}, 'info');
+      else this._onStatus(t('w12.ws.floatSuspendedCompact'), 'info');
       return;
     }
     this._live.floating.rightDock = !this._live.floating.rightDock;
@@ -791,11 +794,15 @@ export class DockLayoutManager {
         return null;
       }
       if (data.workspaceLayouts) this._state = data.workspaceLayouts;
-      if (okMsgKey) this._onStatus(t(okMsgKey), 'info');
+      if (okMsgKey) {
+        if (this._onStatusKey) this._onStatusKey(okMsgKey, {}, 'info');
+        else this._onStatus(t(okMsgKey), 'info');
+      }
       if (this.isModalOpen) this._renderModalBody();
       return data;
     } catch (err) {
-      this._onStatus(err?.message || t('w12.ws.errorGeneric'), 'error');
+      if (!err?.message && this._onStatusKey) this._onStatusKey('w12.ws.errorGeneric', {}, 'error');
+      else this._onStatus(err?.message || t('w12.ws.errorGeneric'), 'error');
       return null;
     } finally {
       this._mutating = false;
@@ -839,7 +846,8 @@ export class DockLayoutManager {
         }
       }
     } catch (err) {
-      this._onStatus(err?.message || t('w12.ws.errorGeneric'), 'error');
+      if (!err?.message && this._onStatusKey) this._onStatusKey('w12.ws.errorGeneric', {}, 'error');
+      else this._onStatus(err?.message || t('w12.ws.errorGeneric'), 'error');
     } finally {
       this._livePatchInFlight = false;
       if (this._pendingLivePatch) this._persistLivePatch({});

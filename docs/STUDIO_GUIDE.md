@@ -87,7 +87,7 @@ Xuất ra `dist/release/` (untracked trong git):
 
 ## 2. Kết Nối Tác Tử AI Qua MCP (`fremion mcp`)
 
-Fremion Studio tích hợp sẵn máy chủ **Model Context Protocol (MCP)** chạy qua `stdio` JSON-RPC 2.0 (zero external dependencies) với **22 công cụ** và **6 tài nguyên** (`fremion://scene`, `fremion://collab/state`, `fremion://collab/annotations`, `fremion://collab/proposals`, `fremion://assets`, `fremion://board`).
+Fremion Studio tích hợp sẵn máy chủ **Model Context Protocol (MCP)** chạy qua `stdio` JSON-RPC 2.0 (zero external dependencies) phiên bản **`1.12.0`** với **34 công cụ** và **8 tài nguyên** (`fremion://scene`, `fremion://collab/state`, `fremion://collab/annotations`, `fremion://collab/proposals`, `fremion://assets`, `fremion://board`, `fremion://projects`, `fremion://character-motion`).
 
 > **Mẹo nhanh / Quick Copy:** Mở tab **Cộng tác AI (`AI Co-Op`)** trong Studio và nhấn nút **Sao chép cấu hình MCP (`Copy MCP Config`)** để lấy JSON sẵn có cho phiên Studio đang mở.
 
@@ -133,13 +133,15 @@ Hoặc dùng CLI subcommand (hữu ích khi `fremion` đã được link trên `
 
 Khi Studio chạy, phiên làm việc được đăng ký vào `~/.fremion/studio-sessions.json` (quyền `0o600` trên POSIX). `fremion-mcp.js` tự động tìm phiên đang hoạt động và xác thực bằng `x-fremion-agent-token` trên loopback `127.0.0.1`. Có thể chỉ định tường minh bằng `--url <url> --agent-token <token>`.
 
-### 2.3 Danh sách 22 công cụ MCP tiêu biểu
+### 2.3 Danh sách 34 công cụ MCP (`v1.12.0`)
 
 - **Quan sát & điều khiển:** `studio_status`, `studio_get_scene`, `studio_seek_frame`, `studio_capture_frame`
 - **Cộng tác & ghi chú:** `studio_get_collab_state`, `studio_list_annotations`, `studio_add_annotation`, `studio_update_annotation`, `studio_reply_annotation`, `studio_post_message`, `studio_set_presence`
 - **Đề xuất & QA:** `studio_list_proposals`, `studio_propose_patch`, `studio_run_audit`, `studio_auto_repair_propose`
 - **Tài nguyên & xuất bản:** `studio_list_assets`, `studio_create_scene`, `studio_export_mp4`
 - **Bảng vẽ Storyboard (Wave 11 / `fremion://board`):** `studio_board_get`, `studio_board_draw`, `studio_board_capture_png`, `studio_board_compile`
+- **Quản lý Dự án (Wave 12 / `fremion://projects`):** `studio_project_list`, `studio_project_create`, `studio_project_open`, `studio_project_checkpoint`, `studio_project_integrity`, `studio_project_package`
+- **Hoạt ảnh Nhân vật (Wave 12 / `fremion://character-motion`):** `studio_character_get_rig`, `studio_character_set_pose`, `studio_character_add_keyframe`, `studio_character_apply_action`, `studio_character_save_pose`, `studio_character_capture_preview`
 
 ---
 
@@ -223,6 +225,33 @@ Mở từ ngăn **Công cụ (`Tools`)** hoặc tab **QA & Xuất (`QA & Export`
   - `imperative-guarded` — node điều khiển bằng code (`AlwaysRedraw`, `Viewport3D`, `Mesh3D`, Signal/updater). Giao diện hiện biểu ngữ cảnh báo màu hổ phách, khóa các trường bị chặn, và cung cấp nút **Mở Cộng tác AI (`Open AI Co-Op`)** 1 chạm.
 - Tích hợp trình soạn thảo **Foley SFX (`28` preset)** với nút nghe thử `WebAudio` xác định.
 - **Bảo toàn Render Parity (`<scene>.content.json`):** Cả **Browser Studio** và lệnh CLI **`fremion render <scenePath> --out <output.mp4>`** đều tự động nạp theo thứ tự `timings` → `content` → `layout` mà **giữ nguyên `scene.js` từng byte (`SHA-256` bất biến)**, đi kèm lịch sử `Undo`/`Redo` qua `CollabStore`.
+
+---
+
+## 4.6. Wave 12 — Tổ Hợp 12 Hệ Thống Sáng Tạo (`v1.12.0` / 12-System Creative Suite)
+
+Wave 12 hoàn thiện toàn bộ 12 hệ thống làm việc sáng tạo trên kiến trúc mô-đun (`src/studio/w12/`, `src/studio/w12/sidecars/`, `src/studio/ui/w12/`), giữ nguyên `scene.js` từng byte (`SHA-256` bất biến) và tương thích hai chiều với kết xuất headless `fremion render --no-dedup`. Thanh chuyển chế độ `#workspace-mode-toggle` gồm 4 tab luôn nằm trên **1 dòng duy nhất** trên mọi kích thước `1440×900`, `1280×720`, và `800×600` (`VI` & `EN`): **`Dự án` (`Home`)** | **`Sân khấu` (`Stage`)** | **`Bảng vẽ` (`Board`)** | **`Xem` (`Preview`)**.
+
+| # | Hệ thống (System) | Lược đồ / API chính | Điểm nổi bật (`VI` / `EN`) |
+|---|---|---|---|
+| **12** | **Quản lý Dự án & Trang chủ Obsidian Editorial Ledger** (*Project Manager & Home*) | `fremion.project/v1` · `/api/projects*` · MCP `fremion://projects` (`studio_project_*`) | Mở bằng `--home`, `--desktop`, hoặc `/?view=home`; 5 mẫu khởi tạo, nhật ký phục hồi crash (`.fremion/journal.json`), checkpoint/diff/khôi phục an toàn, kiểm định toàn vẹn & relink, đóng gói `.tar.gz` POSIX USTAR xác định. |
+| **7** | **Quản lý Chuỗi & Cảnh quay** (*Sequence & Shot Manager*) | `fremion.sequence/v1` · `/api/projects/:id/sequence*` | Lập kế hoạch nhiều chương/cảnh quay, kiểm tra tính liên tục (`continuity`), tạo `render-plan` có mốc frame toàn cục đơn điệu. |
+| **11** | **Rạp Xem trước & Phát lại** (*Preview & Playback Theater*) | `#mode-preview-btn` · `preview-theater.js` | So sánh A/B split-wipe (`#preview-capture-a-btn`, `#preview-wipe-range`), vòng lặp In/Out (`I`/`O`), tốc độ shuttle `J`/`K`/`L`, chọn chất lượng proxy & khung tỷ lệ (`16:9`, `9:16`, `1:1`, `4:5`). |
+| **1** | **Không gian Đối tượng & Lớp** (*Object & Layer Workspace*) | `fremion.workspace/v1` · `/api/workspace` (`<stem>.workspace.json`) | Nhóm lớp lồng nhau, khóa/ẩn/thứ tự `zOrder`/nhãn tiếng Việt NFC/điểm xoay `pivot` cộng thêm mà không sửa `validateLayoutSidecar`. |
+| **8** | **Công cụ Bố cục & Dẫn hướng** (*Visual Composition & Layout Tools*) | `layout-guides-eval.js` · `composition-guides.js` | Thước dẫn hướng (`guides`), lưới bố cục (`thirds`, `golden`, `columns12`, `split50`, `split6040`, `mathStage`), bắt lưới thông minh, vùng an toàn & khoảng trống âm `>= 60%`. |
+| **2** | **Trình quản lý Tài nguyên v2** (*Asset & Media Manager v2*) | `/api/assets/v2*` (`assets.index.json`) | Đánh chỉ mục metadata PNG/SVG/WAV không phụ thuộc bên ngoài, chống trùng SHA-256, theo dõi sử dụng & relink an toàn. |
+| **9** | **Thư viện Thành phần Tái sử dụng** (*Reusable Components & Templates*) | `fremion.components/v1` · `/api/components*` | 8 mẫu biên tập sẵn có, CRUD phạm vi `project`/`personal`, biến thể (`variants`), chèn instance bảo toàn `localOverrides`, tách liên kết (`detach`). |
+| **10** | **Trình quản lý Hệ thống Thiết kế** (*Design System & Style Manager*) | `fremion.design-system/v1` · `/api/design-system*` | Bảng màu Obsidian, `$token.*` tự động phân giải, kiểm tra tương phản & hạn mức màu nhấn (`<= 2` hue), từ chối phông chữ bị cấm với mã lỗi HTTP `400`. |
+| **3** | **Đạo diễn Camera** (*Camera Director Workspace*) | `fremion.camera/v1` · `/api/camera*` (`<stem>.camera.json`) | Keyframe 2D/Bézier không reload cảnh (`0` `scene-reloaded`), đa góc máy & shot cut, kèm seam chuẩn bị Wave 13 (`projection`, `framing.focalMm`, `camera3d.orbit`). |
+| **4** | **Thiết kế Chuyển động Nhân vật** (*Character Motion Designer*) | `fremion.motion/v2` · `/api/motion*` · MCP `fremion://character-motion` (`studio_character_*`) | Lớp override/additive, giới hạn khớp giải phẫu (`jointConstraints`), lật đối xứng L/R, action clips (`12–60fps`), xem trước PNG qua MCP `studio_character_capture_preview`, và seam Wave 13 (`space`, `stateMachine`, `retargetSource`, `behaviorIntent`, `physicsBindings`). |
+| **5** | **Trình quản lý Kết xuất** (*Render Manager*) | `fremion.render-queue/v1` · `/api/render-queue*` | Hàng đợi FIFO đơn luồng bền vững, 8 preset mặc định (`mp4-1080p60`, `mp4-4k60`, `mp4-shorts-9x16`, `mp4-square-1x1`, `png-sequence`, `png-thumbnail`, `wav-audio`, `project-bundle`), tạm dừng/tiếp tục/hủy/thử lại, truyền phát HTTP `Range`, và so sánh đầu ra bằng SHA-256 + split-wipe. |
+| **6** | **Tùy chỉnh Không gian làm việc** (*Workspace Customization*) | `fremion.workspace-layouts/v1` · `/api/workspace-layouts*` | **6 bố cục tích hợp sẵn** (`Authoring / Default`, `Storyboard`, `Character Animation`, `Camera & Layout`, `Preview & Review`, `Production`), CRUD preset riêng (`user`/`project`), thanh kéo chia khung, ghim/nổi (float/re-dock) Right Dock, sắp xếp lại tab & chuyển tức thời qua **`Ctrl+K`**. |
+
+### Bố cục Preset nhanh qua `Ctrl+K` (*Workspace Presets*)
+Nhấn **`Ctrl+K`** (hoặc `Cmd+K`) và gõ tên bố cục (không phân biệt dấu tiếng Việt) để chuyển tức thời giữa `default`, `storyboard`, `character-animation`, `camera-layout`, `preview-review`, và `production`.
+
+### Render Manager & Bảo toàn `scene.js`
+Mọi tệp cấu hình Wave 12 (`scene.layout.json`, `scene.workspace.json`, `design-system.json`, `scene.camera.json`, `scene.motion.json`, `scene.content.json`, `scene.timings.json`) đều được đưa vào `computeSceneCacheKey()` và áp dụng giống hệt nhau giữa **Browser Studio** và **`fremion render --no-dedup`**.
 
 ---
 

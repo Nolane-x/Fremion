@@ -2728,6 +2728,20 @@
   .fm-left-drawer {
     max-height: 172px;
   }
+
+  /* Keep Stage zoom/ruler toolbar out of absolute overlay and beside preview on compact landscape viewports so full preview height stays unobstructed */
+  .fm-stage-viewport {
+    flex-direction: row;
+    justify-content: center;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .fm-w12-zoom-bar {
+    position: static;
+    max-width: calc(100% - 220px);
+    flex-shrink: 0;
+  }
 }
 
 /* ==========================================================================

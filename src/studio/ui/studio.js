@@ -1089,8 +1089,23 @@ function updateStageScale() {
     }
   }
   const rect = dom.stageViewport.getBoundingClientRect();
-  const availW = Math.max(16, rect.width - 16);
-  const availH = Math.max(16, rect.height - 16);
+  let zoomBarReserveW = 0;
+  let zoomBarReserveH = 0;
+  const zoomBar = document.getElementById('w12-viewport-zoom-bar');
+  if (zoomBar && zoomBar.offsetParent !== null) {
+    const zbPos = getComputedStyle(zoomBar).position;
+    if (zbPos !== 'absolute' && zbPos !== 'fixed') {
+      const vpDir = getComputedStyle(dom.stageViewport).flexDirection;
+      const zbRect = zoomBar.getBoundingClientRect();
+      if (vpDir === 'column' || vpDir === 'column-reverse') {
+        zoomBarReserveH = zbRect.height + 4;
+      } else {
+        zoomBarReserveW = zbRect.width + 10;
+      }
+    }
+  }
+  const availW = Math.max(16, rect.width - 16 - zoomBarReserveW);
+  const availH = Math.max(16, rect.height - 16 - zoomBarReserveH);
   const sceneW = state.width > 0 ? state.width : 1920;
   const sceneH = state.height > 0 ? state.height : 1080;
 
@@ -2934,7 +2949,8 @@ function syncCharacterDirectorSectionUi(rigCount, { resetOverrides = false } = {
   const safeCount = Math.max(0, Number.isFinite(Number(rigCount)) ? Math.round(Number(rigCount)) : 0);
   state.characterRigCount = safeCount;
   if (dom.characterRigCountPill) {
-    dom.characterRigCountPill.textContent = t('char.rigCount', { count: safeCount });
+    const rigCountKey = safeCount === 1 ? 'char.rigCountOne' : 'char.rigCount';
+    dom.characterRigCountPill.textContent = t(rigCountKey, { count: safeCount });
     dom.characterRigCountPill.classList.toggle('has-items', safeCount > 0);
   }
   state.panelRegistry?.syncContextualVisibility({ rigCount: safeCount }, { resetOverrides });
@@ -2997,6 +3013,7 @@ function updateLanguageUi() {
     renderLeftAssets();
   }
   state.commandPalette?.refreshI18n();
+  updateStageScale();
 }
 
 function buildPaletteCommands() {
@@ -6660,6 +6677,7 @@ function initStudioControllers() {
         state.minimap?.draw();
       },
       onStatus: (msg, severity) => setStatus(msg, severity === 'error'),
+      onStatusKey: (key, vars, severity) => setStatusKey(key, vars, severity === 'error'),
     });
   }
 

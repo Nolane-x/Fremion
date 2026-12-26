@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -88,8 +89,15 @@ describe('W10-M2 / ADR-044 — Studio UI v7 Constitutional Hygiene & Static Rout
   });
 
   it('serves /, /index.html, /i18n.js, /command-palette.js, and /panel-registry.js with nosniff and no-store headers', async () => {
-    const studio = await startStudioServer(MANIM_TEX_SCENE, { port: 0, watch: false });
+    const tmpLib = await fs.mkdtemp(path.join(os.tmpdir(), 'fm-w10m2-lib-'));
+    let studio = null;
     try {
+      studio = await startStudioServer(MANIM_TEX_SCENE, {
+        port: 0,
+        watch: false,
+        userLibraryRoot: tmpLib,
+        sessionRegistryPath: path.join(tmpLib, 'sessions.json'),
+      });
       for (const htmlRoute of ['/', '/index.html']) {
         const res = await fetch(`${studio.url}${htmlRoute}`);
         assert.equal(res.status, 200, `Expected HTTP 200 for ${htmlRoute}`);
@@ -105,15 +113,23 @@ describe('W10-M2 / ADR-044 — Studio UI v7 Constitutional Hygiene & Static Rout
         assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
       }
     } finally {
-      await studio.close();
+      if (studio) await studio.close();
+      await fs.rm(tmpLib, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
     }
   });
 });
 
 describe('W10-M2 / ADR-044 — Studio UI v7 5-Zone Workspace in Headless Chrome CDP', () => {
   it('verifies responsive 1440x900 / 1280x720 / 800x600 layouts, VI<->EN i18n, Ctrl+K Command Palette, shortcuts, splitter, tabs & live collab presence', async () => {
-    const studio = await startStudioServer(MANIM_TEX_SCENE, { port: 0, watch: false });
+    const tmpLib = await fs.mkdtemp(path.join(os.tmpdir(), 'fm-w10m2-lib-'));
+    let studio = null;
     try {
+      studio = await startStudioServer(MANIM_TEX_SCENE, {
+        port: 0,
+        watch: false,
+        userLibraryRoot: tmpLib,
+        sessionRegistryPath: path.join(tmpLib, 'sessions.json'),
+      });
       const meta = await (await fetch(`${studio.url}/api/scene`)).json();
 
       await withCdpBrowser(async (cdp) => {
@@ -787,13 +803,21 @@ describe('W10-M2 / ADR-044 — Studio UI v7 5-Zone Workspace in Headless Chrome 
         assertCleanPage(cdp, monitor, 'Studio UI v7 CDP');
       }, { width: 1440, height: 900, workspacePrefix: 'fm-w10m2-' });
     } finally {
-      await studio.close();
+      if (studio) await studio.close();
+      await fs.rm(tmpLib, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
     }
   });
 
   it('[M-4] renders localized assetsError + Retry button surviving VI<->EN toggle and recovers on Retry', async () => {
-    const studio = await startStudioServer(MANIM_TEX_SCENE, { port: 0, watch: false });
+    const tmpLib = await fs.mkdtemp(path.join(os.tmpdir(), 'fm-w10m2-lib-'));
+    let studio = null;
     try {
+      studio = await startStudioServer(MANIM_TEX_SCENE, {
+        port: 0,
+        watch: false,
+        userLibraryRoot: tmpLib,
+        sessionRegistryPath: path.join(tmpLib, 'sessions.json'),
+      });
       await withCdpBrowser(async (cdp) => {
         await cdp.navigate(studio.url);
         await waitUntil(() => cdp.evaluate(() => document.documentElement.dataset.fmReady === 'true'), 15000);
@@ -847,7 +871,8 @@ describe('W10-M2 / ADR-044 — Studio UI v7 5-Zone Workspace in Headless Chrome 
         assert.equal(res.recovered, 6);
       }, { width: 1280, height: 720, workspacePrefix: 'fm-w10m2-err-' });
     } finally {
-      await studio.close();
+      if (studio) await studio.close();
+      await fs.rm(tmpLib, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
     }
   });
 });

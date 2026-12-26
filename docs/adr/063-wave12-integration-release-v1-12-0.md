@@ -1,0 +1,46 @@
+# ADR-063: Wave 12 Milestone 9 — Final Integration, Tier 4 E2E `S21`, Responsive Visual Audit, `v1.12.0` Release & Desktop EXE Rebuild (`W12-M9`)
+
+- **Status:** Accepted
+- **Date:** 2026-12-26
+- **Wave / Milestone:** Wave 12 — Milestone 9 (`W12-M9`, Final Wave 12 Release Integration)
+- **Supersedes / Extends:** `ADR-055` (`W12-M1`), `ADR-056` (`W12-M2`), `ADR-057` (`W12-M3`), `ADR-058` (`W12-M4`), `ADR-059` (`W12-M5`), `ADR-060` (`W12-M6`), `ADR-061` (`W12-M7`), `ADR-062` (`W12-M8`)
+- **Companion Docs:** [../WAVE12_DEEP_RESEARCH.md](../WAVE12_DEEP_RESEARCH.md), [../WAVE13_VISION.md](../WAVE13_VISION.md), [../STUDIO_GUIDE.md](../STUDIO_GUIDE.md)
+- **Target Files:** `test/e2e/tier4/s21-wave12-creative-suite.e2e.mjs`, `test/w10m2.studio-ui-v7.test.js`, `test/e2e/tier4/s20-wave11-board-authoring.e2e.mjs`, `test/w11m1.board-core-mcp.test.js`, `test/w12m2.project-manager.test.js`, `test/w12m7.character-motion.test.js`, `src/studio/ui/{studio.js,i18n.js,w12.css}`, `src/studio/ui/w12/dock-layout-manager.js`, `package.json`, `package-lock.json`, `desktop/FremionStudioLauncher.cs`, `bin/fremion-mcp.js`, `docs/adr/063-wave12-integration-release-v1-12-0.md`, `docs/adr/README.md`, `docs/ROADMAP.md`, `docs/STUDIO_GUIDE.md`, `README.md`
+
+---
+
+## 1. Context & Problem Statement
+
+Milestones `W12-M1` through `W12-M8` delivered all **12 Wave 12 Creative Systems** atop modular `src/studio/w12/`, browser-safe `src/studio/w12/sidecars/`, and `src/studio/ui/w12/` + `w12.css`, keeping `src/index.js` untouched (`88` browser-safe ESM modules), introducing zero new runtime dependencies, and expanding stdio MCP from `6/22` (`v1.11.0`) to **`8` resources / `34` tools** (`fremion://projects` + 6 `studio_project_*` tools, `fremion://character-motion` + 6 `studio_character_*` tools).
+
+To close Wave 12 cleanly at **`v1.12.0`**, Fremion required:
+1. Auto-discovered **Tier 4 opaque-box E2E scenario `S21`** verifying ALL 12 creative systems together against real Studio HTTP/SSE, real stdio MCP (`8/34`, `v1.12.0`), real Headless Chrome CDP, and real `fremion render --no-dedup` MP4/`ffprobe`/pixel parity while preserving `scene.js` byte-for-byte inside a fully isolated temp workspace.
+2. Responsive single-line `#workspace-mode-toggle` verification (`Home` | `Stage` | `Board` | `Preview`) across `1440×900`, `1280×720`, and `800×600` in both `VI` and `EN`, with crisp visual audit captures saved to scratch when `FREMION_CAPTURE_SCREENSHOT_DIR` is set.
+3. Atomic **`1.12.0`** version bump across `package.json`, `package-lock.json`, `desktop/FremionStudioLauncher.cs`, `bin/fremion-mcp.js`, and version-asserting test suites, plus rebuilt `< 200 KB` `dist/fremion-studio.exe` (kept untracked).
+4. Isolation of `userLibraryRoot` inside `test/w10m2.studio-ui-v7.test.js` so running `w10m2` never creates `.fremion-library/` in the repository root.
+5. Full documentation synchronization across `README.md`, `docs/ROADMAP.md`, `docs/STUDIO_GUIDE.md`, and `docs/adr/README.md`, including Wave 13 forward-compatible seam references (`docs/WAVE13_VISION.md`).
+
+---
+
+## 2. Decisions & Verification Coverage
+
+### 2.1 Tier 4 Opaque-Box E2E `S21` (`test/e2e/tier4/s21-wave12-creative-suite.e2e.mjs`)
+Uses `export const tests = [{ id: 'S21', tier: 4, ... }]` (matching `test/e2e/run-e2e.mjs` auto-discovery contract) inside an isolated `os.tmpdir()` workspace (`projectsRoot`, `packagesRoot`, `userLibraryRoot`, `sessionRegistryPath`, plus `src` symlink at `tmpRoot/src` so `projects/<slug>/` stays free of symlinks for deterministic `.tar.gz` packaging):
+1. **System 12 (Project Manager & Obsidian Editorial Ledger Home) + MCP `8/34` (`v1.12.0`):** Real stdio `bin/fremion-mcp.js` verifies `initialize.serverInfo.version === '1.12.0'`, `8` resources, `34` tools; runs `studio_project_create`, `studio_project_open`, `studio_project_checkpoint` (`create`), `studio_project_integrity`, and `studio_project_package` (`dryRun` + dual deterministic `.tar.gz` SHA-256 match); verifies Home Ledger renders cleanly at `1440×900 VI`.
+2. **System 7 (Sequence & Shot Manager) & System 11 (Preview & Playback Theater):** Saves a 2-shot sequence (`PUT /api/projects/:id/sequence`), verifies `render-plan` (`shotCount: 2`, monotonic `startFrame`, `overlapFrames: 12`, `totalFrames: 138`) & `continuity`, opens `#mode-preview-btn`, verifies A/B split-wipe (`#preview-capture-a-btn`, `#preview-wipe-range`, `#preview-wipe-divider`) and Loop I/O (`#preview-set-in`, `#preview-set-out`, `#preview-loop-btn`).
+3. **System 1 (Object & Layer Workspace) & System 8 (Visual Composition & Layout Tools):** Switches to Stage with `StickCharacterRig`, Vietnamese NFC `TextNode`, filled `Rectangle` (`fillOpacity: 1`), and filled `Circle` (`fillOpacity: 1`); records original `scene.js` SHA-256; applies opacity override + `chime` Foley SFX cue via `POST /api/content` (`scene.content.json`) and group/lock/hidden toggle/zOrder/pivot/guides/grid/safeZones via `PATCH /api/workspace` (`scene.workspace.json`); asserts live Stage DOM reflects `#w12-groups-list [data-w12-group-id="grp_s21_focus"]`, `#w12-composition-overlay .fm-w12-grid-line`, `[data-w12-guide-id="g_h1"]`, and `[data-w12-safe-zone="editorial"]`.
+4. **System 2 (Asset Manager v2), System 9 (Reusable Components) & System 10 (Design System Manager):** Verifies `GET /api/assets/v2`, creates & inserts project-scoped reusable component via `POST /api/components` & `.../insert` (asserting existing `sfxCues` & `nodeOverrides` are preserved), verifies banned legacy serif font is rejected with HTTP `400`, customizes `palette.accentPrimary` to `#14B8A6` via `PATCH /api/design-system`, and binds `s21_title` to `display` with `color: '$accentPrimary'` (verified opaque-box in rendered MP4 frame `30` teal pixels).
+5. **System 3 (Camera Director Workspace & Wave 13 3D Seam):** Toggles `#w12-toggle-camera-overlay-btn`, persists `scene.camera.json` with keyframes + `projection: 'perspective3d'`, `framing.focalMm`, and `camera3d.orbit` round-trip, and asserts `#w12-camera-path-overlay .fm-w12-cam-path-line` updates live with zero `scene-reloaded` SSE events.
+6. **System 4 (Character Motion Designer, MCP `studio_character_*` & Wave 13 `fremion.motion/v2` Seam):** Drives `get_rig`, `set_pose` (`space: '2.5d'`), `add_keyframe`, `apply_action` (`wave`), `save_pose` (`scope: 'project'`), `POST /api/motion/layers` (`additive` arm layer), `POST /api/motion/characters/:id/constraints`, and `studio_character_capture_preview` verifying valid PNG magic bytes, IHDR dimensions, and non-black rendered pixels.
+7. **System 5 (Render Manager) & System 6 (Workspace Customization):** Enqueues two `png-thumbnail` jobs (`frame: 0` and `frame: 45`), compares via `POST /api/render-queue/compare` verifying distinct SHA-256 checksums and `outputExists: true`; verifies 6 built-in layout presets + custom preset CRUD + `Ctrl+K` instant switching (`Default` → `Production` → `Default`), plus live `VI → EN` status banner re-localization (`Workspace layout applied.`) and singular `"1 rig"` EN pill.
+8. **Responsive Audit & Real CLI Render Parity:** Verifies `#workspace-mode-toggle` stays strictly single-line with zero horizontal overflow across `1440×900`, `1280×720`, and `800×600` in both `VI` and `EN`, asserts `#w12-viewport-zoom-bar` is disjoint from `#stage-scale-box` at `800×600` (`boxW > 180`, `boxH > 100`), captures the 4 `w12m9_*.png` audit screenshots when `FREMION_CAPTURE_SCREENSHOT_DIR` is set, runs `node bin/fremion.js render ... --no-dedup`, probes H.264 `1920×1080 @ 60fps` + AAC `48000 Hz` stereo audio RMS around `0.35s` + frame `30` teal/amber/filled-circle sidecar pixel bands, and asserts `scene.js` SHA-256 is byte-for-byte identical.
+
+### 2.2 Wave 13 Seam Readiness
+No speculative runtime solvers were added in Wave 12. Validated round-trip seams in `fremion.camera/v1` (`projection`, `framing.focalMm`, `camera3d.orbit`) and `fremion.motion/v2` (`space`, `stateMachine`, `retargetSource`, `behaviorIntent`, `physicsBindings`, `jointConstraints`) are verified end-to-end and ready for [../WAVE13_VISION.md](../WAVE13_VISION.md).
+
+### 2.3 Version Parity (`v1.12.0`) & Repository Hygiene
+- `package.json`, `package-lock.json` (both entries), `desktop/FremionStudioLauncher.cs`, `bin/fremion-mcp.js`, `test/w11m1.board-core-mcp.test.js`, `test/w12m2.project-manager.test.js`, `test/w12m7.character-motion.test.js`, and `test/e2e/tier4/s20-wave11-board-authoring.e2e.mjs` (plus updated `MCP 8/34` title) are synchronized at `1.12.0`.
+- `src/index.js` remains **100% untouched** (`88` browser-safe ESM modules).
+- `dist/fremion-studio.exe` rebuilt via `npm run build:studio-exe` (`< 204,800` bytes, untracked).
+- `test/w10m2.studio-ui-v7.test.js` isolates `userLibraryRoot` and `sessionRegistryPath` per test so repo root `.fremion-library/` stays absent.
+- Small targeted UI polish fixes verified by `S21`, `w10m2`, `w12m4`, and `w12m8`: (a) `.fm-w12-zoom-bar` moves out of absolute overlay beside `#stage-scale-box` at `<= 860px` with width reservation in `updateStageScale()` so `800×600` Stage previews stay unobstructed (`> 180×100`), (b) `DockLayoutManager` accepts `onStatusKey` so workspace-layout status banners re-localize cleanly on `VI <-> EN` toggle, and (c) `char.rigCountOne` singularizes `"1 rig"` in English (`1:1` `VI`/`EN` key parity).

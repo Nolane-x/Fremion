@@ -504,8 +504,12 @@ describe('W12-M8: Render Manager & Workspace Customization UI (Real Chrome CDP)'
           inp.dispatchEvent(new Event('input'));
         });
         await sleep(120);
-        await cdp.evaluate(() => document.querySelector('.fm-palette-item')?.click());
-        await sleep(250);
+        await cdp.evaluate(() => {
+          const banner = document.getElementById('status-banner');
+          if (banner) banner.textContent = '';
+          document.querySelector('.fm-palette-item')?.click();
+        });
+        await waitUntil(() => cdp.evaluate(() => /Workspace layout applied|Đã áp dụng bố cục/.test(document.getElementById('status-banner')?.textContent || '')), 8000);
 
         // Verify #17: zero-drag click on #timeline-resizer does NOT un-collapse collapsed timeline
         await cdp.evaluate(() => document.getElementById('timeline-bar')?.classList.add('is-collapsed-timeline'));

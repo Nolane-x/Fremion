@@ -223,7 +223,7 @@ export const tests = [
     id: 'S20',
     tier: 4,
     feature: 'Wave 11 Board & Direct Authoring',
-    name: 'Infinite Storyboard Canvas (Board<->Stage 1-way, MCP 7/28 tools, capture.png) + Direct Timeline/Content UI + real fremion render parity',
+    name: 'Infinite Storyboard Canvas (Board<->Stage 1-way, MCP 8/34 tools, capture.png) + Direct Timeline/Content UI + real fremion render parity',
     timeoutMs: 240_000,
     async run(ctx) {
       const screenshotDir = process.env.FREMION_S20_SCREENSHOT_DIR || '';
@@ -311,7 +311,7 @@ export const tests = [
         });
         assert.equal(initRes.protocolVersion, '2024-11-05');
         assert.equal(initRes.serverInfo?.name, 'fremion-studio-mcp');
-        assert.equal(initRes.serverInfo?.version, '1.11.0');
+        assert.equal(initRes.serverInfo?.version, '1.12.0');
         mcpClient.notify('notifications/initialized', {});
 
         // Verify MCP resources/list (8 incl. fremion://board, fremion://projects & fremion://character-motion) and tools/list (34 incl. studio_board_*, studio_project_* & studio_character_*)
