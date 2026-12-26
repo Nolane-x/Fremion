@@ -174,6 +174,7 @@ export class SequencePanelController {
 
     this.isOpen = false;
     this.isModalOpen = false;
+    this.presentation = 'modal';
     this.projectId = null;
     this.sequence = null;
     this.audit = null;
@@ -185,6 +186,7 @@ export class SequencePanelController {
     this.errorMsg = null;
     this.modalEl = null;
     this._pendingRefresh = false;
+    this._refreshSeq = 0;
     this._returnFocusEl = null;
     this._modalReturnFocusEl = null;
     this._boundKeyDown = (ev) => this._handleGlobalKeyDown(ev);
@@ -212,26 +214,62 @@ export class SequencePanelController {
     return data;
   }
 
-  async open({ projectId = null, restoreFocusEl = null } = {}) {
+  get isOverlayModalOpen() {
+    return Boolean(this.isOpen && this.presentation === 'modal');
+  }
+
+  get isWorkspaceActive() {
+    return Boolean(this.isOpen && this.presentation === 'workspace');
+  }
+
+  getRestoreFocusTarget() {
+    return this._returnFocusEl;
+  }
+
+  setRestoreFocusTarget(el) {
+    this._returnFocusEl = el || null;
+  }
+
+  _syncRootPresentation() {
+    if (!this.rootEl) return;
+    if (this.presentation === 'workspace') {
+      this.rootEl.dataset.presentation = 'workspace';
+      this.rootEl.setAttribute('role', 'tabpanel');
+      this.rootEl.setAttribute('aria-labelledby', 'mode-sequence-btn');
+      this.rootEl.removeAttribute('aria-modal');
+    } else {
+      this.rootEl.dataset.presentation = 'modal';
+      this.rootEl.setAttribute('role', 'dialog');
+      this.rootEl.setAttribute('aria-modal', 'true');
+      this.rootEl.removeAttribute('aria-labelledby');
+    }
+  }
+
+  async open({ projectId = null, restoreFocusEl = null, presentation = 'modal' } = {}) {
     this._returnFocusEl = restoreFocusEl || document.activeElement;
     this.projectId = projectId ? nfc(projectId) : null;
+    this.presentation = presentation === 'workspace' ? 'workspace' : 'modal';
     this.isOpen = true;
     this.errorMsg = null;
     this.selectedIds.clear();
+    this._syncRootPresentation();
     if (this.rootEl) this.rootEl.hidden = false;
     document.addEventListener('keydown', this._boundKeyDown, true);
     this.render();
     await this.refresh();
-    if (this.isOpen && !this.isModalOpen) {
+    if (this.isOpen && !this.isModalOpen && this.presentation === 'modal') {
       const closeBtn = this.rootEl?.querySelector('.fm-seq-close-btn');
       closeBtn?.focus();
     }
   }
 
-  close({ restoreFocus = true } = {}) {
+  close({ restoreFocus = true, notifyClose = true } = {}) {
     const wasOpen = this.isOpen;
     this._closeModal({ restoreFocus: false });
+    this._refreshSeq += 1;
     this.isOpen = false;
+    this.presentation = 'modal';
+    this._syncRootPresentation();
     document.removeEventListener('keydown', this._boundKeyDown, true);
     if (this.rootEl) {
       this.rootEl.hidden = true;
@@ -242,7 +280,7 @@ export class SequencePanelController {
     if (restoreFocus && target && typeof target.focus === 'function' && target.isConnected) {
       try { target.focus(); } catch { /* ignore */ }
     }
-    if (wasOpen) {
+    if (wasOpen && notifyClose) {
       this.onClose?.();
     }
   }
@@ -262,6 +300,7 @@ export class SequencePanelController {
       }
       return;
     }
+    if (this.presentation !== 'modal') return;
     if (ev.key === 'Tab') {
       trapTabKey(ev, this.rootEl);
       return;
@@ -275,6 +314,7 @@ export class SequencePanelController {
 
   async refresh() {
     this._pendingRefresh = false;
+    const seq = ++this._refreshSeq;
     this.loading = true;
     this.errorMsg = null;
     this.render();
@@ -283,12 +323,15 @@ export class SequencePanelController {
         ? `/api/projects/${encodeURIComponent(this.projectId)}/sequence`
         : '/api/sequence/active';
       const data = await this._api(seqUrl);
+      if (seq !== this._refreshSeq || !this.isOpen) return;
       this.sequence = data.sequence || data;
       if (!this.projectId && this.sequence?.projectId) {
         this.projectId = this.sequence.projectId;
       }
       if (this.sequence?.projectId && !this.sequence.readOnly) {
-        this.audit = await this._api(`/api/projects/${encodeURIComponent(this.sequence.projectId)}/sequence/continuity`);
+        const auditData = await this._api(`/api/projects/${encodeURIComponent(this.sequence.projectId)}/sequence/continuity`);
+        if (seq !== this._refreshSeq || !this.isOpen) return;
+        this.audit = auditData;
       } else {
         this.audit = null;
       }
@@ -301,11 +344,14 @@ export class SequencePanelController {
       }
       this.onSequenceChanged(this.sequence);
     } catch (err) {
+      if (seq !== this._refreshSeq || !this.isOpen) return;
       this.errorMsg = nfc(err?.message || 'Failed to load sequence');
       this.onStatus(this.errorMsg, true);
     } finally {
-      this.loading = false;
-      this.render();
+      if (seq === this._refreshSeq) {
+        this.loading = false;
+        this.render();
+      }
     }
   }
 
@@ -325,7 +371,7 @@ export class SequencePanelController {
   }
 
   dispose() {
-    this.close({ restoreFocus: false });
+    this.close({ restoreFocus: false, notifyClose: false });
     this.panelRegistry?.unregister('sequence-manager');
   }
 
@@ -440,7 +486,7 @@ export class SequencePanelController {
           on: {
             click: async () => {
               const seq = this.sequence;
-              this.close({ restoreFocus: false });
+              this.close({ restoreFocus: false, notifyClose: false });
               await this.onPreviewSequence(seq, this.projectId);
             },
           },
@@ -749,7 +795,7 @@ export class SequencePanelController {
           click: async () => {
             this.activeShotId = shot.id;
             const projId = this.projectId;
-            this.close({ restoreFocus: false });
+            this.close({ restoreFocus: false, notifyClose: false });
             await this.onOpenShotInStage({ projectId: projId, shot });
           },
         },

@@ -1,7 +1,7 @@
 /**
  * Tier 4 Opaque-Box E2E Verification — Wave 12 Complete 12-System Creative Suite (`W12-M9`, `ADR-063`)
  *
- * Exercises ALL 12 Wave 12 Creative Systems + MCP `8` resources / `34` tools (`v1.12.0`)
+ * Exercises ALL 12 Wave 12 Creative Systems + MCP `8` resources / `34` tools (`v1.12.1`)
  * + responsive `#workspace-mode-toggle` single-line visual audit (`1440×900`, `1280×720`, `800×600`, `VI` & `EN`)
  * + real CLI `fremion render --no-dedup` MP4/`ffprobe`/pixel parity preserving `scene.js` byte-for-byte
  * inside an isolated temporary workspace (`projectsRoot`, `packagesRoot`, `userLibraryRoot`, `sessionRegistryPath`).
@@ -271,11 +271,17 @@ async function checkModeToggleSingleLine(page, label) {
       toggleRight: toggleRect.right,
       docScrollW: document.documentElement.scrollWidth,
       docClientW: document.documentElement.clientWidth,
+      innerWidth: window.innerWidth,
       locale: document.documentElement.dataset.fmLocale || document.documentElement.lang,
     };
   });
   assert.equal(metrics.found, true, `${label}: #workspace-mode-toggle missing`);
-  assert.equal(metrics.buttonCount, 4, `${label}: expected 4 visible mode buttons (Home/Stage/Board/Preview), got ${metrics.buttonCount}`);
+  const expectedButtonCount = metrics.innerWidth <= 1180 ? 4 : 8;
+  assert.equal(
+    metrics.buttonCount,
+    expectedButtonCount,
+    `${label}: expected ${expectedButtonCount} visible mode buttons (innerWidth=${metrics.innerWidth}), got ${metrics.buttonCount}`,
+  );
   assert.ok(metrics.rowSpreadPx <= 2, `${label}: #workspace-mode-toggle buttons wrapped across rows (${metrics.rowSpreadPx}px spread)`);
   assert.deepEqual(metrics.wrappedButtons, [], `${label}: #workspace-mode-toggle button text wrapped/clipped: ${JSON.stringify(metrics.wrappedButtons)}`);
   assert.ok(metrics.toggleScrollW <= metrics.toggleClientW + 1, `${label}: #workspace-mode-toggle overflows horizontally (${metrics.toggleScrollW} > ${metrics.toggleClientW})`);
@@ -288,7 +294,7 @@ export const tests = [
     id: 'S21',
     tier: 4,
     feature: 'Wave 12 Creative Suite (12 Systems)',
-    name: 'All 12 Wave 12 systems + MCP 8/34 (v1.12.0) + Wave 13 seams + responsive VI/EN single-line audit + real fremion render --no-dedup parity',
+    name: 'All 12 Wave 12 systems + MCP 8/34 (v1.12.1) + Wave 13 seams + responsive VI/EN single-line audit + real fremion render --no-dedup parity',
     timeoutMs: 300_000,
     async run(ctx) {
       const screenshotDir = process.env.FREMION_CAPTURE_SCREENSHOT_DIR || '';
@@ -381,7 +387,7 @@ export const tests = [
       process.once('exit', onProcessExit);
 
       try {
-        // 1. Launch real Studio server in isolated workspace + real stdio MCP server (8/34, v1.12.0)
+        // 1. Launch real Studio server in isolated workspace + real stdio MCP server (8/34, v1.12.1)
         studio = await startStudioServer(bootScenePath, {
           port: 0,
           host: '127.0.0.1',
@@ -426,7 +432,7 @@ export const tests = [
         });
         assert.equal(initRes.protocolVersion, '2024-11-05');
         assert.equal(initRes.serverInfo?.name, 'fremion-studio-mcp');
-        assert.equal(initRes.serverInfo?.version, '1.12.0');
+        assert.equal(initRes.serverInfo?.version, '1.12.1');
         mcpClient.notify('notifications/initialized', {});
 
         const resList = await mcpClient.call('resources/list', {});

@@ -96,6 +96,8 @@ export class AssetBrowserV2Controller {
 
     this._ac = new AbortController();
     this._isOpen = false;
+    this._refreshSeq = 0;
+    this._auditSeq = 0;
     this._activeTab = 'browse';
     this._assets = [];
     this._folders = [];
@@ -401,19 +403,26 @@ export class AssetBrowserV2Controller {
     this._isOpen = true;
     this._backdrop.hidden = false;
     await this.refresh();
+    if (!this._isOpen) return;
     this._searchInput.focus();
   }
 
   close() {
     if (!this._isOpen) return;
     this._isOpen = false;
+    this._refreshSeq += 1;
+    this._auditSeq += 1;
     this._backdrop.hidden = true;
+    this._gridEl.textContent = '';
+    if (this._auditBody) this._auditBody.textContent = '';
     if (this._restoreFocusEl && typeof this._restoreFocusEl.focus === 'function') {
       this._restoreFocusEl.focus();
     }
   }
 
   async refresh() {
+    if (!this._isOpen) return;
+    const seq = ++this._refreshSeq;
     const params = new URLSearchParams();
     const pid = this.getActiveProjectId?.();
     if (pid) params.set('projectId', pid);
@@ -428,6 +437,7 @@ export class AssetBrowserV2Controller {
         this._fetchJson(`/api/assets/v2?${params.toString()}`),
         this._fetchJson(`/api/assets/v2/usage${pid ? `?projectId=${encodeURIComponent(pid)}` : ''}`),
       ]);
+      if (seq !== this._refreshSeq || !this._isOpen) return;
       this._assets = Array.isArray(listRes.assets) ? listRes.assets : [];
       this._folders = Array.isArray(listRes.folders) ? listRes.folders : [];
       this._collections = Array.isArray(listRes.collections) ? listRes.collections : [];
@@ -436,17 +446,22 @@ export class AssetBrowserV2Controller {
       this._renderGrid();
       this._renderInspector();
     } catch (err) {
+      if (seq !== this._refreshSeq || !this._isOpen) return;
       this.onStatus(err.message, 'error');
     }
   }
 
   async loadAudit() {
+    if (!this._isOpen) return;
+    const seq = ++this._auditSeq;
     const q = this._scopeQuery();
     try {
       const data = await this._fetchJson(`/api/assets/v2/audit${q ? `?${q}` : ''}`);
+      if (seq !== this._auditSeq || !this._isOpen) return;
       this._audit = data.audit || data;
       this._renderAudit();
     } catch (err) {
+      if (seq !== this._auditSeq || !this._isOpen) return;
       this.onStatus(err.message, 'error');
     }
   }
@@ -501,7 +516,11 @@ export class AssetBrowserV2Controller {
 
       const thumb = el('div', 'fm-w12-asset-thumb');
       if ((asset.kind === 'image' || asset.kind === 'svg') && asset.url) {
-        const img = el('img', 'fm-w12-asset-img', { src: asset.url, alt: nfc(asset.name), loading: 'lazy' });
+        const img = el('img', 'fm-w12-asset-img', {
+          src: asset.url,
+          alt: nfc(asset.name),
+          loading: (asset.scope === 'project' || asset.id === this._selectedId) ? 'eager' : 'lazy',
+        });
         thumb.appendChild(img);
       } else {
         thumb.appendChild(buildKindGlyph(asset.kind));

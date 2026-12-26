@@ -87,7 +87,7 @@ Xuất ra `dist/release/` (untracked trong git):
 
 ## 2. Kết Nối Tác Tử AI Qua MCP (`fremion mcp`)
 
-Fremion Studio tích hợp sẵn máy chủ **Model Context Protocol (MCP)** chạy qua `stdio` JSON-RPC 2.0 (zero external dependencies) phiên bản **`1.12.0`** với **34 công cụ** và **8 tài nguyên** (`fremion://scene`, `fremion://collab/state`, `fremion://collab/annotations`, `fremion://collab/proposals`, `fremion://assets`, `fremion://board`, `fremion://projects`, `fremion://character-motion`).
+Fremion Studio tích hợp sẵn máy chủ **Model Context Protocol (MCP)** chạy qua `stdio` JSON-RPC 2.0 (zero external dependencies) phiên bản **`1.12.1`** với **34 công cụ** và **8 tài nguyên** (`fremion://scene`, `fremion://collab/state`, `fremion://collab/annotations`, `fremion://collab/proposals`, `fremion://assets`, `fremion://board`, `fremion://projects`, `fremion://character-motion`).
 
 > **Mẹo nhanh / Quick Copy:** Mở tab **Cộng tác AI (`AI Co-Op`)** trong Studio và nhấn nút **Sao chép cấu hình MCP (`Copy MCP Config`)** để lấy JSON sẵn có cho phiên Studio đang mở.
 
@@ -133,7 +133,7 @@ Hoặc dùng CLI subcommand (hữu ích khi `fremion` đã được link trên `
 
 Khi Studio chạy, phiên làm việc được đăng ký vào `~/.fremion/studio-sessions.json` (quyền `0o600` trên POSIX). `fremion-mcp.js` tự động tìm phiên đang hoạt động và xác thực bằng `x-fremion-agent-token` trên loopback `127.0.0.1`. Có thể chỉ định tường minh bằng `--url <url> --agent-token <token>`.
 
-### 2.3 Danh sách 34 công cụ MCP (`v1.12.0`)
+### 2.3 Danh sách 34 công cụ MCP (`v1.12.1`)
 
 - **Quan sát & điều khiển:** `studio_status`, `studio_get_scene`, `studio_seek_frame`, `studio_capture_frame`
 - **Cộng tác & ghi chú:** `studio_get_collab_state`, `studio_list_annotations`, `studio_add_annotation`, `studio_update_annotation`, `studio_reply_annotation`, `studio_post_message`, `studio_set_presence`
@@ -228,9 +228,13 @@ Mở từ ngăn **Công cụ (`Tools`)** hoặc tab **QA & Xuất (`QA & Export`
 
 ---
 
-## 4.6. Wave 12 — Tổ Hợp 12 Hệ Thống Sáng Tạo (`v1.12.0` / 12-System Creative Suite)
+## 4.6. Wave 12 & 12.5 — Tổ Hợp 12 Hệ Thống Sáng Tạo & Nâng Cấp Điều Hướng Trực Tiếp (`v1.12.1` / 12-System Creative Suite + Studio UX Overhaul)
 
-Wave 12 hoàn thiện toàn bộ 12 hệ thống làm việc sáng tạo trên kiến trúc mô-đun (`src/studio/w12/`, `src/studio/w12/sidecars/`, `src/studio/ui/w12/`), giữ nguyên `scene.js` từng byte (`SHA-256` bất biến) và tương thích hai chiều với kết xuất headless `fremion render --no-dedup`. Thanh chuyển chế độ `#workspace-mode-toggle` gồm 4 tab luôn nằm trên **1 dòng duy nhất** trên mọi kích thước `1440×900`, `1280×720`, và `800×600` (`VI` & `EN`): **`Dự án` (`Home`)** | **`Sân khấu` (`Stage`)** | **`Bảng vẽ` (`Board`)** | **`Xem` (`Preview`)**.
+Wave 12 hoàn thiện toàn bộ 12 hệ thống làm việc sáng tạo trên kiến trúc mô-đun (`src/studio/w12/`, `src/studio/w12/sidecars/`, `src/studio/ui/w12/`), giữ nguyên `scene.js` từng byte (`SHA-256` bất biến) và tương thích hai chiều với kết xuất headless `fremion render --no-dedup`. Wave 12.5 (`v1.12.1`, `ADR-064`–`ADR-066`) nâng cấp thanh chuyển chế độ `#workspace-mode-toggle` thành **8 không gian làm việc trên 1 dòng** ở màn hình rộng (`> 1180px`): **`Dự án` (`Home`)** | **`Trình tự` (`Sequence`)** | **`Bảng vẽ` (`Board`)** | **`Sân khấu` (`Stage`)** | **`Nhân vật` (`Character`)** | **`Camera`** | **`Xem` (`Preview`)** | **`Xuất` (`Render`)**. Khi thu gọn `<= 1180px` (bao gồm `800×600`), 4 chế độ lõi ở lại thanh chính và 4 chế độ phụ tự động chuyển vào menu ARIA **`Thêm ▾` (`More ▾`)** có chấm vàng hổ phách báo trạng thái đang hoạt động.
+
+- **Thanh tiện ích trái (`#left-rail` Quick-Access Hub):** Truy cập 1 chạm tới 4 trình quản lý Wave 12 (`Media`, `Mẫu` / `Templates`, `Phong cách` / `Style`, `Bố cục` / `Layout`) và trả tiêu điểm bàn phím sạch khi đóng.
+- **Không gian làm việc trực tiếp không chặn màn hình:** `Nhân vật` & `Camera` gắn trực tiếp vào khung bên `#w12-mode-dock` cạnh Sân khấu sống (giữ `Space`, `Ctrl+K` hoạt động bình thường); `Trình tự` hiển thị trong luồng `#sequence-workspace[data-presentation="workspace"]`; `Xuất` gắn trực tiếp trong `#render-workspace`.
+- **Trải nghiệm chỉnh khớp nhân vật thân thiện (`Nhân vật`):** 10 tên khớp song ngữ tiếng Việt NFC / tiếng Anh (`Thân trên` → `Gối phải` / `Upper Torso` → `Right Knee`), ô nhập góc **độ (`°`)** đồng bộ hai chiều với radian trong `<stem>.motion.json`, nhãn trạng thái dễ hiểu (**`Chưa chỉnh sửa riêng`** / **`Đang áp dụng bản chỉnh`** | EN: **`No custom overrides`** / **`Custom overrides active`**), thẻ CTA mở cảnh mẫu khi cảnh chưa có nhân vật, tự động phóng vừa nhân vật trên desktop (`> 960px`) và giữ nguyên `100%` không che thanh zoom trên màn hình nhỏ (`<= 960px`).
 
 | # | Hệ thống (System) | Lược đồ / API chính | Điểm nổi bật (`VI` / `EN`) |
 |---|---|---|---|
@@ -260,6 +264,7 @@ Mọi tệp cấu hình Wave 12 (`scene.layout.json`, `scene.workspace.json`, `d
 | Phím tắt | Chức năng / Action |
 |---|---|
 | `Ctrl+K` / `Cmd+K` | Mở / đóng Bảng lệnh (`Command Palette`, tìm kiếm mờ không dấu tiếng Việt) |
+| `Alt+1` – `Alt+8` | Chuyển nhanh 8 không gian làm việc (`Dự án`, `Trình tự`, `Bảng vẽ`, `Sân khấu`, `Nhân vật`, `Camera`, `Xem`, `Xuất`) — tự động khóa khi đang gõ trong ô nhập hoặc tổ hợp IME |
 | `Space` | Phát / Tạm dừng (Play / Pause) |
 | `←` / `→` | Lùi / Tiến 1 frame |
 | `Home` / `End` | Nhảy tới frame đầu / cuối |

@@ -107,7 +107,20 @@ function screenToWorldWithMatrix(m, sx, sy) {
 }
 
 function radToDeg(r) {
-  return roundNum((Number(r) || 0) * (180 / Math.PI), 1);
+  const d = roundNum((Number(r) || 0) * (180 / Math.PI), 1);
+  return Object.is(d, -0) ? 0 : d;
+}
+
+function degToRad(deg) {
+  return (Number(deg) || 0) * (Math.PI / 180);
+}
+
+function formatDeg(r) {
+  return `${radToDeg(r)}°`;
+}
+
+function jointLabel(bone) {
+  return t(`w12.motion.joint.${bone}`);
 }
 
 function trapModalTab(dialogEl, ev) {
@@ -142,11 +155,21 @@ export class MotionRigPanelController {
     this._hasRenderStage = typeof opts.renderStage === 'function';
     this.renderStage = this._hasRenderStage ? opts.renderStage : (() => {});
     this.stageScaleBoxEl = opts.stageScaleBoxEl ?? document.getElementById('stage-scale-box');
+    this.getViewportTransform = typeof opts.getViewportTransform === 'function' ? opts.getViewportTransform : null;
+    this.setViewportTransform = typeof opts.setViewportTransform === 'function' ? opts.setViewportTransform : null;
+    this.onOpenSampleScene = typeof opts.onOpenSampleScene === 'function' ? opts.onOpenSampleScene : null;
+    this.onNewScene = typeof opts.onNewScene === 'function' ? opts.onNewScene : null;
     this.onStatus = opts.onStatus ?? (() => {});
     this.onClose = typeof opts.onClose === 'function' ? opts.onClose : null;
+    this.hasTopmostOverlay = typeof opts.hasTopmostOverlay === 'function' ? opts.hasTopmostOverlay : null;
 
     this._ac = new AbortController();
-    this._isOpen = false;
+    this._isModalOpen = false;
+    this._isWorkspaceActive = false;
+    this._workspaceHostEl = null;
+    this._prevOverlayVisibleBeforeWorkspace = null;
+    this._prevViewportTransformBeforeWorkspace = null;
+    this._lastAutoFrameTransform = null;
     this._activeTab = 'rig';
     this._overlayVisible = false;
     this._doc = createDefaultMotionSidecar(0);
@@ -176,11 +199,21 @@ export class MotionRigPanelController {
     this._bindEvents();
   }
 
-  get isOpen() { return this._isOpen; }
+  get isOpen() { return this._isModalOpen || this._isWorkspaceActive; }
+  get isModalOpen() { return this._isModalOpen; }
+  get isWorkspaceActive() { return this._isWorkspaceActive; }
   get overlayVisible() { return this._overlayVisible; }
   get activeTab() { return this._activeTab; }
   get doc() { return this._doc; }
   get selectedRigId() { return this._selectedRigId; }
+
+  getRestoreFocusTarget() {
+    return this._restoreFocusEl;
+  }
+
+  setRestoreFocusTarget(el) {
+    this._restoreFocusEl = el || null;
+  }
 
   _stageDims() {
     const stage = this.getStage();
@@ -340,7 +373,7 @@ export class MotionRigPanelController {
       'aria-label': t('w12.motion.overlayAria'),
       viewBox: `0 0 ${DEFAULT_STAGE_W} ${DEFAULT_STAGE_H}`,
     });
-    overlay.hidden = true;
+    overlay.setAttribute('hidden', '');
     this.stageScaleBoxEl.appendChild(overlay);
     this._overlayEl = overlay;
   }
@@ -395,7 +428,10 @@ export class MotionRigPanelController {
       title: t('w12.motion.close'),
       text: '×',
     });
-    closeBtn.addEventListener('click', () => this.close(), { signal: this._ac.signal });
+    closeBtn.addEventListener('click', () => {
+      if (this._isWorkspaceActive) this.deactivateWorkspace({ restoreFocus: false, notifyClose: true });
+      else this.close();
+    }, { signal: this._ac.signal });
 
     header.appendChild(titleWrap);
     header.appendChild(tabs);
@@ -456,19 +492,24 @@ export class MotionRigPanelController {
     }, { signal: sig });
 
     document.addEventListener('keydown', (ev) => {
-      if (!this._isOpen) return;
-      if (ev.key === 'Tab') {
+      if (!this.isOpen) return;
+      if (this._isModalOpen && ev.key === 'Tab') {
         trapModalTab(this._modalEl, ev);
         return;
       }
       if (ev.key === 'Escape' && !ev.isComposing && ev.keyCode !== 229 && !ev.defaultPrevented) {
         if (this._confirmMode) {
+          if (!this._isModalOpen && this.hasTopmostOverlay?.()) return;
           ev.preventDefault();
+          ev.stopPropagation();
           this._dismissConfirm({ restoreFocus: true });
           return;
         }
-        ev.preventDefault();
-        this.close();
+        if (this._isModalOpen) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.close();
+        }
       }
     }, { signal: sig });
 
@@ -661,7 +702,7 @@ export class MotionRigPanelController {
   async _apiPost(url, body) {
     const json = await this._apiRequest('POST', url, body);
     this._syncStageAndOverlay();
-    if (this._isOpen) this._renderBody();
+    if (this.isOpen) this._renderBody();
     return json;
   }
 
@@ -675,7 +716,7 @@ export class MotionRigPanelController {
       if (json.poses) this._posesLibrary = json.poses;
       this._ensureSelectedRigId();
       this._syncStageAndOverlay();
-      if (this._isOpen) this._renderBody({ fromBackground: true });
+      if (this.isOpen) this._renderBody({ fromBackground: true });
       return this._doc;
     } catch {
       return this._doc;
@@ -697,6 +738,11 @@ export class MotionRigPanelController {
     this._w13Draft = null;
     this._confirmMode = null;
     this._confirmTriggerKey = null;
+    this._lastAutoFrameTransform = null;
+    if (this._isWorkspaceActive && this.setViewportTransform) {
+      this._lastAutoFrameTransform = { zoom: 1, panX: 0, panY: 0 };
+      this.setViewportTransform({ zoom: 1, panX: 0, panY: 0 });
+    }
     this._selectedRigId = null;
     this._selectedLayerId = null;
     this._serverRigs = [];
@@ -704,7 +750,7 @@ export class MotionRigPanelController {
     const stage = this.getStage();
     if (stage) restoreStageMotionBaseIfActive(stage);
     this.renderOverlay();
-    if (this._isOpen) this._renderBody();
+    if (this.isOpen) this._renderBody();
   }
 
   restoreIfInactive() {
@@ -738,7 +784,7 @@ export class MotionRigPanelController {
       this._overlayQuickBtn.classList.toggle('is-active', this._overlayVisible);
     }
     this.renderOverlay();
-    if (this._isOpen) this._renderBody();
+    if (this.isOpen) this._renderBody();
     return this._overlayVisible;
   }
 
@@ -747,17 +793,17 @@ export class MotionRigPanelController {
     if (!svg) return;
     clearEl(svg);
     if (!this._overlayVisible) {
-      svg.hidden = true;
+      svg.setAttribute('hidden', '');
       return;
     }
     const rig = this._getActiveRigNode();
     if (!rig) {
-      svg.hidden = true;
+      svg.setAttribute('hidden', '');
       return;
     }
     const { width, height } = this._stageDims();
     svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-    svg.hidden = false;
+    svg.removeAttribute('hidden');
 
     const pts = rig.getJointPositions();
     const wm = typeof rig.getWorldMatrix === 'function' ? rig.getWorldMatrix() : [1, 0, 0, 1, rig.x ?? 0, rig.y ?? 0];
@@ -832,11 +878,196 @@ export class MotionRigPanelController {
     }
   }
 
+  _syncCloseButtonPresentation() {
+    if (!this._closeBtn) return;
+    if (this._isWorkspaceActive) {
+      const label = t('w12.motion.backToStage');
+      this._closeBtn.textContent = `← ${label}`;
+      this._closeBtn.setAttribute('aria-label', label);
+      this._closeBtn.title = label;
+    } else {
+      const label = t('w12.motion.close');
+      this._closeBtn.textContent = '×';
+      this._closeBtn.setAttribute('aria-label', label);
+      this._closeBtn.title = label;
+    }
+  }
+
+  _computeRigScreenBounds(rig) {
+    if (!rig || typeof rig.getJointPositions !== 'function') return null;
+    const pts = rig.getJointPositions();
+    if (!pts) return null;
+    const wm = typeof rig.getWorldMatrix === 'function' ? rig.getWorldMatrix() : [1, 0, 0, 1, rig.x ?? 0, rig.y ?? 0];
+    const rigParallax = this._getRigParallax(rig);
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const name of STICK_JOINT_NAMES) {
+      if (!pts[name]) continue;
+      const wp = transformPoint(wm, pts[name].x, pts[name].y);
+      const sp = this._projectWorldPoint(wp.x, wp.y, rigParallax);
+      if (!Number.isFinite(sp.x) || !Number.isFinite(sp.y)) continue;
+      if (sp.x < minX) minX = sp.x;
+      if (sp.x > maxX) maxX = sp.x;
+      if (sp.y < minY) minY = sp.y;
+      if (sp.y > maxY) maxY = sp.y;
+    }
+    if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+    const pad = Math.max(40, (Number(rig.headRadius) || 18) * 2.5);
+    minX -= pad;
+    maxX += pad;
+    minY -= pad * 1.3;
+    maxY += pad * 0.9;
+    return {
+      x: minX,
+      y: minY,
+      width: Math.max(1, maxX - minX),
+      height: Math.max(1, maxY - minY),
+      cx: (minX + maxX) * 0.5,
+      cy: (minY + maxY) * 0.5,
+    };
+  }
+
+  autoFrameActiveRig() {
+    if (!this.setViewportTransform) return false;
+    const rig = this._getActiveRigNode();
+    if (!rig) {
+      if (this._isWorkspaceActive && this.setViewportTransform) {
+        this._lastAutoFrameTransform = { zoom: 1, panX: 0, panY: 0 };
+        this.setViewportTransform({ zoom: 1, panX: 0, panY: 0 });
+      }
+      return false;
+    }
+    const bounds = this._computeRigScreenBounds(rig);
+    if (!bounds) return false;
+    if (typeof window !== 'undefined' && window.innerWidth <= 960) {
+      this._lastAutoFrameTransform = { zoom: 1, panX: 0, panY: 0 };
+      this.setViewportTransform({ zoom: 1, panX: 0, panY: 0 });
+      return true;
+    }
+    const { width: W, height: H } = this._stageDims();
+    const fitZ = Math.min((W * 0.55) / bounds.width, (H * 0.62) / bounds.height);
+    const zoom = roundNum(Math.max(1.15, Math.min(2.0, fitZ)), 2);
+    const baseW = Number.parseFloat(this.stageScaleBoxEl?.style?.width) || this.stageScaleBoxEl?.clientWidth || W;
+    const baseH = Number.parseFloat(this.stageScaleBoxEl?.style?.height) || this.stageScaleBoxEl?.clientHeight || H;
+    const scaleX = baseW > 0 ? baseW / W : 1;
+    const scaleY = baseH > 0 ? baseH / H : 1;
+    const panX = roundNum((W * 0.5 - bounds.cx) * scaleX * zoom, 1);
+    const panY = roundNum((H * 0.5 - bounds.cy) * scaleY * zoom, 1);
+    this._lastAutoFrameTransform = { zoom, panX, panY };
+    this.setViewportTransform({ zoom, panX, panY });
+    return true;
+  }
+
+  reframeOnResize() {
+    if (!this._isWorkspaceActive || !this._lastAutoFrameTransform || !this.getViewportTransform) return false;
+    const cur = this.getViewportTransform();
+    const last = this._lastAutoFrameTransform;
+    if (
+      !cur
+      || Math.abs((cur.zoom ?? 1) - last.zoom) > 0.01
+      || Math.abs((cur.panX ?? 0) - last.panX) > 1.0
+      || Math.abs((cur.panY ?? 0) - last.panY) > 1.0
+    ) {
+      return false;
+    }
+    return this.autoFrameActiveRig();
+  }
+
+  activateWorkspace(dockHostEl, { restoreFocusEl = null, tab = null } = {}) {
+    if (!dockHostEl || !this._modalEl) return;
+    if (this._isModalOpen) {
+      this._isModalOpen = false;
+      if (this._backdropEl) this._backdropEl.hidden = true;
+    }
+    const alreadyDocked = this._isWorkspaceActive;
+    if (!alreadyDocked) {
+      this._prevOverlayVisibleBeforeWorkspace = this._overlayVisible;
+      this._prevViewportTransformBeforeWorkspace = this.getViewportTransform ? this.getViewportTransform() : null;
+    }
+    this._restoreFocusEl = restoreFocusEl || this._restoreFocusEl || null;
+    if (tab && this._tabBtns[tab]) this._activeTab = tab;
+    this._workspaceHostEl = dockHostEl;
+    this._isWorkspaceActive = true;
+    this._confirmMode = null;
+    this._confirmTriggerKey = null;
+
+    if (this._backdropEl) this._backdropEl.hidden = true;
+    if (this._modalEl.parentNode !== dockHostEl) {
+      dockHostEl.appendChild(this._modalEl);
+    }
+    this._modalEl.classList.add('is-docked');
+    this._modalEl.setAttribute('role', 'region');
+    this._modalEl.setAttribute('aria-modal', 'false');
+    this._syncCloseButtonPresentation();
+    this._updateTabButtons();
+
+    this.toggleOverlay(true);
+    if (!alreadyDocked) {
+      this.autoFrameActiveRig();
+    }
+    this._renderBody();
+    this.load().catch(() => {});
+  }
+
+  deactivateWorkspace({ restoreFocus = false, notifyClose = false } = {}) {
+    if (!this._isWorkspaceActive) return;
+    this._isWorkspaceActive = false;
+    this._confirmMode = null;
+    this._confirmTriggerKey = null;
+
+    const prevOverlay = this._prevOverlayVisibleBeforeWorkspace;
+    this._prevOverlayVisibleBeforeWorkspace = null;
+    if (prevOverlay === false) {
+      this.toggleOverlay(false);
+    }
+
+    const prevVp = this._prevViewportTransformBeforeWorkspace;
+    this._prevViewportTransformBeforeWorkspace = null;
+    this._lastAutoFrameTransform = null;
+    if (prevVp && this.setViewportTransform) {
+      this.setViewportTransform(prevVp);
+    }
+
+    if (this._modalEl) {
+      this._modalEl.classList.remove('is-docked');
+      this._modalEl.setAttribute('role', 'dialog');
+      this._modalEl.setAttribute('aria-modal', 'true');
+      if (this._backdropEl && this._modalEl.parentNode !== this._backdropEl) {
+        this._backdropEl.appendChild(this._modalEl);
+      }
+    }
+    this._workspaceHostEl = null;
+    this._syncCloseButtonPresentation();
+
+    const target = this._restoreFocusEl;
+    this._restoreFocusEl = null;
+    if (restoreFocus && target && typeof target.focus === 'function' && target.isConnected) {
+      try { target.focus(); } catch { /* ignore */ }
+    }
+    if (notifyClose) {
+      this.onClose?.();
+    }
+  }
+
   open({ restoreFocusEl = null, tab = null } = {}) {
+    if (this._isWorkspaceActive) {
+      this.deactivateWorkspace({ restoreFocus: false, notifyClose: false });
+    }
     this._restoreFocusEl = restoreFocusEl || document.activeElement;
     if (tab && this._tabBtns[tab]) this._activeTab = tab;
-    this._isOpen = true;
+    this._isModalOpen = true;
     this._confirmMode = null;
+    if (this._modalEl) {
+      this._modalEl.classList.remove('is-docked');
+      this._modalEl.setAttribute('role', 'dialog');
+      this._modalEl.setAttribute('aria-modal', 'true');
+      if (this._backdropEl && this._modalEl.parentNode !== this._backdropEl) {
+        this._backdropEl.appendChild(this._modalEl);
+      }
+    }
+    this._syncCloseButtonPresentation();
     if (this._backdropEl) this._backdropEl.hidden = false;
     this._updateTabButtons();
     this._renderBody();
@@ -844,9 +1075,13 @@ export class MotionRigPanelController {
     this._closeBtn?.focus();
   }
 
-  close({ restoreFocus = true } = {}) {
-    if (!this._isOpen) return;
-    this._isOpen = false;
+  close({ restoreFocus = true, notifyClose = true } = {}) {
+    if (this._isWorkspaceActive) {
+      this.deactivateWorkspace({ restoreFocus, notifyClose });
+      return;
+    }
+    if (!this._isModalOpen) return;
+    this._isModalOpen = false;
     this._confirmMode = null;
     this._confirmTriggerKey = null;
     if (this._backdropEl) this._backdropEl.hidden = true;
@@ -855,7 +1090,9 @@ export class MotionRigPanelController {
     if (restoreFocus && target && typeof target.focus === 'function' && target.isConnected) {
       try { target.focus(); } catch { /* ignore */ }
     }
-    this.onClose?.();
+    if (notifyClose) {
+      this.onClose?.();
+    }
   }
 
   _switchTab(tabId) {
@@ -877,10 +1114,7 @@ export class MotionRigPanelController {
   refreshLanguage() {
     if (this._titleEl) this._titleEl.textContent = t('w12.motion.title');
     if (this._tabsEl) this._tabsEl.setAttribute('aria-label', t('w12.motion.tabsAria'));
-    if (this._closeBtn) {
-      this._closeBtn.setAttribute('aria-label', t('w12.motion.close'));
-      this._closeBtn.title = t('w12.motion.close');
-    }
+    this._syncCloseButtonPresentation();
     for (const [id, btn] of Object.entries(this._tabBtns || {})) {
       btn.textContent = t(`w12.motion.tab.${id}`);
     }
@@ -889,8 +1123,21 @@ export class MotionRigPanelController {
       this._overlayQuickBtn.textContent = this._overlayVisible ? t('w12.motion.overlayHide') : t('w12.motion.overlayToggle');
     }
     if (this._overlayEl) this._overlayEl.setAttribute('aria-label', t('w12.motion.overlayAria'));
-    if (this._isOpen) this._renderBody();
+    if (this.isOpen) this._renderBody();
     if (this._overlayVisible) this.renderOverlay();
+  }
+
+  _renderRigStatusBadge(badgeEl) {
+    if (!badgeEl) return;
+    const seq = this._doc?.seq ?? 0;
+    const isCustomActive = Boolean(this._doc?.enabled);
+    const label = isCustomActive ? t('w12.motion.statusCustomActive') : t('w12.motion.statusDefault');
+    clearEl(badgeEl);
+    badgeEl.classList.toggle('is-active', isCustomActive);
+    badgeEl.setAttribute('title', `seq:${seq}`);
+    badgeEl.setAttribute('data-seq', String(seq));
+    badgeEl.appendChild(document.createTextNode(nfc(label)));
+    badgeEl.appendChild(el('span', 'fm-w12-motion-seq-meta fm-sr-only', { text: ` · seq:${seq}` }));
   }
 
   _renderBody({ fromBackground = false } = {}) {
@@ -899,9 +1146,7 @@ export class MotionRigPanelController {
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
         const badge = this._bodyEl.querySelector('.fm-w12-motion-rig-bar .fm-w12-motion-badge');
-        if (badge) {
-          badge.textContent = `seq:${this._doc.seq} · ${this._doc.enabled ? t('w12.motion.statusActive') : t('w12.motion.statusInactive')}`;
-        }
+        this._renderRigStatusBadge(badge);
         return;
       }
     }
@@ -941,9 +1186,8 @@ export class MotionRigPanelController {
     });
     overlayBtn.addEventListener('click', () => this.toggleOverlay());
 
-    const badge = el('span', 'fm-w12-motion-badge', {
-      text: `seq:${this._doc.seq} · ${this._doc.enabled ? t('w12.motion.statusActive') : t('w12.motion.statusInactive')}`,
-    });
+    const badge = el('span', 'fm-w12-motion-badge');
+    this._renderRigStatusBadge(badge);
 
     row.appendChild(lbl);
     row.appendChild(sel);
@@ -952,9 +1196,46 @@ export class MotionRigPanelController {
     container.appendChild(row);
   }
 
+  _renderEmptyRigCard(container) {
+    const card = el('div', 'fm-w12-motion-empty-card', { id: 'w12-motion-empty-rig-card' });
+    card.appendChild(el('h3', 'fm-w12-motion-empty-title', { text: t('w12.motion.emptyRigTitle') }));
+    card.appendChild(el('p', 'fm-w12-motion-empty-desc', { text: t('w12.motion.emptyRigDesc') }));
+    const acts = el('div', 'fm-w12-motion-empty-actions');
+    const sampleBtn = el('button', 'fm-w12-btn fm-w12-btn-primary', {
+      id: 'w12-motion-open-sample-btn',
+      type: 'button',
+      text: t('w12.motion.openSampleBtn'),
+    });
+    sampleBtn.addEventListener('click', async () => {
+      if (!this.onOpenSampleScene) return;
+      sampleBtn.disabled = true;
+      try {
+        await this.onOpenSampleScene();
+      } finally {
+        if (sampleBtn.isConnected) sampleBtn.disabled = false;
+      }
+    });
+    const newBtn = el('button', 'fm-w12-btn', {
+      id: 'w12-motion-new-scene-btn',
+      type: 'button',
+      text: t('w12.motion.newSceneBtn'),
+    });
+    newBtn.addEventListener('click', () => {
+      this.onNewScene?.();
+    });
+    acts.appendChild(sampleBtn);
+    acts.appendChild(newBtn);
+    card.appendChild(acts);
+    container.appendChild(card);
+  }
+
   _renderRigTab(container) {
     const charDoc = this._getActiveCharacterDoc();
     this._buildRigHeader(container, charDoc);
+
+    if (this._getStageRigs().length === 0) {
+      this._renderEmptyRigCard(container);
+    }
 
     // Quick Pose Meta Controls (Expression, Facing, FPS, Mirror L<->R)
     const metaSet = el('fieldset', 'fm-w12-motion-fieldset');
@@ -1016,19 +1297,39 @@ export class MotionRigPanelController {
     fkSet.appendChild(el('legend', 'fm-w12-motion-legend', { text: t('w12.motion.fkBonesLegend') }));
     const fkGrid = el('div', 'fm-w12-motion-grid2');
     const draftPose = { ...charDoc.basePose };
-    const sliderReadouts = new Map();
 
     for (const bone of STICK_POSE_BONE_KEYS) {
       const c = charDoc.jointConstraints?.[bone] || DEFAULT_JOINT_CONSTRAINTS[bone];
       const field = el('div', 'fm-w12-motion-slider-row');
       const id = `w12-motion-bone-${bone}`;
+      const degId = `w12-motion-bone-deg-${bone}`;
+      const humanName = jointLabel(bone);
+      const initRad = Number(draftPose[bone]) || 0;
+      const initTitle = `${bone} · ${roundNum(initRad, 2)} rad`;
+
       const lblRow = el('div', 'fm-w12-motion-slider-head');
-      lblRow.appendChild(el('label', 'fm-w12-motion-lbl', { for: id, text: bone }));
-      const readout = el('span', 'fm-w12-motion-mono', {
-        text: `${roundNum(draftPose[bone], 2)} rad (${radToDeg(draftPose[bone])}°)`,
+      const lbl = el('label', 'fm-w12-motion-lbl', { for: id, text: humanName, title: initTitle });
+      const degGroup = el('div', 'fm-w12-motion-deg-group');
+      const readout = el('span', 'fm-w12-motion-mono fm-w12-motion-deg-readout', {
+        text: formatDeg(initRad),
+        title: initTitle,
       });
-      sliderReadouts.set(bone, readout);
-      lblRow.appendChild(readout);
+      const degInput = el('input', 'fm-w12-lib-input fm-w12-motion-deg-input', {
+        id: degId,
+        type: 'number',
+        step: '0.1',
+        min: String(radToDeg(c.minAngle)),
+        max: String(radToDeg(c.maxAngle)),
+        value: String(radToDeg(initRad)),
+        'aria-label': `${humanName} (°)`,
+        title: initTitle,
+      });
+      const unit = el('span', 'fm-w12-motion-deg-unit', { 'aria-hidden': 'true', text: '°' });
+      degGroup.appendChild(readout);
+      degGroup.appendChild(degInput);
+      degGroup.appendChild(unit);
+      lblRow.appendChild(lbl);
+      lblRow.appendChild(degGroup);
 
       const input = el('input', 'fm-w12-motion-range', {
         id,
@@ -1036,12 +1337,21 @@ export class MotionRigPanelController {
         min: String(c.minAngle),
         max: String(c.maxAngle),
         step: '0.02',
-        value: String(draftPose[bone]),
+        value: String(initRad),
+        title: initTitle,
       });
-      input.addEventListener('input', () => {
-        const val = Number(input.value);
-        draftPose[bone] = val;
-        readout.textContent = `${roundNum(val, 2)} rad (${radToDeg(val)}°)`;
+
+      const applyBoneRad = (rawRad, { syncDegInput = true } = {}) => {
+        const clampedVal = Math.max(c.minAngle, Math.min(c.maxAngle, Number(rawRad) || 0));
+        draftPose[bone] = clampedVal;
+        const tip = `${bone} · ${roundNum(clampedVal, 2)} rad`;
+        input.value = String(clampedVal);
+        input.title = tip;
+        lbl.title = tip;
+        readout.textContent = formatDeg(clampedVal);
+        readout.title = tip;
+        degInput.title = tip;
+        if (syncDegInput) degInput.value = String(radToDeg(clampedVal));
         const rig = this._getActiveRigNode();
         if (rig) {
           const clamped = clampPoseToConstraints(draftPose, charDoc.jointConstraints, { fillDefaults: true });
@@ -1051,8 +1361,24 @@ export class MotionRigPanelController {
           }
           this.renderOverlay();
         }
+      };
+
+      input.addEventListener('input', () => {
+        applyBoneRad(Number(input.value), { syncDegInput: true });
       });
       input.addEventListener('change', () => {
+        this._savePose(charDoc.rigId, { pose: draftPose });
+      });
+      degInput.addEventListener('input', () => {
+        if (degInput.value === '' || !Number.isFinite(Number(degInput.value))) return;
+        applyBoneRad(degToRad(Number(degInput.value)), { syncDegInput: false });
+      });
+      degInput.addEventListener('change', () => {
+        if (degInput.value === '' || !Number.isFinite(Number(degInput.value))) {
+          degInput.value = String(radToDeg(draftPose[bone]));
+          return;
+        }
+        applyBoneRad(degToRad(Number(degInput.value)), { syncDegInput: true });
         this._savePose(charDoc.rigId, { pose: draftPose });
       });
 
@@ -1077,9 +1403,17 @@ export class MotionRigPanelController {
     for (const bone of STICK_POSE_BONE_KEYS) {
       const c = conDraft[bone] || DEFAULT_JOINT_CONSTRAINTS[bone];
       const hard = HARD_JOINT_LIMITS[bone];
+      const humanName = jointLabel(bone);
       const wrap = el('div', 'fm-w12-motion-con-row');
-      wrap.appendChild(el('span', 'fm-w12-motion-mono', { text: `${bone} (${t(`w12.motion.rule.${c.rule}`)})` }));
+      wrap.appendChild(el('span', 'fm-w12-motion-mono', {
+        text: `${humanName} (${t(`w12.motion.rule.${c.rule}`)})`,
+        title: `${bone} · ${formatDeg(c.minAngle)} .. ${formatDeg(c.maxAngle)}`,
+      }));
       const minBox = el('div', 'fm-w12-motion-con-head');
+      const minDeg = el('span', 'fm-w12-motion-con-deg', {
+        text: formatDeg(c.minAngle),
+        title: `${bone} · ${roundNum(c.minAngle, 2)} rad`,
+      });
       minBox.appendChild(el('label', 'fm-w12-motion-lbl', { for: `w12-motion-con-min-${bone}`, text: t('w12.motion.conMinLabel') }));
       const minIn = el('input', 'fm-w12-lib-input fm-w12-motion-num', {
         id: `w12-motion-con-min-${bone}`,
@@ -1088,10 +1422,16 @@ export class MotionRigPanelController {
         min: String(hard.minAngle),
         max: String(hard.maxAngle),
         value: String(c.minAngle),
-        'aria-label': `${bone} ${t('w12.motion.conMinLabel')}`,
+        'aria-label': `${humanName} ${t('w12.motion.conMinLabel')}`,
+        title: `${bone} · ${roundNum(c.minAngle, 2)} rad (${formatDeg(c.minAngle)})`,
       });
       minBox.appendChild(minIn);
+      minBox.appendChild(minDeg);
       const maxBox = el('div', 'fm-w12-motion-con-head');
+      const maxDeg = el('span', 'fm-w12-motion-con-deg', {
+        text: formatDeg(c.maxAngle),
+        title: `${bone} · ${roundNum(c.maxAngle, 2)} rad`,
+      });
       maxBox.appendChild(el('label', 'fm-w12-motion-lbl', { for: `w12-motion-con-max-${bone}`, text: t('w12.motion.conMaxLabel') }));
       const maxIn = el('input', 'fm-w12-lib-input fm-w12-motion-num', {
         id: `w12-motion-con-max-${bone}`,
@@ -1100,18 +1440,25 @@ export class MotionRigPanelController {
         min: String(hard.minAngle),
         max: String(hard.maxAngle),
         value: String(c.maxAngle),
-        'aria-label': `${bone} ${t('w12.motion.conMaxLabel')}`,
+        'aria-label': `${humanName} ${t('w12.motion.conMaxLabel')}`,
+        title: `${bone} · ${roundNum(c.maxAngle, 2)} rad (${formatDeg(c.maxAngle)})`,
       });
       maxBox.appendChild(maxIn);
-      const updateBound = (inputEl, key) => {
+      maxBox.appendChild(maxDeg);
+      const updateBound = (inputEl, degEl, key) => {
         if (inputEl.value === '') return;
         const n = Number(inputEl.value);
-        if (Number.isFinite(n)) conDraft[bone][key] = n;
+        if (Number.isFinite(n)) {
+          conDraft[bone][key] = n;
+          degEl.textContent = formatDeg(n);
+          degEl.title = `${bone} · ${roundNum(n, 2)} rad`;
+          inputEl.title = `${bone} · ${roundNum(n, 2)} rad (${formatDeg(n)})`;
+        }
       };
-      minIn.addEventListener('input', () => updateBound(minIn, 'minAngle'));
-      minIn.addEventListener('change', () => updateBound(minIn, 'minAngle'));
-      maxIn.addEventListener('input', () => updateBound(maxIn, 'maxAngle'));
-      maxIn.addEventListener('change', () => updateBound(maxIn, 'maxAngle'));
+      minIn.addEventListener('input', () => updateBound(minIn, minDeg, 'minAngle'));
+      minIn.addEventListener('change', () => updateBound(minIn, minDeg, 'minAngle'));
+      maxIn.addEventListener('input', () => updateBound(maxIn, maxDeg, 'maxAngle'));
+      maxIn.addEventListener('change', () => updateBound(maxIn, maxDeg, 'maxAngle'));
       wrap.appendChild(minBox);
       wrap.appendChild(maxBox);
       conGrid.appendChild(wrap);
@@ -1984,12 +2331,16 @@ export class MotionRigPanelController {
 
   dispose() {
     this._ac.abort();
+    if (this._isWorkspaceActive) {
+      this.deactivateWorkspace({ restoreFocus: false, notifyClose: false });
+    }
     if (this.panelRegistry && typeof this.panelRegistry.unregister === 'function') {
       this.panelRegistry.unregister('w12-motion-rig-overlay');
     }
     const stage = this.getStage();
     if (stage) restoreStageMotionBaseIfActive(stage);
     this._overlayEl?.remove();
+    this._modalEl?.remove();
     this._backdropEl?.remove();
     this._launchWrap?.remove();
   }

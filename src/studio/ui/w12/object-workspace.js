@@ -71,6 +71,10 @@ function el(tag, attrs = {}, children = []) {
   return node;
 }
 
+function isCanvasWorkspaceMode(mode) {
+  return mode === 'stage' || mode === 'character' || mode === 'camera';
+}
+
 function clearEl(node) {
   if (!node) return;
   while (node.firstChild) node.removeChild(node.firstChild);
@@ -560,7 +564,7 @@ export class ObjectWorkspaceController {
         this._handleMenuKeyDown(ev);
         return;
       }
-      if (document.documentElement?.dataset?.fmWorkspaceMode !== 'stage') return;
+      if (!isCanvasWorkspaceMode(document.documentElement?.dataset?.fmWorkspaceMode)) return;
       const tag = ev.target?.tagName?.toLowerCase?.() || '';
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || ev.target?.isContentEditable) return;
       const mod = ev.ctrlKey || ev.metaKey;

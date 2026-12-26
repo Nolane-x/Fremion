@@ -160,9 +160,14 @@ export class CameraPanelController {
     this.stageScaleBoxEl = opts.stageScaleBoxEl ?? document.getElementById('stage-scale-box');
     this.onStatus = opts.onStatus ?? (() => {});
     this.onClose = typeof opts.onClose === 'function' ? opts.onClose : null;
+    this.hasTopmostOverlay = typeof opts.hasTopmostOverlay === 'function' ? opts.hasTopmostOverlay : null;
 
     this._ac = new AbortController();
-    this._isOpen = false;
+    this._loadSeq = 0;
+    this._isModalOpen = false;
+    this._isWorkspaceActive = false;
+    this._workspaceHostEl = null;
+    this._prevOverlayVisibleBeforeWorkspace = null;
     this._activeTab = 'cameras';
     this._overlayVisible = false;
     this._doc = createDefaultCameraSidecar(0);
@@ -244,7 +249,23 @@ export class CameraPanelController {
   }
 
   get isOpen() {
-    return this._isOpen;
+    return this._isModalOpen || this._isWorkspaceActive;
+  }
+
+  get isModalOpen() {
+    return this._isModalOpen;
+  }
+
+  get isWorkspaceActive() {
+    return this._isWorkspaceActive;
+  }
+
+  getRestoreFocusTarget() {
+    return this._restoreFocusEl;
+  }
+
+  setRestoreFocusTarget(el) {
+    this._restoreFocusEl = el || null;
   }
 
   get overlayVisible() {
@@ -383,27 +404,38 @@ export class CameraPanelController {
     const sig = this._ac.signal;
     this._openBtn?.addEventListener('click', () => this.open({ restoreFocusEl: this._openBtn }), { signal: sig });
     this._overlayQuickBtn?.addEventListener('click', () => this.setOverlayVisible(!this._overlayVisible), { signal: sig });
-    this._closeBtn.addEventListener('click', () => this.close(), { signal: sig });
+    this._closeBtn.addEventListener('click', () => {
+      if (this._isWorkspaceActive) this.deactivateWorkspace({ restoreFocus: false, notifyClose: true });
+      else this.close();
+    }, { signal: sig });
     this._backdrop.addEventListener('click', (ev) => {
       if (ev.target === this._backdrop) this.close();
     }, { signal: sig });
 
     document.addEventListener('keydown', (ev) => {
-      if (!this._isOpen) return;
+      if (!this.isOpen) return;
       if (ev.key === 'Escape') {
-        if (ev.isComposing || ev.defaultPrevented) return;
-        ev.preventDefault();
+        if (ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) return;
         if (this._confirmMode) {
+          if (!this._isModalOpen && this.hasTopmostOverlay?.()) return;
+          ev.preventDefault();
+          ev.stopPropagation();
           const prevMode = this._confirmMode;
           this._clearConfirmAndRestoreFocus();
           if (prevMode === 'reset') this._renderTopBar();
           else this._renderBody();
           return;
         }
-        this.close();
+        if (this._isModalOpen) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.close();
+        }
         return;
       }
-      trapModalTab(this._dialog, ev);
+      if (this._isModalOpen) {
+        trapModalTab(this._dialog, ev);
+      }
     }, { signal: sig });
 
     this._overlaySvg.addEventListener('pointerdown', (ev) => this._onOverlayPointerDown(ev), { signal: sig });
@@ -538,12 +570,12 @@ export class CameraPanelController {
     const res = await this._api(`/api/camera/keyframes/${encodeURIComponent(kf.id)}`, 'PATCH', patch, { includeSeq: true });
     if (!res && this._doc.seq === seqBefore) {
       this._rollbackDrag(drag);
-    } else if (res && this._isOpen) {
+    } else if (res && this.isOpen) {
       this._renderBody();
     }
   }
 
-  async _api(url, method = 'GET', body = null, { includeSeq = false } = {}) {
+  async _api(url, method = 'GET', body = null, { includeSeq = false, applyDoc = true } = {}) {
     const headers = { ...this.buildHeaders() };
     if (includeSeq && Number.isInteger(this._doc?.seq)) {
       headers['If-Match'] = String(this._doc.seq);
@@ -564,7 +596,7 @@ export class CameraPanelController {
         this.onStatus(msg, 'error');
         return null;
       }
-      if (data?.camera) {
+      if (applyDoc && data?.camera) {
         this._doc = validateCameraSidecar(data.camera);
         this._syncStageAndOverlay();
       }
@@ -576,26 +608,32 @@ export class CameraPanelController {
   }
 
   resetForSceneSwitch() {
+    this._loadSeq += 1;
     this._dragState = null;
     this._confirmMode = null;
     this._confirmReturnFocusId = null;
     this._doc = createDefaultCameraSidecar(0);
     restoreStageCameraBase(this.getStage());
     this.renderOverlay();
-    if (this._isOpen) {
+    if (this.isOpen) {
       this._renderTopBar();
       this._renderBody();
     }
   }
 
   async load() {
-    const res = await this._api('/api/camera', 'GET');
-    if (!res) {
+    const seq = ++this._loadSeq;
+    const res = await this._api('/api/camera', 'GET', null, { applyDoc: false });
+    if (seq !== this._loadSeq) return this._doc;
+    if (res?.camera) {
+      this._doc = validateCameraSidecar(res.camera);
+      this._syncStageAndOverlay();
+    } else if (!res) {
       // Never retain stale camera doc from a previous scene on load failure
       this._doc = createDefaultCameraSidecar(0);
       this._syncStageAndOverlay();
     }
-    if (this._isOpen) {
+    if (this.isOpen) {
       this._renderTopBar();
       this._renderBody();
     }
@@ -637,7 +675,7 @@ export class CameraPanelController {
       this._overlayQuickBtn.textContent = this._overlayVisible ? t('w12.cam.overlayHide') : t('w12.cam.overlayToggle');
       this._overlayQuickBtn.classList.toggle('is-accent', this._overlayVisible);
     }
-    if (this._isOpen) this._renderTopBar();
+    if (this.isOpen) this._renderTopBar();
   }
 
   renderOverlay() {
@@ -821,9 +859,24 @@ export class CameraPanelController {
     this._overlaySvg.appendChild(handlesG);
   }
 
+  _syncCloseButtonPresentation() {
+    if (!this._closeBtn) return;
+    if (this._isWorkspaceActive) {
+      const label = t('w12.cam.backToStage');
+      this._closeBtn.textContent = `← ${label}`;
+      this._closeBtn.setAttribute('aria-label', label);
+      this._closeBtn.title = label;
+    } else {
+      const label = t('w12.cam.close');
+      this._closeBtn.textContent = '×';
+      this._closeBtn.setAttribute('aria-label', label);
+      this._closeBtn.title = label;
+    }
+  }
+
   refreshLanguage() {
     this._titleEl.textContent = t('w12.cam.title');
-    this._closeBtn.setAttribute('aria-label', t('w12.cam.close'));
+    this._syncCloseButtonPresentation();
     this._overlaySvg.setAttribute('aria-label', t('w12.cam.overlayAria'));
     if (this._openBtn) this._openBtn.textContent = t('w12.cam.title');
     if (this._overlayQuickBtn) {
@@ -838,28 +891,106 @@ export class CameraPanelController {
     for (const [id, key] of Object.entries(tabMap)) {
       if (this._tabBtns[id]) this._tabBtns[id].textContent = t(key);
     }
-    if (this._isOpen) {
+    if (this.isOpen) {
       this._renderTopBar();
       this._renderBody();
     }
   }
 
-  async open({ restoreFocusEl = null, tab = null } = {}) {
-    this._restoreFocusEl = restoreFocusEl || document.activeElement;
-    this._isOpen = true;
+  async activateWorkspace(dockHostEl, { restoreFocusEl = null, tab = null } = {}) {
+    if (!dockHostEl || !this._dialog) return;
+    if (this._isModalOpen) {
+      this._isModalOpen = false;
+      this._backdrop.hidden = true;
+    }
+    if (!this._isWorkspaceActive) {
+      this._prevOverlayVisibleBeforeWorkspace = this._overlayVisible;
+    }
+    this._restoreFocusEl = restoreFocusEl || this._restoreFocusEl || null;
+    this._workspaceHostEl = dockHostEl;
+    this._isWorkspaceActive = true;
     this._confirmMode = null;
     this._confirmReturnFocusId = null;
     if (tab && this._tabBtns[tab]) this._activeTab = tab;
+
+    this._backdrop.hidden = true;
+    if (this._dialog.parentNode !== dockHostEl) {
+      dockHostEl.appendChild(this._dialog);
+    }
+    this._dialog.classList.add('is-docked');
+    this._dialog.setAttribute('role', 'region');
+    this._dialog.setAttribute('aria-modal', 'false');
+    this._syncCloseButtonPresentation();
+    this._updateTabButtons();
+    this.setOverlayVisible(true);
+    await this.load();
+  }
+
+  deactivateWorkspace({ restoreFocus = false, notifyClose = false } = {}) {
+    if (!this._isWorkspaceActive) return;
+    this._isWorkspaceActive = false;
+    this._confirmMode = null;
+    this._confirmReturnFocusId = null;
+
+    const prevOverlay = this._prevOverlayVisibleBeforeWorkspace;
+    this._prevOverlayVisibleBeforeWorkspace = null;
+    if (prevOverlay === false) {
+      this.setOverlayVisible(false);
+    }
+
+    this._dialog.classList.remove('is-docked');
+    this._dialog.setAttribute('role', 'dialog');
+    this._dialog.setAttribute('aria-modal', 'true');
+    if (this._backdrop && this._dialog.parentNode !== this._backdrop) {
+      this._backdrop.appendChild(this._dialog);
+    }
+    this._workspaceHostEl = null;
+    this._syncCloseButtonPresentation();
+
+    const target = this._restoreFocusEl;
+    this._restoreFocusEl = null;
+    if (restoreFocus && target && typeof target.focus === 'function' && target.isConnected) {
+      try {
+        target.focus();
+      } catch {
+        // ignore detached focus target
+      }
+    }
+    if (notifyClose) {
+      this.onClose?.();
+    }
+  }
+
+  async open({ restoreFocusEl = null, tab = null } = {}) {
+    if (this._isWorkspaceActive) {
+      this.deactivateWorkspace({ restoreFocus: false, notifyClose: false });
+    }
+    this._restoreFocusEl = restoreFocusEl || document.activeElement;
+    this._isModalOpen = true;
+    this._confirmMode = null;
+    this._confirmReturnFocusId = null;
+    if (tab && this._tabBtns[tab]) this._activeTab = tab;
+    this._dialog.classList.remove('is-docked');
+    this._dialog.setAttribute('role', 'dialog');
+    this._dialog.setAttribute('aria-modal', 'true');
+    if (this._backdrop && this._dialog.parentNode !== this._backdrop) {
+      this._backdrop.appendChild(this._dialog);
+    }
+    this._syncCloseButtonPresentation();
     this._backdrop.hidden = false;
     this._updateTabButtons();
     await this.load();
-    if (!this._isOpen) return;
+    if (!this._isModalOpen) return;
     this._closeBtn?.focus();
   }
 
-  close({ restoreFocus = true } = {}) {
-    if (!this._isOpen) return;
-    this._isOpen = false;
+  close({ restoreFocus = true, notifyClose = true } = {}) {
+    if (this._isWorkspaceActive) {
+      this.deactivateWorkspace({ restoreFocus, notifyClose });
+      return;
+    }
+    if (!this._isModalOpen) return;
+    this._isModalOpen = false;
     this._confirmMode = null;
     this._confirmReturnFocusId = null;
     this._backdrop.hidden = true;
@@ -872,7 +1003,9 @@ export class CameraPanelController {
         // ignore detached focus target
       }
     }
-    this.onClose?.();
+    if (notifyClose) {
+      this.onClose?.();
+    }
   }
 
   _setTab(tabId) {
@@ -1790,9 +1923,13 @@ export class CameraPanelController {
 
   dispose() {
     this._ac.abort();
+    if (this._isWorkspaceActive) {
+      this.deactivateWorkspace({ restoreFocus: false, notifyClose: false });
+    }
     restoreStageCameraBase(this.getStage());
     this._launchWrap?.remove();
     if (this._overlaySvg?.parentNode) this._overlaySvg.parentNode.removeChild(this._overlaySvg);
+    if (this._dialog?.parentNode) this._dialog.parentNode.removeChild(this._dialog);
     if (this._backdrop?.parentNode) this._backdrop.parentNode.removeChild(this._backdrop);
     if (this.panelRegistry) {
       try {

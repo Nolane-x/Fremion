@@ -311,7 +311,7 @@ export const tests = [
         });
         assert.equal(initRes.protocolVersion, '2024-11-05');
         assert.equal(initRes.serverInfo?.name, 'fremion-studio-mcp');
-        assert.equal(initRes.serverInfo?.version, '1.12.0');
+        assert.equal(initRes.serverInfo?.version, '1.12.1');
         mcpClient.notify('notifications/initialized', {});
 
         // Verify MCP resources/list (8 incl. fremion://board, fremion://projects & fremion://character-motion) and tools/list (34 incl. studio_board_*, studio_project_* & studio_character_*)

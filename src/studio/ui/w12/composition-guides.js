@@ -110,6 +110,10 @@ function clearEl(node) {
 const ZOOM_MIN = 0.25;
 const ZOOM_MAX = 4.0;
 
+function isCanvasWorkspaceMode(mode) {
+  return mode === 'stage' || mode === 'character' || mode === 'camera';
+}
+
 export class CompositionGuidesController {
   constructor(opts = {}) {
     this.t = typeof opts.t === 'function' ? opts.t : (k) => k;
@@ -570,7 +574,7 @@ export class CompositionGuidesController {
         || Boolean(target?.isContentEditable) || role === 'button' || role === 'tab' || role === 'menuitem';
 
       if (ev.code === 'Space' && !isControl) {
-        if (document.documentElement?.dataset?.fmWorkspaceMode === 'stage') {
+        if (isCanvasWorkspaceMode(document.documentElement?.dataset?.fmWorkspaceMode)) {
           if (!ev.repeat) {
             this._spacePanUsed = false;
           }
@@ -579,7 +583,7 @@ export class CompositionGuidesController {
         return;
       }
 
-      if (document.documentElement?.dataset?.fmWorkspaceMode !== 'stage') return;
+      if (!isCanvasWorkspaceMode(document.documentElement?.dataset?.fmWorkspaceMode)) return;
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(target?.isContentEditable)) return;
       if (ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
         if (ev.code === 'Digit1' || ev.key === '!') {
@@ -1040,6 +1044,19 @@ export class CompositionGuidesController {
   }
 
   /* ======================== Stage Viewport Zoom & Pan ======================== */
+
+  getViewportTransform() {
+    return { zoom: this.zoom, panX: this.panX, panY: this.panY };
+  }
+
+  setViewportTransform({ zoom, panX, panY } = {}) {
+    if (Number.isFinite(zoom)) {
+      this.zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, roundTo(zoom, 2)));
+    }
+    if (Number.isFinite(panX)) this.panX = roundTo(panX, 1);
+    if (Number.isFinite(panY)) this.panY = roundTo(panY, 1);
+    this._applyViewportTransform();
+  }
 
   setZoom(nextZoom) {
     this.zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, roundTo(nextZoom, 2)));

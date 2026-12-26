@@ -19,6 +19,9 @@ const LEFT_MIN = 200;
 const LEFT_MAX = 440;
 const RIGHT_MIN = 240;
 const RIGHT_MAX = 520;
+const MODE_DOCK_MIN = 320;
+const MODE_DOCK_MAX = 520;
+const MODE_DOCK_DEFAULT = 380;
 const TIMELINE_MIN = 120;
 const TIMELINE_MAX = 420;
 const COMPACT_BREAKPOINT = 960;
@@ -75,6 +78,7 @@ export class DockLayoutManager {
     workspaceMainEl = null,
     leftDrawerEl = null,
     rightDockEl = null,
+    modeDockEl = null,
     timelineBarEl = null,
     timelineResizerEl = null,
     setWorkspaceMode = () => {},
@@ -97,6 +101,8 @@ export class DockLayoutManager {
     this._workspaceMain = workspaceMainEl || document.getElementById('fm-workspace-main');
     this._leftDrawer = leftDrawerEl || document.getElementById('left-drawer');
     this._rightDock = rightDockEl || document.getElementById('inspector-panel');
+    this._modeDock = modeDockEl || document.getElementById('w12-mode-dock');
+    this._modeDockWidth = MODE_DOCK_DEFAULT;
     this._timelineBar = timelineBarEl || document.getElementById('timeline-bar');
     this._timelineResizer = timelineResizerEl || document.getElementById('timeline-resizer');
     this._setWorkspaceMode = setWorkspaceMode;
@@ -176,14 +182,41 @@ export class DockLayoutManager {
     this._syncResizerVisibility();
   }
 
+  _isCanvasMode() {
+    const mode = this._getWorkspaceMode();
+    return mode === 'stage' || mode === 'character' || mode === 'camera';
+  }
+
+  _isSplitModeDock() {
+    const mode = this._getWorkspaceMode();
+    return mode === 'character' || mode === 'camera';
+  }
+
   _syncResizerVisibility() {
     const compact = this._isCompact();
+    const isCanvas = this._isCanvasMode();
+    const isSplitDock = this._isSplitModeDock();
     if (this._leftResizer) {
-      this._leftResizer.hidden = compact || !this._leftDrawer || this._leftDrawer.hidden;
+      this._leftResizer.hidden = compact || !isCanvas || !this._leftDrawer || this._leftDrawer.hidden;
     }
     if (this._rightResizer) {
+      if (isSplitDock && this._modeDock && this._rightResizer.nextElementSibling !== this._modeDock) {
+        this._modeDock.before(this._rightResizer);
+      } else if (!isSplitDock && this._rightDock && this._rightResizer.nextElementSibling !== this._rightDock) {
+        this._rightDock.before(this._rightResizer);
+      }
       const floating = Boolean(this._live.floating.rightDock) && !compact;
-      this._rightResizer.hidden = compact || floating || !this._rightDock || this._rightDock.hidden;
+      if (isSplitDock) {
+        this._rightResizer.hidden = compact || !this._modeDock || this._modeDock.hidden;
+        this._rightResizer.setAttribute('aria-valuemin', String(MODE_DOCK_MIN));
+        this._rightResizer.setAttribute('aria-valuemax', String(MODE_DOCK_MAX));
+        this._rightResizer.setAttribute('aria-valuenow', String(clamp(this._modeDockWidth, MODE_DOCK_MIN, MODE_DOCK_MAX)));
+      } else {
+        this._rightResizer.hidden = compact || !isCanvas || floating || !this._rightDock || this._rightDock.hidden;
+        this._rightResizer.setAttribute('aria-valuemin', String(RIGHT_MIN));
+        this._rightResizer.setAttribute('aria-valuemax', String(RIGHT_MAX));
+        this._rightResizer.setAttribute('aria-valuenow', String(clamp(this._live.panes.rightWidth, RIGHT_MIN, RIGHT_MAX)));
+      }
     }
   }
 
@@ -222,16 +255,27 @@ export class DockLayoutManager {
   }
 
   _wireVerticalSplitter(splitter, side) {
-    const min = side === 'left' ? LEFT_MIN : RIGHT_MIN;
-    const max = side === 'left' ? LEFT_MAX : RIGHT_MAX;
-    const getCur = () => (side === 'left' ? this._live.panes.leftWidth : this._live.panes.rightWidth);
-    const apply = (nextW, persist = false) => {
+    const getBounds = () => {
+      if (side === 'left') return { min: LEFT_MIN, max: LEFT_MAX, splitDock: false };
+      if (this._isSplitModeDock()) return { min: MODE_DOCK_MIN, max: MODE_DOCK_MAX, splitDock: true };
+      return { min: RIGHT_MIN, max: RIGHT_MAX, splitDock: false };
+    };
+    const getCur = () => {
+      if (side === 'left') return this._live.panes.leftWidth;
+      return this._isSplitModeDock() ? this._modeDockWidth : this._live.panes.rightWidth;
+    };
+    const apply = (nextW, persist = false, forceSplitDock = null) => {
+      const bounds = getBounds();
+      const splitDock = side === 'left' ? false : (forceSplitDock ?? bounds.splitDock);
+      const min = side === 'left' ? LEFT_MIN : (splitDock ? MODE_DOCK_MIN : RIGHT_MIN);
+      const max = side === 'left' ? LEFT_MAX : (splitDock ? MODE_DOCK_MAX : RIGHT_MAX);
       const clamped = clamp(nextW, min, max);
       if (side === 'left') this._live.panes.leftWidth = clamped;
+      else if (splitDock) this._modeDockWidth = clamped;
       else this._live.panes.rightWidth = clamped;
       this._applyDomGeometry();
       this._onLayoutChanged();
-      if (persist) {
+      if (persist && !splitDock) {
         this._persistLivePatch({ panes: { [side === 'left' ? 'leftWidth' : 'rightWidth']: clamped } });
       }
     };
@@ -242,11 +286,12 @@ export class DockLayoutManager {
       ev.preventDefault();
       const startX = ev.clientX;
       const startW = getCur();
+      const startSplitDock = side === 'right' && this._isSplitModeDock();
       const pid = ev.pointerId;
       try { splitter.setPointerCapture?.(pid); } catch { /* ignore */ }
       const onMove = (me) => {
         const dx = me.clientX - startX;
-        apply(side === 'left' ? startW + dx : startW - dx, false);
+        apply(side === 'left' ? startW + dx : startW - dx, false, startSplitDock);
       };
       const cleanup = () => {
         window.removeEventListener('pointermove', onMove);
@@ -260,7 +305,9 @@ export class DockLayoutManager {
       };
       const onUp = () => {
         cleanup();
-        this._persistLivePatch({ panes: { [side === 'left' ? 'leftWidth' : 'rightWidth']: getCur() } });
+        if (!startSplitDock) {
+          this._persistLivePatch({ panes: { [side === 'left' ? 'leftWidth' : 'rightWidth']: getCur() } });
+        }
       };
       this._activeDragCleanups.add(cleanup);
       window.addEventListener('pointermove', onMove);
@@ -270,6 +317,7 @@ export class DockLayoutManager {
     });
 
     splitter.addEventListener('keydown', (ev) => {
+      const { min, max } = getBounds();
       const step = ev.shiftKey ? 32 : 12;
       if (ev.key === 'ArrowRight') {
         ev.preventDefault();
@@ -564,6 +612,9 @@ export class DockLayoutManager {
         this._rightDock.style.setProperty('--fm-w12-float-h', `${clamp(this._live.floating.height, 260, 1440)}px`);
       }
     }
+    if (this._modeDock) {
+      this._modeDock.style.setProperty('--fm-w12-mode-dock-w', `${clamp(this._modeDockWidth, MODE_DOCK_MIN, MODE_DOCK_MAX)}px`);
+    }
     if (this._timelineBar) {
       this._timelineBar.style.setProperty('--fm-w12-timeline-h', `${clamp(this._live.panes.timelineHeight, TIMELINE_MIN, TIMELINE_MAX)}px`);
       this._timelineBar.classList.toggle('is-collapsed-timeline', Boolean(this._live.collapsed.timeline));
@@ -697,6 +748,10 @@ export class DockLayoutManager {
 
   onRightDockChanged() {
     this._syncResizerVisibility();
+  }
+
+  onWorkspaceModeChanged() {
+    this._applyDomGeometry();
   }
 
   moveActiveRightTab(delta) {

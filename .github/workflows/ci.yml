@@ -656,7 +656,8 @@ jobs:
             test/w12m5.libraries-ui.test.js \
             test/w12m6.camera-director-ui.test.js \
             test/w12m7.character-motion-ui.test.js \
-            test/w12m8.render-workspace-ui.test.js
+            test/w12m8.render-workspace-ui.test.js \
+            test/w12_5.studio-ux-overhaul.test.js
 
   windows-desktop:
     name: Windows Desktop Studio EXE (windows-latest / Node 22)

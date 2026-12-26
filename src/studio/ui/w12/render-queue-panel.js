@@ -109,7 +109,9 @@ export class RenderQueuePanelController {
     this._onStatus = onStatus;
     this._onClose = typeof onClose === 'function' ? onClose : null;
 
-    this.isOpen = false;
+    this.isModalOpen = false;
+    this.isWorkspaceActive = false;
+    this._workspaceHostEl = null;
     this._activeTab = 'new';
     this._queue = null;
     this._sceneMeta = null;
@@ -160,6 +162,18 @@ export class RenderQueuePanelController {
     this._buildModal();
   }
 
+  get isOpen() {
+    return this.isModalOpen || this.isWorkspaceActive;
+  }
+
+  getRestoreFocusTarget() {
+    return this._restoreFocusEl;
+  }
+
+  setRestoreFocusTarget(el) {
+    this._restoreFocusEl = el || null;
+  }
+
   _headers(json = false) {
     const base = typeof this._buildHeaders === 'function' ? (this._buildHeaders() || {}) : {};
     if (!json) return { ...base };
@@ -198,7 +212,10 @@ export class RenderQueuePanelController {
       'aria-label': t('w12.render.close'),
       text: '×',
     });
-    closeBtn.addEventListener('click', () => this.close());
+    closeBtn.addEventListener('click', () => {
+      if (this.isWorkspaceActive) this.deactivateWorkspace({ restoreFocus: false, notifyClose: true });
+      else this.close();
+    });
     head.appendChild(titleWrap);
     head.appendChild(closeBtn);
 
@@ -261,28 +278,44 @@ export class RenderQueuePanelController {
 
   _onKeyDown(ev) {
     if (!this.isOpen) return;
-    if (ev.isComposing) return;
+    if (ev.isComposing || ev.keyCode === 229) return;
     if (ev.key === 'Escape') {
-      ev.preventDefault();
-      ev.stopPropagation();
       if (this._inlineConfirm) {
+        ev.preventDefault();
+        ev.stopPropagation();
         this._inlineConfirm = null;
         this._renderBody();
         this._restoreAfterConfirm();
         return;
       }
-      this.close();
+      if (this.isModalOpen) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.close();
+      }
       return;
     }
-    trapModalTab(this._dialog, ev);
+    if (this.isModalOpen) {
+      trapModalTab(this._dialog, ev);
+    }
   }
 
-  async open({ tab = null, restoreFocusEl = null } = {}) {
-    if (tab && TABS.includes(tab)) this._activeTab = tab;
-    this._restoreFocusEl = restoreFocusEl || document.activeElement;
-    this.isOpen = true;
-    this._backdrop.hidden = false;
-    window.addEventListener('keydown', this._keyHandler, true);
+  _syncCloseButtonPresentation() {
+    if (!this._closeBtn) return;
+    if (this.isWorkspaceActive) {
+      const label = t('w12.render.backToStage');
+      this._closeBtn.textContent = `← ${label}`;
+      this._closeBtn.setAttribute('aria-label', label);
+      this._closeBtn.title = label;
+    } else {
+      const label = t('w12.render.close');
+      this._closeBtn.textContent = '×';
+      this._closeBtn.setAttribute('aria-label', label);
+      this._closeBtn.title = label;
+    }
+  }
+
+  _clampDraftEndFrame() {
     const meta = this._getSceneMeta() || {};
     if (Number.isInteger(meta.durationInFrames) && meta.durationInFrames > 0) {
       const maxF = meta.durationInFrames - 1;
@@ -292,26 +325,108 @@ export class RenderQueuePanelController {
         this._draft.endFrame = Math.min(Math.max(0, this._draft.endFrame), maxF);
       }
     }
+  }
+
+  async activateWorkspace(hostEl, { tab = null, restoreFocusEl = null } = {}) {
+    if (!hostEl || !this._dialog) return;
+    if (this.isModalOpen) {
+      this.isModalOpen = false;
+      this._backdrop.hidden = true;
+      window.removeEventListener('keydown', this._keyHandler, true);
+    }
+    if (tab && TABS.includes(tab)) this._activeTab = tab;
+    this._restoreFocusEl = restoreFocusEl || this._restoreFocusEl || null;
+    this._workspaceHostEl = hostEl;
+    this.isWorkspaceActive = true;
+    this._inlineConfirm = null;
+
+    this._backdrop.hidden = true;
+    if (this._dialog.parentNode !== hostEl) {
+      hostEl.appendChild(this._dialog);
+    }
+    this._dialog.classList.add('is-workspace');
+    this._dialog.setAttribute('role', 'region');
+    this._dialog.setAttribute('aria-modal', 'false');
+    this._syncCloseButtonPresentation();
+    window.addEventListener('keydown', this._keyHandler, true);
+    this._clampDraftEndFrame();
     this._syncTabUi();
     this._renderBody();
     await this.load();
-    if (this.isOpen && !this._inlineConfirm && !this._dialog?.contains(document.activeElement)) {
+  }
+
+  deactivateWorkspace({ restoreFocus = false, notifyClose = false } = {}) {
+    if (!this.isWorkspaceActive) return;
+    this.isWorkspaceActive = false;
+    this._loadSeq += 1;
+    this._compareSeq += 1;
+    this._inlineConfirm = null;
+    window.removeEventListener('keydown', this._keyHandler, true);
+    this._dialog.classList.remove('is-workspace');
+    this._dialog.setAttribute('role', 'dialog');
+    this._dialog.setAttribute('aria-modal', 'true');
+    if (this._backdrop && this._dialog.parentNode !== this._backdrop) {
+      this._backdrop.appendChild(this._dialog);
+    }
+    this._workspaceHostEl = null;
+    if (this._bodyEl) clearEl(this._bodyEl);
+    this._syncCloseButtonPresentation();
+    const target = this._restoreFocusEl;
+    this._restoreFocusEl = null;
+    if (restoreFocus && target && typeof target.focus === 'function' && target.isConnected) {
+      target.focus();
+    }
+    if (notifyClose) {
+      this._onClose?.();
+    }
+  }
+
+  async open({ tab = null, restoreFocusEl = null } = {}) {
+    if (this.isWorkspaceActive) {
+      this.deactivateWorkspace({ restoreFocus: false, notifyClose: false });
+    }
+    if (tab && TABS.includes(tab)) this._activeTab = tab;
+    this._restoreFocusEl = restoreFocusEl || document.activeElement;
+    this.isModalOpen = true;
+    this._dialog.classList.remove('is-workspace');
+    this._dialog.setAttribute('role', 'dialog');
+    this._dialog.setAttribute('aria-modal', 'true');
+    if (this._backdrop && this._dialog.parentNode !== this._backdrop) {
+      this._backdrop.appendChild(this._dialog);
+    }
+    this._syncCloseButtonPresentation();
+    this._backdrop.hidden = false;
+    window.addEventListener('keydown', this._keyHandler, true);
+    this._clampDraftEndFrame();
+    this._syncTabUi();
+    this._renderBody();
+    await this.load();
+    if (this.isModalOpen && !this._inlineConfirm && !this._dialog?.contains(document.activeElement)) {
       this._closeBtn?.focus();
     }
   }
 
-  close({ restoreFocus = true } = {}) {
-    if (!this.isOpen) return;
-    this.isOpen = false;
+  close({ restoreFocus = true, notifyClose = true } = {}) {
+    if (this.isWorkspaceActive) {
+      this.deactivateWorkspace({ restoreFocus, notifyClose });
+      return;
+    }
+    if (!this.isModalOpen) return;
+    this.isModalOpen = false;
+    this._loadSeq += 1;
+    this._compareSeq += 1;
     this._inlineConfirm = null;
     this._backdrop.hidden = true;
+    if (this._bodyEl) clearEl(this._bodyEl);
     window.removeEventListener('keydown', this._keyHandler, true);
     const target = this._restoreFocusEl;
     this._restoreFocusEl = null;
     if (restoreFocus && target && typeof target.focus === 'function' && target.isConnected) {
       target.focus();
     }
-    this._onClose?.();
+    if (notifyClose) {
+      this._onClose?.();
+    }
   }
 
   setTab(tabId) {
@@ -338,7 +453,7 @@ export class RenderQueuePanelController {
 
   refreshLanguage() {
     if (this._titleEl) this._titleEl.textContent = t('w12.render.title');
-    if (this._closeBtn) this._closeBtn.setAttribute('aria-label', t('w12.render.close'));
+    this._syncCloseButtonPresentation();
     if (this._tabsBar) this._tabsBar.setAttribute('aria-label', t('w12.render.tabsAria'));
     this._syncTabUi();
     this._updateSummary();
@@ -450,6 +565,7 @@ export class RenderQueuePanelController {
     const res = await fetch('/api/render-queue', { cache: 'no-store', headers: this._headers(false) });
     if (seq !== this._loadSeq) return;
     const data = await res.json().catch(() => ({}));
+    if (seq !== this._loadSeq) return;
     if (!res.ok) {
       this._onStatus(data.error || `HTTP ${res.status}`, 'error');
       return;
@@ -489,7 +605,7 @@ export class RenderQueuePanelController {
         this._updateSummary();
       }
       if (okMsgKey) this._onStatus(t(okMsgKey), 'info');
-      this._renderBody();
+      if (this.isOpen) this._renderBody();
       return data;
     } catch (err) {
       this._onStatus(err?.message || t('w12.render.errorGeneric'), 'error');
@@ -1437,8 +1553,10 @@ export class RenderQueuePanelController {
   }
 
   dispose() {
-    this.close();
+    this.close({ restoreFocus: false, notifyClose: false });
+    this._dialog?.remove();
     this._backdrop?.remove();
+    this._dialog = null;
     this._backdrop = null;
   }
 }

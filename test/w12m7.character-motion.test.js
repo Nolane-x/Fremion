@@ -503,8 +503,8 @@ describe('W12-M7: MotionSidecarStore, path-guard, Suppression, Auth & Cache Key'
 });
 
 describe('W12-M7: MCP 8 Resources / 34 Tools Character Motion Contract', () => {
-  it('exposes fremion://character-motion (8 resources) and 6 studio_character_* tools (34 tools) with version 1.12.0', async () => {
-    assert.equal(MCP_SERVER_INFO.version, '1.12.0');
+  it('exposes fremion://character-motion (8 resources) and 6 studio_character_* tools (34 tools) with version 1.12.1', async () => {
+    assert.equal(MCP_SERVER_INFO.version, '1.12.1');
     assert.equal(MCP_RESOURCES.length, 8);
     assert.ok(MCP_RESOURCES.some((r) => r.uri === 'fremion://character-motion'));
     assert.equal(MCP_TOOLS.length, 34);

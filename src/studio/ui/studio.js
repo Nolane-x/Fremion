@@ -124,6 +124,10 @@ const MODE_MORE_MQL = typeof window !== 'undefined' && typeof window.matchMedia 
   ? window.matchMedia('(max-width: 1180px)')
   : null;
 
+function isCanvasWorkspaceMode(mode) {
+  return mode === 'stage' || mode === 'character' || mode === 'camera';
+}
+
 const dom = {
   sceneTitle: document.getElementById('scene-title'),
   sceneSwitcher: document.getElementById('scene-switcher'),
@@ -142,7 +146,9 @@ const dom = {
   workspaceModeMoreMenu: document.getElementById('workspace-mode-more-menu'),
   homeWorkspace: document.getElementById('project-home-workspace'),
   workspaceMain: document.getElementById('fm-workspace-main'),
+  modeDock: document.getElementById('w12-mode-dock'),
   previewWorkspace: document.getElementById('preview-workspace'),
+  renderWorkspace: document.getElementById('render-workspace'),
   sequenceWorkspace: document.getElementById('sequence-workspace'),
   boardWorkspace: document.getElementById('board-workspace'),
   collabPresencePill: document.getElementById('collab-presence-pill'),
@@ -504,7 +510,7 @@ function getServerCollabHistory() {
 }
 
 function updateUndoRedoUi() {
-  if (state.workspaceMode === 'home' || state.workspaceMode === 'preview') {
+  if (!isCanvasWorkspaceMode(state.workspaceMode) && state.workspaceMode !== 'board') {
     if (dom.undoBtn) {
       dom.undoBtn.disabled = true;
       dom.undoBtn.dataset.undoCount = '0';
@@ -878,7 +884,7 @@ async function applyEditSnapshot(snapshot, kind = 'edit') {
 }
 
 async function performUndo() {
-  if (state.workspaceMode === 'home' || state.workspaceMode === 'preview') {
+  if (!isCanvasWorkspaceMode(state.workspaceMode) && state.workspaceMode !== 'board') {
     return;
   }
   if (state.workspaceMode === 'board') {
@@ -939,7 +945,7 @@ async function performUndo() {
 }
 
 async function performRedo() {
-  if (state.workspaceMode === 'home' || state.workspaceMode === 'preview') {
+  if (!isCanvasWorkspaceMode(state.workspaceMode) && state.workspaceMode !== 'board') {
     return;
   }
   if (state.workspaceMode === 'board') {
@@ -2822,16 +2828,16 @@ function syncModeBarOverflow({ force = false } = {}) {
     return el;
   };
   if (state.sequencePanel?.isOpen) {
-    state.sequencePanel._returnFocusEl = remapRestoreTarget(state.sequencePanel._returnFocusEl, 'sequence');
+    state.sequencePanel.setRestoreFocusTarget?.(remapRestoreTarget(state.sequencePanel.getRestoreFocusTarget?.(), 'sequence'));
   }
   if (state.motionPanel?.isOpen) {
-    state.motionPanel._restoreFocusEl = remapRestoreTarget(state.motionPanel._restoreFocusEl, 'character');
+    state.motionPanel.setRestoreFocusTarget?.(remapRestoreTarget(state.motionPanel.getRestoreFocusTarget?.(), 'character'));
   }
   if (state.cameraPanel?.isOpen) {
-    state.cameraPanel._restoreFocusEl = remapRestoreTarget(state.cameraPanel._restoreFocusEl, 'camera');
+    state.cameraPanel.setRestoreFocusTarget?.(remapRestoreTarget(state.cameraPanel.getRestoreFocusTarget?.(), 'camera'));
   }
   if (state.renderQueuePanel?.isOpen) {
-    state.renderQueuePanel._restoreFocusEl = remapRestoreTarget(state.renderQueuePanel._restoreFocusEl, 'render');
+    state.renderQueuePanel.setRestoreFocusTarget?.(remapRestoreTarget(state.renderQueuePanel.getRestoreFocusTarget?.(), 'render'));
   }
 
   if (isCompact) {
@@ -2868,24 +2874,33 @@ function syncModeBarOverflow({ force = false } = {}) {
 
 function syncSecondaryClosedToStage(mode) {
   if (state.workspaceMode !== mode) return;
-  state.workspaceMode = 'stage';
-  document.documentElement.dataset.fmWorkspaceMode = 'stage';
-  syncModeButtonStates();
-  updateUndoRedoUi();
+  setWorkspaceMode('stage');
 }
 
 function closeSecondaryWorkspacePanels({ except = null } = {}) {
   if (except !== 'sequence' && state.sequencePanel?.isOpen) {
-    state.sequencePanel.close({ restoreFocus: false });
+    state.sequencePanel.close({ restoreFocus: false, notifyClose: false });
   }
-  if (except !== 'character' && state.motionPanel?.isOpen) {
-    state.motionPanel.close({ restoreFocus: false });
+  if (except !== 'character') {
+    if (state.motionPanel?.isWorkspaceActive) {
+      state.motionPanel.deactivateWorkspace({ restoreFocus: false, notifyClose: false });
+    } else if (state.motionPanel?.isModalOpen) {
+      state.motionPanel.close({ restoreFocus: false, notifyClose: false });
+    }
   }
-  if (except !== 'camera' && state.cameraPanel?.isOpen) {
-    state.cameraPanel.close({ restoreFocus: false });
+  if (except !== 'camera') {
+    if (state.cameraPanel?.isWorkspaceActive) {
+      state.cameraPanel.deactivateWorkspace({ restoreFocus: false, notifyClose: false });
+    } else if (state.cameraPanel?.isModalOpen) {
+      state.cameraPanel.close({ restoreFocus: false, notifyClose: false });
+    }
   }
-  if (except !== 'render' && state.renderQueuePanel?.isOpen) {
-    state.renderQueuePanel.close({ restoreFocus: false });
+  if (except !== 'render') {
+    if (state.renderQueuePanel?.isWorkspaceActive) {
+      state.renderQueuePanel.deactivateWorkspace({ restoreFocus: false, notifyClose: false });
+    } else if (state.renderQueuePanel?.isModalOpen) {
+      state.renderQueuePanel.close({ restoreFocus: false, notifyClose: false });
+    }
   }
 }
 
@@ -2895,11 +2910,11 @@ function isAnyBlockingModalOpen() {
     || state.boardCanvas?.isModalOpen
     || state.contentEditor?.isAddModalOpen
     || state.timelineEditor?.isPopoverOpen
-    || state.sequencePanel?.isOpen
+    || state.sequencePanel?.isOverlayModalOpen
     || state.sequencePanel?.isModalOpen
-    || state.cameraPanel?.isOpen
-    || state.motionPanel?.isOpen
-    || state.renderQueuePanel?.isOpen
+    || state.cameraPanel?.isModalOpen
+    || state.motionPanel?.isModalOpen
+    || state.renderQueuePanel?.isModalOpen
     || state.assetBrowserV2?.isOpen
     || state.componentLibrary?.isOpen
     || state.designSystemPanel?.isOpen
@@ -2916,9 +2931,16 @@ function setWorkspaceMode(mode, opts = {}) {
   document.documentElement.dataset.fmWorkspaceMode = next;
 
   const isHome = next === 'home';
+  const isSequence = next === 'sequence';
   const isBoard = next === 'board';
   const isPreview = next === 'preview';
+  const isRender = next === 'render';
+  const isCharacter = next === 'character';
+  const isCamera = next === 'camera';
+  const isModeDock = isCharacter || isCamera;
   const isSecondary = SECONDARY_WORKSPACE_MODES.has(next);
+  const buttons = getModeButtonsMap();
+  const restoreFocusEl = state.modeBarCompact ? dom.modeMoreBtn : (buttons[next] || null);
 
   syncModeButtonStates();
   closeSecondaryWorkspacePanels({ except: isSecondary ? next : null });
@@ -2933,10 +2955,32 @@ function setWorkspaceMode(mode, opts = {}) {
     state.contentEditor?.closeAddModal?.({ restoreFocus: false, force: true });
     if (dom.workspaceMain) dom.workspaceMain.hidden = true;
     if (dom.timelineBar) dom.timelineBar.hidden = true;
+    if (dom.modeDock) dom.modeDock.hidden = true;
     if (dom.boardWorkspace) dom.boardWorkspace.hidden = true;
     if (dom.previewWorkspace) dom.previewWorkspace.hidden = true;
+    if (dom.renderWorkspace) dom.renderWorkspace.hidden = true;
     if (dom.homeWorkspace) dom.homeWorkspace.hidden = false;
+    state.dockLayout?.onWorkspaceModeChanged?.();
     state.projectHome?.activate?.();
+  } else if (isSequence) {
+    if (state.isPlaying) pausePlayback();
+    state.previewTheater?.deactivate?.();
+    state.boardCanvas?.deactivate();
+    state.curveEditor?.close?.();
+    state.timelineEditor?.closePopover?.({ restoreFocus: false, force: true });
+    state.timelineEditor?.closePanel?.({ restoreFocus: false });
+    state.contentEditor?.closeAddModal?.({ restoreFocus: false, force: true });
+    if (dom.homeWorkspace) dom.homeWorkspace.hidden = true;
+    if (dom.boardWorkspace) dom.boardWorkspace.hidden = true;
+    if (dom.previewWorkspace) dom.previewWorkspace.hidden = true;
+    if (dom.renderWorkspace) dom.renderWorkspace.hidden = true;
+    if (dom.workspaceMain) dom.workspaceMain.hidden = true;
+    if (dom.timelineBar) dom.timelineBar.hidden = true;
+    if (dom.modeDock) dom.modeDock.hidden = true;
+    state.dockLayout?.onWorkspaceModeChanged?.();
+    if (!state.sequencePanel?.isWorkspaceActive) {
+      state.sequencePanel?.open?.({ restoreFocusEl, presentation: 'workspace' });
+    }
   } else if (isBoard) {
     if (state.isPlaying) pausePlayback();
     state.previewTheater?.deactivate?.();
@@ -2947,8 +2991,11 @@ function setWorkspaceMode(mode, opts = {}) {
     if (dom.homeWorkspace) dom.homeWorkspace.hidden = true;
     if (dom.workspaceMain) dom.workspaceMain.hidden = true;
     if (dom.timelineBar) dom.timelineBar.hidden = true;
+    if (dom.modeDock) dom.modeDock.hidden = true;
     if (dom.previewWorkspace) dom.previewWorkspace.hidden = true;
+    if (dom.renderWorkspace) dom.renderWorkspace.hidden = true;
     if (dom.boardWorkspace) dom.boardWorkspace.hidden = false;
+    state.dockLayout?.onWorkspaceModeChanged?.();
     state.boardCanvas?.activate({ skipRefresh: Boolean(state.boardError) });
     if (state.boardError) {
       state.boardCanvas?.setCorruptedError(state.boardError);
@@ -2961,50 +3008,68 @@ function setWorkspaceMode(mode, opts = {}) {
     state.contentEditor?.closeAddModal?.({ restoreFocus: false, force: true });
     if (dom.homeWorkspace) dom.homeWorkspace.hidden = true;
     if (dom.boardWorkspace) dom.boardWorkspace.hidden = true;
+    if (dom.renderWorkspace) dom.renderWorkspace.hidden = true;
     if (dom.workspaceMain) dom.workspaceMain.hidden = true;
     if (dom.timelineBar) dom.timelineBar.hidden = true;
+    if (dom.modeDock) dom.modeDock.hidden = true;
     if (dom.previewWorkspace) dom.previewWorkspace.hidden = false;
+    state.dockLayout?.onWorkspaceModeChanged?.();
     renderCurrentFrame();
     state.previewTheater?.activate?.({
       scope: opts.scope ?? null,
       sequence: opts.sequence ?? null,
       proxyScale: state.proxyScale,
     });
+  } else if (isRender) {
+    if (state.isPlaying) pausePlayback();
+    state.previewTheater?.deactivate?.();
+    state.boardCanvas?.deactivate();
+    state.curveEditor?.close?.();
+    state.timelineEditor?.closePopover?.({ restoreFocus: false, force: true });
+    state.timelineEditor?.closePanel?.({ restoreFocus: false });
+    state.contentEditor?.closeAddModal?.({ restoreFocus: false, force: true });
+    if (dom.homeWorkspace) dom.homeWorkspace.hidden = true;
+    if (dom.boardWorkspace) dom.boardWorkspace.hidden = true;
+    if (dom.previewWorkspace) dom.previewWorkspace.hidden = true;
+    if (dom.workspaceMain) dom.workspaceMain.hidden = true;
+    if (dom.timelineBar) dom.timelineBar.hidden = true;
+    if (dom.modeDock) dom.modeDock.hidden = true;
+    if (dom.renderWorkspace) dom.renderWorkspace.hidden = false;
+    state.dockLayout?.onWorkspaceModeChanged?.();
+    if (!state.renderQueuePanel?.isWorkspaceActive) {
+      state.renderQueuePanel?.activateWorkspace?.(dom.renderWorkspace, { restoreFocusEl });
+    }
   } else {
     state.previewTheater?.deactivate?.();
     state.boardCanvas?.deactivate();
     if (dom.homeWorkspace) dom.homeWorkspace.hidden = true;
     if (dom.boardWorkspace) dom.boardWorkspace.hidden = true;
     if (dom.previewWorkspace) dom.previewWorkspace.hidden = true;
+    if (dom.renderWorkspace) dom.renderWorkspace.hidden = true;
     if (dom.workspaceMain) dom.workspaceMain.hidden = false;
     if (dom.timelineBar) dom.timelineBar.hidden = false;
+    if (dom.inspectorPanel) dom.inspectorPanel.hidden = isModeDock || !state.rightDockOpen;
+    if (dom.modeDock) dom.modeDock.hidden = !isModeDock;
+    state.dockLayout?.onWorkspaceModeChanged?.();
     updateStageScale();
+    if (isCharacter && dom.modeDock && !state.motionPanel?.isWorkspaceActive) {
+      state.motionPanel?.activateWorkspace?.(dom.modeDock, { restoreFocusEl });
+    } else if (isCamera && dom.modeDock && !state.cameraPanel?.isWorkspaceActive) {
+      state.cameraPanel?.activateWorkspace?.(dom.modeDock, { restoreFocusEl });
+    }
     state.waveform?.resize();
     state.minimap?.resize();
     state.minimap?.draw();
     renderCurrentFrame();
-
-    if (isSecondary) {
-      const buttons = getModeButtonsMap();
-      const restoreFocusEl = state.modeBarCompact ? dom.modeMoreBtn : (buttons[next] || null);
-      if (next === 'sequence' && !state.sequencePanel?.isOpen) {
-        state.sequencePanel?.open?.({ restoreFocusEl });
-      } else if (next === 'character' && !state.motionPanel?.isOpen) {
-        state.motionPanel?.open?.({ restoreFocusEl });
-      } else if (next === 'camera' && !state.cameraPanel?.isOpen) {
-        state.cameraPanel?.open?.({ restoreFocusEl });
-      } else if (next === 'render' && !state.renderQueuePanel?.isOpen) {
-        state.renderQueuePanel?.open?.({ restoreFocusEl });
-      }
-    }
   }
   updateUndoRedoUi();
 }
 
 function setRightDockOpen(open) {
   state.rightDockOpen = Boolean(open);
+  const inModeDock = state.workspaceMode === 'character' || state.workspaceMode === 'camera';
   if (dom.inspectorPanel) {
-    dom.inspectorPanel.hidden = !state.rightDockOpen;
+    dom.inspectorPanel.hidden = inModeDock || !state.rightDockOpen;
   }
   if (dom.rightDockToggleBtn) {
     dom.rightDockToggleBtn.setAttribute('aria-pressed', String(state.rightDockOpen));
@@ -3291,9 +3356,7 @@ function buildPaletteCommands() {
       groupLabel: gScenes,
       label: t('seq.cmdOpen'),
       keywords: buildBilingualKeywords('seq.cmdOpen', 'sequence shot chapter trinh tu canh quay'),
-      run: () => {
-        state.sequencePanel?.open?.({ restoreFocusEl: document.activeElement });
-      },
+      run: () => setWorkspaceMode('sequence'),
     },
     {
       id: 'open-asset-manager-v2',
@@ -3327,27 +3390,21 @@ function buildPaletteCommands() {
       groupLabel: gScenes,
       label: t('w12.cam.title'),
       keywords: buildBilingualKeywords('w12.cam.title', 'camera director keyframe bezier shot 3d path may quay quy dao'),
-      run: () => {
-        state.cameraPanel?.open?.({ restoreFocusEl: document.activeElement });
-      },
+      run: () => setWorkspaceMode('camera'),
     },
     {
       id: 'open-motion-designer',
       groupLabel: gScenes,
       label: t('w12.motion.title'),
       keywords: buildBilingualKeywords('w12.motion.title', 'character motion rig ik fk pose layer clip nhan vat chuyen dong'),
-      run: () => {
-        state.motionPanel?.open?.({ restoreFocusEl: document.activeElement });
-      },
+      run: () => setWorkspaceMode('character'),
     },
     {
       id: 'open-render-queue',
       groupLabel: gExport,
       label: t('w12.render.openBtn'),
       keywords: buildBilingualKeywords('w12.render.title', 'render queue export batch mp4 4k png wav bundle compare ket xuat hang doi'),
-      run: () => {
-        state.renderQueuePanel?.open?.({ restoreFocusEl: document.activeElement });
-      },
+      run: () => setWorkspaceMode('render'),
     },
     {
       id: 'open-workspace-layouts',
@@ -4412,6 +4469,10 @@ async function _loadActiveSceneImpl({ preserveFrame = true } = {}) {
   ]);
   if (loadSeq !== state.loadSeq) return;
   state.compositionGuides?.syncFromWorkspace?.();
+  if (state.motionPanel?.isWorkspaceActive) {
+    state.motionPanel.toggleOverlay(true);
+    state.motionPanel.autoFrameActiveRig();
+  }
   state.projectHub?.onSceneLoaded?.({ preserveFrame });
   state.contentEditor?.setSelectedNode?.(state.gizmo?.selected?.kind === 'node' ? state.gizmo.selected.id : null);
   state.contentEditor?.refresh?.({ force: true, resetDirty: true });
@@ -6629,7 +6690,7 @@ function initStudioControllers() {
             { serverSynced: Boolean(data.historyEntry), historyEntryId: data.historyEntry?.id ?? null },
           );
         }
-        if (selectNodeId && state.workspaceMode === 'stage' && state.gizmo?.selected?.id !== selectNodeId && (!state.contentEditor || state.contentEditor.isAddModalOpen)) {
+        if (selectNodeId && isCanvasWorkspaceMode(state.workspaceMode) && state.gizmo?.selected?.id !== selectNodeId && (!state.contentEditor || state.contentEditor.isAddModalOpen)) {
           state.gizmo?.selectNode?.(selectNodeId);
         }
         renderMarkers();
@@ -6801,6 +6862,16 @@ function initStudioControllers() {
     });
   }
 
+  const hasTopmostForegroundOverlay = () => Boolean(
+    state.commandPalette?.isOpen
+    || state.projectHub?.isModalOpen
+    || state.collabPanel?.isMcpPopoverOpen
+    || state.contentEditor?.isAddModalOpen
+    || state.timelineEditor?.isPopoverOpen
+    || state.boardCanvas?.isModalOpen
+    || isAnyBlockingModalOpen()
+  );
+
   if (!state.cameraPanel) {
     state.cameraPanel = new CameraPanelController({
       panelRegistry: state.panelRegistry,
@@ -6812,6 +6883,7 @@ function initStudioControllers() {
       seekToFrame: (f) => seekToFrame(f),
       renderStage: () => renderCurrentFrame(),
       stageScaleBoxEl: document.getElementById('stage-scale-box'),
+      hasTopmostOverlay: hasTopmostForegroundOverlay,
       onStatus: (msg, severity) => setStatus(msg, severity === 'error'),
       onClose: () => syncSecondaryClosedToStage('camera'),
     });
@@ -6828,6 +6900,14 @@ function initStudioControllers() {
       seekToFrame: (f) => seekToFrame(f),
       renderStage: () => renderCurrentFrame(),
       stageScaleBoxEl: document.getElementById('stage-scale-box'),
+      getViewportTransform: () => state.compositionGuides?.getViewportTransform?.() ?? { zoom: 1, panX: 0, panY: 0 },
+      setViewportTransform: (tf) => state.compositionGuides?.setViewportTransform?.(tf),
+      hasTopmostOverlay: hasTopmostForegroundOverlay,
+      onOpenSampleScene: () => openCharacterSampleScene(),
+      onNewScene: () => {
+        if (state.projectHub?.openNewSceneModal) state.projectHub.openNewSceneModal();
+        else setWorkspaceMode('home');
+      },
       onStatus: (msg, severity) => setStatus(msg, severity === 'error'),
       onClose: () => syncSecondaryClosedToStage('character'),
     });
@@ -6855,6 +6935,7 @@ function initStudioControllers() {
       workspaceMainEl: dom.workspaceMain,
       leftDrawerEl: dom.leftDrawer,
       rightDockEl: dom.inspectorPanel,
+      modeDockEl: dom.modeDock,
       timelineBarEl: dom.timelineBar,
       timelineResizerEl: dom.timelineResizer,
       setWorkspaceMode: (m) => setWorkspaceMode(m),
@@ -6891,6 +6972,55 @@ function initStudioControllers() {
         setStatusKey('status.paletteCmdFailed', { error: err?.message || String(err || 'error') }, true);
       },
     });
+  }
+}
+
+async function openCharacterSampleScene() {
+  try {
+    const res = await fetch('/api/scenes', { cache: 'no-store' });
+    const data = res.ok ? await res.json().catch(() => ({})) : {};
+    const scenes = Array.isArray(data.scenes) ? data.scenes : [];
+    const norm = (p) => String(p || '').replace(/\\/g, '/').toLowerCase();
+    const sample = scenes.find((s) => norm(s.relPath) === 'scenes/wave6-character-showcase/scene.js')
+      || scenes.find((s) => /character/i.test(`${s.relPath || ''} ${s.name || ''}`))
+      || scenes.find((s) => /showcase/i.test(`${s.relPath || ''} ${s.name || ''}`));
+    if (!sample?.relPath) {
+      setStatusKey('w12.motion.sampleFallbackHome');
+      setWorkspaceMode('home');
+      return false;
+    }
+    const selRes = await fetch('/api/scene/select', {
+      method: 'POST',
+      headers: buildCreatorHeaders(),
+      body: JSON.stringify({ scenePath: sample.relPath }),
+    });
+    const selData = await selRes.json().catch(() => ({}));
+    if (!selRes.ok) {
+      setStatus(`Scene switch failed: ${selData.error || selRes.status}`, true);
+      return false;
+    }
+    clearUndoHistory();
+    renderFullAuditReport(dom.qaFullReport, null);
+    if (selData.version == null || state.lastOpenedSceneVersion !== selData.version) {
+      state.lastOpenedSceneVersion = selData.version ?? state.lastOpenedSceneVersion;
+      await loadActiveScene({ preserveFrame: false });
+    } else if (state.activeSceneLoadPromise && state.activeSceneLoadVersion === selData.version) {
+      await state.activeSceneLoadPromise;
+    }
+    await refreshSceneList();
+    if (state.workspaceMode !== 'character') {
+      setWorkspaceMode('character');
+    } else if (state.motionPanel?.isWorkspaceActive) {
+      state.motionPanel.toggleOverlay(true);
+      state.motionPanel.autoFrameActiveRig();
+      renderCurrentFrame();
+    }
+    setStatusKey('status.loadedScene', { id: nfc(selData.id || sample.name || sample.relPath) });
+    return true;
+  } catch {
+    setStatusKey('w12.motion.sampleFallbackHome');
+    setWorkspaceMode('home');
+    return false;
   }
 }
 
@@ -7413,7 +7543,7 @@ function bindEvents() {
       }
     }
 
-    if (state.workspaceMode === 'home') {
+    if (state.workspaceMode === 'home' || state.workspaceMode === 'sequence' || state.workspaceMode === 'render') {
       return;
     }
 
@@ -7428,6 +7558,7 @@ function bindEvents() {
     }
 
     if (rawKey === 'Escape') {
+      if (ev.defaultPrevented) return;
       if (state.collabPanel?.isComposerOpen) {
         state.collabPanel.handleEscape();
         ev.preventDefault();
@@ -7772,12 +7903,16 @@ function bindEvents() {
   });
 
   if (typeof ResizeObserver === 'function') {
-    const ro = new ResizeObserver(() => updateStageScale());
+    const ro = new ResizeObserver(() => {
+      updateStageScale();
+      state.motionPanel?.reframeOnResize?.();
+    });
     ro.observe(dom.stageViewport);
   }
   const handleWindowResize = () => {
     syncModeBarOverflow();
     updateStageScale();
+    state.motionPanel?.reframeOnResize?.();
   };
   window.addEventListener('resize', handleWindowResize);
   window.addEventListener('load', updateStageScale);

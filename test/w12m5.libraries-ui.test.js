@@ -137,8 +137,8 @@ describe('W12-M5: Asset Manager v2 + Component Library + Design System UI (Headl
           return { ok: res.ok, status: res.status, text: await res.text() };
         });
         assert.equal(assetImportOk.ok, true, `SVG import failed (${assetImportOk.status}): ${assetImportOk.text}`);
-        await waitUntil(() => cdp.evaluate(() => document.querySelectorAll('#w12-assets-grid [data-w12-asset-id]').length >= 1), 8000);
-        await sleep(150);
+        await waitUntil(() => cdp.evaluate(() => Boolean(document.querySelector('#w12-assets-grid [data-w12-asset-scope="project"]'))), 8000);
+        await sleep(50);
 
         // Select the imported project-local asset so inspector labels, Rename/Move/Replace, and SVG preview are visible!
         await cdp.evaluate(() => {

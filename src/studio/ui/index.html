@@ -48,7 +48,7 @@
             <button id="mode-preview-btn" type="button" class="fm-mode-btn" role="tab" aria-selected="false" aria-controls="preview-workspace" tabindex="-1" data-workspace-mode="preview" data-i18n-title="mode.previewTitle">
               <span data-i18n="mode.preview">Xem</span>
             </button>
-            <button id="mode-render-btn" type="button" class="fm-mode-btn" role="tab" aria-selected="false" aria-controls="fm-workspace-main" tabindex="-1" data-workspace-mode="render" data-mode-tier="secondary" data-i18n-title="mode.renderTitle">
+            <button id="mode-render-btn" type="button" class="fm-mode-btn" role="tab" aria-selected="false" aria-controls="render-workspace" tabindex="-1" data-workspace-mode="render" data-mode-tier="secondary" data-i18n-title="mode.renderTitle">
               <span data-i18n="mode.render">Xuất</span>
             </button>
           </div>
@@ -371,6 +371,9 @@
           </div>
         </div>
       </aside>
+
+      <!-- Zone 4b: Docked Mode Workspace (Character / Camera, W12.5-M2) -->
+      <aside id="w12-mode-dock" class="fm-w12-mode-dock" aria-label="Bảng không gian làm việc" data-i18n-aria-label="w12.modeDock.aria" hidden></aside>
     </main>
 
     <!-- Zone 5: Bottom Multi-Track NLE Timeline -->
@@ -413,6 +416,9 @@
 
     <!-- Preview & Playback Theater Workspace (Preview Mode, W12-M3) -->
     <section id="preview-workspace" class="fm-preview-workspace" role="tabpanel" aria-labelledby="mode-preview-btn" aria-label="Phòng Xem và Phát lại" data-i18n-aria-label="preview.ariaWorkspace" hidden></section>
+
+    <!-- Render Manager Direct Workspace (Render Mode, W12.5-M2) -->
+    <section id="render-workspace" class="fm-render-workspace" role="tabpanel" aria-labelledby="mode-render-btn" aria-label="Không gian Xuất bản" data-i18n-aria-label="w12.render.workspaceAria" hidden></section>
 
     <!-- Sequence & Shot Manager Overlay (W12-M3) -->
     <section id="sequence-workspace" class="fm-seq-overlay" role="dialog" aria-modal="true" aria-label="Trình quản lý Trình tự & Cảnh quay" data-i18n-aria-label="seq.ariaOverlay" hidden></section>
