@@ -7,7 +7,7 @@
  *
  * Constitutional invariants:
  * - Pure browser-safe ESM, zero `node:*`, zero `Math.random`/`Date.now`/`performance.now`.
- * - Zero `innerHTML`, zero inline `style=`, zero external URLs, zero `Georgia`.
+ * - Zero `innerHTML`, zero inline `style=`, zero external URLs, offline Vietnamese font stacks only.
  * - Strict `.normalize('NFC')`, 1:1 VI/EN i18n parity, `>= 11px` font, `#8F8F98+` contrast.
  * - Optimistic concurrency (`If-Match: "<seq>"`) + CSRF headers on all mutating calls.
  */
