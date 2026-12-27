@@ -437,14 +437,14 @@ export const tests = [
 
         const resList = await mcpClient.call('resources/list', {});
         const resUris = (resList.resources || []).map((r) => r.uri);
-        assert.equal(resUris.length, 8, `Expected 8 MCP resources, got ${resUris.length}: ${resUris.join(', ')}`);
+        assert.equal(resUris.length, 10, `Expected 10 MCP resources, got ${resUris.length}: ${resUris.join(', ')}`);
         for (const reqUri of ['fremion://projects', 'fremion://character-motion', 'fremion://board']) {
           assert.ok(resUris.includes(reqUri), `Missing MCP resource ${reqUri}`);
         }
 
         const toolList = await mcpClient.call('tools/list', {});
         const toolNames = (toolList.tools || []).map((t) => t.name);
-        assert.equal(toolNames.length, 34, `Expected 34 MCP tools, got ${toolNames.length}: ${toolNames.join(', ')}`);
+        assert.equal(toolNames.length, 46, `Expected 46 MCP tools, got ${toolNames.length}: ${toolNames.join(', ')}`);
         for (const reqTool of [
           'studio_project_create',
           'studio_project_open',

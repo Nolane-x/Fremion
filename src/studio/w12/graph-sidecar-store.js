@@ -159,6 +159,116 @@ function assertAgentMetadataPartialNonDestructive(oldMeta, patchMeta, label = 'm
   }
 }
 
+const GRAPH_PORT_DESC_KEYS = new Set(['name', 'type', 'multiple', 'optional', 'required', 'default']);
+
+function normalizeJsonStringsNfc(val, dupErrMsg = null) {
+  if (typeof val === 'string') return val.normalize('NFC');
+  if (Array.isArray(val)) return val.map((item) => normalizeJsonStringsNfc(item, dupErrMsg));
+  if (isPlainObject(val)) {
+    const out = {};
+    for (const k of Object.keys(val)) {
+      const nk = k.normalize('NFC');
+      if (Object.hasOwn(out, nk)) {
+        throw makeError(403, dupErrMsg || 'Duplicate NFC-normalized key requires human Studio authorization');
+      }
+      out[nk] = normalizeJsonStringsNfc(val[k], dupErrMsg);
+    }
+    return out;
+  }
+  return val;
+}
+
+function assertAgentSinglePortEqual(oldPort, rawDesc, portKey, direction, nodeId, portNameHint) {
+  const errMsg = `Modifying authored graph node "${nodeId}" (${portKey}) requires human Studio authorization`;
+  if (typeof rawDesc === 'string') {
+    if (normId(rawDesc) !== oldPort.type) throw makeError(403, errMsg);
+    if (oldPort.optional === true || oldPort.multiple === true || Object.hasOwn(oldPort, 'default')) {
+      throw makeError(403, errMsg);
+    }
+    return;
+  }
+  if (!isPlainObject(rawDesc)) {
+    throw makeError(403, errMsg);
+  }
+  for (const dk of Object.keys(rawDesc)) {
+    if (!GRAPH_PORT_DESC_KEYS.has(dk)) throw makeError(403, errMsg);
+  }
+  if (Object.hasOwn(rawDesc, 'name') && normId(rawDesc.name) !== portNameHint) {
+    throw makeError(403, errMsg);
+  }
+  if (!Object.hasOwn(rawDesc, 'type') || normId(rawDesc.type) !== oldPort.type) {
+    throw makeError(403, errMsg);
+  }
+  if (Object.hasOwn(rawDesc, 'multiple') && rawDesc.multiple !== undefined) {
+    if (typeof rawDesc.multiple !== 'boolean') throw makeError(403, errMsg);
+    if (direction === 'outputs' && rawDesc.multiple === true) throw makeError(403, errMsg);
+    if (Object.hasOwn(oldPort, 'multiple')) {
+      if (rawDesc.multiple !== oldPort.multiple) throw makeError(403, errMsg);
+    } else if (rawDesc.multiple === true) {
+      throw makeError(403, errMsg);
+    } else if (oldPort.type === 'array' && direction === 'inputs' && rawDesc.multiple === false) {
+      throw makeError(403, errMsg);
+    }
+  } else if (Object.hasOwn(oldPort, 'multiple')) {
+    if (oldPort.multiple === true || (oldPort.type === 'array' && direction === 'inputs' && oldPort.multiple === false)) {
+      throw makeError(403, errMsg);
+    }
+  }
+  const hasOpt = Object.hasOwn(rawDesc, 'optional') && rawDesc.optional !== undefined;
+  const hasReq = Object.hasOwn(rawDesc, 'required') && rawDesc.required !== undefined;
+  if (hasOpt && typeof rawDesc.optional !== 'boolean') throw makeError(403, errMsg);
+  if (hasReq && typeof rawDesc.required !== 'boolean') throw makeError(403, errMsg);
+  if (hasOpt && hasReq && rawDesc.optional === rawDesc.required) throw makeError(403, errMsg);
+  const effOptional = hasOpt ? rawDesc.optional : (hasReq ? !rawDesc.required : false);
+  if (effOptional !== Boolean(oldPort.optional)) throw makeError(403, errMsg);
+  const hasDef = Object.hasOwn(rawDesc, 'default') && rawDesc.default !== undefined;
+  if (direction === 'outputs' && hasDef) throw makeError(403, errMsg);
+  if (Object.hasOwn(oldPort, 'default')) {
+    if (!hasDef || !canonicalEqual(oldPort.default, normalizeJsonStringsNfc(rawDesc.default, errMsg))) {
+      throw makeError(403, errMsg);
+    }
+  } else if (hasDef) {
+    throw makeError(403, errMsg);
+  }
+}
+
+function assertAgentNodePortsPreMerge(oldPorts, rawVal, nodeId, portKey) {
+  const errMsg = `Modifying authored graph node "${nodeId}" (${portKey}) requires human Studio authorization`;
+  const expected = Array.isArray(oldPorts) ? oldPorts : [];
+  if (Array.isArray(rawVal)) {
+    if (rawVal.length !== expected.length) throw makeError(403, errMsg);
+    const byName = new Map();
+    for (const item of rawVal) {
+      if (!isPlainObject(item)) throw makeError(403, errMsg);
+      const pname = normId(item.name);
+      if (!pname || byName.has(pname)) throw makeError(403, errMsg);
+      byName.set(pname, item);
+    }
+    for (const oldPort of expected) {
+      const nextPort = byName.get(oldPort.name);
+      if (!nextPort) throw makeError(403, errMsg);
+      assertAgentSinglePortEqual(oldPort, nextPort, portKey, portKey, nodeId, oldPort.name);
+    }
+    return;
+  }
+  if (isPlainObject(rawVal)) {
+    const rawKeys = Object.keys(rawVal);
+    if (rawKeys.length !== expected.length) throw makeError(403, errMsg);
+    const byName = new Map();
+    for (const rk of rawKeys) {
+      const pname = normId(rk);
+      if (!pname || byName.has(pname)) throw makeError(403, errMsg);
+      byName.set(pname, rawVal[rk]);
+    }
+    for (const oldPort of expected) {
+      if (!byName.has(oldPort.name)) throw makeError(403, errMsg);
+      assertAgentSinglePortEqual(oldPort, byName.get(oldPort.name), portKey, portKey, nodeId, oldPort.name);
+    }
+    return;
+  }
+  throw makeError(403, errMsg);
+}
+
 function assertAgentGraphPreMerge(current, patchPayload) {
   if (Object.hasOwn(patchPayload, 'enabled') && patchPayload.enabled !== undefined && patchPayload.enabled !== current.enabled) {
     throw makeError(403, 'Modifying graph "enabled" requires human Studio authorization');
@@ -166,11 +276,19 @@ function assertAgentGraphPreMerge(current, patchPayload) {
   if (Object.hasOwn(patchPayload, 'mountToStage') && patchPayload.mountToStage !== undefined && patchPayload.mountToStage !== current.mountToStage) {
     throw makeError(403, 'Changing graph mountToStage requires human Studio authorization');
   }
+  if (Object.hasOwn(patchPayload, 'id') && patchPayload.id !== undefined && normId(patchPayload.id) !== current.id) {
+    throw makeError(403, 'Modifying graph "id" requires human Studio authorization');
+  }
   if (Object.hasOwn(patchPayload, 'nodeId') && patchPayload.nodeId !== undefined && normId(patchPayload.nodeId) !== current.nodeId) {
     throw makeError(403, 'Modifying graph "nodeId" requires human Studio authorization');
   }
-  for (const field of ['opacity', 'seed', 'fps']) {
+  for (const field of ['opacity', 'seed', 'fps', 'width', 'height', 'x', 'y']) {
     if (Object.hasOwn(patchPayload, field) && patchPayload[field] !== undefined && !canonicalEqual(current[field], patchPayload[field])) {
+      throw makeError(403, `Modifying graph "${field}" requires human Studio authorization`);
+    }
+  }
+  for (const field of ['name', 'stroke', 'fill', 'accentColor']) {
+    if (Object.hasOwn(patchPayload, field) && patchPayload[field] !== undefined && normStrOrRaw(patchPayload[field]) !== current[field]) {
       throw makeError(403, `Modifying graph "${field}" requires human Studio authorization`);
     }
   }
@@ -228,12 +346,7 @@ function assertAgentGraphPreMerge(current, patchPayload) {
               throw makeError(403, `Modifying authored graph node "${oldNode.id}" (metadata) requires human Studio authorization`);
             }
           } else if (k === 'inputs' || k === 'outputs') {
-            if (!Array.isArray(rawVal) && !isPlainObject(rawVal)) {
-              throw makeError(403, `Modifying authored graph node "${oldNode.id}" (${k}) requires human Studio authorization`);
-            }
-            if (Array.isArray(rawVal) && rawVal.length !== oldNode[k].length) {
-              throw makeError(403, `Modifying authored graph node "${oldNode.id}" (${k}) requires human Studio authorization`);
-            }
+            assertAgentNodePortsPreMerge(oldNode[k], rawVal, oldNode.id, k);
           } else if (!Object.hasOwn(oldNode, k) || !canonicalEqual(oldNode[k], rawVal)) {
             throw makeError(403, `Modifying authored graph node "${oldNode.id}" (${k}) requires human Studio authorization`);
           }
@@ -306,7 +419,7 @@ function assertAgentGraphNonDestructive(current, merged) {
   if (current.mountToStage !== merged.mountToStage) {
     throw makeError(403, 'Changing graph mountToStage requires human Studio authorization');
   }
-  for (const field of ['nodeId', 'opacity', 'seed', 'fps']) {
+  for (const field of ['id', 'nodeId', 'name', 'opacity', 'seed', 'fps', 'width', 'height', 'x', 'y', 'stroke', 'fill', 'accentColor']) {
     if (!canonicalEqual(current[field], merged[field])) {
       throw makeError(403, `Modifying graph "${field}" requires human Studio authorization`);
     }

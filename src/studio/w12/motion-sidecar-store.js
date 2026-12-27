@@ -34,6 +34,7 @@ import {
   STICK_POSE_BONE_KEYS,
   STICK_IK_LIMBS,
   HARD_JOINT_LIMITS,
+  BUILTIN_MOTION_ACTIONS,
   createDefaultMotionSidecar,
   createDefaultCharacterEntry,
   cloneMotionSidecar,
@@ -74,6 +75,7 @@ function isPlainObject(val) {
 }
 
 const BONE_KEY_SET = new Set(STICK_POSE_BONE_KEYS);
+const ACTION_DEFAULT_DURATION_MAP = new Map(BUILTIN_MOTION_ACTIONS.map((a) => [a.id, a.defaultDurationFrames]));
 const SET_POSE_KEYS = new Set([
   'name', 'enabled', 'space', 'facing', 'fps', 'expression', 'lookAt', 'ikTargets',
   'stateMachine', 'retargetSource', 'behaviorIntent', 'physicsBindings',
@@ -128,6 +130,554 @@ function posesEqual(a, b) {
 
 function objectsJsonEqual(a, b) {
   return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+const SM_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function normZero(n) {
+  return Object.is(n, -0) || Math.abs(n) < 1e-12 ? 0 : n;
+}
+
+function canonicalEqual(a, b) {
+  if (a === b) return true;
+  if (typeof a === 'number' && typeof b === 'number') {
+    if (Number.isNaN(a) && Number.isNaN(b)) return true;
+    return normZero(a) === normZero(b);
+  }
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!canonicalEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (!isPlainObject(a) || !isPlainObject(b)) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i += 1) {
+    const k = keysA[i];
+    if (!Object.hasOwn(b, k) || !canonicalEqual(a[k], b[k])) return false;
+  }
+  return true;
+}
+
+function assertNoUnsafePropsDeep(val, label, seen = new WeakSet(), depth = 0) {
+  if (depth > 64) {
+    throw makeError(400, `${label} exceeds maximum nesting depth (64)`);
+  }
+  if (!val || typeof val !== 'object') return;
+  if (seen.has(val)) {
+    throw makeError(400, `Circular reference detected in ${label}`);
+  }
+  seen.add(val);
+  try {
+    if (Object.getOwnPropertySymbols(val).length > 0) {
+      throw makeError(400, `${label} must not contain Symbol keys`);
+    }
+    if (Array.isArray(val)) {
+      for (const key of Object.getOwnPropertyNames(val)) {
+        if (key === 'length') continue;
+        const desc = Object.getOwnPropertyDescriptor(val, key);
+        if (desc.get !== undefined || desc.set !== undefined) {
+          throw makeError(400, `Accessor property "${key}" is not allowed in ${label}`);
+        }
+        if (!desc.enumerable) {
+          throw makeError(400, `Non-enumerable key "${key}" is not allowed in ${label}`);
+        }
+        if (SM_FORBIDDEN_KEYS.has(key)) {
+          throw makeError(400, `Forbidden prototype key "${key}" in ${label}`);
+        }
+        assertNoUnsafePropsDeep(val[key], `${label}[${key}]`, seen, depth + 1);
+      }
+      return;
+    }
+    if (!isPlainObject(val)) {
+      throw makeError(400, `${label} must contain plain JSON objects only`);
+    }
+    for (const key of Object.getOwnPropertyNames(val)) {
+      const desc = Object.getOwnPropertyDescriptor(val, key);
+      if (desc.get !== undefined || desc.set !== undefined) {
+        throw makeError(400, `Accessor property "${key}" is not allowed in ${label}`);
+      }
+      if (!desc.enumerable) {
+        throw makeError(400, `Non-enumerable key "${key}" is not allowed in ${label}`);
+      }
+      const nk = key.normalize('NFC');
+      if (SM_FORBIDDEN_KEYS.has(key) || SM_FORBIDDEN_KEYS.has(nk)) {
+        throw makeError(400, `Forbidden prototype key "${key}" in ${label}`);
+      }
+      assertNoUnsafePropsDeep(val[key], `${label}.${key}`, seen, depth + 1);
+    }
+  } finally {
+    seen.delete(val);
+  }
+}
+
+function normStrOrRaw(v) {
+  return typeof v === 'string' ? v.normalize('NFC').trim() : v;
+}
+
+function smSfxEqual(oldSfx, nextSfx) {
+  if (oldSfx === null) return nextSfx === null;
+  if (typeof oldSfx === 'string') {
+    return typeof nextSfx === 'string' && nextSfx.normalize('NFC').trim() === oldSfx;
+  }
+  if (!isPlainObject(oldSfx) || !isPlainObject(nextSfx)) return false;
+  if (nextSfx.gain !== undefined && nextSfx.volume !== undefined) return false;
+  const oldKeys = Object.keys(oldSfx);
+  const nextKeys = Object.keys(nextSfx);
+  if (oldKeys.length !== nextKeys.length) return false;
+  for (const k of nextKeys) {
+    if (k === 'id') {
+      if (!Object.hasOwn(oldSfx, 'preset') || Object.hasOwn(nextSfx, 'preset')) return false;
+      if (normStrOrRaw(nextSfx.id) !== oldSfx.preset) return false;
+      continue;
+    }
+    if (!Object.hasOwn(oldSfx, k)) return false;
+    const cmpVal = k === 'preset' ? normStrOrRaw(nextSfx[k]) : nextSfx[k];
+    if (!canonicalEqual(oldSfx[k], cmpVal)) return false;
+  }
+  return true;
+}
+
+function normalizeSmEventForCompare(ev) {
+  if (!isPlainObject(ev)) return null;
+  const type = typeof ev.type === 'string' ? ev.type.normalize('NFC').trim() : ev.type;
+  const name = typeof ev.name === 'string' ? ev.name.normalize('NFC').trim() : ev.name;
+  const out = { frame: ev.frame, type, name };
+  const keys = Object.keys(ev);
+  for (const k of keys) {
+    if (k === 'frame' || k === 'type' || k === 'name') continue;
+    if (ev[k] === undefined) continue;
+    out[k] = k === 'value' && typeof ev[k] === 'string' ? ev[k].normalize('NFC') : ev[k];
+  }
+  return out;
+}
+
+function stableSmEventKey(ev) {
+  if (!isPlainObject(ev)) return '';
+  const sorted = {};
+  for (const k of Object.keys(ev).sort()) {
+    const v = ev[k];
+    sorted[k] = typeof v === 'number' ? normZero(v) : v;
+  }
+  return JSON.stringify(sorted);
+}
+
+const SM_STATE_BASE_KEYS = new Set(['id', 'label', 'clipId', 'actionId', 'isInitial']);
+const SM_STATE_SFX_KEYS = new Set(['onEnterSfx', 'onExitSfx', 'footPlantSfx']);
+const SM_STATE_STR_KEYS = new Set(['blendTreeId', 'expression']);
+const SM_TRANS_BASE_KEYS = new Set(['id', 'from', 'to', 'condition', 'durationFrames', 'easing']);
+
+function assertAgentSmBlendTreeItemEqual(oldItem, nextItem, type, label) {
+  if (!isPlainObject(oldItem) || !isPlainObject(nextItem)) {
+    throw makeError(403, `Modifying ${label} requires human Studio authorization`);
+  }
+  for (const k of Object.keys(oldItem)) {
+    if (!Object.hasOwn(nextItem, k) || nextItem[k] === undefined) {
+      throw makeError(403, `Modifying or clearing ${label}.${k} requires human Studio authorization`);
+    }
+    const rawVal = nextItem[k];
+    const cmpVal = (k === 'id' || k === 'clipId' || k === 'actionId' || k === 'expression')
+      ? normStrOrRaw(rawVal)
+      : rawVal;
+    if (!canonicalEqual(oldItem[k], cmpVal)) {
+      throw makeError(403, `Modifying ${label}.${k} requires human Studio authorization`);
+    }
+  }
+  for (const k of Object.keys(nextItem)) {
+    if (nextItem[k] === undefined) continue;
+    if (!Object.hasOwn(oldItem, k)) {
+      throw makeError(403, `Modifying ${label}.${k} requires human Studio authorization`);
+    }
+  }
+}
+
+function assertAgentSmBlendTreeEqual(oldBt, nextBt, label, { idHint = null } = {}) {
+  if (!isPlainObject(oldBt) || !isPlainObject(nextBt)) {
+    throw makeError(403, `Modifying ${label} requires human Studio authorization`);
+  }
+  const listKey = oldBt.type === '1d' ? 'stops' : 'nodes';
+  for (const k of Object.keys(oldBt)) {
+    if (k === listKey) {
+      if (!Array.isArray(nextBt[listKey]) || nextBt[listKey].length !== oldBt[listKey].length) {
+        throw makeError(403, `Modifying ${label}.${listKey} requires human Studio authorization`);
+      }
+      for (let i = 0; i < oldBt[listKey].length; i += 1) {
+        assertAgentSmBlendTreeItemEqual(oldBt[listKey][i], nextBt[listKey][i], oldBt.type, `${label}.${listKey}[${i}]`);
+      }
+      continue;
+    }
+    if (k === 'id' && idHint !== null && !Object.hasOwn(nextBt, 'id')) {
+      if (idHint !== oldBt.id) {
+        throw makeError(403, `Modifying ${label}.id requires human Studio authorization`);
+      }
+      continue;
+    }
+    if (!Object.hasOwn(nextBt, k) || nextBt[k] === undefined) {
+      throw makeError(403, `Modifying or clearing ${label}.${k} requires human Studio authorization`);
+    }
+    const rawVal = nextBt[k];
+    const cmpVal = (k === 'id' || k === 'type' || k === 'param' || k === 'paramX' || k === 'paramY')
+      ? normStrOrRaw(rawVal)
+      : rawVal;
+    if (!canonicalEqual(oldBt[k], cmpVal)) {
+      throw makeError(403, `Modifying ${label}.${k} requires human Studio authorization`);
+    }
+  }
+  for (const k of Object.keys(nextBt)) {
+    if (nextBt[k] === undefined) continue;
+    if (!Object.hasOwn(oldBt, k)) {
+      throw makeError(403, `Modifying ${label}.${k} requires human Studio authorization`);
+    }
+  }
+}
+
+function assertAgentSmLayerEqual(oldLayer, nextLayer, label) {
+  if (!isPlainObject(oldLayer) || !isPlainObject(nextLayer)) {
+    throw makeError(403, `Modifying ${label} requires human Studio authorization`);
+  }
+  for (const k of Object.keys(oldLayer)) {
+    if (!Object.hasOwn(nextLayer, k) || nextLayer[k] === undefined) {
+      throw makeError(403, `Modifying or clearing ${label}.${k} requires human Studio authorization`);
+    }
+    const rawVal = nextLayer[k];
+    const cmpVal = (k === 'id' || k === 'boneGroup' || k === 'mode' || k === 'blendTreeId' || k === 'clipId' || k === 'actionId' || k === 'expression')
+      ? normStrOrRaw(rawVal)
+      : rawVal;
+    if (!canonicalEqual(oldLayer[k], cmpVal)) {
+      throw makeError(403, `Modifying ${label}.${k} requires human Studio authorization`);
+    }
+  }
+  for (const k of Object.keys(nextLayer)) {
+    if (nextLayer[k] === undefined) continue;
+    if (!Object.hasOwn(oldLayer, k)) {
+      throw makeError(403, `Modifying ${label}.${k} requires human Studio authorization`);
+    }
+  }
+}
+
+function assertAgentStateMachineNonDestructive(oldSm, nextSm, rigId) {
+  assertNoUnsafePropsDeep(nextSm, `stateMachine (${rigId})`);
+  if (oldSm.id && normId(nextSm.id) !== oldSm.id) {
+    throw makeError(403, `Changing stateMachine.id on character "${rigId}" requires human Studio authorization`);
+  }
+  for (const scalarKey of ['enabled', 'seed', 'fps', 'durationFrames']) {
+    if (Object.hasOwn(oldSm, scalarKey)) {
+      if (!Object.hasOwn(nextSm, scalarKey) || nextSm[scalarKey] === undefined || !canonicalEqual(oldSm[scalarKey], nextSm[scalarKey])) {
+        throw makeError(403, `Modifying or clearing stateMachine.${scalarKey} on character "${rigId}" requires human Studio authorization`);
+      }
+    } else if (Object.hasOwn(nextSm, scalarKey) && nextSm[scalarKey] !== undefined) {
+      throw makeError(403, `Modifying stateMachine.${scalarKey} on character "${rigId}" requires human Studio authorization`);
+    }
+  }
+
+  if (Array.isArray(oldSm.states) && oldSm.states.length > 0) {
+    if (!Array.isArray(nextSm.states)) {
+      throw makeError(403, `Dropping stateMachine.states on character "${rigId}" requires human Studio authorization`);
+    }
+    const nextMap = new Map();
+    const dupIds = new Set();
+    for (const s of nextSm.states) {
+      if (!isPlainObject(s)) continue;
+      const sid = normId(s.id);
+      if (sid) {
+        if (nextMap.has(sid)) dupIds.add(sid);
+        nextMap.set(sid, s);
+      }
+    }
+    for (const st of oldSm.states) {
+      if (dupIds.has(st.id)) {
+        throw makeError(403, `Modifying stateMachine state "${st.id}" on "${rigId}" (duplicate id) requires human Studio authorization`);
+      }
+      const nextSt = nextMap.get(st.id);
+      if (!nextSt) {
+        throw makeError(403, `Removing stateMachine state "${st.id}" on "${rigId}" requires human Studio authorization`);
+      }
+      const nextLabel = nextSt.label === undefined
+        ? st.id
+        : (typeof nextSt.label === 'string' ? nextSt.label.normalize('NFC').trim() : null);
+      if (nextLabel === null) {
+        throw makeError(403, `Modifying stateMachine state "${st.id}" on "${rigId}" requires human Studio authorization`);
+      }
+      const nextClipId = nextSt.clipId === undefined || nextSt.clipId === null
+        ? null
+        : (typeof nextSt.clipId === 'string' ? nextSt.clipId.normalize('NFC').trim() : undefined);
+      const nextActionId = nextSt.actionId === undefined || nextSt.actionId === null
+        ? null
+        : (typeof nextSt.actionId === 'string' ? nextSt.actionId.normalize('NFC').trim() : undefined);
+      if (nextClipId === undefined || nextActionId === undefined) {
+        throw makeError(403, `Modifying stateMachine state "${st.id}" on "${rigId}" requires human Studio authorization`);
+      }
+      if (nextSt.isInitial !== undefined && typeof nextSt.isInitial !== 'boolean') {
+        throw makeError(403, `Modifying stateMachine state "${st.id}" on "${rigId}" requires human Studio authorization`);
+      }
+      const nextIsInitial = nextSt.isInitial === true;
+      if (
+        nextLabel !== st.label
+        || nextClipId !== st.clipId
+        || nextActionId !== st.actionId
+        || nextIsInitial !== st.isInitial
+      ) {
+        throw makeError(403, `Modifying stateMachine state "${st.id}" on "${rigId}" requires human Studio authorization`);
+      }
+      for (const k of Object.keys(st)) {
+        if (SM_STATE_BASE_KEYS.has(k)) continue;
+        if (!Object.hasOwn(nextSt, k) || nextSt[k] === undefined) {
+          throw makeError(403, `Clearing stateMachine state "${st.id}" field "${k}" on "${rigId}" requires human Studio authorization`);
+        }
+        if (SM_STATE_SFX_KEYS.has(k)) {
+          if (!smSfxEqual(st[k], nextSt[k])) {
+            throw makeError(403, `Modifying stateMachine state "${st.id}" field "${k}" on "${rigId}" requires human Studio authorization`);
+          }
+        } else {
+          const cmpVal = SM_STATE_STR_KEYS.has(k) ? normStrOrRaw(nextSt[k]) : nextSt[k];
+          if (!canonicalEqual(st[k], cmpVal)) {
+            throw makeError(403, `Modifying stateMachine state "${st.id}" field "${k}" on "${rigId}" requires human Studio authorization`);
+          }
+        }
+      }
+      for (const k of Object.keys(nextSt)) {
+        if (SM_STATE_BASE_KEYS.has(k) || nextSt[k] === undefined) continue;
+        if (!Object.hasOwn(st, k)) {
+          throw makeError(403, `Modifying stateMachine state "${st.id}" field "${k}" on "${rigId}" requires human Studio authorization`);
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(oldSm.transitions) && oldSm.transitions.length > 0) {
+    if (!Array.isArray(nextSm.transitions)) {
+      throw makeError(403, `Dropping stateMachine.transitions on character "${rigId}" requires human Studio authorization`);
+    }
+    const nextMap = new Map();
+    const dupIds = new Set();
+    for (const t of nextSm.transitions) {
+      if (!isPlainObject(t)) continue;
+      const tid = normId(t.id);
+      if (tid) {
+        if (nextMap.has(tid)) dupIds.add(tid);
+        nextMap.set(tid, t);
+      }
+    }
+    for (const tr of oldSm.transitions) {
+      if (dupIds.has(tr.id)) {
+        throw makeError(403, `Modifying stateMachine transition "${tr.id}" on "${rigId}" (duplicate id) requires human Studio authorization`);
+      }
+      const nextTr = nextMap.get(tr.id);
+      if (!nextTr) {
+        throw makeError(403, `Removing stateMachine transition "${tr.id}" on "${rigId}" requires human Studio authorization`);
+      }
+      const nextFrom = normId(nextTr.from);
+      const nextTo = normId(nextTr.to);
+      const nextCond = nextTr.condition === undefined || nextTr.condition === null
+        ? ''
+        : (typeof nextTr.condition === 'string' ? nextTr.condition.normalize('NFC').trim() : null);
+      const nextDur = nextTr.durationFrames !== undefined ? nextTr.durationFrames : 12;
+      const nextEase = nextTr.easing === undefined
+        ? 'power3.inOut'
+        : (typeof nextTr.easing === 'string' ? nextTr.easing.normalize('NFC').trim() : null);
+      if (
+        nextCond === null
+        || nextEase === null
+        || nextFrom !== tr.from
+        || nextTo !== tr.to
+        || nextCond !== tr.condition
+        || nextDur !== tr.durationFrames
+        || nextEase !== tr.easing
+      ) {
+        throw makeError(403, `Modifying stateMachine transition "${tr.id}" on "${rigId}" requires human Studio authorization`);
+      }
+      for (const k of Object.keys(tr)) {
+        if (SM_TRANS_BASE_KEYS.has(k)) continue;
+        if (!Object.hasOwn(nextTr, k) || nextTr[k] === undefined) {
+          throw makeError(403, `Clearing stateMachine transition "${tr.id}" field "${k}" on "${rigId}" requires human Studio authorization`);
+        }
+        if (k === 'onTransitionSfx') {
+          if (!smSfxEqual(tr[k], nextTr[k])) {
+            throw makeError(403, `Modifying stateMachine transition "${tr.id}" field "${k}" on "${rigId}" requires human Studio authorization`);
+          }
+        } else if (k === 'trigger') {
+          const normTrig = nextTr.trigger === null
+            ? null
+            : (typeof nextTr.trigger === 'string' ? (nextTr.trigger.normalize('NFC').trim() || null) : nextTr.trigger);
+          if (typeof normTrig === 'string' && SM_FORBIDDEN_KEYS.has(normTrig)) {
+            throw makeError(400, `Forbidden identifier "${normTrig}" in stateMachine.transitions.trigger`);
+          }
+          if (normTrig !== tr.trigger) {
+            throw makeError(403, `Modifying stateMachine transition "${tr.id}" field "trigger" on "${rigId}" requires human Studio authorization`);
+          }
+        } else if (!canonicalEqual(tr[k], nextTr[k])) {
+          throw makeError(403, `Modifying stateMachine transition "${tr.id}" field "${k}" on "${rigId}" requires human Studio authorization`);
+        }
+      }
+      for (const k of Object.keys(nextTr)) {
+        if (SM_TRANS_BASE_KEYS.has(k) || nextTr[k] === undefined) continue;
+        if (!Object.hasOwn(tr, k)) {
+          throw makeError(403, `Modifying stateMachine transition "${tr.id}" field "${k}" on "${rigId}" requires human Studio authorization`);
+        }
+      }
+    }
+  }
+
+  if (isPlainObject(oldSm.params) && Object.keys(oldSm.params).length > 0) {
+    if (!isPlainObject(nextSm.params)) {
+      throw makeError(403, `Dropping stateMachine.params on character "${rigId}" requires human Studio authorization`);
+    }
+    const nextByNorm = new Map();
+    const dupKeys = new Set();
+    for (const k of Object.keys(nextSm.params)) {
+      const nk = k.normalize('NFC').trim();
+      if (nextByNorm.has(nk)) dupKeys.add(nk);
+      nextByNorm.set(nk, nextSm.params[k]);
+    }
+    for (const key of Object.keys(oldSm.params)) {
+      if (dupKeys.has(key)) {
+        throw makeError(403, `Modifying stateMachine param "${key}" on "${rigId}" (duplicate key) requires human Studio authorization`);
+      }
+      if (!nextByNorm.has(key)) {
+        throw makeError(403, `Removing stateMachine param "${key}" on "${rigId}" requires human Studio authorization`);
+      }
+      const nextVal = nextByNorm.get(key);
+      const oldVal = oldSm.params[key];
+      const cmpVal = typeof nextVal === 'string' ? nextVal.normalize('NFC') : nextVal;
+      if (typeof cmpVal !== typeof oldVal || !canonicalEqual(oldVal, cmpVal)) {
+        throw makeError(403, `Modifying stateMachine param "${key}" on "${rigId}" requires human Studio authorization`);
+      }
+    }
+  }
+
+  if (Object.hasOwn(oldSm, 'blendTrees')) {
+    if (!Object.hasOwn(nextSm, 'blendTrees') || nextSm.blendTrees === undefined || nextSm.blendTrees === null) {
+      throw makeError(403, `Dropping stateMachine.blendTrees on character "${rigId}" requires human Studio authorization`);
+    }
+    if (Array.isArray(oldSm.blendTrees)) {
+      if (!Array.isArray(nextSm.blendTrees)) {
+        throw makeError(403, `Modifying stateMachine.blendTrees container on character "${rigId}" requires human Studio authorization`);
+      }
+      const nextMap = new Map();
+      const dupIds = new Set();
+      for (let i = 0; i < nextSm.blendTrees.length; i += 1) {
+        const bt = nextSm.blendTrees[i];
+        if (!isPlainObject(bt)) continue;
+        const btId = bt.id !== undefined ? normId(bt.id) : `bt_${i}`;
+        if (btId) {
+          if (nextMap.has(btId)) dupIds.add(btId);
+          nextMap.set(btId, { bt, idHint: `bt_${i}` });
+        }
+      }
+      for (const oldBt of oldSm.blendTrees) {
+        if (dupIds.has(oldBt.id)) {
+          throw makeError(403, `Modifying stateMachine blendTree "${oldBt.id}" on "${rigId}" (duplicate id) requires human Studio authorization`);
+        }
+        const entry = nextMap.get(oldBt.id);
+        if (!entry) {
+          throw makeError(403, `Removing stateMachine blendTree "${oldBt.id}" on "${rigId}" requires human Studio authorization`);
+        }
+        assertAgentSmBlendTreeEqual(oldBt, entry.bt, `stateMachine.blendTrees["${oldBt.id}"]`, { idHint: entry.idHint });
+      }
+    } else if (isPlainObject(oldSm.blendTrees)) {
+      if (!isPlainObject(nextSm.blendTrees)) {
+        throw makeError(403, `Modifying stateMachine.blendTrees container on character "${rigId}" requires human Studio authorization`);
+      }
+      const nextByNorm = new Map();
+      const dupKeys = new Set();
+      for (const k of Object.keys(nextSm.blendTrees)) {
+        const nk = k.normalize('NFC').trim();
+        if (nextByNorm.has(nk)) dupKeys.add(nk);
+        nextByNorm.set(nk, nextSm.blendTrees[k]);
+      }
+      for (const key of Object.keys(oldSm.blendTrees)) {
+        if (dupKeys.has(key)) {
+          throw makeError(403, `Modifying stateMachine blendTree "${key}" on "${rigId}" (duplicate key) requires human Studio authorization`);
+        }
+        if (!nextByNorm.has(key)) {
+          throw makeError(403, `Removing stateMachine blendTree "${key}" on "${rigId}" requires human Studio authorization`);
+        }
+        assertAgentSmBlendTreeEqual(oldSm.blendTrees[key], nextByNorm.get(key), `stateMachine.blendTrees["${key}"]`, { idHint: key });
+      }
+    }
+  }
+
+  if (Object.hasOwn(oldSm, 'layers')) {
+    if (!Object.hasOwn(nextSm, 'layers') || !Array.isArray(nextSm.layers)) {
+      throw makeError(403, `Dropping stateMachine.layers on character "${rigId}" requires human Studio authorization`);
+    }
+    const nextById = new Map();
+    const dupIds = new Set();
+    for (const layer of nextSm.layers) {
+      if (!isPlainObject(layer)) continue;
+      const lid = normId(layer.id);
+      if (lid) {
+        if (nextById.has(lid)) dupIds.add(lid);
+        nextById.set(lid, layer);
+      }
+    }
+    for (let i = 0; i < oldSm.layers.length; i += 1) {
+      const oldLayer = oldSm.layers[i];
+      if (oldLayer.id !== undefined) {
+        if (dupIds.has(oldLayer.id)) {
+          throw makeError(403, `Modifying stateMachine layer "${oldLayer.id}" on "${rigId}" (duplicate id) requires human Studio authorization`);
+        }
+        const nextLayer = nextById.get(oldLayer.id);
+        if (!nextLayer) {
+          throw makeError(403, `Removing stateMachine layer "${oldLayer.id}" on "${rigId}" requires human Studio authorization`);
+        }
+        assertAgentSmLayerEqual(oldLayer, nextLayer, `stateMachine.layers["${oldLayer.id}"]`);
+      } else {
+        const nextLayer = nextSm.layers[i];
+        if (!nextLayer || !isPlainObject(nextLayer) || nextLayer.id !== undefined) {
+          throw makeError(403, `Removing or reordering stateMachine layer[${i}] on "${rigId}" requires human Studio authorization`);
+        }
+        assertAgentSmLayerEqual(oldLayer, nextLayer, `stateMachine.layers[${i}]`);
+      }
+    }
+  }
+
+  if (Object.hasOwn(oldSm, 'triggers')) {
+    if (!Object.hasOwn(nextSm, 'triggers') || !Array.isArray(nextSm.triggers)) {
+      throw makeError(403, `Dropping stateMachine.triggers on character "${rigId}" requires human Studio authorization`);
+    }
+    const seen = new Set();
+    const dups = new Set();
+    for (const t of nextSm.triggers) {
+      if (typeof t !== 'string') continue;
+      const nt = t.normalize('NFC').trim();
+      if (seen.has(nt)) dups.add(nt);
+      seen.add(nt);
+    }
+    for (const oldTrig of oldSm.triggers) {
+      if (dups.has(oldTrig)) {
+        throw makeError(403, `Modifying stateMachine trigger "${oldTrig}" on "${rigId}" (duplicate trigger) requires human Studio authorization`);
+      }
+      if (!seen.has(oldTrig)) {
+        throw makeError(403, `Removing stateMachine trigger "${oldTrig}" on "${rigId}" requires human Studio authorization`);
+      }
+    }
+  }
+
+  if (Object.hasOwn(oldSm, 'events')) {
+    if (!Object.hasOwn(nextSm, 'events') || !Array.isArray(nextSm.events)) {
+      throw makeError(403, `Dropping stateMachine.events on character "${rigId}" requires human Studio authorization`);
+    }
+    const nextCounts = new Map();
+    for (const ev of nextSm.events) {
+      const normEv = normalizeSmEventForCompare(ev);
+      if (!normEv) continue;
+      const k = stableSmEventKey(normEv);
+      nextCounts.set(k, (nextCounts.get(k) || 0) + 1);
+    }
+    for (const oldEv of oldSm.events) {
+      const k = stableSmEventKey(oldEv);
+      const count = nextCounts.get(k) || 0;
+      if (count <= 0) {
+        throw makeError(403, `Removing or modifying stateMachine event "${oldEv.name}" at frame ${oldEv.frame} on "${rigId}" requires human Studio authorization`);
+      }
+      nextCounts.set(k, count - 1);
+    }
+  }
 }
 
 function normId(val) {
@@ -364,18 +914,28 @@ export class MotionSidecarStore {
   }
 
   _assertAgentConstraintsNonDestructive(oldConstraints, nextConstraints, oldCh) {
-    if (!oldConstraints || !isPlainObject(nextConstraints)) return;
+    if (!oldConstraints) return;
+    if (!isPlainObject(nextConstraints)) {
+      throw makeError(403, `Clearing or replacing jointConstraints on "${oldCh.rigId}" requires human Studio authorization`);
+    }
+    for (const rawBone of Object.keys(nextConstraints)) {
+      const normBone = rawBone.normalize('NFC').trim();
+      if (rawBone !== normBone && BONE_KEY_SET.has(normBone)) {
+        throw makeError(403, `Modifying joint constraint "${normBone}" on "${oldCh.rigId}" requires human Studio authorization`);
+      }
+    }
     for (const bone of STICK_POSE_BONE_KEYS) {
+      if (!Object.hasOwn(nextConstraints, bone)) continue;
       const prev = oldConstraints[bone];
       const next = nextConstraints[bone];
-      if (!prev || !isPlainObject(next)) continue;
-      if (
-        (next.minAngle !== undefined && next.minAngle !== prev.minAngle)
-        || (next.maxAngle !== undefined && next.maxAngle !== prev.maxAngle)
-        || (next.twistLimit !== undefined && next.twistLimit !== prev.twistLimit)
-        || (next.rule !== undefined && next.rule !== prev.rule)
-      ) {
-        throw makeError(403, `Modifying joint constraint "${bone}" on "${oldCh.rigId}" requires human Studio authorization`);
+      if (!prev) continue;
+      if (!isPlainObject(next)) {
+        throw makeError(403, `Clearing or replacing joint constraint "${bone}" on "${oldCh.rigId}" requires human Studio authorization`);
+      }
+      for (const field of ['minAngle', 'maxAngle', 'twistLimit', 'rule']) {
+        if (Object.hasOwn(next, field) && next[field] !== prev[field]) {
+          throw makeError(403, `Modifying joint constraint "${bone}" on "${oldCh.rigId}" requires human Studio authorization`);
+        }
       }
     }
   }
@@ -476,11 +1036,10 @@ export class MotionSidecarStore {
   }
 
   _assertAgentLayerNonDestructive(oldLayer, nextLayer, { fullReplace = false } = {}) {
-    const nextEnabled = Object.hasOwn(nextLayer, 'enabled') ? nextLayer.enabled : (fullReplace ? true : oldLayer.enabled);
     const nextMode = Object.hasOwn(nextLayer, 'mode') ? nextLayer.mode : (fullReplace ? 'override' : oldLayer.mode);
     const nextGroup = Object.hasOwn(nextLayer, 'boneGroup') ? nextLayer.boneGroup : (fullReplace ? 'all' : oldLayer.boneGroup);
     const nextWeight = Object.hasOwn(nextLayer, 'weight') ? nextLayer.weight : (fullReplace ? 1 : oldLayer.weight);
-    if (oldLayer.enabled && nextEnabled === false) {
+    if (oldLayer.enabled && Object.hasOwn(nextLayer, 'enabled') && nextLayer.enabled !== undefined && nextLayer.enabled !== true) {
       throw makeError(403, `Disabling layer "${oldLayer.id}" requires human Studio authorization`);
     }
     if (nextMode !== oldLayer.mode) {
@@ -496,14 +1055,26 @@ export class MotionSidecarStore {
       throw makeError(403, `Dropping keyframes on layer "${oldLayer.id}" requires human Studio authorization`);
     }
     if (Array.isArray(nextLayer.keyframes)) {
-      const nextKfMap = new Map(nextLayer.keyframes.filter(isPlainObject).map((k) => [normId(k.id), k]));
+      const nextKfMap = new Map();
+      const dupKfIds = new Set();
+      for (const k of nextLayer.keyframes) {
+        if (!isPlainObject(k)) continue;
+        const kid = normId(k.id);
+        if (kid) {
+          if (nextKfMap.has(kid)) dupKfIds.add(kid);
+          nextKfMap.set(kid, k);
+        }
+      }
       for (const oldKf of oldLayer.keyframes) {
+        if (dupKfIds.has(oldKf.id)) {
+          throw makeError(403, `Modifying keyframe "${oldKf.id}" (duplicate id) requires human Studio authorization`);
+        }
         const nextKf = nextKfMap.get(oldKf.id);
         if (!nextKf) {
           throw makeError(403, `Removing keyframe "${oldKf.id}" requires human Studio authorization`);
         }
         this._assertAgentKeyframeNonDestructive(oldKf, nextKf, oldLayer.id, { fullReplace: true });
-        if (nextKf.frame !== undefined && nextKf.frame !== oldKf.frame) {
+        if ((nextKf.frame !== undefined || fullReplace) && nextKf.frame !== oldKf.frame) {
           throw makeError(403, `Moving keyframe "${oldKf.id}" requires human Studio authorization`);
         }
       }
@@ -511,17 +1082,56 @@ export class MotionSidecarStore {
   }
 
   _assertAgentClipNonDestructive(oldClip, nextClip, { fullReplace = false } = {}) {
-    const nextEnabled = Object.hasOwn(nextClip, 'enabled') ? nextClip.enabled : (fullReplace ? true : oldClip.enabled);
-    const nextMode = Object.hasOwn(nextClip, 'mode') ? nextClip.mode : (fullReplace ? 'override' : oldClip.mode);
-    const nextGroup = Object.hasOwn(nextClip, 'boneGroup') ? nextClip.boneGroup : (fullReplace ? 'all' : oldClip.boneGroup);
-    const nextReverse = Object.hasOwn(nextClip, 'reverse') ? nextClip.reverse : (fullReplace ? false : oldClip.reverse);
-    const nextTrimIn = Object.hasOwn(nextClip, 'trimIn') ? nextClip.trimIn : (fullReplace ? 0 : oldClip.trimIn);
-    const nextTrimOut = Object.hasOwn(nextClip, 'trimOut') ? nextClip.trimOut : (fullReplace ? 1 : oldClip.trimOut);
-    const nextWeight = Object.hasOwn(nextClip, 'weight') ? nextClip.weight : (fullReplace ? 1 : oldClip.weight);
+    const nextEnabled = Object.hasOwn(nextClip, 'enabled') && nextClip.enabled !== undefined
+      ? nextClip.enabled
+      : (fullReplace ? true : oldClip.enabled);
+    const nextActionId = Object.hasOwn(nextClip, 'actionId') && nextClip.actionId !== undefined
+      ? nextClip.actionId
+      : (fullReplace ? undefined : oldClip.actionId);
+    const nextMode = Object.hasOwn(nextClip, 'mode') && nextClip.mode !== undefined
+      ? nextClip.mode
+      : (fullReplace ? 'override' : oldClip.mode);
+    const nextGroup = Object.hasOwn(nextClip, 'boneGroup') && nextClip.boneGroup !== undefined
+      ? nextClip.boneGroup
+      : (fullReplace ? 'all' : oldClip.boneGroup);
+    const nextStart = Object.hasOwn(nextClip, 'startFrame') && nextClip.startFrame !== undefined
+      ? nextClip.startFrame
+      : (fullReplace ? 0 : oldClip.startFrame);
+    const defaultDur = ACTION_DEFAULT_DURATION_MAP.get(oldClip.actionId);
+    const nextDuration = Object.hasOwn(nextClip, 'durationFrames') && nextClip.durationFrames !== undefined
+      ? nextClip.durationFrames
+      : (fullReplace ? defaultDur : oldClip.durationFrames);
+    const nextSpeed = Object.hasOwn(nextClip, 'speed') && nextClip.speed !== undefined
+      ? nextClip.speed
+      : (fullReplace ? 1 : oldClip.speed);
+    const nextLoop = Object.hasOwn(nextClip, 'loop') && nextClip.loop !== undefined
+      ? nextClip.loop
+      : (fullReplace ? false : oldClip.loop);
+    const nextReverse = Object.hasOwn(nextClip, 'reverse') && nextClip.reverse !== undefined
+      ? nextClip.reverse
+      : (fullReplace ? false : oldClip.reverse);
+    const nextTrimIn = Object.hasOwn(nextClip, 'trimIn') && nextClip.trimIn !== undefined
+      ? nextClip.trimIn
+      : (fullReplace ? 0 : oldClip.trimIn);
+    const nextTrimOut = Object.hasOwn(nextClip, 'trimOut') && nextClip.trimOut !== undefined
+      ? nextClip.trimOut
+      : (fullReplace ? 1 : oldClip.trimOut);
+    const nextBlendIn = Object.hasOwn(nextClip, 'blendInFrames') && nextClip.blendInFrames !== undefined
+      ? nextClip.blendInFrames
+      : (fullReplace ? 6 : oldClip.blendInFrames);
+    const nextBlendOut = Object.hasOwn(nextClip, 'blendOutFrames') && nextClip.blendOutFrames !== undefined
+      ? nextClip.blendOutFrames
+      : (fullReplace ? 6 : oldClip.blendOutFrames);
+    const nextWeight = Object.hasOwn(nextClip, 'weight') && nextClip.weight !== undefined
+      ? nextClip.weight
+      : (fullReplace ? 1 : oldClip.weight);
+    if (oldClip.enabled && Object.hasOwn(nextClip, 'enabled') && nextClip.enabled !== undefined && nextClip.enabled !== true) {
+      throw makeError(403, `Disabling clip "${oldClip.id}" requires human Studio authorization`);
+    }
     if (oldClip.enabled && nextEnabled === false) {
       throw makeError(403, `Disabling clip "${oldClip.id}" requires human Studio authorization`);
     }
-    if (nextClip.actionId !== undefined && nextClip.actionId !== oldClip.actionId) {
+    if (nextActionId !== oldClip.actionId) {
       throw makeError(403, `Changing actionId on clip "${oldClip.id}" requires human Studio authorization`);
     }
     if (nextMode !== oldClip.mode) {
@@ -530,44 +1140,76 @@ export class MotionSidecarStore {
     if (nextGroup !== oldClip.boneGroup) {
       throw makeError(403, `Changing boneGroup on clip "${oldClip.id}" requires human Studio authorization`);
     }
+    if (!canonicalEqual(nextStart, oldClip.startFrame)) {
+      throw makeError(403, `Changing startFrame on clip "${oldClip.id}" requires human Studio authorization`);
+    }
+    if (!canonicalEqual(nextDuration, oldClip.durationFrames)) {
+      throw makeError(403, `Changing durationFrames on clip "${oldClip.id}" requires human Studio authorization`);
+    }
+    if (!canonicalEqual(nextSpeed, oldClip.speed)) {
+      throw makeError(403, `Changing speed on clip "${oldClip.id}" requires human Studio authorization`);
+    }
+    if (nextLoop !== oldClip.loop) {
+      throw makeError(403, `Changing loop on clip "${oldClip.id}" requires human Studio authorization`);
+    }
     if (nextClip.toggleReverse === true || nextReverse !== oldClip.reverse) {
       throw makeError(403, `Changing reverse on clip "${oldClip.id}" requires human Studio authorization`);
     }
-    if (nextTrimIn !== oldClip.trimIn) {
+    if (!canonicalEqual(nextTrimIn, oldClip.trimIn)) {
       throw makeError(403, `Changing trimIn on clip "${oldClip.id}" requires human Studio authorization`);
     }
-    if (nextTrimOut !== oldClip.trimOut) {
+    if (!canonicalEqual(nextTrimOut, oldClip.trimOut)) {
       throw makeError(403, `Changing trimOut on clip "${oldClip.id}" requires human Studio authorization`);
     }
-    if (oldClip.weight > 0 && nextWeight === 0) {
-      throw makeError(403, `Zeroing weight on clip "${oldClip.id}" requires human Studio authorization`);
+    if (!canonicalEqual(nextBlendIn, oldClip.blendInFrames)) {
+      throw makeError(403, `Changing blendInFrames on clip "${oldClip.id}" requires human Studio authorization`);
+    }
+    if (!canonicalEqual(nextBlendOut, oldClip.blendOutFrames)) {
+      throw makeError(403, `Changing blendOutFrames on clip "${oldClip.id}" requires human Studio authorization`);
+    }
+    if (!canonicalEqual(nextWeight, oldClip.weight)) {
+      throw makeError(403, `Changing weight on clip "${oldClip.id}" requires human Studio authorization`);
     }
   }
 
   _assertAgentNonDestructivePatch(current, patchPayload) {
     if (!isPlainObject(patchPayload)) return;
-    if (current.enabled && patchPayload.enabled === false) {
+    if (current.enabled && Object.hasOwn(patchPayload, 'enabled') && patchPayload.enabled !== undefined && patchPayload.enabled !== true) {
       throw makeError(403, 'Disabling an active motion sidecar requires human Studio authorization');
+    }
+    if (current.seq > 0 && !current.enabled && Object.hasOwn(patchPayload, 'enabled') && patchPayload.enabled !== undefined && patchPayload.enabled !== false) {
+      throw makeError(403, 'Enabling a human-disabled motion sidecar requires human Studio authorization');
     }
     if (Array.isArray(patchPayload.poses)) {
       const oldPoseMap = new Map(current.poses.map((p) => [p.id, p]));
+      const seenPoseIds = new Set();
       for (const nextPose of patchPayload.poses) {
         if (!isPlainObject(nextPose)) continue;
         const pid = normId(nextPose.id);
-        const oldPose = pid ? oldPoseMap.get(pid) : null;
+        if (!pid) continue;
+        const oldPose = oldPoseMap.get(pid);
         if (oldPose) {
+          if (seenPoseIds.has(pid)) {
+            throw makeError(403, `Overwriting existing pose "${oldPose.id}" (duplicate id) requires human Studio authorization`);
+          }
           this._assertAgentPoseOverwrite(oldPose, nextPose);
         }
+        seenPoseIds.add(pid);
       }
     }
     if (Array.isArray(patchPayload.characters)) {
       const oldCharByRig = new Map(current.characters.map((c) => [c.rigId, c]));
+      const seenCharRigs = new Set();
       for (const nextCh of patchPayload.characters) {
         if (!isPlainObject(nextCh)) continue;
         const rid = normId(nextCh.rigId) || normId(nextCh.id);
         const oldCh = rid ? oldCharByRig.get(rid) : null;
         if (!oldCh) continue;
-        if (oldCh.enabled && nextCh.enabled === false) {
+        if (seenCharRigs.has(oldCh.rigId)) {
+          throw makeError(403, `Modifying authored character "${oldCh.rigId}" (duplicate rigId) requires human Studio authorization`);
+        }
+        seenCharRigs.add(oldCh.rigId);
+        if (oldCh.enabled && Object.hasOwn(nextCh, 'enabled') && nextCh.enabled !== undefined && nextCh.enabled !== true) {
           throw makeError(403, `Disabling authored character "${oldCh.rigId}" requires human Studio authorization`);
         }
         if (Object.hasOwn(nextCh, 'jointConstraints')) {
@@ -577,8 +1219,20 @@ export class MotionSidecarStore {
           throw makeError(403, `Dropping layers on character "${oldCh.rigId}" requires human Studio authorization`);
         }
         if (Array.isArray(nextCh.layers)) {
-          const nextLayerMap = new Map(nextCh.layers.filter(isPlainObject).map((l) => [normId(l.id), l]));
+          const nextLayerMap = new Map();
+          const dupLayerIds = new Set();
+          for (const l of nextCh.layers) {
+            if (!isPlainObject(l)) continue;
+            const lid = normId(l.id);
+            if (lid) {
+              if (nextLayerMap.has(lid)) dupLayerIds.add(lid);
+              nextLayerMap.set(lid, l);
+            }
+          }
           for (const oldLayer of oldCh.layers) {
+            if (dupLayerIds.has(oldLayer.id)) {
+              throw makeError(403, `Modifying layer "${oldLayer.id}" (duplicate id) requires human Studio authorization`);
+            }
             const nextLayer = nextLayerMap.get(oldLayer.id);
             if (!nextLayer) {
               throw makeError(403, `Removing layer "${oldLayer.id}" requires human Studio authorization`);
@@ -590,8 +1244,20 @@ export class MotionSidecarStore {
           throw makeError(403, `Dropping clips on character "${oldCh.rigId}" requires human Studio authorization`);
         }
         if (Array.isArray(nextCh.clips)) {
-          const nextClipMap = new Map(nextCh.clips.filter(isPlainObject).map((c) => [normId(c.id), c]));
+          const nextClipMap = new Map();
+          const dupClipIds = new Set();
+          for (const c of nextCh.clips) {
+            if (!isPlainObject(c)) continue;
+            const cid = normId(c.id);
+            if (cid) {
+              if (nextClipMap.has(cid)) dupClipIds.add(cid);
+              nextClipMap.set(cid, c);
+            }
+          }
           for (const oldClip of oldCh.clips) {
+            if (dupClipIds.has(oldClip.id)) {
+              throw makeError(403, `Modifying clip "${oldClip.id}" (duplicate id) requires human Studio authorization`);
+            }
             const nextClip = nextClipMap.get(oldClip.id);
             if (!nextClip) {
               throw makeError(403, `Removing clip "${oldClip.id}" requires human Studio authorization`);
@@ -611,72 +1277,7 @@ export class MotionSidecarStore {
       if (nextSm == null || !isPlainObject(nextSm)) {
         throw makeError(403, `Clearing "stateMachine" on character "${oldCh.rigId}" requires human Studio authorization`);
       }
-      if (oldCh.stateMachine.id && normId(nextSm.id) !== oldCh.stateMachine.id) {
-        throw makeError(403, `Changing stateMachine.id on character "${oldCh.rigId}" requires human Studio authorization`);
-      }
-      if (Array.isArray(oldCh.stateMachine.states) && oldCh.stateMachine.states.length > 0) {
-        if (!Array.isArray(nextSm.states)) {
-          throw makeError(403, `Dropping stateMachine.states on character "${oldCh.rigId}" requires human Studio authorization`);
-        }
-        const nextMap = new Map(nextSm.states.filter(isPlainObject).map((s) => [normId(s.id), s]));
-        for (const st of oldCh.stateMachine.states) {
-          const nextSt = nextMap.get(st.id);
-          if (!nextSt) {
-            throw makeError(403, `Removing stateMachine state "${st.id}" on "${oldCh.rigId}" requires human Studio authorization`);
-          }
-          const nextLabel = nextSt.label !== undefined ? String(nextSt.label).normalize('NFC').trim() : st.id;
-          const nextClipId = nextSt.clipId !== undefined && nextSt.clipId !== null ? String(nextSt.clipId).normalize('NFC').trim() : null;
-          const nextActionId = nextSt.actionId !== undefined && nextSt.actionId !== null ? String(nextSt.actionId).normalize('NFC').trim() : null;
-          const nextIsInitial = nextSt.isInitial === true;
-          if (
-            nextLabel !== st.label
-            || nextClipId !== st.clipId
-            || nextActionId !== st.actionId
-            || nextIsInitial !== st.isInitial
-          ) {
-            throw makeError(403, `Modifying stateMachine state "${st.id}" on "${oldCh.rigId}" requires human Studio authorization`);
-          }
-        }
-      }
-      if (Array.isArray(oldCh.stateMachine.transitions) && oldCh.stateMachine.transitions.length > 0) {
-        if (!Array.isArray(nextSm.transitions)) {
-          throw makeError(403, `Dropping stateMachine.transitions on character "${oldCh.rigId}" requires human Studio authorization`);
-        }
-        const nextMap = new Map(nextSm.transitions.filter(isPlainObject).map((t) => [normId(t.id), t]));
-        for (const tr of oldCh.stateMachine.transitions) {
-          const nextTr = nextMap.get(tr.id);
-          if (!nextTr) {
-            throw makeError(403, `Removing stateMachine transition "${tr.id}" on "${oldCh.rigId}" requires human Studio authorization`);
-          }
-          const nextFrom = normId(nextTr.from);
-          const nextTo = normId(nextTr.to);
-          const nextCond = nextTr.condition !== undefined ? String(nextTr.condition).normalize('NFC').trim() : '';
-          const nextDur = nextTr.durationFrames !== undefined ? nextTr.durationFrames : 12;
-          const nextEase = nextTr.easing !== undefined ? String(nextTr.easing).normalize('NFC').trim() : 'power3.inOut';
-          if (
-            nextFrom !== tr.from
-            || nextTo !== tr.to
-            || nextCond !== tr.condition
-            || nextDur !== tr.durationFrames
-            || nextEase !== tr.easing
-          ) {
-            throw makeError(403, `Modifying stateMachine transition "${tr.id}" on "${oldCh.rigId}" requires human Studio authorization`);
-          }
-        }
-      }
-      if (isPlainObject(oldCh.stateMachine.params) && Object.keys(oldCh.stateMachine.params).length > 0) {
-        if (!isPlainObject(nextSm.params)) {
-          throw makeError(403, `Dropping stateMachine.params on character "${oldCh.rigId}" requires human Studio authorization`);
-        }
-        for (const key of Object.keys(oldCh.stateMachine.params)) {
-          if (!Object.hasOwn(nextSm.params, key)) {
-            throw makeError(403, `Removing stateMachine param "${key}" on "${oldCh.rigId}" requires human Studio authorization`);
-          }
-          if (typeof nextSm.params[key] !== typeof oldCh.stateMachine.params[key] || nextSm.params[key] !== oldCh.stateMachine.params[key]) {
-            throw makeError(403, `Modifying stateMachine param "${key}" on "${oldCh.rigId}" requires human Studio authorization`);
-          }
-        }
-      }
+      assertAgentStateMachineNonDestructive(oldCh.stateMachine, nextSm, oldCh.rigId);
     }
 
     if (Object.hasOwn(nextPatch, 'retargetSource') && oldCh.retargetSource != null) {
@@ -684,26 +1285,61 @@ export class MotionSidecarStore {
       if (nextRet == null || !isPlainObject(nextRet)) {
         throw makeError(403, `Clearing "retargetSource" on character "${oldCh.rigId}" requires human Studio authorization`);
       }
-      const nextKind = nextRet.kind !== undefined ? String(nextRet.kind).normalize('NFC').trim() : 'manual';
-      const nextRef = nextRet.sourceRef !== undefined ? String(nextRet.sourceRef).normalize('NFC').trim() : '';
-      const nextConf = nextRet.confidenceMin !== undefined ? nextRet.confidenceMin : 0.5;
-      const nextFps = nextRet.fps !== undefined ? nextRet.fps : 60;
+      let nextKind = 'manual';
+      if (Object.hasOwn(nextRet, 'kind') && nextRet.kind !== undefined) {
+        if (typeof nextRet.kind !== 'string') {
+          throw makeError(403, `Changing retargetSource.kind on "${oldCh.rigId}" requires human Studio authorization`);
+        }
+        nextKind = nextRet.kind.normalize('NFC').trim();
+      }
+      let nextRef = '';
+      if (Object.hasOwn(nextRet, 'sourceRef') && nextRet.sourceRef !== undefined) {
+        if (typeof nextRet.sourceRef !== 'string') {
+          throw makeError(403, `Changing retargetSource.sourceRef on "${oldCh.rigId}" requires human Studio authorization`);
+        }
+        nextRef = nextRet.sourceRef.normalize('NFC').trim().slice(0, 260);
+      }
+      const nextConf = Object.hasOwn(nextRet, 'confidenceMin') && nextRet.confidenceMin !== undefined ? nextRet.confidenceMin : 0.5;
+      const nextFps = Object.hasOwn(nextRet, 'fps') && nextRet.fps !== undefined ? nextRet.fps : 60;
       if (nextKind !== oldCh.retargetSource.kind) {
         throw makeError(403, `Changing retargetSource.kind on "${oldCh.rigId}" requires human Studio authorization`);
       }
-      if (oldCh.retargetSource.sourceRef && nextRef !== oldCh.retargetSource.sourceRef) {
+      if (nextRef !== oldCh.retargetSource.sourceRef) {
         throw makeError(403, `Changing or clearing retargetSource.sourceRef on "${oldCh.rigId}" requires human Studio authorization`);
       }
-      if (nextConf !== oldCh.retargetSource.confidenceMin) {
+      if (typeof nextConf !== 'number' || !Number.isFinite(nextConf) || !canonicalEqual(nextConf, oldCh.retargetSource.confidenceMin)) {
         throw makeError(403, `Changing retargetSource.confidenceMin on "${oldCh.rigId}" requires human Studio authorization`);
       }
-      if (nextFps !== oldCh.retargetSource.fps) {
+      if (typeof nextFps !== 'number' || !Number.isFinite(nextFps) || !canonicalEqual(nextFps, oldCh.retargetSource.fps)) {
         throw makeError(403, `Changing retargetSource.fps on "${oldCh.rigId}" requires human Studio authorization`);
       }
       if (isPlainObject(oldCh.retargetSource.mapping)) {
-        for (const key of Object.keys(oldCh.retargetSource.mapping)) {
-          if (!isPlainObject(nextRet.mapping) || nextRet.mapping[key] !== oldCh.retargetSource.mapping[key]) {
-            throw makeError(403, `Modifying or removing retargetSource.mapping["${key}"] on "${oldCh.rigId}" requires human Studio authorization`);
+        const oldKeys = Object.keys(oldCh.retargetSource.mapping);
+        if (oldKeys.length > 0) {
+          if (!isPlainObject(nextRet.mapping)) {
+            throw makeError(403, `Modifying or removing retargetSource.mapping on "${oldCh.rigId}" requires human Studio authorization`);
+          }
+          const nextByNorm = new Map();
+          const dupKeys = new Set();
+          for (const rawKey of Object.getOwnPropertyNames(nextRet.mapping)) {
+            if (typeof rawKey !== 'string') {
+              throw makeError(403, `Modifying retargetSource.mapping on "${oldCh.rigId}" requires human Studio authorization`);
+            }
+            const nk = rawKey.normalize('NFC').trim().slice(0, 64);
+            if (nextByNorm.has(nk)) dupKeys.add(nk);
+            nextByNorm.set(nk, nextRet.mapping[rawKey]);
+          }
+          for (const key of oldKeys) {
+            if (dupKeys.has(key)) {
+              throw makeError(403, `Modifying retargetSource.mapping["${key}"] (duplicate key) on "${oldCh.rigId}" requires human Studio authorization`);
+            }
+            if (!nextByNorm.has(key)) {
+              throw makeError(403, `Modifying or removing retargetSource.mapping["${key}"] on "${oldCh.rigId}" requires human Studio authorization`);
+            }
+            const nextVal = nextByNorm.get(key);
+            if (typeof nextVal !== 'string' || nextVal.normalize('NFC').trim() !== oldCh.retargetSource.mapping[key]) {
+              throw makeError(403, `Modifying or removing retargetSource.mapping["${key}"] on "${oldCh.rigId}" requires human Studio authorization`);
+            }
           }
         }
       }
@@ -714,18 +1350,54 @@ export class MotionSidecarStore {
       if (nextBeh == null || !isPlainObject(nextBeh)) {
         throw makeError(403, `Clearing "behaviorIntent" on character "${oldCh.rigId}" requires human Studio authorization`);
       }
-      const nextMood = Object.hasOwn(nextBeh, 'mood')
-        ? String(nextBeh.mood ?? '').normalize('NFC').trim() || 'neutral'
-        : (mergedBehavior ? oldCh.behaviorIntent.mood : 'neutral');
-      const nextFocus = Object.hasOwn(nextBeh, 'focusTargetId')
-        ? String(nextBeh.focusTargetId ?? '').normalize('NFC').trim()
-        : (mergedBehavior ? oldCh.behaviorIntent.focusTargetId : '');
-      const nextNotes = Object.hasOwn(nextBeh, 'notes')
-        ? String(nextBeh.notes ?? '').normalize('NFC').trim()
-        : (mergedBehavior ? oldCh.behaviorIntent.notes : '');
-      const nextEnergy = Object.hasOwn(nextBeh, 'energy')
-        ? nextBeh.energy
-        : (mergedBehavior ? oldCh.behaviorIntent.energy : 0.5);
+      let nextMood;
+      if (Object.hasOwn(nextBeh, 'mood')) {
+        if (nextBeh.mood === undefined) {
+          nextMood = 'neutral';
+        } else if (typeof nextBeh.mood !== 'string') {
+          throw makeError(403, `Modifying behaviorIntent.mood on "${oldCh.rigId}" requires human Studio authorization`);
+        } else {
+          nextMood = nextBeh.mood.normalize('NFC').trim().slice(0, 64) || 'neutral';
+        }
+      } else {
+        nextMood = mergedBehavior ? oldCh.behaviorIntent.mood : 'neutral';
+      }
+      let nextFocus;
+      if (Object.hasOwn(nextBeh, 'focusTargetId')) {
+        if (nextBeh.focusTargetId === undefined) {
+          nextFocus = '';
+        } else if (typeof nextBeh.focusTargetId !== 'string') {
+          throw makeError(403, `Modifying behaviorIntent.focusTargetId on "${oldCh.rigId}" requires human Studio authorization`);
+        } else {
+          nextFocus = nextBeh.focusTargetId.normalize('NFC').trim().slice(0, 120);
+        }
+      } else {
+        nextFocus = mergedBehavior ? oldCh.behaviorIntent.focusTargetId : '';
+      }
+      let nextNotes;
+      if (Object.hasOwn(nextBeh, 'notes')) {
+        if (nextBeh.notes === undefined) {
+          nextNotes = '';
+        } else if (typeof nextBeh.notes !== 'string') {
+          throw makeError(403, `Modifying behaviorIntent.notes on "${oldCh.rigId}" requires human Studio authorization`);
+        } else {
+          nextNotes = nextBeh.notes.normalize('NFC').trim().slice(0, 1000);
+        }
+      } else {
+        nextNotes = mergedBehavior ? oldCh.behaviorIntent.notes : '';
+      }
+      let nextEnergy;
+      if (Object.hasOwn(nextBeh, 'energy')) {
+        if (nextBeh.energy === undefined) {
+          throw makeError(403, `Resetting or clearing behaviorIntent.energy on "${oldCh.rigId}" requires human Studio authorization`);
+        }
+        if (typeof nextBeh.energy !== 'number' || !Number.isFinite(nextBeh.energy)) {
+          throw makeError(403, `Modifying behaviorIntent.energy on "${oldCh.rigId}" requires human Studio authorization`);
+        }
+        nextEnergy = nextBeh.energy;
+      } else {
+        nextEnergy = mergedBehavior ? oldCh.behaviorIntent.energy : 0.5;
+      }
       if (oldCh.behaviorIntent.mood && oldCh.behaviorIntent.mood !== 'neutral' && nextMood !== oldCh.behaviorIntent.mood) {
         throw makeError(403, `Resetting or modifying behaviorIntent.mood on "${oldCh.rigId}" requires human Studio authorization`);
       }
@@ -735,11 +1407,8 @@ export class MotionSidecarStore {
       if (oldCh.behaviorIntent.notes && nextNotes !== oldCh.behaviorIntent.notes) {
         throw makeError(403, `Overwriting or clearing behaviorIntent.notes on "${oldCh.rigId}" requires human Studio authorization`);
       }
-      if (oldCh.behaviorIntent.energy > 0 && nextEnergy === 0) {
-        throw makeError(403, `Zeroing behaviorIntent.energy on "${oldCh.rigId}" requires human Studio authorization`);
-      }
-      if (!mergedBehavior && !Object.hasOwn(nextBeh, 'energy') && oldCh.behaviorIntent.energy !== 0.5) {
-        throw makeError(403, `Resetting behaviorIntent.energy on "${oldCh.rigId}" requires human Studio authorization`);
+      if (!canonicalEqual(nextEnergy, oldCh.behaviorIntent.energy)) {
+        throw makeError(403, `Modifying or resetting behaviorIntent.energy on "${oldCh.rigId}" requires human Studio authorization`);
       }
     }
 
@@ -747,37 +1416,46 @@ export class MotionSidecarStore {
       if (!Array.isArray(nextPatch.physicsBindings)) {
         throw makeError(403, `Dropping physicsBindings on character "${oldCh.rigId}" requires human Studio authorization`);
       }
-      const nextMap = new Map(
-        nextPatch.physicsBindings
-          .filter(isPlainObject)
-          .map((b) => [`${normId(b.socket)}::${normId(b.targetId)}`, b]),
-      );
+      const nextMap = new Map();
+      const dupKeys = new Set();
+      for (const b of nextPatch.physicsBindings) {
+        if (!isPlainObject(b)) continue;
+        const sock = normId(b.socket);
+        const tid = normId(b.targetId);
+        if (!sock || !tid) continue;
+        const key = `${sock}::${tid.slice(0, 120)}`;
+        if (nextMap.has(key)) dupKeys.add(key);
+        nextMap.set(key, b);
+      }
       for (const oldBind of oldCh.physicsBindings) {
-        const key = `${normId(oldBind.socket)}::${normId(oldBind.targetId)}`;
+        const key = `${normId(oldBind.socket)}::${normId(oldBind.targetId).slice(0, 120)}`;
+        if (dupKeys.has(key)) {
+          throw makeError(403, `Modifying physics binding "${oldBind.socket} -> ${oldBind.targetId}" (duplicate key) requires human Studio authorization`);
+        }
         const nextBind = nextMap.get(key);
         if (!nextBind) {
           throw makeError(403, `Removing physics binding "${oldBind.socket} -> ${oldBind.targetId}" requires human Studio authorization`);
         }
-        const nextMode = nextBind.mode !== undefined ? String(nextBind.mode).normalize('NFC').trim() : 'spring';
-        const nextStiff = nextBind.stiffness !== undefined ? nextBind.stiffness : 120;
-        const nextDamp = nextBind.damping !== undefined ? nextBind.damping : 12;
-        const nextSeed = nextBind.seed !== undefined ? nextBind.seed : 42;
+        let nextMode = 'spring';
+        if (Object.hasOwn(nextBind, 'mode') && nextBind.mode !== undefined) {
+          if (typeof nextBind.mode !== 'string') {
+            throw makeError(403, `Changing physics binding mode for "${oldBind.socket} -> ${oldBind.targetId}" requires human Studio authorization`);
+          }
+          nextMode = nextBind.mode.normalize('NFC').trim();
+        }
+        const nextStiff = Object.hasOwn(nextBind, 'stiffness') && nextBind.stiffness !== undefined ? nextBind.stiffness : 120;
+        const nextDamp = Object.hasOwn(nextBind, 'damping') && nextBind.damping !== undefined ? nextBind.damping : 12;
+        const nextSeed = Object.hasOwn(nextBind, 'seed') && nextBind.seed !== undefined ? nextBind.seed : 42;
         if (nextMode !== oldBind.mode) {
           throw makeError(403, `Changing physics binding mode for "${oldBind.socket} -> ${oldBind.targetId}" requires human Studio authorization`);
         }
-        if (oldBind.stiffness > 0 && nextStiff === 0) {
-          throw makeError(403, `Zeroing physics binding stiffness for "${oldBind.socket} -> ${oldBind.targetId}" requires human Studio authorization`);
+        if (typeof nextStiff !== 'number' || !Number.isFinite(nextStiff) || !canonicalEqual(nextStiff, oldBind.stiffness)) {
+          throw makeError(403, `Changing or resetting physics binding stiffness for "${oldBind.socket} -> ${oldBind.targetId}" requires human Studio authorization`);
         }
-        if (nextBind.stiffness === undefined && oldBind.stiffness !== 120) {
-          throw makeError(403, `Resetting physics binding stiffness for "${oldBind.socket} -> ${oldBind.targetId}" requires human Studio authorization`);
+        if (typeof nextDamp !== 'number' || !Number.isFinite(nextDamp) || !canonicalEqual(nextDamp, oldBind.damping)) {
+          throw makeError(403, `Changing or resetting physics binding damping for "${oldBind.socket} -> ${oldBind.targetId}" requires human Studio authorization`);
         }
-        if (oldBind.damping > 0 && nextDamp === 0) {
-          throw makeError(403, `Zeroing physics binding damping for "${oldBind.socket} -> ${oldBind.targetId}" requires human Studio authorization`);
-        }
-        if (nextBind.damping === undefined && oldBind.damping !== 12) {
-          throw makeError(403, `Resetting physics binding damping for "${oldBind.socket} -> ${oldBind.targetId}" requires human Studio authorization`);
-        }
-        if (nextSeed !== oldBind.seed) {
+        if (typeof nextSeed !== 'number' || !Number.isFinite(nextSeed) || !canonicalEqual(nextSeed, oldBind.seed)) {
           throw makeError(403, `Changing physics binding seed for "${oldBind.socket} -> ${oldBind.targetId}" requires human Studio authorization`);
         }
       }
@@ -806,8 +1484,12 @@ export class MotionSidecarStore {
   }
 
   async patch(scenePath, patchPayload, { expectedSeq, actorType = 'human' } = {}) {
+    if (!isPlainObject(patchPayload)) {
+      throw makeError(400, 'Motion patch must be a plain object');
+    }
+    assertNoUnsafePropsDeep(patchPayload, 'motion patch');
     return this._mutate(scenePath, expectedSeq, (current) => {
-      if (isPlainObject(patchPayload) && patchPayload.replace === true && actorType === 'agent') {
+      if (patchPayload.replace === true && actorType === 'agent') {
         throw makeError(403, 'Replacing motion tracks via replace:true requires human Studio authorization');
       }
       if (actorType === 'agent') {
@@ -828,7 +1510,7 @@ export class MotionSidecarStore {
     if (!isPlainObject(body)) {
       throw makeError(400, 'Pose payload must be a plain object');
     }
-    assertSafeKeysDeep(body, 'setCharacterPose');
+    assertNoUnsafePropsDeep(body, 'setCharacterPose');
     assertAllowedKeys(body, SET_POSE_KEYS, 'setCharacterPose');
     assertValidBoneKeys(body.pose, 'setCharacterPose.pose');
     if (actorType === 'agent' && body.replace === true) {
@@ -837,7 +1519,7 @@ export class MotionSidecarStore {
     return this._mutate(scenePath, expectedSeq, (current) => {
       const doc = cloneMotionSidecar(current);
       const ch = this._ensureCharacter(doc, rigId);
-      if (actorType === 'agent' && ch.enabled && body.enabled === false) {
+      if (actorType === 'agent' && ch.enabled && Object.hasOwn(body, 'enabled') && body.enabled !== undefined && body.enabled !== true) {
         throw makeError(403, `Disabling authored character "${ch.rigId}" requires human Studio authorization`);
       }
       if (actorType === 'agent') {
@@ -875,7 +1557,13 @@ export class MotionSidecarStore {
 
       const idx = doc.characters.findIndex((c) => c.rigId === ch.rigId);
       doc.characters[idx] = updated;
-      if (body.enable !== false) doc.enabled = true;
+      if (actorType === 'agent' && current.seq > 0 && !current.enabled) {
+        if (Object.hasOwn(body, 'enable') && body.enable !== undefined && body.enable !== false) {
+          throw makeError(403, 'Enabling a human-disabled motion sidecar requires human Studio authorization');
+        }
+      } else if (body.enable !== false) {
+        doc.enabled = true;
+      }
       return { doc, extra: { character: updated } };
     });
   }
@@ -884,11 +1572,13 @@ export class MotionSidecarStore {
     if (!isPlainObject(body)) {
       throw makeError(400, 'Constraints payload must be a plain object');
     }
-    assertSafeKeysDeep(body, 'setCharacterConstraints');
+    assertNoUnsafePropsDeep(body, 'setCharacterConstraints');
     const usesWrapper = Object.hasOwn(body, 'jointConstraints');
     if (usesWrapper) {
       assertAllowedKeys(body, SET_CONSTRAINTS_WRAPPER_KEYS, 'setCharacterConstraints');
-      assertValidBoneKeys(body.jointConstraints, 'setCharacterConstraints.jointConstraints');
+      if (isPlainObject(body.jointConstraints) || actorType !== 'agent') {
+        assertValidBoneKeys(body.jointConstraints, 'setCharacterConstraints.jointConstraints');
+      }
     } else {
       assertAllowedKeys(body, SET_CONSTRAINTS_DIRECT_KEYS, 'setCharacterConstraints');
     }
@@ -901,6 +1591,9 @@ export class MotionSidecarStore {
       const existed = doc.characters.some((c) => c.rigId === cleanRigId || c.id === cleanRigId);
       const ch = this._ensureCharacter(doc, rigId);
       const rawConstraints = usesWrapper ? body.jointConstraints : body;
+      if (actorType === 'agent' && existed) {
+        this._assertAgentConstraintsNonDestructive(ch.jointConstraints, rawConstraints, ch);
+      }
       if (usesWrapper && !isPlainObject(rawConstraints)) {
         throw makeError(400, 'setCharacterConstraints.jointConstraints must be a plain object');
       }
@@ -943,14 +1636,20 @@ export class MotionSidecarStore {
       });
       const idx = doc.characters.findIndex((c) => c.rigId === ch.rigId);
       doc.characters[idx] = updated;
-      if (body.enable !== false) doc.enabled = true;
+      if (actorType === 'agent' && current.seq > 0 && !current.enabled) {
+        if (Object.hasOwn(body, 'enable') && body.enable !== undefined && body.enable !== false) {
+          throw makeError(403, 'Enabling a human-disabled motion sidecar requires human Studio authorization');
+        }
+      } else if (body.enable !== false) {
+        doc.enabled = true;
+      }
       return { doc, extra: { character: updated } };
     });
   }
 
-  async addLayer(scenePath, body = {}, { expectedSeq } = {}) {
+  async addLayer(scenePath, body = {}, { expectedSeq, actorType = 'human' } = {}) {
     if (!isPlainObject(body)) throw makeError(400, 'Layer body must be a plain object');
-    assertSafeKeysDeep(body, 'addLayer');
+    assertNoUnsafePropsDeep(body, 'addLayer');
     assertAllowedKeys(body, ADD_LAYER_KEYS, 'addLayer');
     return this._mutate(scenePath, expectedSeq, (current) => {
       const doc = cloneMotionSidecar(current);
@@ -970,14 +1669,20 @@ export class MotionSidecarStore {
         throw makeError(400, `Duplicate layer id "${layer.id}"`);
       }
       ch.layers.push(layer);
-      if (body.enable !== false) doc.enabled = true;
+      if (actorType === 'agent' && current.seq > 0 && !current.enabled) {
+        if (Object.hasOwn(body, 'enable') && body.enable !== undefined && body.enable !== false) {
+          throw makeError(403, 'Enabling a human-disabled motion sidecar requires human Studio authorization');
+        }
+      } else if (body.enable !== false) {
+        doc.enabled = true;
+      }
       return { doc, extra: { layer, rigId: ch.rigId } };
     });
   }
 
   async updateLayer(scenePath, layerId, patch = {}, { expectedSeq, actorType = 'human' } = {}) {
     if (!isPlainObject(patch)) throw makeError(400, 'Layer patch must be a plain object');
-    assertSafeKeysDeep(patch, 'updateLayer');
+    assertNoUnsafePropsDeep(patch, 'updateLayer');
     assertAllowedKeys(patch, UPDATE_LAYER_KEYS, 'updateLayer');
     const cleanRig = assertOptionalId(patch.rigId, 'updateLayer.rigId');
     if (actorType === 'agent' && patch.replace === true) {
@@ -1034,9 +1739,9 @@ export class MotionSidecarStore {
     });
   }
 
-  async addKeyframe(scenePath, body = {}, { expectedSeq } = {}) {
+  async addKeyframe(scenePath, body = {}, { expectedSeq, actorType = 'human' } = {}) {
     if (!isPlainObject(body)) throw makeError(400, 'Keyframe body must be a plain object');
-    assertSafeKeysDeep(body, 'addKeyframe');
+    assertNoUnsafePropsDeep(body, 'addKeyframe');
     assertAllowedKeys(body, ADD_KF_KEYS, 'addKeyframe');
     assertValidBoneKeys(body.pose, 'addKeyframe.pose');
     return this._mutate(scenePath, expectedSeq, (current) => {
@@ -1087,14 +1792,20 @@ export class MotionSidecarStore {
       }
       layer.keyframes.push(kf);
       layer.keyframes.sort((a, b) => (a.frame - b.frame) || a.id.localeCompare(b.id));
-      if (body.enable !== false) doc.enabled = true;
+      if (actorType === 'agent' && current.seq > 0 && !current.enabled) {
+        if (Object.hasOwn(body, 'enable') && body.enable !== undefined && body.enable !== false) {
+          throw makeError(403, 'Enabling a human-disabled motion sidecar requires human Studio authorization');
+        }
+      } else if (body.enable !== false) {
+        doc.enabled = true;
+      }
       return { doc, extra: { keyframe: kf, layerId: layer.id, rigId: ch.rigId } };
     });
   }
 
   async updateKeyframe(scenePath, kfId, patch = {}, { expectedSeq, actorType = 'human' } = {}) {
     if (!isPlainObject(patch)) throw makeError(400, 'Keyframe patch must be a plain object');
-    assertSafeKeysDeep(patch, 'updateKeyframe');
+    assertNoUnsafePropsDeep(patch, 'updateKeyframe');
     assertAllowedKeys(patch, UPDATE_KF_KEYS, 'updateKeyframe');
     assertValidBoneKeys(patch.pose, 'updateKeyframe.pose');
     const cleanRig = assertOptionalId(patch.rigId, 'updateKeyframe.rigId');
@@ -1169,9 +1880,9 @@ export class MotionSidecarStore {
     });
   }
 
-  async addClip(scenePath, body = {}, { expectedSeq } = {}) {
+  async addClip(scenePath, body = {}, { expectedSeq, actorType = 'human' } = {}) {
     if (!isPlainObject(body)) throw makeError(400, 'Clip body must be a plain object');
-    assertSafeKeysDeep(body, 'addClip');
+    assertNoUnsafePropsDeep(body, 'addClip');
     assertAllowedKeys(body, ADD_CLIP_KEYS, 'addClip');
     return this._mutate(scenePath, expectedSeq, (current) => {
       const doc = cloneMotionSidecar(current);
@@ -1215,14 +1926,20 @@ export class MotionSidecarStore {
       }
       ch.clips.push(clip);
       ch.clips.sort((a, b) => (a.startFrame - b.startFrame) || a.id.localeCompare(b.id));
-      if (body.enable !== false) doc.enabled = true;
+      if (actorType === 'agent' && current.seq > 0 && !current.enabled) {
+        if (Object.hasOwn(body, 'enable') && body.enable !== undefined && body.enable !== false) {
+          throw makeError(403, 'Enabling a human-disabled motion sidecar requires human Studio authorization');
+        }
+      } else if (body.enable !== false) {
+        doc.enabled = true;
+      }
       return { doc, extra: { clip, rigId: ch.rigId } };
     });
   }
 
   async updateClip(scenePath, clipId, patch = {}, { expectedSeq, actorType = 'human' } = {}) {
     if (!isPlainObject(patch)) throw makeError(400, 'Clip patch must be a plain object');
-    assertSafeKeysDeep(patch, 'updateClip');
+    assertNoUnsafePropsDeep(patch, 'updateClip');
     assertAllowedKeys(patch, UPDATE_CLIP_KEYS, 'updateClip');
     const cleanRig = assertOptionalId(patch.rigId, 'updateClip.rigId');
     if (actorType === 'agent' && patch.replace === true) {
@@ -1351,7 +2068,7 @@ export class MotionSidecarStore {
   async savePose(scenePath, body = {}, { expectedSeq, actorType = 'human' } = {}) {
     this._resolve(scenePath);
     if (!isPlainObject(body)) throw makeError(400, 'Pose body must be a plain object');
-    assertSafeKeysDeep(body, 'savePose');
+    assertNoUnsafePropsDeep(body, 'savePose');
     assertAllowedKeys(body, SAVE_POSE_KEYS, 'savePose');
     assertValidBoneKeys(body.pose, 'savePose.pose');
     const clampedPose = body.pose !== undefined

@@ -256,8 +256,11 @@ export class CameraSidecarStore {
     return this._mutate(scenePath, expectedSeq, (current) => {
       if (actorType === 'agent' && isPlainObject(patchPayload)) {
         const normId = (v) => (typeof v === 'string' ? v.normalize('NFC').trim() : null);
-        if (current.enabled && patchPayload.enabled === false) {
+        if (current.enabled && Object.hasOwn(patchPayload, 'enabled') && patchPayload.enabled !== undefined && patchPayload.enabled !== true) {
           throw makeError(403, 'Disabling an active camera sidecar requires human Studio authorization');
+        }
+        if (current.seq > 0 && !current.enabled && Object.hasOwn(patchPayload, 'enabled') && patchPayload.enabled !== undefined && patchPayload.enabled !== false) {
+          throw makeError(403, 'Enabling a human-disabled camera sidecar requires human Studio authorization');
         }
         if (Array.isArray(patchPayload.cameras)) {
           const nextCamIds = new Set(patchPayload.cameras.map((c) => (isPlainObject(c) ? normId(c.id) : null)));

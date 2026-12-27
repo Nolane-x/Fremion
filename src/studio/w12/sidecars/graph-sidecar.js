@@ -188,10 +188,11 @@ function deepMergeMetadata(base, patch, label = 'graph patch.metadata') {
   for (const key of Object.keys(patch)) {
     const val = patch[key];
     if (val === undefined) continue;
-    if (isPlainObject(out[key]) && isPlainObject(val)) {
-      out[key] = deepMergeMetadata(out[key], val, `${label}.${key}`);
+    const nk = nfc(key);
+    if (isPlainObject(out[nk]) && isPlainObject(val)) {
+      out[nk] = deepMergeMetadata(out[nk], val, `${label}.${nk}`);
     } else {
-      out[key] = val;
+      out[nk] = val;
     }
   }
   return out;

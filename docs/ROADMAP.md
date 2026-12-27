@@ -1,14 +1,14 @@
 # Fremion Studio — Multi-Phase Development Roadmap (Wave 1 → Wave 13)
 
-**Document Status:** Wave 1 (`M1`–`M7`) through **Wave 12.5 (`W12.5-M1`–`W12.5-M3`, `v1.12.1`)** Shipped & Verified · **Wave 13 (`W13-M1`–`W13-M8` Completed, `W13-M9`–`W13-M10` Planned)**
+**Document Status:** Wave 1 (`M1`–`M7`) through **Wave 12.5 (`W12.5-M1`–`W12.5-M3`, `v1.12.1`)** Shipped & Verified · **Wave 13 (`W13-M1`–`W13-M9` Completed, `W13-M10` Planned)**
 **Governance:** Controlled Scope Progression (R5) — Zero Hollow Shells, Contract-Locked Core, Anti-Bloat Entry Gates (with Bounded Gate G6 Amendment per [ADR-067](adr/067-wave13-alan-becker-vfx-architecture.md))
-**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`074`) for locked contracts covering Wave 2 → Wave 13 (`W13-M8`); Wave 6 (`ADR-021`–`ADR-025`) specified in [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md); Wave 12 (`ADR-055`–`ADR-063`) specified in [docs/WAVE12_DEEP_RESEARCH.md](WAVE12_DEEP_RESEARCH.md); Wave 13 (`ADR-067`–`ADR-076`) specified in [docs/WAVE13_DEEP_RESEARCH.md](WAVE13_DEEP_RESEARCH.md) & [docs/WAVE13_VISION.md](WAVE13_VISION.md).
+**Architecture Decision Records:** See [docs/adr/README.md](adr/README.md) (`001`–`075`) for locked contracts covering Wave 2 → Wave 13 (`W13-M9`); Wave 6 (`ADR-021`–`ADR-025`) specified in [docs/WAVE6_DEEP_RESEARCH.md](WAVE6_DEEP_RESEARCH.md); Wave 12 (`ADR-055`–`ADR-063`) specified in [docs/WAVE12_DEEP_RESEARCH.md](WAVE12_DEEP_RESEARCH.md); Wave 13 (`ADR-067`–`ADR-076`) specified in [docs/WAVE13_DEEP_RESEARCH.md](WAVE13_DEEP_RESEARCH.md) & [docs/WAVE13_VISION.md](WAVE13_VISION.md).
 
 ---
 
 ## 1. Roadmap Architecture & Contract Stability
 
-Fremion Studio scales across twelve shipped **Waves** plus active **Wave 13** (`W13-M1`–`W13-M8` Completed, `W13-M9`–`W13-M10` Planned):
+Fremion Studio scales across twelve shipped **Waves** plus active **Wave 13** (`W13-M1`–`W13-M9` Completed, `W13-M10` Planned):
 
 - **Wave 1 (`M1`–`M7`, Completed):** Establishes the immutable core contracts (`Composition`, `AudioEventGraph` & `VoiceoverAdapter`, `ExcalidrawCodec`, `VisualAuditReport`, `CLI & Studio`), bundles offline Vietnamese/KaTeX fonts, implements domain-native Math/Physics primitives, ships Studio + Headless 1080p60 MP4 export + 2-pass `VisualAuditor`, and proves the entire pipeline end-to-end with `scenes/wave1-physics-math/`.
 - **Wave 2 (Completed — Chemistry, Wave Optics, 3D Conics & Autonomous Self-Repair):** Adds specialized STEM visualization modules (`Molecule2D`, `VectorField2D`, `WaveOptics`, expanded `Iso3D`), closes the automated AI Director self-repair loop (`repairSceneBlueprint()` in `src/director/director-pipeline.js`) atop Wave 1 contracts, and ships `scenes/wave2-stem/`.
@@ -212,7 +212,7 @@ Full blueprint, 7-pillar architecture, barrel growth map (`88` → `101`), MCP t
 | **`W13-M6`** | [ADR-072](adr/072-wave13-compositor-roto-planar-tracking.md) | **Completed** | **Pillar 5 — VFX Compositing & Tracking:** `CompositorPipeline` (pure-JS separable box-blur, ban `ctx.filter`, Lift/Gamma/Gain, halation, `Stage._grainTiles`), `PlanarTracker` (NCC pyramid, Hartley DLT, `fremion.camera/v1` export), `compositor-sidecar.js`, Node-only `video-plate-io.js`. | `97` | `8/34` |
 | **`W13-M7`** | [ADR-073](adr/073-wave13-procedural-graph-fluid-cloth-voronoi.md) | **Completed** | **Pillar 6 — Procedural Graph & Sims:** Strictly acyclic `src/core/procedural-graph.js` (injected operators), `FluidSim2D` (Stable Fluids, 20-iter Jacobi, 30-frame `128 KB` checkpoints), `ClothMesh2D`, `SoftBody2D`, Sutherland-Hodgman `VoronoiFracture2D`. | `100` | `8/34` |
 | **`W13-M8`** | [ADR-074](adr/074-wave13-graph-node-studio-ui.md) | **Completed** | **Pillars 6–7 — Graph Node & Studio UI:** `ProceduralGraphNode`, `graph-sidecar.js` (`fremion.graph/v1`, `.fremion-graph.json`), `compositor`/`graph` stores & routes, `computeSceneCacheKey()` R10 hash, partial `sidecar-pipeline.js` Studio migration (`renderCurrentFrame()` `graph`/`compositor` & `applyTimelineMetaUpdate()`; `_loadActiveSceneImpl()` & Undo/Redo retain direct `applyContentSidecar`/`applyLayoutToStage`), Wave 13 VFX/Graph panel in existing `'right-dock'` slot & `Character` `Wave 13 (v2)` summary strip. | `101` | `8/34` |
-| **`W13-M9`** | `ADR-075` | Planned | **Pillar 7 — MCP Evolution:** `8/34` → `10/46` (`fremion://compositor`, `fremion://graph`, 12 tools), `_assertAgentNonDestructiveSeams` HTTP `403` guards, atomic update of 6 MCP test files. | `101` | `10/46` |
+| **`W13-M9`** | [ADR-075](adr/075-wave13-mcp-evolution-agent-guards.md) | **Completed** | **Pillar 7 — MCP Evolution:** `8/34` → `10/46` (`fremion://compositor`, `fremion://graph`, 12 tools), `_assertAgentNonDestructiveSeams` HTTP `403` guards on Wave 13 `stateMachine`/compositor/graph stores, atomic update of 7 MCP test files (6 matrix + `w13m8`). | `101` | `10/46` |
 | **`W13-M10`** | `ADR-076` | Planned | **Pillar 7 — Flagship & Release:** `scenes/wave13-alan-becker-vfx/`, Tier 4 E2E `S22`, `v1.13.0` parity, rebuilt `< 200 KB` `dist/fremion-studio.exe`, docs sync. | `101` | `10/46` |
 
 ---

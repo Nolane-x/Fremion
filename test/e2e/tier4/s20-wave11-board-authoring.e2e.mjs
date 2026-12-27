@@ -314,17 +314,17 @@ export const tests = [
         assert.equal(initRes.serverInfo?.version, '1.12.1');
         mcpClient.notify('notifications/initialized', {});
 
-        // Verify MCP resources/list (8 incl. fremion://board, fremion://projects & fremion://character-motion) and tools/list (34 incl. studio_board_*, studio_project_* & studio_character_*)
+        // Verify MCP resources/list (10 incl. fremion://board, fremion://projects, fremion://character-motion, fremion://compositor & fremion://graph) and tools/list (46 incl. studio_board_*, studio_project_*, studio_character_*, studio_compositor_* & studio_graph_*)
         const resList = await mcpClient.call('resources/list', {});
         const resUris = (resList.resources || []).map((r) => r.uri);
-        assert.equal(resUris.length, 8, `Expected 8 MCP resources, got ${resUris.length}: ${resUris.join(', ')}`);
+        assert.equal(resUris.length, 10, `Expected 10 MCP resources, got ${resUris.length}: ${resUris.join(', ')}`);
         assert.ok(resUris.includes('fremion://board'), 'Missing fremion://board resource');
         assert.ok(resUris.includes('fremion://projects'), 'Missing fremion://projects resource');
         assert.ok(resUris.includes('fremion://character-motion'), 'Missing fremion://character-motion resource');
 
         const toolList = await mcpClient.call('tools/list', {});
         const toolNames = (toolList.tools || []).map((t) => t.name);
-        assert.equal(toolNames.length, 34, `Expected 34 MCP tools, got ${toolNames.length}: ${toolNames.join(', ')}`);
+        assert.equal(toolNames.length, 46, `Expected 46 MCP tools, got ${toolNames.length}: ${toolNames.join(', ')}`);
         for (const reqTool of ['studio_board_get', 'studio_board_draw', 'studio_board_capture_png', 'studio_board_compile']) {
           assert.ok(toolNames.includes(reqTool), `Missing MCP tool ${reqTool}`);
         }

@@ -656,8 +656,8 @@ describe('W13-M8: Stores, HTTP Routes, If-Match 412, CSRF 403, Cache Key & CLI A
     assert.deepEqual(pgStaticImports, ['./prng.js'], 'src/core/procedural-graph.js must stay strictly acyclic (./prng.js only)');
 
     assert.equal(MCP_SERVER_INFO.version, '1.12.1');
-    assert.equal(MCP_RESOURCES.length, 8);
-    assert.equal(MCP_TOOLS.length, 34);
+    assert.equal(MCP_RESOURCES.length, 10);
+    assert.equal(MCP_TOOLS.length, 46);
   });
 });
 

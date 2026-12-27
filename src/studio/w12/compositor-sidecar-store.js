@@ -255,8 +255,8 @@ function assertAgentKeyframesPreMerge(oldItem, nextItem, label, listKey) {
 }
 
 function assertAgentCompositorPreMerge(current, patchPayload) {
-  if (current.enabled && patchPayload.enabled === false) {
-    throw makeError(403, 'Disabling an active compositor sidecar requires human Studio authorization');
+  if (Object.hasOwn(patchPayload, 'enabled') && patchPayload.enabled !== undefined && patchPayload.enabled !== current.enabled) {
+    throw makeError(403, 'Modifying compositor "enabled" requires human Studio authorization');
   }
   for (const fxKey of ['colorGrade', 'halation', 'grain']) {
     if (Object.hasOwn(patchPayload, fxKey) && patchPayload[fxKey] !== undefined) {
@@ -308,8 +308,8 @@ function assertAgentCompositorPreMerge(current, patchPayload) {
 }
 
 function assertAgentCompositorNonDestructive(current, patchPayload, merged) {
-  if (current.enabled && merged.enabled === false) {
-    throw makeError(403, 'Disabling an active compositor sidecar requires human Studio authorization');
+  if (current.enabled !== merged.enabled) {
+    throw makeError(403, 'Modifying compositor "enabled" requires human Studio authorization');
   }
   for (const fxKey of ['colorGrade', 'halation', 'grain']) {
     if (Object.hasOwn(patchPayload, fxKey) && patchPayload[fxKey] !== undefined && !isPlainObject(patchPayload[fxKey])) {

@@ -1210,14 +1210,23 @@ export function validateRetargetSource(raw, label = 'retargetSource') {
   if (raw.mapping !== undefined && raw.mapping !== null) {
     if (!isPlainObject(raw.mapping)) throw makeError(400, `${label}.mapping must be a plain object`);
     for (const k of Object.getOwnPropertyNames(raw.mapping)) {
-      if (FORBIDDEN_KEYS.has(k)) throw makeError(400, `Forbidden key "${k}" in ${label}.mapping`);
+      const normKey = nfc(k).trim().slice(0, 64);
+      if (!normKey) {
+        throw makeError(400, `${label}.mapping key must be a non-empty string`);
+      }
+      if (FORBIDDEN_KEYS.has(k) || FORBIDDEN_KEYS.has(normKey)) {
+        throw makeError(400, `Forbidden key "${k}" in ${label}.mapping`);
+      }
       const target = raw.mapping[k];
       if (typeof target !== 'string') throw makeError(400, `${label}.mapping.${k} must be a string`);
       const cleanT = nfc(target).trim();
       if (!BONE_KEY_SET.has(cleanT) && !SOCKET_SET.has(cleanT)) {
         throw makeError(400, `${label}.mapping.${k} target "${cleanT}" must be a valid bone key or prop socket`);
       }
-      mapping[nfc(k).trim().slice(0, 64)] = cleanT;
+      if (Object.hasOwn(mapping, normKey)) {
+        throw makeError(400, `Duplicate normalized key "${normKey}" in ${label}.mapping`);
+      }
+      mapping[normKey] = cleanT;
     }
   }
   return { kind, sourceRef, confidenceMin, fps, mapping };
@@ -1240,6 +1249,7 @@ export function validatePhysicsBindings(raw, label = 'physicsBindings') {
   if (!Array.isArray(raw) || raw.length > MAX_PHYSICS_BINDINGS) {
     throw makeError(400, `${label} must be an array with <= ${MAX_PHYSICS_BINDINGS} bindings`);
   }
+  const seenKeys = new Set();
   return raw.map((item, idx) => {
     assertObjectWithAllowedKeys(item, PHYSICS_KEYS, `${label}[${idx}]`);
     const socket = nfc(item.socket).trim();
@@ -1250,6 +1260,11 @@ export function validatePhysicsBindings(raw, label = 'physicsBindings') {
     if (!targetId) {
       throw makeError(400, `${label}[${idx}].targetId must be a non-empty string`);
     }
+    const bindKey = `${socket}::${targetId}`;
+    if (seenKeys.has(bindKey)) {
+      throw makeError(400, `Duplicate physics binding "${socket} -> ${targetId}" in ${label}[${idx}]`);
+    }
+    seenKeys.add(bindKey);
     const mode = item.mode !== undefined ? nfc(item.mode).trim() : 'spring';
     if (!PHYSICS_MODE_SET.has(mode)) {
       throw makeError(400, `${label}[${idx}].mode must be one of ${PHYSICS_MODES.join(', ')}`);

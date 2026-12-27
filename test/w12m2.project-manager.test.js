@@ -868,13 +868,13 @@ describe('W12-M2: Journal Recovery, Checkpoints, Diff, Integrity & Deterministic
   });
 });
 
-describe('W12-M2: MCP 8 Resources / 34 Tools Contract', () => {
-  it('exposes fremion://projects (8 resources) and 6 studio_project_* tools (34 tools) with version 1.12.1', async () => {
+describe('W12-M2: MCP 10 Resources / 46 Tools Contract', () => {
+  it('exposes fremion://projects (10 resources) and 6 studio_project_* tools (46 tools) with version 1.12.1', async () => {
     assert.equal(MCP_SERVER_INFO.version, '1.12.1');
-    assert.equal(MCP_RESOURCES.length, 8);
+    assert.equal(MCP_RESOURCES.length, 10);
     assert.ok(MCP_RESOURCES.some((r) => r.uri === 'fremion://projects'));
     assert.ok(MCP_RESOURCES.some((r) => r.uri === 'fremion://character-motion'));
-    assert.equal(MCP_TOOLS.length, 34);
+    assert.equal(MCP_TOOLS.length, 46);
     for (const tool of [
       'studio_project_list',
       'studio_project_create',

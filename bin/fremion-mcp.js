@@ -11,6 +11,14 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { discoverStudioSession } from '../src/studio/session-discovery.js';
+import {
+  FOOT_LOCK_DIAGNOSTICS_SYMBOL,
+  retargetPoseStreamToMotion,
+} from '../src/primitives/motion-retargeter.js';
+import { exportMatchMoveToCameraSidecar } from '../src/primitives/planar-tracker.js';
+import { mergeCompositorPatch } from '../src/studio/w12/sidecars/compositor-sidecar.js';
+import { mergeGraphPatch } from '../src/studio/w12/sidecars/graph-sidecar.js';
+import { validateStateMachine } from '../src/studio/w12/sidecars/motion-sidecar.js';
 
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
 export const MCP_SERVER_INFO = Object.freeze({
@@ -65,6 +73,18 @@ export const MCP_RESOURCES = Object.freeze([
     uri: 'fremion://character-motion',
     name: 'Character Motion Sidecar',
     description: 'Active scene fremion.motion/v2 sidecar, discovered StickCharacterRig rigs, constraints, layers, clips, poses, and Wave 13 seams.',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'fremion://compositor',
+    name: 'Compositor Sidecar',
+    description: 'Active scene fremion.compositor/v1 sidecar (layers, rotoscope masks, planar tracks, colorGrade, halation, grain).',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'fremion://graph',
+    name: 'Procedural Graph Sidecar',
+    description: 'Active scene fremion.graph/v1 sidecar (DAG nodes, typed edges, seed, fps, stage mount configuration).',
     mimeType: 'application/json',
   },
 ]);
@@ -592,6 +612,167 @@ export const MCP_TOOLS = Object.freeze([
       additionalProperties: false,
     },
   },
+  {
+    name: 'studio_compositor_get',
+    description: 'Get the active scene fremion.compositor/v1 sidecar document (layers, masks, tracks, grading, halation, grain).',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_compositor_patch',
+    description: 'Patch the active scene fremion.compositor/v1 sidecar non-destructively (enforces HTTP 403 agent guards and optional If-Match sequence).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        patch: { type: 'object', description: 'Partial fremion.compositor/v1 patch payload.' },
+        expectedSeq: { type: 'integer', minimum: 0, description: 'Optional expected sidecar seq sent via If-Match.' },
+      },
+      required: ['patch'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_compositor_add_layer',
+    description: 'Append a new compositor layer non-destructively onto fremion.compositor/v1 using If-Match concurrency control.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        layer: { type: 'object', description: 'New compositor layer object with unique safe id.' },
+        expectedSeq: { type: 'integer', minimum: 0, description: 'Optional expected sidecar seq sent via If-Match.' },
+      },
+      required: ['layer'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_compositor_add_mask',
+    description: 'Append a new keyframed Bézier rotoscope mask non-destructively onto fremion.compositor/v1 using If-Match.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mask: { type: 'object', description: 'New rotoscope mask object (id, keyframes with controlPoints, featherPx, fillRule, inverted).' },
+        expectedSeq: { type: 'integer', minimum: 0, description: 'Optional expected sidecar seq sent via If-Match.' },
+      },
+      required: ['mask'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_compositor_add_track',
+    description: 'Append a new planar track (convex quads / non-singular homographies) non-destructively onto fremion.compositor/v1 using If-Match.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        track: { type: 'object', description: 'New planar track object (id, keyframes with convex quad / optional non-singular homography).' },
+        expectedSeq: { type: 'integer', minimum: 0, description: 'Optional expected sidecar seq sent via If-Match.' },
+      },
+      required: ['track'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_graph_get',
+    description: 'Get the active scene fremion.graph/v1 procedural DAG sidecar document.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_graph_patch',
+    description: 'Patch the active scene fremion.graph/v1 sidecar non-destructively (enforces HTTP 403 agent guards and optional If-Match sequence; validateGraphSidecar defaults to strictOperators: false for custom-op sub-graphs).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        patch: { type: 'object', description: 'Partial fremion.graph/v1 patch payload.' },
+        expectedSeq: { type: 'integer', minimum: 0, description: 'Optional expected sidecar seq sent via If-Match.' },
+      },
+      required: ['patch'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_graph_add_node',
+    description: 'Append a new DAG node (and optional edges connecting strictly into or from the new node; allows wiring into unconnected or multiple:true input ports; defaults to strictOperators: false for custom-op sub-graphs) non-destructively onto fremion.graph/v1 using If-Match.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        node: { type: 'object', description: 'New procedural graph node object with unique id and op.' },
+        edges: { type: 'array', items: { type: 'object' }, description: 'Optional new edges connecting strictly into or from the new node (may wire from existing outputs or into unconnected / multiple:true input ports without modifying existing edges).' },
+        expectedSeq: { type: 'integer', minimum: 0, description: 'Optional expected sidecar seq sent via If-Match.' },
+      },
+      required: ['node'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_graph_validate_asset',
+    description: 'Validate a reusable .fremion-graph.json sub-graph asset strictly via POST /api/graph/validate-asset (zero disk write).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        asset: { type: 'object', description: 'Candidate .fremion-graph.json asset payload.' },
+      },
+      required: ['asset'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_character_set_state_machine',
+    description: 'Initialize or additively update a character stateMachine on fremion.motion/v2 using validateStateMachine + If-Match (human fields protected by HTTP 403).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        rigId: { type: 'string', minLength: 1, description: 'Target StickCharacterRig ID.' },
+        stateMachine: { type: 'object', description: 'State machine definition or additive update.' },
+        expectedSeq: { type: 'integer', minimum: 0, description: 'Optional expected sidecar seq sent via If-Match.' },
+      },
+      required: ['rigId', 'stateMachine'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_character_retarget_landmarks',
+    description: 'Run shipped retargetPoseStreamToMotion() on a landmark stream and persist the retargeted layer non-destructively into /api/motion via If-Match.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        rigId: { type: 'string', minLength: 1, description: 'Target StickCharacterRig ID.' },
+        landmarkFrames: { type: 'array', items: { type: 'object' }, description: 'Strictly ascending [{ frame, landmarks }] stream (33-landmark MediaPipe array or named map).' },
+        fps: { type: 'number', minimum: 1, maximum: 240, description: 'Source stream FPS.' },
+        mapping: { type: 'object', description: 'Optional landmark-to-bone mapping override.' },
+        options: { type: 'object', description: 'Optional retargetPoseStreamToMotion options (layerId, layerName, sourceRef, confidenceMin, expression, space, easing, maxKeyframes, epsilon, facing, savitzkyGolay, oneEuro, footLock, jointConstraints).' },
+        expectedSeq: { type: 'integer', minimum: 0, description: 'Optional expected sidecar seq sent via If-Match.' },
+      },
+      required: ['rigId', 'landmarkFrames', 'fps'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_camera_apply_match_move',
+    description: 'Run shipped exportMatchMoveToCameraSidecar() on planar track results and append the exported camera non-destructively into /api/camera via If-Match.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        trackResult: { type: 'object', description: 'Planar tracking / homography result ({ frames[], homographies[], or homography }).' },
+        cameraId: { type: 'string', minLength: 1, description: 'Optional new cameraId (must not collide with an existing camera).' },
+        width: { type: 'number', minimum: 1, maximum: 16384 },
+        height: { type: 'number', minimum: 1, maximum: 16384 },
+        focalMm: { type: 'number', minimum: 12, maximum: 300 },
+        fovDeg: { type: 'number', minimum: 5, maximum: 160 },
+        aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:5', '2.39:1'] },
+        projection: { type: 'string', enum: ['2d', 'perspective3d', 'orthographic3d'] },
+        name: { type: 'string', minLength: 1, maxLength: 80 },
+        expectedSeq: { type: 'integer', minimum: 0, description: 'Optional expected sidecar seq sent via If-Match.' },
+      },
+      required: ['trackResult'],
+      additionalProperties: false,
+    },
+  },
 ]);
 
 export function parseMcpCliArgs(argv = []) {
@@ -634,10 +815,436 @@ export function parseMcpCliArgs(argv = []) {
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
+const MCP_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function isPlainObject(val) {
   if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
   const proto = Object.getPrototypeOf(val);
   return proto === Object.prototype || proto === null;
+}
+
+function normNfcId(val) {
+  return typeof val === 'string' ? val.normalize('NFC').trim() : null;
+}
+
+function assertSafeJsonValue(val, label, seen = new WeakSet(), depth = 0) {
+  if (depth > 64) {
+    return `${label} exceeds maximum nesting depth (64)`;
+  }
+  if (val === null || val === undefined || typeof val !== 'object') return null;
+  if (seen.has(val)) return `${label} contains a circular reference`;
+  seen.add(val);
+  try {
+    if (Object.getOwnPropertySymbols(val).length > 0) {
+      return `${label} must not contain Symbol keys`;
+    }
+    if (Array.isArray(val)) {
+      for (const key of Object.getOwnPropertyNames(val)) {
+        if (key === 'length') continue;
+        const desc = Object.getOwnPropertyDescriptor(val, key);
+        if (desc.get !== undefined || desc.set !== undefined) {
+          return `${label} contains accessor property "${key}"`;
+        }
+        if (!desc.enumerable) {
+          return `${label} contains non-enumerable key "${key}"`;
+        }
+        if (MCP_FORBIDDEN_KEYS.has(key)) {
+          return `${label} contains forbidden key "${key}"`;
+        }
+        const err = assertSafeJsonValue(val[key], `${label}[${key}]`, seen, depth + 1);
+        if (err) return err;
+      }
+      return null;
+    }
+    if (!isPlainObject(val)) {
+      return `${label} must contain plain JSON objects only`;
+    }
+    const seenNfc = new Set();
+    for (const key of Object.getOwnPropertyNames(val)) {
+      const desc = Object.getOwnPropertyDescriptor(val, key);
+      if (desc.get !== undefined || desc.set !== undefined) {
+        return `${label} contains accessor property "${key}"`;
+      }
+      if (!desc.enumerable) {
+        return `${label} contains non-enumerable key "${key}"`;
+      }
+      const normKey = key.normalize('NFC');
+      if (MCP_FORBIDDEN_KEYS.has(key) || MCP_FORBIDDEN_KEYS.has(normKey)) {
+        return `${label} contains forbidden key "${key}"`;
+      }
+      if (seenNfc.has(normKey)) {
+        return `${label} contains duplicate NFC key "${normKey}"`;
+      }
+      seenNfc.add(normKey);
+      const err = assertSafeJsonValue(val[key], `${label}.${key}`, seen, depth + 1);
+      if (err) return err;
+    }
+    return null;
+  } finally {
+    seen.delete(val);
+  }
+}
+
+function stableEventKey(ev) {
+  if (!isPlainObject(ev)) return '';
+  const sorted = {};
+  for (const k of Object.keys(ev).sort()) {
+    const v = ev[k];
+    sorted[k] = typeof v === 'string'
+      ? (k === 'type' || k === 'name' ? v.normalize('NFC').trim() : v.normalize('NFC'))
+      : (typeof v === 'number' && (Object.is(v, -0) || Math.abs(v) < 1e-12) ? 0 : v);
+  }
+  return JSON.stringify(sorted);
+}
+
+const ANON_LAYER_TRIM_KEYS = new Set(['boneGroup', 'mode', 'blendTreeId', 'clipId', 'actionId', 'expression']);
+
+function stableCanonicalKey(val, propName = null) {
+  if (val === null || val === undefined) return 'null';
+  if (typeof val === 'number') return Object.is(val, -0) || Math.abs(val) < 1e-12 ? '0' : String(val);
+  if (typeof val === 'boolean') return val ? 'true' : 'false';
+  if (typeof val === 'string') {
+    const nfcVal = val.normalize('NFC');
+    return JSON.stringify(propName && ANON_LAYER_TRIM_KEYS.has(propName) ? nfcVal.trim() : nfcVal);
+  }
+  if (Array.isArray(val)) return `[${val.map((item) => stableCanonicalKey(item)).join(',')}]`;
+  if (isPlainObject(val)) {
+    const parts = [];
+    for (const k of Object.keys(val).sort()) {
+      if (val[k] === undefined) continue;
+      const nk = k.normalize('NFC');
+      parts.push(`${JSON.stringify(nk)}:${stableCanonicalKey(val[k], nk)}`);
+    }
+    return `{${parts.join(',')}}`;
+  }
+  return JSON.stringify(String(val));
+}
+
+function mergeAdditiveStateMachine(oldSm, incoming) {
+  if (!isPlainObject(oldSm)) {
+    return { merged: incoming, skipLocalValidation: false, hasExistingOverride: false };
+  }
+  if (!isPlainObject(incoming)) {
+    return { merged: incoming, skipLocalValidation: true, hasExistingOverride: true };
+  }
+  const merged = JSON.parse(JSON.stringify(oldSm));
+  let skipLocalValidation = false;
+  let hasExistingOverride = false;
+
+  for (const scalarKey of ['id', 'enabled', 'seed', 'fps', 'durationFrames']) {
+    if (Object.hasOwn(incoming, scalarKey) && incoming[scalarKey] !== undefined) {
+      merged[scalarKey] = incoming[scalarKey];
+      if (!Object.hasOwn(oldSm, scalarKey) || stableCanonicalKey(oldSm[scalarKey]) !== stableCanonicalKey(incoming[scalarKey])) {
+        hasExistingOverride = true;
+      }
+    }
+  }
+
+  for (const listKey of ['states', 'transitions']) {
+    if (!Object.hasOwn(incoming, listKey) || incoming[listKey] === undefined) continue;
+    if (!Array.isArray(incoming[listKey])) {
+      merged[listKey] = incoming[listKey];
+      skipLocalValidation = true;
+      hasExistingOverride = true;
+      continue;
+    }
+    const existingList = Array.isArray(merged[listKey]) ? merged[listKey] : [];
+    const existingIdxById = new Map(existingList.map((it, idx) => [normNfcId(it?.id), idx]));
+    const seenIncoming = new Set();
+    let hasDupOnExisting = false;
+    for (const it of incoming[listKey]) {
+      if (!isPlainObject(it)) continue;
+      const iid = normNfcId(it.id);
+      if (!iid) continue;
+      if (seenIncoming.has(iid) && existingIdxById.has(iid)) {
+        hasDupOnExisting = true;
+        break;
+      }
+      seenIncoming.add(iid);
+    }
+    if (hasDupOnExisting) {
+      merged[listKey] = incoming[listKey];
+      skipLocalValidation = true;
+      hasExistingOverride = true;
+      continue;
+    }
+    const nextList = existingList.slice();
+    for (const it of incoming[listKey]) {
+      if (isPlainObject(it)) {
+        const iid = normNfcId(it.id);
+        if (iid && existingIdxById.has(iid)) {
+          const prevIdx = existingIdxById.get(iid);
+          const prevItem = existingList[prevIdx];
+          let cmpPrev = prevItem;
+          let cmpNext = it;
+          if (listKey === 'states' && isPlainObject(prevItem) && isPlainObject(it)) {
+            cmpPrev = { ...prevItem };
+            cmpNext = { ...it };
+            for (const nullDefKey of ['clipId', 'actionId']) {
+              if (cmpPrev[nullDefKey] === undefined) cmpPrev[nullDefKey] = null;
+              if (cmpNext[nullDefKey] === undefined) cmpNext[nullDefKey] = null;
+            }
+          }
+          if (stableCanonicalKey(cmpPrev) !== stableCanonicalKey(cmpNext)) {
+            hasExistingOverride = true;
+          }
+          nextList[prevIdx] = it;
+          continue;
+        }
+      }
+      nextList.push(it);
+    }
+    merged[listKey] = nextList;
+  }
+
+  if (Object.hasOwn(incoming, 'params') && incoming.params !== undefined) {
+    if (!isPlainObject(incoming.params)) {
+      merged.params = incoming.params;
+      skipLocalValidation = true;
+      hasExistingOverride = true;
+    } else {
+      const oldParams = isPlainObject(merged.params) ? merged.params : {};
+      const nextParams = { ...oldParams };
+      const seenIncoming = new Set();
+      let hasDupOnExisting = false;
+      for (const k of Object.keys(incoming.params)) {
+        const nk = k.normalize('NFC').trim();
+        if (Object.hasOwn(oldParams, nk)) {
+          if (seenIncoming.has(nk) || k !== nk) {
+            hasExistingOverride = true;
+            hasDupOnExisting = true;
+            break;
+          }
+          if (incoming.params[k] !== undefined && stableCanonicalKey(oldParams[nk]) !== stableCanonicalKey(incoming.params[k])) {
+            hasExistingOverride = true;
+          }
+        }
+        seenIncoming.add(nk);
+      }
+      if (hasDupOnExisting) {
+        merged.params = { ...oldParams, ...incoming.params };
+        skipLocalValidation = true;
+      } else {
+        for (const k of Object.keys(incoming.params)) {
+          if (incoming.params[k] !== undefined) {
+            nextParams[k] = incoming.params[k];
+          }
+        }
+        merged.params = nextParams;
+      }
+    }
+  }
+
+  if (Object.hasOwn(incoming, 'blendTrees') && incoming.blendTrees !== undefined) {
+    const oldBt = merged.blendTrees;
+    const incBt = incoming.blendTrees;
+    if (Array.isArray(incBt) && (oldBt === undefined || Array.isArray(oldBt))) {
+      const existingList = Array.isArray(oldBt) ? oldBt : [];
+      const existingIdxById = new Map(existingList.map((bt, idx) => [normNfcId(bt?.id), idx]));
+      const seenIncoming = new Set();
+      let hasDupOnExisting = false;
+      for (let i = 0; i < incBt.length; i += 1) {
+        const bt = incBt[i];
+        if (!isPlainObject(bt)) continue;
+        const btId = bt.id !== undefined ? normNfcId(bt.id) : `bt_${i}`;
+        if (btId && seenIncoming.has(btId) && existingIdxById.has(btId)) {
+          hasDupOnExisting = true;
+          break;
+        }
+        if (btId) seenIncoming.add(btId);
+      }
+      if (hasDupOnExisting) {
+        merged.blendTrees = incBt;
+        skipLocalValidation = true;
+        hasExistingOverride = true;
+      } else {
+        const nextList = existingList.slice();
+        for (let i = 0; i < incBt.length; i += 1) {
+          const bt = incBt[i];
+          if (isPlainObject(bt)) {
+            const btId = bt.id !== undefined ? normNfcId(bt.id) : `bt_${i}`;
+            if (btId && existingIdxById.has(btId)) {
+              const prevIdx = existingIdxById.get(btId);
+              if (stableCanonicalKey(existingList[prevIdx]) !== stableCanonicalKey(bt)) {
+                hasExistingOverride = true;
+              }
+              nextList[prevIdx] = bt;
+              continue;
+            }
+          }
+          nextList.push(bt);
+        }
+        merged.blendTrees = nextList;
+      }
+    } else if (isPlainObject(incBt) && (oldBt === undefined || isPlainObject(oldBt))) {
+      const existingObj = isPlainObject(oldBt) ? oldBt : {};
+      const seenIncoming = new Set();
+      let hasDupOnExisting = false;
+      for (const k of Object.keys(incBt)) {
+        const nk = k.normalize('NFC').trim();
+        if (Object.hasOwn(existingObj, nk)) {
+          if (seenIncoming.has(nk) || k !== nk) {
+            hasExistingOverride = true;
+            hasDupOnExisting = true;
+            break;
+          }
+          if (incBt[k] !== undefined && stableCanonicalKey(existingObj[nk]) !== stableCanonicalKey(incBt[k])) {
+            hasExistingOverride = true;
+          }
+        }
+        seenIncoming.add(nk);
+      }
+      if (hasDupOnExisting) {
+        merged.blendTrees = { ...existingObj, ...incBt };
+        skipLocalValidation = true;
+      } else {
+        const nextObj = { ...existingObj };
+        for (const k of Object.keys(incBt)) {
+          if (incBt[k] !== undefined) nextObj[k] = incBt[k];
+        }
+        merged.blendTrees = nextObj;
+      }
+    } else {
+      merged.blendTrees = incBt;
+      skipLocalValidation = true;
+      hasExistingOverride = true;
+    }
+  }
+
+  if (Object.hasOwn(incoming, 'layers') && incoming.layers !== undefined) {
+    if (!Array.isArray(incoming.layers)) {
+      merged.layers = incoming.layers;
+      skipLocalValidation = true;
+      hasExistingOverride = true;
+    } else {
+      const existingList = Array.isArray(merged.layers) ? merged.layers : [];
+      const existingIdxById = new Map();
+      const anonCounts = new Map();
+      for (let i = 0; i < existingList.length; i += 1) {
+        const lid = normNfcId(existingList[i]?.id);
+        if (lid) {
+          existingIdxById.set(lid, i);
+        } else if (isPlainObject(existingList[i])) {
+          const ak = stableCanonicalKey(existingList[i]);
+          anonCounts.set(ak, (anonCounts.get(ak) || 0) + 1);
+        }
+      }
+      const seenIncoming = new Set();
+      let hasDupOnExisting = false;
+      for (const layer of incoming.layers) {
+        if (!isPlainObject(layer)) continue;
+        const lid = normNfcId(layer.id);
+        if (lid && seenIncoming.has(lid) && existingIdxById.has(lid)) {
+          hasDupOnExisting = true;
+          break;
+        }
+        if (lid) seenIncoming.add(lid);
+      }
+      if (hasDupOnExisting) {
+        merged.layers = incoming.layers;
+        skipLocalValidation = true;
+        hasExistingOverride = true;
+      } else {
+        const nextList = existingList.slice();
+        for (const layer of incoming.layers) {
+          if (isPlainObject(layer)) {
+            const lid = normNfcId(layer.id);
+            if (lid && existingIdxById.has(lid)) {
+              const prevIdx = existingIdxById.get(lid);
+              if (stableCanonicalKey(existingList[prevIdx]) !== stableCanonicalKey(layer)) {
+                hasExistingOverride = true;
+              }
+              nextList[prevIdx] = layer;
+              continue;
+            }
+            // Anonymous layers (no id) are deduplicated by canonical value; distinct anonymous layers are appended.
+            if (!lid) {
+              const ak = stableCanonicalKey(layer);
+              const cnt = anonCounts.get(ak) || 0;
+              if (cnt > 0) {
+                anonCounts.set(ak, cnt - 1);
+                continue;
+              }
+            }
+          }
+          nextList.push(layer);
+        }
+        merged.layers = nextList;
+      }
+    }
+  }
+
+  if (Object.hasOwn(incoming, 'triggers') && incoming.triggers !== undefined) {
+    if (!Array.isArray(incoming.triggers)) {
+      merged.triggers = incoming.triggers;
+      skipLocalValidation = true;
+      hasExistingOverride = true;
+    } else {
+      const existingSet = new Set(Array.isArray(merged.triggers) ? merged.triggers.map((t) => normNfcId(t)) : []);
+      const seenIncoming = new Set();
+      let hasDupOnExisting = false;
+      for (const t of incoming.triggers) {
+        const nt = normNfcId(t);
+        if (nt && seenIncoming.has(nt) && existingSet.has(nt)) {
+          hasDupOnExisting = true;
+          break;
+        }
+        if (nt) seenIncoming.add(nt);
+      }
+      if (hasDupOnExisting) {
+        merged.triggers = incoming.triggers;
+        skipLocalValidation = true;
+        hasExistingOverride = true;
+      } else {
+        const nextTriggers = Array.isArray(merged.triggers) ? merged.triggers.slice() : [];
+        for (const t of incoming.triggers) {
+          const nt = normNfcId(t);
+          if (nt && existingSet.has(nt)) continue;
+          if (nt) existingSet.add(nt);
+          nextTriggers.push(t);
+        }
+        merged.triggers = nextTriggers;
+      }
+    }
+  }
+
+  if (Object.hasOwn(incoming, 'events') && incoming.events !== undefined) {
+    if (!Array.isArray(incoming.events)) {
+      merged.events = incoming.events;
+      skipLocalValidation = true;
+      hasExistingOverride = true;
+    } else {
+      const existingEvents = Array.isArray(merged.events) ? merged.events.slice() : [];
+      const remainingCounts = new Map();
+      for (const ev of existingEvents) {
+        const k = stableEventKey(ev);
+        remainingCounts.set(k, (remainingCounts.get(k) || 0) + 1);
+      }
+      for (const ev of incoming.events) {
+        const k = stableEventKey(ev);
+        const cnt = remainingCounts.get(k) || 0;
+        if (cnt > 0) {
+          remainingCounts.set(k, cnt - 1);
+          continue;
+        }
+        existingEvents.push(ev);
+      }
+      merged.events = existingEvents;
+    }
+  }
+
+  return { merged, skipLocalValidation, hasExistingOverride };
+}
+
+function formatIfMatch(seq) {
+  return `"${seq}"`;
+}
+
+function allocateUniqueSafeId(existingIds, baseId) {
+  if (!existingIds.has(baseId)) return baseId;
+  let idx = 2;
+  while (existingIds.has(`${baseId}_${idx}`)) idx += 1;
+  return `${baseId}_${idx}`;
 }
 
 export function validateToolArgsAgainstSchema(value, schema, label = 'arguments') {
@@ -657,6 +1264,9 @@ export function validateToolArgsAgainstSchema(value, schema, label = 'arguments'
     if (!isPlainObject(value)) {
       return `${label} must be an object`;
     }
+    if (Object.getOwnPropertySymbols(value).length > 0) {
+      return `${label} must not contain Symbol keys`;
+    }
     const props = schema.properties || {};
     if (Array.isArray(schema.required)) {
       for (const reqKey of schema.required) {
@@ -665,14 +1275,29 @@ export function validateToolArgsAgainstSchema(value, schema, label = 'arguments'
         }
       }
     }
+    const seenNfc = new Set();
     for (const key of Object.getOwnPropertyNames(value)) {
-      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (desc.get !== undefined || desc.set !== undefined) {
+        return `${label} contains accessor property "${key}"`;
+      }
+      if (!desc.enumerable) {
+        return `${label} contains non-enumerable key "${key}"`;
+      }
+      const normKey = key.normalize('NFC');
+      if (MCP_FORBIDDEN_KEYS.has(key) || MCP_FORBIDDEN_KEYS.has(normKey)) {
         return `${label} contains forbidden key "${key}"`;
       }
+      if (seenNfc.has(normKey)) {
+        return `${label} contains duplicate NFC key "${normKey}"`;
+      }
+      seenNfc.add(normKey);
       if (!Object.hasOwn(props, key)) {
         if (schema.additionalProperties === false) {
           return `Unknown argument "${key}" in ${label}`;
         }
+        const safeErr = assertSafeJsonValue(value[key], `${label}.${key}`);
+        if (safeErr) return safeErr;
         continue;
       }
       if (value[key] === undefined) continue;
@@ -685,6 +1310,28 @@ export function validateToolArgsAgainstSchema(value, schema, label = 'arguments'
   if (schema.type === 'array') {
     if (!Array.isArray(value)) {
       return `${label} must be an array`;
+    }
+    if (Object.getOwnPropertySymbols(value).length > 0) {
+      return `${label} must not contain Symbol keys`;
+    }
+    for (const key of Object.getOwnPropertyNames(value)) {
+      if (key === 'length') continue;
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (desc.get !== undefined || desc.set !== undefined) {
+        return `${label} contains accessor property "${key}"`;
+      }
+      if (!desc.enumerable) {
+        return `${label} contains non-enumerable key "${key}"`;
+      }
+      const normKey = key.normalize('NFC');
+      if (MCP_FORBIDDEN_KEYS.has(key) || MCP_FORBIDDEN_KEYS.has(normKey)) {
+        return `${label} contains forbidden key "${key}"`;
+      }
+      const isArrayIndex = /^(0|[1-9]\d*)$/.test(key) && Number(key) < value.length;
+      if (!schema.items || !isArrayIndex) {
+        const safeErr = assertSafeJsonValue(value[key], `${label}[${key}]`);
+        if (safeErr) return safeErr;
+      }
     }
     if (schema.items) {
       for (let i = 0; i < value.length; i++) {
@@ -772,7 +1419,7 @@ export function createMcpDispatcher(cliOpts = {}) {
     return { url: url.replace(/\/+$/, ''), agentToken, csrfToken };
   }
 
-  async function studioRequest(method, apiPath, body = null, { expectBinary = false } = {}) {
+  async function studioRequest(method, apiPath, body = null, { expectBinary = false, headers: extraHeaders = null } = {}) {
     const conn = await resolveConnection();
     const targetUrl = `${conn.url}${apiPath}`;
     const headers = {};
@@ -780,6 +1427,13 @@ export function createMcpDispatcher(cliOpts = {}) {
       headers['X-Fremion-Agent-Token'] = conn.agentToken;
     } else if (conn.csrfToken) {
       headers['X-Fremion-Token'] = conn.csrfToken;
+    }
+    if (extraHeaders && typeof extraHeaders === 'object') {
+      for (const [k, v] of Object.entries(extraHeaders)) {
+        if (v !== undefined && v !== null) {
+          headers[k] = String(v);
+        }
+      }
     }
     let reqBody;
     if (body !== null && body !== undefined) {
@@ -1200,6 +1854,344 @@ export function createMcpDispatcher(cliOpts = {}) {
         };
       }
 
+      case 'studio_compositor_get': {
+        const data = await studioRequest('GET', '/api/compositor');
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_compositor_patch': {
+        const headers = a.expectedSeq !== undefined ? { 'If-Match': formatIfMatch(a.expectedSeq) } : null;
+        const data = await studioRequest('PATCH', '/api/compositor', a.patch, { headers });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_compositor_add_layer': {
+        const layerId = normNfcId(a.layer.id);
+        if (!layerId) throw new Error('studio_compositor_add_layer requires layer.id (non-empty string)');
+        const currentRes = await studioRequest('GET', '/api/compositor');
+        const current = currentRes.compositor;
+        if (current.layers.some((l) => normNfcId(l.id) === layerId)) {
+          throw new Error(`Compositor layer "${layerId}" already exists; choose a unique id`);
+        }
+        const merged = mergeCompositorPatch(current, { layers: [...current.layers, a.layer] });
+        const seqToMatch = a.expectedSeq !== undefined ? a.expectedSeq : current.seq;
+        const data = await studioRequest('PATCH', '/api/compositor', { layers: merged.layers }, {
+          headers: { 'If-Match': formatIfMatch(seqToMatch) },
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_compositor_add_mask': {
+        const maskId = normNfcId(a.mask.id);
+        if (!maskId) throw new Error('studio_compositor_add_mask requires mask.id (non-empty string)');
+        const currentRes = await studioRequest('GET', '/api/compositor');
+        const current = currentRes.compositor;
+        if (current.masks.some((m) => normNfcId(m.id) === maskId)) {
+          throw new Error(`Compositor mask "${maskId}" already exists; choose a unique id`);
+        }
+        const merged = mergeCompositorPatch(current, { masks: [...current.masks, a.mask] });
+        const seqToMatch = a.expectedSeq !== undefined ? a.expectedSeq : current.seq;
+        const data = await studioRequest('PATCH', '/api/compositor', { masks: merged.masks }, {
+          headers: { 'If-Match': formatIfMatch(seqToMatch) },
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_compositor_add_track': {
+        const trackId = normNfcId(a.track.id);
+        if (!trackId) throw new Error('studio_compositor_add_track requires track.id (non-empty string)');
+        const currentRes = await studioRequest('GET', '/api/compositor');
+        const current = currentRes.compositor;
+        if (current.tracks.some((tr) => normNfcId(tr.id) === trackId)) {
+          throw new Error(`Compositor track "${trackId}" already exists; choose a unique id`);
+        }
+        const merged = mergeCompositorPatch(current, { tracks: [...current.tracks, a.track] });
+        const seqToMatch = a.expectedSeq !== undefined ? a.expectedSeq : current.seq;
+        const data = await studioRequest('PATCH', '/api/compositor', { tracks: merged.tracks }, {
+          headers: { 'If-Match': formatIfMatch(seqToMatch) },
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_graph_get': {
+        const data = await studioRequest('GET', '/api/graph');
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_graph_patch': {
+        const headers = a.expectedSeq !== undefined ? { 'If-Match': formatIfMatch(a.expectedSeq) } : null;
+        const data = await studioRequest('PATCH', '/api/graph', a.patch, { headers });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_graph_add_node': {
+        const newNodeId = normNfcId(a.node.id);
+        if (!newNodeId) throw new Error('studio_graph_add_node requires node.id (non-empty string)');
+        const currentRes = await studioRequest('GET', '/api/graph');
+        const current = currentRes.graph;
+        if (current.nodes.some((n) => normNfcId(n.id) === newNodeId)) {
+          throw new Error(`Graph node "${newNodeId}" already exists; choose a unique id`);
+        }
+        const existingEdgeIds = new Set(current.edges.map((e) => normNfcId(e.id)));
+        const newEdges = Array.isArray(a.edges) ? a.edges : [];
+        const seenNewEdgeIds = new Set();
+        for (let i = 0; i < newEdges.length; i += 1) {
+          const edge = newEdges[i];
+          const eid = normNfcId(edge.id);
+          if (!eid) throw new Error(`edges[${i}].id must be a non-empty string`);
+          if (existingEdgeIds.has(eid) || seenNewEdgeIds.has(eid)) {
+            throw new Error(`Graph edge "${eid}" already exists; choose a unique id`);
+          }
+          seenNewEdgeIds.add(eid);
+          const fromId = normNfcId(edge.fromNode);
+          const toId = normNfcId(edge.toNode);
+          if (fromId !== newNodeId && toId !== newNodeId) {
+            throw new Error(`Edge "${eid}" must connect into or from the new node "${newNodeId}" (got ${fromId} -> ${toId})`);
+          }
+        }
+        const patch = {
+          nodes: [...current.nodes, a.node],
+          ...(newEdges.length > 0 ? { edges: [...current.edges, ...newEdges] } : {}),
+        };
+        const merged = mergeGraphPatch(current, patch);
+        const body = {
+          nodes: merged.nodes,
+          ...(newEdges.length > 0 ? { edges: merged.edges } : {}),
+        };
+        const seqToMatch = a.expectedSeq !== undefined ? a.expectedSeq : current.seq;
+        const data = await studioRequest('PATCH', '/api/graph', body, {
+          headers: { 'If-Match': formatIfMatch(seqToMatch) },
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_graph_validate_asset': {
+        const data = await studioRequest('POST', '/api/graph/validate-asset', { asset: a.asset });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_character_set_state_machine': {
+        const rigId = normNfcId(a.rigId);
+        if (!rigId) throw new Error('studio_character_set_state_machine requires a non-empty rigId');
+        const currentRes = await studioRequest('GET', '/api/motion');
+        const current = currentRes.motion;
+        const existingChar = current.characters.find((c) => normNfcId(c.rigId) === rigId || normNfcId(c.id) === rigId) || null;
+        let nextSm;
+        if (!existingChar || existingChar.stateMachine === null) {
+          nextSm = validateStateMachine(a.stateMachine, 'stateMachine');
+        } else {
+          const { merged, skipLocalValidation, hasExistingOverride } = mergeAdditiveStateMachine(existingChar.stateMachine, a.stateMachine);
+          if (skipLocalValidation) {
+            nextSm = merged;
+          } else {
+            try {
+              nextSm = validateStateMachine(merged, 'stateMachine');
+            } catch (err) {
+              if (!hasExistingOverride) throw err;
+              // Forward conflicts touching human-authored stateMachine keys/items so the server guard returns 403.
+              nextSm = merged;
+            }
+          }
+        }
+        const seqToMatch = a.expectedSeq !== undefined ? a.expectedSeq : current.seq;
+        const data = await studioRequest('POST', `/api/motion/characters/${encodeURIComponent(rigId)}/pose`, {
+          stateMachine: nextSm,
+        }, {
+          headers: { 'If-Match': formatIfMatch(seqToMatch) },
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case 'studio_character_retarget_landmarks': {
+        const rigId = normNfcId(a.rigId);
+        if (!rigId) throw new Error('studio_character_retarget_landmarks requires a non-empty rigId');
+        const currentRes = await studioRequest('GET', '/api/motion');
+        const current = currentRes.motion;
+        const existingChar = current.characters.find((c) => normNfcId(c.rigId) === rigId || normNfcId(c.id) === rigId) || null;
+        const rawOpts = isPlainObject(a.options) ? { ...a.options } : {};
+        delete rawOpts.seq;
+        const hasExplicitLayerId = rawOpts.layerId !== undefined;
+        let layerId = hasExplicitLayerId ? normNfcId(rawOpts.layerId) : 'retarget_base';
+        if (!layerId) throw new Error('options.layerId must be a non-empty string');
+        if (existingChar) {
+          const existingLayerIds = new Set(existingChar.layers.map((l) => normNfcId(l.id)));
+          if (hasExplicitLayerId && existingLayerIds.has(layerId)) {
+            throw new Error(`Motion layer "${layerId}" already exists on "${existingChar.rigId}"; choose a unique layerId`);
+          }
+          if (!hasExplicitLayerId) {
+            layerId = allocateUniqueSafeId(existingLayerIds, layerId);
+          }
+        }
+        let resolvedJointConstraints = rawOpts.jointConstraints;
+        if (existingChar?.jointConstraints) {
+          if (rawOpts.jointConstraints === undefined) {
+            resolvedJointConstraints = existingChar.jointConstraints;
+          } else {
+            if (!isPlainObject(rawOpts.jointConstraints)) {
+              throw new Error('options.jointConstraints must be a plain object and cannot clear existing human constraints');
+            }
+            const allowedConstraintKeys = new Set(['minAngle', 'maxAngle', 'twistLimit', 'rule']);
+            const intersected = JSON.parse(JSON.stringify(existingChar.jointConstraints));
+            for (const bone of Object.getOwnPropertyNames(rawOpts.jointConstraints)) {
+              if (!Object.hasOwn(existingChar.jointConstraints, bone)) {
+                throw new Error(`Unknown bone "${bone}" in options.jointConstraints`);
+              }
+              const optC = rawOpts.jointConstraints[bone];
+              if (optC === undefined) continue;
+              if (!isPlainObject(optC)) {
+                throw new Error(`options.jointConstraints.${bone} must be a plain object`);
+              }
+              for (const k of Object.getOwnPropertyNames(optC)) {
+                if (!allowedConstraintKeys.has(k)) {
+                  throw new Error(`Unknown key "${k}" in options.jointConstraints.${bone}`);
+                }
+              }
+              const oldC = existingChar.jointConstraints[bone];
+              if (optC.rule !== undefined && (typeof optC.rule !== 'string' || optC.rule.normalize('NFC').trim() !== oldC.rule)) {
+                throw new Error(`options.jointConstraints.${bone}.rule cannot modify human constraint rule "${oldC.rule}"`);
+              }
+              let effMin = oldC.minAngle;
+              if (optC.minAngle !== undefined) {
+                if (typeof optC.minAngle !== 'number' || !Number.isFinite(optC.minAngle)) {
+                  throw new Error(`options.jointConstraints.${bone}.minAngle must be a finite number`);
+                }
+                if (optC.minAngle < oldC.minAngle) {
+                  throw new Error(`options.jointConstraints.${bone}.minAngle (${optC.minAngle}) loosens human constraint (${oldC.minAngle})`);
+                }
+                effMin = optC.minAngle;
+              }
+              let effMax = oldC.maxAngle;
+              if (optC.maxAngle !== undefined) {
+                if (typeof optC.maxAngle !== 'number' || !Number.isFinite(optC.maxAngle)) {
+                  throw new Error(`options.jointConstraints.${bone}.maxAngle must be a finite number`);
+                }
+                if (optC.maxAngle > oldC.maxAngle) {
+                  throw new Error(`options.jointConstraints.${bone}.maxAngle (${optC.maxAngle}) loosens human constraint (${oldC.maxAngle})`);
+                }
+                effMax = optC.maxAngle;
+              }
+              if (effMin > effMax) {
+                throw new Error(`options.jointConstraints.${bone} interval [${effMin}, ${effMax}] is empty`);
+              }
+              let effTwist = oldC.twistLimit;
+              if (optC.twistLimit !== undefined) {
+                if (typeof optC.twistLimit !== 'number' || !Number.isFinite(optC.twistLimit) || optC.twistLimit < 0) {
+                  throw new Error(`options.jointConstraints.${bone}.twistLimit must be a non-negative finite number`);
+                }
+                if (optC.twistLimit > oldC.twistLimit) {
+                  throw new Error(`options.jointConstraints.${bone}.twistLimit (${optC.twistLimit}) loosens human constraint (${oldC.twistLimit})`);
+                }
+                effTwist = optC.twistLimit;
+              }
+              intersected[bone] = { minAngle: effMin, maxAngle: effMax, twistLimit: effTwist, rule: oldC.rule };
+            }
+            resolvedJointConstraints = intersected;
+          }
+        }
+        const retargetOpts = {
+          ...rawOpts,
+          rigId,
+          layerId,
+          fps: a.fps,
+          ...(resolvedJointConstraints !== undefined ? { jointConstraints: resolvedJointConstraints } : {}),
+          ...(a.mapping !== undefined ? { mapping: a.mapping } : {}),
+        };
+        const retargetDoc = retargetPoseStreamToMotion({
+          fps: a.fps,
+          frames: a.landmarkFrames,
+          ...(rawOpts.sourceRef !== undefined ? { sourceRef: rawOpts.sourceRef } : {}),
+        }, retargetOpts);
+        const retargetChar = retargetDoc.characters[0];
+        const retargetLayer = retargetChar.layers[0];
+        const diagnostics = retargetDoc[FOOT_LOCK_DIAGNOSTICS_SYMBOL] || [];
+
+        const shouldEnableMotion = !(current.seq > 0 && !current.enabled);
+        let patchBody;
+        let preservedExistingRetargetSource = false;
+        if (existingChar) {
+          const charPatch = {
+            rigId: existingChar.rigId,
+            layers: [...existingChar.layers, retargetLayer],
+          };
+          if (existingChar.retargetSource === null) {
+            charPatch.retargetSource = retargetChar.retargetSource;
+          } else {
+            preservedExistingRetargetSource = true;
+          }
+          patchBody = {
+            ...(shouldEnableMotion ? { enabled: true } : {}),
+            characters: [charPatch],
+          };
+        } else {
+          patchBody = {
+            ...(shouldEnableMotion ? { enabled: true } : {}),
+            characters: [retargetChar],
+          };
+        }
+        const seqToMatch = a.expectedSeq !== undefined ? a.expectedSeq : current.seq;
+        const data = await studioRequest('PATCH', '/api/motion', patchBody, {
+          headers: { 'If-Match': formatIfMatch(seqToMatch) },
+        });
+        return {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              ...data,
+              retargetedLayerId: retargetLayer.id,
+              keyframeCount: retargetLayer.keyframes.length,
+              footLockDiagnosticCount: diagnostics.length,
+              preservedExistingRetargetSource,
+            }, null, 2),
+          }],
+        };
+      }
+
+      case 'studio_camera_apply_match_move': {
+        const currentRes = await studioRequest('GET', '/api/camera');
+        const current = currentRes.camera;
+        const existingCamIds = new Set(current.cameras.map((c) => normNfcId(c.id)));
+        const hasExplicitCamId = a.cameraId !== undefined;
+        let cameraId;
+        if (hasExplicitCamId) {
+          cameraId = normNfcId(a.cameraId);
+          if (!cameraId) throw new Error('cameraId must be a non-empty string');
+          if (existingCamIds.has(cameraId)) {
+            throw new Error(`Camera "${cameraId}" already exists; choose a new cameraId to preserve existing camera data`);
+          }
+        } else {
+          cameraId = allocateUniqueSafeId(existingCamIds, 'cam_matchmove');
+        }
+        const exportOpts = { cameraId };
+        if (a.width !== undefined) exportOpts.width = a.width;
+        if (a.height !== undefined) exportOpts.height = a.height;
+        if (a.focalMm !== undefined) exportOpts.focalMm = a.focalMm;
+        if (a.fovDeg !== undefined) exportOpts.fovDeg = a.fovDeg;
+        if (a.aspectRatio !== undefined) exportOpts.aspectRatio = a.aspectRatio;
+        if (a.projection !== undefined) exportOpts.projection = a.projection;
+        if (a.name !== undefined) exportOpts.cameraName = a.name;
+
+        const exportedDoc = exportMatchMoveToCameraSidecar(a.trackResult, exportOpts);
+        const exportedCam = exportedDoc.cameras[0];
+        const seqToMatch = a.expectedSeq !== undefined ? a.expectedSeq : current.seq;
+        const shouldEnableCamera = !(current.seq > 0 && !current.enabled);
+        const data = await studioRequest('PATCH', '/api/camera', {
+          ...(shouldEnableCamera ? { enabled: true } : {}),
+          cameras: [...current.cameras, exportedCam],
+        }, {
+          headers: { 'If-Match': formatIfMatch(seqToMatch) },
+        });
+        return {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              ...data,
+              appliedCameraId: exportedCam.id,
+              keyframeCount: exportedCam.keyframes.length,
+            }, null, 2),
+          }],
+        };
+      }
+
       default: {
         const err = new Error(`Unknown MCP tool "${name}"`);
         err.code = -32601;
@@ -1226,6 +2218,10 @@ export function createMcpDispatcher(cliOpts = {}) {
         return await studioRequest('GET', '/api/projects');
       case 'fremion://character-motion':
         return await studioRequest('GET', '/api/motion');
+      case 'fremion://compositor':
+        return await studioRequest('GET', '/api/compositor');
+      case 'fremion://graph':
+        return await studioRequest('GET', '/api/graph');
       default: {
         const err = new Error(`Unknown resource URI "${uri}"`);
         err.code = -32002;
