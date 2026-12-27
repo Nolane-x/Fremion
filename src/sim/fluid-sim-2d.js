@@ -61,7 +61,7 @@ const EMITTER_KEYS = new Set([
 ]);
 
 const IMPULSE_KEYS = new Set(['frame', 'x', 'y', 'radius', 'vx', 'vy', 'density', 'swirl']);
-const RENDER_OPT_KEYS = new Set(['width', 'height', 'accentColor', 'accentWeight', 'exposure', 'showVelocity']);
+const RENDER_OPT_KEYS = new Set(['width', 'height', 'accentColor', 'accentWeight', 'exposure', 'showVelocity', 'transparentBg']);
 const EVAL_OPT_KEYS = new Set(['copy']);
 
 const FNV1A_64_OFFSET = 0xcbf29ce484222325n;
@@ -791,6 +791,10 @@ export class FluidSim2D {
     const bgRgb = parseHexRgb(PALETTE.bg, 'bgColor');
     const inkRgb = parseHexRgb(PALETTE.ink, 'inkColor');
     const showVelocity = o.showVelocity === true;
+    if (o.transparentBg !== undefined && typeof o.transparentBg !== 'boolean') {
+      throw new TypeError('transparentBg must be a boolean');
+    }
+    const transparentBg = o.transparentBg === true;
 
     this._seekTo(frame);
     const out = new Uint8ClampedArray(width * height * 4);
@@ -810,14 +814,29 @@ export class FluidSim2D {
         }
         const inkMix = showVelocity ? clamp(Math.max(den, speedNorm * 0.75), 0, 1) : den;
         const tintMix = clamp(speedNorm * accentWeight * (0.25 + 0.75 * inkMix), 0, 1);
-        const rBase = lerp(bgRgb[0], inkRgb[0], inkMix);
-        const gBase = lerp(bgRgb[1], inkRgb[1], inkMix);
-        const bBase = lerp(bgRgb[2], inkRgb[2], inkMix);
         const p = (y * width + x) * 4;
-        out[p] = Math.round(lerp(rBase, accentRgb[0], tintMix));
-        out[p + 1] = Math.round(lerp(gBase, accentRgb[1], tintMix));
-        out[p + 2] = Math.round(lerp(bBase, accentRgb[2], tintMix));
-        out[p + 3] = 255;
+        if (transparentBg) {
+          const alpha = Math.round(inkMix * 255);
+          if (alpha === 0) {
+            out[p] = 0;
+            out[p + 1] = 0;
+            out[p + 2] = 0;
+            out[p + 3] = 0;
+          } else {
+            out[p] = Math.round(lerp(inkRgb[0], accentRgb[0], tintMix));
+            out[p + 1] = Math.round(lerp(inkRgb[1], accentRgb[1], tintMix));
+            out[p + 2] = Math.round(lerp(inkRgb[2], accentRgb[2], tintMix));
+            out[p + 3] = alpha;
+          }
+        } else {
+          const rBase = lerp(bgRgb[0], inkRgb[0], inkMix);
+          const gBase = lerp(bgRgb[1], inkRgb[1], inkMix);
+          const bBase = lerp(bgRgb[2], inkRgb[2], inkMix);
+          out[p] = Math.round(lerp(rBase, accentRgb[0], tintMix));
+          out[p + 1] = Math.round(lerp(gBase, accentRgb[1], tintMix));
+          out[p + 2] = Math.round(lerp(bBase, accentRgb[2], tintMix));
+          out[p + 3] = 255;
+        }
       }
     }
     return out;

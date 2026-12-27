@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 100 M2-M5 + Wave 2-13 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 101 M2-M5 + Wave 2-13 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,7 +53,7 @@ test('src/index.js re-exports every public named symbol from all 100 M2-M5 + Wav
     }
   }
 
-  assert.equal(moduleCount, 100, `Expected 100 modules across M2-M5 and Wave 2-13, found ${moduleCount}`);
+  assert.equal(moduleCount, 101, `Expected 101 modules across M2-M5 and Wave 2-13, found ${moduleCount}`);
   assert.ok(expectedExports.size >= 200, `Expected >= 200 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
@@ -172,6 +172,7 @@ test('src/index.js re-exports every public named symbol from all 100 M2-M5 + Wav
     'clipPolygonHalfPlane', 'triangulatePolygonEarClip',
     'ClothMesh2D', 'createClothMesh2D', 'SoftBody2D', 'createSoftBody2D',
     'VoronoiFracture2D', 'createVoronoiFracture2D',
+    'DEFAULT_GRAPH_OPERATORS', 'PROCEDURAL_GRAPH_NODE_RESERVED_PREFIX', 'createDefaultProceduralGraphOperators', 'ProceduralGraphNode', 'createProceduralGraphNode',
     'SpringRibbon', 'createVerletRibbon',
     'INK_MODES', 'computeVariableWidthStroke', 'InkStroke',
     'autoInstrumentLatex', 'matchMathTokens', 'matchStructuralElements', 'TransformMatchingMath', 'MathDerivation', 'transformMatchingMath', 'indicatePart', 'circumscribePart',
@@ -264,7 +265,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 101, `Expected >= 101 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 102, `Expected >= 102 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {

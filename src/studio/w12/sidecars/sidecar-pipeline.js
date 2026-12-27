@@ -6,7 +6,7 @@
  * - Offline audio mixers (`mixSceneAudioToWav`, `src/studio/server.js` `mixSceneSegmentPcm`)
  * - VisualAuditor (`src/qa/visual-auditor.js`)
  * - CLI audit (`bin/fremion.js`)
- * Browser Studio UI (`src/studio/ui/`) migration to `sidecar-pipeline.js` is scheduled in `W13-M8`.
+ * - Browser Studio UI (`src/studio/ui/studio.js`) (partial migration in `W13-M8`: `renderCurrentFrame()` for `graph`/`compositor` [3 sites] & `applyTimelineMetaUpdate()` [1 site]; `_loadActiveSceneImpl()` & Undo/Redo retain direct `applyContentSidecar()` [10 call sites] & `applyLayoutToStage()` [44 call sites])
  *
  * Order:
  *   timings -> content -> designSystem -> layout -> workspace -> motion -> graph -> camera -> compositor

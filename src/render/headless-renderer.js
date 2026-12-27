@@ -44,6 +44,10 @@ import {
   validateCompositorSidecar,
 } from '../studio/w12/sidecars/compositor-sidecar.js';
 import {
+  applyGraphSidecar,
+  validateGraphSidecar,
+} from '../studio/w12/sidecars/graph-sidecar.js';
+import {
   assertNoExtendedOrDevicePrefix,
   normalizePathKey,
   walkRejectSymlinksBelow,
@@ -862,6 +866,7 @@ async function readAndValidateSidecarFile(filePath, kind, label = `${kind} sidec
   else if (kind === 'designSystem') validated = validateDesignSystemDoc(parsed);
   else if (kind === 'camera') validated = validateCameraSidecar(parsed);
   else if (kind === 'motion') validated = validateMotionSidecar(parsed);
+  else if (kind === 'graph') validated = validateGraphSidecar(parsed);
   else if (kind === 'compositor') validated = validateCompositorSidecar(parsed);
   else validated = validateTimingsSidecar(parsed);
   const sha256 = crypto.createHash('sha256').update(rawBytes).digest('hex');
@@ -893,7 +898,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     ...(options.deferNearClip === true ? { deferNearClip: true } : {}),
   };
 
-  const kindLabel = (k) => (k === 'layout' ? 'Layout' : (k === 'content' ? 'Content' : (k === 'workspace' ? 'Workspace' : (k === 'designSystem' ? 'DesignSystem' : (k === 'camera' ? 'Camera' : (k === 'motion' ? 'Motion' : (k === 'compositor' ? 'Compositor' : 'Timings')))))));
+  const kindLabel = (k) => (k === 'layout' ? 'Layout' : (k === 'content' ? 'Content' : (k === 'workspace' ? 'Workspace' : (k === 'designSystem' ? 'DesignSystem' : (k === 'camera' ? 'Camera' : (k === 'motion' ? 'Motion' : (k === 'graph' ? 'Graph' : (k === 'compositor' ? 'Compositor' : 'Timings'))))))));
 
   const resolveSingle = async (kind) => {
     const explicitOpt = options[kind];
@@ -920,6 +925,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
       else if (kind === 'designSystem') validated = validateDesignSystemDoc(explicitOpt);
       else if (kind === 'camera') validated = validateCameraSidecar(explicitOpt);
       else if (kind === 'motion') validated = validateMotionSidecar(explicitOpt);
+      else if (kind === 'graph') validated = validateGraphSidecar(explicitOpt);
       else if (kind === 'compositor') validated = validateCompositorSidecar(explicitOpt);
       else validated = validateTimingsSidecar(explicitOpt);
       const sha256 = crypto.createHash('sha256').update(JSON.stringify(validated)).digest('hex');
@@ -1025,7 +1031,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     return { ...loaded, source: 'auto' };
   };
 
-  const [layoutRes, timingsRes, contentRes, workspaceRes, designSystemRes, cameraRes, motionRes, compositorRes] = await Promise.all([
+  const [layoutRes, timingsRes, contentRes, workspaceRes, designSystemRes, cameraRes, motionRes, graphRes, compositorRes] = await Promise.all([
     resolveSingle('layout'),
     resolveSingle('timings'),
     resolveSingle('content'),
@@ -1033,6 +1039,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     resolveSingle('designSystem'),
     resolveSingle('camera'),
     resolveSingle('motion'),
+    resolveSingle('graph'),
     resolveSingle('compositor'),
   ]);
 
@@ -1069,6 +1076,10 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     motionPath: motionRes.path,
     motionSha256: motionRes.sha256,
     motionSource: motionRes.source,
+    graph: graphRes.data,
+    graphPath: graphRes.path,
+    graphSha256: graphRes.sha256,
+    graphSource: graphRes.source,
     compositor: compositorRes.data,
     compositorPath: compositorRes.path,
     compositorSha256: compositorRes.sha256,
@@ -1101,7 +1112,7 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
     graphSidecar: opts.graphSidecar,
     compositor: opts.compositor,
     compositorSidecar: opts.compositorSidecar,
-    applyGraph: opts.applyGraph,
+    applyGraph: opts.applyGraph ?? applyGraphSidecar,
     applyCompositor: opts.applyCompositor ?? applyCompositorSidecar,
   });
 }
@@ -1116,6 +1127,7 @@ async function initializeHarnessInPage(cdp, {
   designSystemSidecar = null,
   cameraSidecar = null,
   motionSidecar = null,
+  graphSidecar = null,
   compositorSidecar = null,
   contentSvgXmlBySrc = null,
 }) {
@@ -1136,6 +1148,7 @@ async function initializeHarnessInPage(cdp, {
       activeDesignSystem,
       activeCamera,
       activeMotion,
+      activeGraph,
       activeCompositor,
     ) => {
       const [{ Composition, normalizeSceneModule }, { Timeline }, { createTimelineAudioBridge }, { quantizeFrame }, sidecarPipeline, sceneMod] = await Promise.all([
@@ -1146,9 +1159,10 @@ async function initializeHarnessInPage(cdp, {
         import('/src/studio/w12/sidecars/sidecar-pipeline.js'),
         import('/__render_scene.js'),
       ]);
-      const compositorMod = activeCompositor
-        ? await import('/src/studio/w12/sidecars/compositor-sidecar.js')
-        : null;
+      const [graphMod, compositorMod] = await Promise.all([
+        activeGraph ? import('/src/studio/w12/sidecars/graph-sidecar.js') : Promise.resolve(null),
+        activeCompositor ? import('/src/studio/w12/sidecars/compositor-sidecar.js') : Promise.resolve(null),
+      ]);
 
       const rawDef = normalizeSceneModule(sceneMod);
 
@@ -1185,8 +1199,10 @@ async function initializeHarnessInPage(cdp, {
         layout: activeLayout ?? null,
         workspace: activeWorkspace ?? null,
         motion: activeMotion ?? null,
+        graph: activeGraph ?? null,
         camera: activeCamera ?? null,
         compositor: activeCompositor ?? null,
+        applyGraph: graphMod?.applyGraphSidecar,
         applyCompositor: compositorMod?.applyCompositorSidecar,
         contentSvgXmlBySrc: activeContentSvgXml || {},
       };
@@ -1198,6 +1214,7 @@ async function initializeHarnessInPage(cdp, {
         renderGate: ctx.renderGate,
         svgXmlBySrc: activeContentSvgXml || {},
         validate: false,
+        skipDynamic: true,
       });
 
       if (typeof document !== 'undefined' && document.fonts) {
@@ -1545,6 +1562,26 @@ async function initializeHarnessInPage(cdp, {
                   : 0,
               }
             : {}),
+          ...(ctx.stage._graphState
+            ? {
+                graphState: {
+                  enabled: ctx.stage._graphState.enabled,
+                  mountToStage: ctx.stage._graphState.mountToStage,
+                  nodeId: ctx.stage._graphState.nodeId,
+                  graphHash: ctx.stage._graphState.graphHash,
+                  evalOrder: ctx.stage._graphState.evalOrder,
+                  digests: ctx.stage._graphState.digests,
+                  width: ctx.stage._graphState.width,
+                  height: ctx.stage._graphState.height,
+                  x: ctx.stage._graphState.x,
+                  y: ctx.stage._graphState.y,
+                  opacity: ctx.stage._graphState.opacity,
+                  stroke: ctx.stage._graphState.stroke,
+                  fill: ctx.stage._graphState.fill,
+                  accentColor: ctx.stage._graphState.accentColor,
+                },
+              }
+            : {}),
           ...(ctx.stage._compositorState
             ? {
                 compositorState: {
@@ -1680,6 +1717,7 @@ async function initializeHarnessInPage(cdp, {
     designSystemSidecar ?? null,
     cameraSidecar ?? null,
     motionSidecar ?? null,
+    graphSidecar ?? null,
     compositorSidecar ?? null,
   );
 }
@@ -1799,6 +1837,7 @@ async function withSceneCdpHarness(sceneDef, opts, fn) {
       designSystemSidecar: opts.designSystemSidecar ?? null,
       cameraSidecar: opts.cameraSidecar ?? null,
       motionSidecar: opts.motionSidecar ?? null,
+      graphSidecar: opts.graphSidecar ?? null,
       compositorSidecar: opts.compositorSidecar ?? null,
       contentSvgXmlBySrc: opts.contentSvgXmlBySrc ?? null,
     });
@@ -1849,7 +1888,7 @@ async function mixSceneAudioToWav(sceneDef, props, mixWavPath, range = null, aud
     motion: audioOpts.motion ?? null,
     graph: audioOpts.graph ?? null,
     compositor: audioOpts.compositor ?? null,
-    applyGraph: audioOpts.applyGraph,
+    applyGraph: audioOpts.applyGraph ?? applyGraphSidecar,
     applyCompositor: audioOpts.applyCompositor ?? applyCompositorSidecar,
     contentSvgXmlBySrc: audioOpts.contentSvgXmlBySrc ?? {},
   };
@@ -1955,6 +1994,8 @@ export async function captureSceneFrames(scenePath, opts = {}) {
     cameraPath: options.cameraPath,
     motion: options.motionSidecar !== undefined ? options.motionSidecar : options.motion,
     motionPath: options.motionPath,
+    graph: options.graphSidecar !== undefined ? options.graphSidecar : options.graph,
+    graphPath: options.graphPath,
     compositor: options.compositorSidecar !== undefined ? options.compositorSidecar : options.compositor,
     compositorPath: options.compositorPath,
     deferNearClip: true,
@@ -1968,6 +2009,7 @@ export async function captureSceneFrames(scenePath, opts = {}) {
     designSystem: resolvedSidecars.designSystem,
     camera: resolvedSidecars.camera,
     motion: resolvedSidecars.motion,
+    graph: resolvedSidecars.graph,
     compositor: resolvedSidecars.compositor,
     contentSvgXmlBySrc: options.contentSvgXmlBySrc ?? resolvedSidecars.contentSvgXmlBySrc ?? {},
   };
@@ -1990,6 +2032,7 @@ export async function captureSceneFrames(scenePath, opts = {}) {
       cameraSidecar: sidecars.camera,
       motionSidecar: sidecars.motion,
       contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
+      graphSidecar: sidecars.graph,
       compositorSidecar: sidecars.compositor,
     },
     async (cdp) => {
@@ -2551,6 +2594,8 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
     cameraPath: params?.cameraPath ?? opts?.cameraPath,
     motion: params?.motion ?? opts?.motion,
     motionPath: params?.motionPath ?? opts?.motionPath,
+    graph: params?.graph ?? opts?.graph,
+    graphPath: params?.graphPath ?? opts?.graphPath,
     compositor: params?.compositor ?? opts?.compositor,
     compositorPath: params?.compositorPath ?? opts?.compositorPath,
     deferNearClip: true,
@@ -2587,6 +2632,7 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
       designSystemSidecarSha256: sidecars.designSystemSha256 ?? null,
       cameraSidecarSha256: sidecars.cameraSha256 ?? null,
       motionSidecarSha256: sidecars.motionSha256 ?? null,
+      graphSidecarSha256: sidecars.graphSha256 ?? null,
       compositorSidecarSha256: sidecars.compositorSha256 ?? null,
       contentSvgXmlSha256: (() => {
         const map = sidecars.contentSvgXmlBySrc;
@@ -2935,6 +2981,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     cameraPath: options.cameraPath,
     motion: options.motion,
     motionPath: options.motionPath,
+    graph: options.graph,
+    graphPath: options.graphPath,
     compositor: options.compositor,
     compositorPath: options.compositorPath,
     deferNearClip: true,
@@ -2973,6 +3021,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
       designSystem: sidecars.designSystem,
       camera: sidecars.camera,
       motion: sidecars.motion,
+      graph: sidecars.graph,
       compositor: sidecars.compositor,
       contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
     });
@@ -2993,6 +3042,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
           cameraSidecar: sidecars.camera,
           motionSidecar: sidecars.motion,
           contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
+          graphSidecar: sidecars.graph,
           compositorSidecar: sidecars.compositor,
         },
         async (cdp) => {
@@ -3101,6 +3151,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
         cameraPath: options.cameraPath,
         motion: options.motion,
         motionPath: options.motionPath,
+        graph: options.graph,
+        graphPath: options.graphPath,
         compositor: options.compositor,
         compositorPath: options.compositorPath,
       },
@@ -3207,6 +3259,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
                 cameraSidecar: sidecars.camera,
                 motionSidecar: sidecars.motion,
                 contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
+                graphSidecar: sidecars.graph,
                 compositorSidecar: sidecars.compositor,
               },
               async (cdp) => {

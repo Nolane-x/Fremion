@@ -5299,6 +5299,7 @@ import * as PhysicalInteractionMod from '/src/primitives/physical-interaction.js
 import * as CharacterBehaviorMod from '/src/primitives/character-behavior.js';
 import * as CompositorPipelineMod from '/src/primitives/compositor-pipeline.js';
 import * as PlanarTrackerMod from '/src/primitives/planar-tracker.js';
+import * as ProceduralGraphNodeMod from '/src/primitives/procedural-graph-node.js';
 import * as SpringRibbonMod from '/src/primitives/spring-ribbon.js';
 import * as InkStrokeMod from '/src/primitives/ink-stroke.js';
 import * as TransformMatchingMathMod from '/src/primitives/transform-matching-math.js';
@@ -5376,6 +5377,10 @@ const { FORBIDDEN_GUARD_IDENTIFIERS, BLEND_TREE_TYPES, STATE_MACHINE_DEFAULTS, p
 const { RETARGET_MAX_KEYFRAMES, MEDIAPIPE_POSE_33_NAMES, DEFAULT_MEDIAPIPE_BONE_MAPPING, SAVITZKY_GOLAY_KERNELS, RETARGET_HARD_JOINT_LIMITS, RETARGET_DEFAULT_JOINT_CONSTRAINTS, clampPoseToHardLimits, filterOneEuroSeries, applySavitzkyGolay, fillOcclusionGaps, detectFootContactWindows, lockFootContacts, retargetLandmarksToPose, simplifyKeyframesDouglasPeucker, extractSilhouetteFeaturesFromRgba, retargetPoseStreamToMotion, retargetSilhouetteStreamToMotion } = MotionRetargeterMod;
 const { COMPOSITOR_BLEND_MODES, MATTE_MODES, MASK_FILL_RULES, GARBAGE_MASK_MODES, DEFAULT_COLOR_GRADE, DEFAULT_HALATION_CONFIG, DEFAULT_GRAIN_CONFIG, boxBlurAlphaFloat32, boxBlurRgbaUint8, rasterizeMaskContour, RotoscopeMask, compositeRgbaLayers, compositeFrameBuffer, gradeBufferLiftGammaGain, applyHalationPass, applyFilmGrainFromStage, renderToCanvasCtx, CompositorPipeline } = CompositorPipelineMod;
 const { toGrayscaleFloat32, buildGrayscalePyramid, computeNccScore, trackFeaturePoint, trackPlanarQuad, normalizePointsHartley2D, solveHomographyDLT, invertHomography3x3, projectPointHomography, estimateHomographyRansac, warpImageHomography, computeSubdividedQuadTriangles, warpQuadProjectiveCanvas, decomposeHomographyToCameraHint, exportMatchMoveToCameraSidecar } = PlanarTrackerMod;
+const { DEFAULT_GRAPH_OPERATORS, PROCEDURAL_GRAPH_NODE_RESERVED_PREFIX, createDefaultProceduralGraphOperators, ProceduralGraphNode, createProceduralGraphNode } = ProceduralGraphNodeMod;
+const { GRAPH_PORT_TYPES, GRAPH_SCHEMA_VERSION, GRAPH_LIMITS, isGraphTypeCompatible, validateProceduralGraphSpec, topologicalSortGraph, validateSubGraphAsset, instantiateSubGraph, ProceduralGraphEngine, createProceduralGraph } = ProceduralGraphMod;
+const { FLUID_CHECKPOINT_INTERVAL, FLUID_CHECKPOINT_BUDGET_BYTES, FLUID_DEFAULT_JACOBI_ITERS, FluidSim2D, createFluidSim2D } = FluidSim2DMod;
+const { computePolygonSignedArea, computePolygonCentroid, isPolygonConvex, clipPolygonHalfPlane, triangulatePolygonEarClip, ClothMesh2D, createClothMesh2D, SoftBody2D, createSoftBody2D, VoronoiFracture2D, createVoronoiFracture2D } = ClothSoftVoronoiMod;
 const { SpringRibbon, createVerletRibbon } = SpringRibbonMod;
 const { INK_MODES, computeVariableWidthStroke, InkStroke } = InkStrokeMod;
 const { autoInstrumentLatex, matchMathTokens, matchStructuralElements, TransformMatchingMath, MathDerivation, transformMatchingMath, indicatePart, circumscribePart } = TransformMatchingMathMod;
@@ -6130,6 +6135,9 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
   let motionSidecar = opts.motionSidecar !== undefined
     ? opts.motionSidecar
     : (opts.motion !== undefined ? opts.motion : undefined);
+  let graphSidecar = opts.graphSidecar !== undefined
+    ? opts.graphSidecar
+    : (opts.graph !== undefined ? opts.graph : undefined);
   let compositorSidecar = opts.compositorSidecar !== undefined
     ? opts.compositorSidecar
     : (opts.compositor !== undefined ? opts.compositor : undefined);
@@ -6148,6 +6156,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       designSystemSidecar,
       cameraSidecar,
       motionSidecar,
+      graphSidecar,
       compositorSidecar,
     ].some((v) => v === undefined || typeof v === 'string' || (v && typeof v === 'object'))
     || Boolean(
@@ -6158,6 +6167,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       || opts.designSystemPath
       || opts.cameraPath
       || opts.motionPath
+      || opts.graphPath
       || opts.compositorPath,
     )
   );
@@ -6179,6 +6189,8 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       cameraPath: opts.cameraPath,
       motion: motionSidecar,
       motionPath: opts.motionPath,
+      graph: graphSidecar,
+      graphPath: opts.graphPath,
       compositor: compositorSidecar,
       compositorPath: opts.compositorPath,
       deferNearClip: true,
@@ -6190,6 +6202,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
     designSystemSidecar = resolvedSidecars.designSystem;
     cameraSidecar = resolvedSidecars.camera;
     motionSidecar = resolvedSidecars.motion;
+    graphSidecar = resolvedSidecars.graph;
     compositorSidecar = resolvedSidecars.compositor;
     contentSvgXmlBySrc = {
       ...(resolvedSidecars.contentSvgXmlBySrc ?? {}),
@@ -6211,6 +6224,8 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       ['cameraPath', opts.cameraPath],
       ['motion', motionSidecar],
       ['motionPath', opts.motionPath],
+      ['graph', graphSidecar],
+      ['graphPath', opts.graphPath],
       ['compositor', compositorSidecar],
       ['compositorPath', opts.compositorPath],
     ]) {
@@ -6229,9 +6244,11 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       cameraSidecar,
       motionSidecar,
     ].some((v) => v && typeof v === 'object');
+    const hasInlineGraph = Boolean(graphSidecar && typeof graphSidecar === 'object');
     const hasInlineCompositor = Boolean(compositorSidecar && typeof compositorSidecar === 'object');
     const serverMod = hasInlineLayoutOrTimings ? await import('../studio/server.js') : null;
     const pipelineMod = hasInlinePipelineSidecars ? await import('../studio/w12/sidecars/sidecar-pipeline.js') : null;
+    const graphMod = hasInlineGraph ? await import('../studio/w12/sidecars/graph-sidecar.js') : null;
     const compositorMod = hasInlineCompositor ? await import('../studio/w12/sidecars/compositor-sidecar.js') : null;
 
     if (layoutSidecar === false || layoutSidecar === undefined || layoutSidecar === null) {
@@ -6288,6 +6305,14 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       motionSidecar = pipelineMod.validateMotionSidecar(motionSidecar);
     } else {
       throw new TypeError('runVisualAudit option "motion" must be a plain object, path string, or false');
+    }
+
+    if (graphSidecar === false || graphSidecar === undefined || graphSidecar === null) {
+      graphSidecar = null;
+    } else if (typeof graphSidecar === 'object' && !Array.isArray(graphSidecar)) {
+      graphSidecar = graphMod.validateGraphSidecar(graphSidecar);
+    } else {
+      throw new TypeError('runVisualAudit option "graph" must be a plain object, path string, or false');
     }
 
     if (compositorSidecar === false || compositorSidecar === undefined || compositorSidecar === null) {
@@ -6626,10 +6651,11 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
 
     // Setup Composition inside real Chrome DOM + preload scene-relevant fonts
     await evalInPage(async (inputProps, resolvedMeta, activeSidecarsInput) => {
-      const [{ Composition, normalizeSceneModule }, { auditSceneGeometry, auditVisualMomentum, auditSpatialPanWindows }, sidecarPipeline, compositorMod, sceneMod] = await Promise.all([
+      const [{ Composition, normalizeSceneModule }, { auditSceneGeometry, auditVisualMomentum, auditSpatialPanWindows }, sidecarPipeline, graphMod, compositorMod, sceneMod] = await Promise.all([
         import('/src/core/composition.js'),
         import('/src/qa/visual-auditor.js'),
         import('/src/studio/w12/sidecars/sidecar-pipeline.js'),
+        import('/src/studio/w12/sidecars/graph-sidecar.js'),
         import('/src/studio/w12/sidecars/compositor-sidecar.js'),
         import('/__audit_scene.js'),
       ]);
@@ -6666,6 +6692,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
           sceneFps: comp.fps,
           comp,
           compCtx: ctx,
+          applyGraph: graphMod.applyGraphSidecar,
           applyCompositor: compositorMod.applyCompositorSidecar,
           validate: false,
         });
@@ -6682,6 +6709,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
             sceneFps: comp.fps,
             comp,
             compCtx: ctx,
+            applyGraph: graphMod.applyGraphSidecar,
             applyCompositor: compositorMod.applyCompositorSidecar,
             validate: false,
           });
@@ -6694,9 +6722,11 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
         comp,
         compCtx: ctx,
         renderGate: ctx.renderGate,
+        applyGraph: graphMod.applyGraphSidecar,
         applyCompositor: compositorMod.applyCompositorSidecar,
         svgXmlBySrc: activeSidecars.contentSvgXmlBySrc || {},
         validate: false,
+        skipDynamic: true,
       });
 
       const CANVAS_TEXT_TYPES = new Set([
@@ -6835,6 +6865,7 @@ export async function runVisualAudit(sceneOrPath, options = {}) {
       designSystem: designSystemSidecar ?? null,
       camera: cameraSidecar ?? null,
       motion: motionSidecar ?? null,
+      graph: graphSidecar ?? null,
       compositor: compositorSidecar ?? null,
       contentSvgXmlBySrc: contentSvgXmlBySrc ?? {},
     });

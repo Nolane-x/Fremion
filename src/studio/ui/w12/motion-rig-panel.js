@@ -2122,6 +2122,17 @@ export class MotionRigPanelController {
     badgeRow.appendChild(el('span', 'fm-w12-motion-empty', { text: t('w12.motion.w13Desc') }));
     container.appendChild(badgeRow);
 
+    const summaryBar = el('div', 'fm-w13-motion-summary-bar', { id: 'w13-motion-summary-bar' });
+    const sumSpaceEl = el('span', '', { id: 'w13-motion-sum-space' });
+    const sumSmEl = el('span', '', { id: 'w13-motion-sum-sm' });
+    const sumBehEl = el('span', '', { id: 'w13-motion-sum-behavior' });
+    const sumPhysEl = el('span', '', { id: 'w13-motion-sum-physics' });
+    summaryBar.appendChild(sumSpaceEl);
+    summaryBar.appendChild(sumSmEl);
+    summaryBar.appendChild(sumBehEl);
+    summaryBar.appendChild(sumPhysEl);
+    container.appendChild(summaryBar);
+
     const set = el('fieldset', 'fm-w12-motion-fieldset');
     set.appendChild(el('legend', 'fm-w12-motion-legend', { text: t('w12.motion.w13SeamsLegend') }));
 
@@ -2144,6 +2155,32 @@ export class MotionRigPanelController {
         };
     this._w13Draft = draft;
 
+    const refreshW13Summary = () => {
+      sumSpaceEl.textContent = t('w13.motion.summarySpace', { space: String(draft.space || '2d').toUpperCase() });
+      const rawSm = String(draft.smText || '').trim();
+      if (!rawSm) {
+        sumSmEl.textContent = t('w13.motion.summarySmNone');
+        delete sumSmEl.dataset.invalid;
+      } else {
+        try {
+          const parsed = JSON.parse(rawSm);
+          const sc = Array.isArray(parsed?.states) ? parsed.states.length : 0;
+          const tc = Array.isArray(parsed?.transitions) ? parsed.transitions.length : 0;
+          sumSmEl.textContent = t('w13.motion.summarySm', { states: sc, transitions: tc });
+          delete sumSmEl.dataset.invalid;
+        } catch {
+          sumSmEl.textContent = t('w13.motion.summarySmInvalid');
+          sumSmEl.dataset.invalid = 'true';
+        }
+      }
+      sumBehEl.textContent = t('w13.motion.summaryBehavior', {
+        mood: String(draft.mood || 'neutral').trim() || 'neutral',
+        energy: draft.energy !== '' && Number.isFinite(Number(draft.energy)) ? Number(draft.energy) : 0.5,
+      });
+      sumPhysEl.textContent = t('w13.motion.summaryPhysics', { count: draft.physList.length });
+    };
+    refreshW13Summary();
+
     const spaceWrap = el('div', 'fm-w12-motion-field');
     spaceWrap.appendChild(el('label', 'fm-w12-motion-lbl', { for: 'w12-motion-space', text: t('w12.motion.spaceLabel') }));
     const spaceSel = el('select', 'fm-w12-lib-input', { id: 'w12-motion-space' });
@@ -2152,7 +2189,7 @@ export class MotionRigPanelController {
       if (s === draft.space) o.selected = true;
       spaceSel.appendChild(o);
     }
-    spaceSel.addEventListener('change', () => { draft.space = spaceSel.value; });
+    spaceSel.addEventListener('change', () => { draft.space = spaceSel.value; refreshW13Summary(); });
     spaceWrap.appendChild(spaceSel);
 
     const retWrap = el('div', 'fm-w12-motion-grid2');
@@ -2184,7 +2221,7 @@ export class MotionRigPanelController {
     const moodBox = el('div', 'fm-w12-motion-field');
     moodBox.appendChild(el('label', 'fm-w12-motion-lbl', { for: 'w12-motion-beh-mood', text: t('w12.motion.behaviorMood') }));
     const moodIn = el('input', 'fm-w12-lib-input', { id: 'w12-motion-beh-mood', type: 'text', placeholder: t('w12.motion.behaviorMood'), value: draft.mood });
-    moodIn.addEventListener('input', () => { draft.mood = moodIn.value; });
+    moodIn.addEventListener('input', () => { draft.mood = moodIn.value; refreshW13Summary(); });
     moodBox.appendChild(moodIn);
 
     const focusBox = el('div', 'fm-w12-motion-field');
@@ -2198,6 +2235,7 @@ export class MotionRigPanelController {
     const energyIn = el('input', 'fm-w12-lib-input', { id: 'w12-motion-beh-energy', type: 'number', min: '0', max: '1', step: '0.05', value: String(draft.energy) });
     energyIn.addEventListener('input', () => {
       if (energyIn.value !== '') draft.energy = energyIn.value;
+      refreshW13Summary();
     });
     energyBox.appendChild(energyIn);
     behWrap.appendChild(moodBox);
@@ -2216,7 +2254,7 @@ export class MotionRigPanelController {
     const smLabel = el('label', 'fm-w12-motion-lbl', { for: 'w12-motion-sm-json', text: t('w12.motion.stateMachineLabel') });
     const smArea = el('textarea', 'fm-w12-lib-input fm-w12-motion-textarea fm-w12-motion-mono', { id: 'w12-motion-sm-json', rows: '4' });
     smArea.value = draft.smText;
-    smArea.addEventListener('input', () => { draft.smText = smArea.value; });
+    smArea.addEventListener('input', () => { draft.smText = smArea.value; refreshW13Summary(); });
 
     // Physics bindings editor (keeps unsaved Wave 13 draft intact!)
     const physRow = el('div', 'fm-w12-motion-grid3');
@@ -2257,6 +2295,7 @@ export class MotionRigPanelController {
         row.appendChild(remBtn);
         physListEl.appendChild(row);
       });
+      refreshW13Summary();
     };
     addPhysBtn.addEventListener('click', () => {
       const targetId = targetIn.value.trim();

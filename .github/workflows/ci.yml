@@ -420,8 +420,8 @@ jobs:
               queue.push(target);
             }
           }
-          if (visited.size < 101) {
-            throw new Error(`Expected >= 101 modules in src/index.js static graph, found ${visited.size}`);
+          if (visited.size < 102) {
+            throw new Error(`Expected >= 102 modules in src/index.js static graph, found ${visited.size}`);
           }
 
           // 3. Zero personal Windows/POSIX home path leaks across tracked source/config/docs/tests
@@ -578,7 +578,8 @@ jobs:
             test/w13m4.video-to-motion.test.js \
             test/w13m5.locomotion-choreography.test.js \
             test/w13m6.compositor-tracker.test.js \
-            test/w13m7.procedural-graph-sims.test.js
+            test/w13m7.procedural-graph-sims.test.js \
+            test/w13m8.graph-node-studio-ui.test.js
 
   linux-integration:
     name: Linux Chrome + FFmpeg Integration (ubuntu-latest / Node 22)
@@ -667,7 +668,8 @@ jobs:
             test/w12_5.studio-ux-overhaul.test.js \
             test/w13m2.character-rig-3d.integration.test.js \
             test/w13m4.video-to-motion.integration.test.js \
-            test/w13m6.compositor-tracker.integration.test.js
+            test/w13m6.compositor-tracker.integration.test.js \
+            test/w13m8.studio-wave13-ui.integration.test.js
 
   windows-desktop:
     name: Windows Desktop Studio EXE (windows-latest / Node 22)

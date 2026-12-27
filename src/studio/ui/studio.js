@@ -52,8 +52,15 @@ import { DesignSystemPanelController } from '/w12/design-system-panel.js';
 import { CameraPanelController } from '/w12/camera-panel.js';
 import { MotionRigPanelController } from '/w12/motion-rig-panel.js';
 import { RenderQueuePanelController } from '/w12/render-queue-panel.js';
+import { VfxGraphPanelController } from '/w12/vfx-graph-panel.js';
 import { DockLayoutManager } from '/w12/dock-layout-manager.js';
 import { applyDesignSystemSidecar } from '/src/studio/w12/sidecars/design-tokens-eval.js';
+import { applyCompositorSidecar } from '/src/studio/w12/sidecars/compositor-sidecar.js';
+import { applyGraphSidecar } from '/src/studio/w12/sidecars/graph-sidecar.js';
+import {
+  applyAllSidecarsToScene,
+  evaluateSidecarsAtFrame,
+} from '/src/studio/w12/sidecars/sidecar-pipeline.js';
 import {
   analyzeNodeEditability,
   applyContentSidecar,
@@ -341,6 +348,7 @@ const state = {
   designSystemDoc: null,
   cameraPanel: null,
   motionPanel: null,
+  vfxGraphPanel: null,
   renderQueuePanel: null,
   dockLayout: null,
   lastSnappedDragPatch: null,
@@ -2341,13 +2349,58 @@ function renderCurrentFrame() {
   applyTrackerOverridesAndReevaluate(frame, t);
   applyCamera3dOverrides(state.compCtx.stage, frame, t);
   state.motionPanel?.applyAtFrame?.(frame);
+  const rawGraphDoc = state.vfxGraphPanel?.getGraphDoc?.() ?? null;
+  const rawCompDoc = state.vfxGraphPanel?.getCompositorDoc?.() ?? null;
+  const hadGraphState = Boolean(state.compCtx.stage._graphState);
+  const hadCompState = Boolean(state.compCtx.stage._compositorState);
+  const activeGraphDoc = rawGraphDoc && (rawGraphDoc.enabled || hadGraphState) ? rawGraphDoc : null;
+  const activeCompDoc = rawCompDoc && (rawCompDoc.enabled || hadCompState) ? rawCompDoc : null;
+  if (activeGraphDoc) {
+    evaluateSidecarsAtFrame(state.compCtx.stage, state.compCtx.timeline, {
+      graph: activeGraphDoc,
+    }, frame, {
+      sceneFps: fps,
+      comp: state.comp,
+      compCtx: state.compCtx,
+      applyGraph: applyGraphSidecar,
+      validate: false,
+    });
+    if (!rawGraphDoc.enabled && hadGraphState) {
+      delete state.compCtx.stage._graphState;
+    }
+  }
   state.cameraPanel?.applyAtFrame?.(frame, state.comp, state.compCtx, {
     afterRestore: () => {
       applyTrackerOverridesAndReevaluate(frame, t);
       applyCamera3dOverrides(state.compCtx.stage, frame, t);
       state.motionPanel?.applyAtFrame?.(frame);
+      if (rawGraphDoc?.enabled) {
+        evaluateSidecarsAtFrame(state.compCtx.stage, state.compCtx.timeline, {
+          graph: rawGraphDoc,
+        }, frame, {
+          sceneFps: fps,
+          comp: state.comp,
+          compCtx: state.compCtx,
+          applyGraph: applyGraphSidecar,
+          validate: false,
+        });
+      }
     },
   });
+  if (activeCompDoc) {
+    evaluateSidecarsAtFrame(state.compCtx.stage, state.compCtx.timeline, {
+      compositor: activeCompDoc,
+    }, frame, {
+      sceneFps: fps,
+      comp: state.comp,
+      compCtx: state.compCtx,
+      applyCompositor: applyCompositorSidecar,
+      validate: false,
+    });
+    if (!rawCompDoc.enabled && hadCompState) {
+      delete state.compCtx.stage._compositorState;
+    }
+  }
   applyCharacterOverrides();
   applyProxyCanvasDimensions();
   canvasCtx.save();
@@ -3082,6 +3135,7 @@ function setRightTab(tabName) {
   const valid = new Set(['inspector', 'collab', 'qa']);
   const next = valid.has(tabName) ? tabName : 'inspector';
   state.activeRightTab = next;
+  state.vfxGraphPanel?.hide?.();
   if (!state.rightDockOpen) {
     setRightDockOpen(true);
   }
@@ -3260,6 +3314,7 @@ function updateLanguageUi() {
   state.designSystemPanel?.refreshLanguage?.();
   state.cameraPanel?.refreshLanguage?.();
   state.motionPanel?.refreshLanguage?.();
+  state.vfxGraphPanel?.refreshLanguage?.();
   state.renderQueuePanel?.refreshLanguage?.();
   state.dockLayout?.refreshLanguage?.();
   if (state.projectHub) {
@@ -3666,6 +3721,20 @@ function buildPaletteCommands() {
       label: t('cmd.tabQa'),
       keywords: buildBilingualKeywords('cmd.tabQa', 'qa export tab'),
       run: () => setRightTab('qa'),
+    },
+    {
+      id: 'w13-open-compositor',
+      groupLabel: gCollab,
+      label: t('cmd.openVfxPanel'),
+      keywords: buildBilingualKeywords('cmd.openVfxPanel', 'vfx compositor lift gamma gain halation grain wave13'),
+      run: () => state.vfxGraphPanel?.open?.('compositor'),
+    },
+    {
+      id: 'w13-open-graph',
+      groupLabel: gCollab,
+      label: t('cmd.openGraphPanel'),
+      keywords: buildBilingualKeywords('cmd.openGraphPanel', 'procedural graph dag fluid cloth voronoi wave13'),
+      run: () => state.vfxGraphPanel?.open?.('graph'),
     },
     {
       id: 'toggle-pin-mode',
@@ -4423,6 +4492,7 @@ async function _loadActiveSceneImpl({ preserveFrame = true } = {}) {
   if (sceneChanged) {
     state.cameraPanel?.resetForSceneSwitch?.();
     state.motionPanel?.resetForSceneSwitch?.();
+    state.vfxGraphPanel?.resetForSceneSwitch?.();
   }
   renderMarkers();
   renderCurrentFrame();
@@ -4465,6 +4535,7 @@ async function _loadActiveSceneImpl({ preserveFrame = true } = {}) {
     state.designSystemPanel?.load?.().catch(() => {}),
     state.cameraPanel?.load?.().catch(() => {}),
     state.motionPanel?.load?.().catch(() => {}),
+    state.vfxGraphPanel?.load?.().catch(() => {}),
     state.dockLayout?.load?.().catch(() => {}),
   ]);
   if (loadSeq !== state.loadSeq) return;
@@ -4506,17 +4577,32 @@ function applyTimelineMetaUpdate(meta) {
     if (meta.version !== state.lastLocalCommitVersion) {
       if (nextSidecar && state.baseTimingsSnapshot && typeof tl.restoreTimingSnapshot === 'function') {
         tl.restoreTimingSnapshot(state.baseTimingsSnapshot);
-        tl.loadTimings(clonePlainJson(nextSidecar));
-        if (state.contentSidecar && state.compCtx?.stage) {
-          applyContentSidecar(state.compCtx.stage, tl, state.contentSidecar, {
-            svgXmlBySrc: state.contentSvgXmlBySrc ?? {},
+        if (state.compCtx?.stage) {
+          const gDoc = state.vfxGraphPanel?.getGraphDoc?.() ?? null;
+          const cDoc = state.vfxGraphPanel?.getCompositorDoc?.() ?? null;
+          applyAllSidecarsToScene(state.compCtx.stage, tl, {
+            timings: clonePlainJson(nextSidecar),
+            content: state.contentSidecar ?? null,
+            designSystem: state.designSystemDoc ?? null,
+            layout: state.layoutSidecar ?? null,
+            graph: gDoc && (gDoc.enabled || state.compCtx.stage._graphState) ? gDoc : null,
+            compositor: cDoc && (cDoc.enabled || state.compCtx.stage._compositorState) ? cDoc : null,
+            contentSvgXmlBySrc: state.contentSvgXmlBySrc ?? {},
+          }, {
+            frame: state.currentFrame,
+            sceneFps: state.fps,
+            applyGraph: applyGraphSidecar,
+            applyCompositor: applyCompositorSidecar,
+            validate: false,
           });
-        }
-        if (state.designSystemDoc && state.compCtx?.stage) {
-          applyDesignSystemSidecar(state.compCtx.stage, state.designSystemDoc);
-        }
-        if (state.layoutSidecar && state.compCtx?.stage) {
-          applyLayoutToStage(state.compCtx.stage, tl, state.layoutSidecar);
+          if (gDoc && !gDoc.enabled && state.compCtx.stage._graphState) {
+            delete state.compCtx.stage._graphState;
+          }
+          if (cDoc && !cDoc.enabled && state.compCtx.stage._compositorState) {
+            delete state.compCtx.stage._compositorState;
+          }
+        } else {
+          tl.loadTimings(clonePlainJson(nextSidecar));
         }
         state.objectWorkspace?.applyNodeStatesToStage?.();
         tl.bake();
@@ -6913,6 +6999,32 @@ function initStudioControllers() {
     });
   }
 
+  if (!state.vfxGraphPanel) {
+    state.vfxGraphPanel = new VfxGraphPanelController({
+      panelRegistry: state.panelRegistry,
+      buildHeaders: buildCreatorHeaders,
+      getStage: () => state.compCtx?.stage ?? null,
+      getCurrentFrame: () => state.currentFrame,
+      onBeforeOpen: () => {
+        if (state.workspaceMode !== 'stage') setWorkspaceMode('stage');
+        if (!state.rightDockOpen) setRightDockOpen(true);
+        for (const btn of document.querySelectorAll('[data-right-tab]')) {
+          btn.classList.remove('is-active');
+          btn.setAttribute('aria-selected', 'false');
+          btn.setAttribute('tabindex', '-1');
+        }
+        if (dom.rightPanelInspector) dom.rightPanelInspector.hidden = true;
+        if (dom.rightPanelCollab) dom.rightPanelCollab.hidden = true;
+        if (dom.rightPanelQa) dom.rightPanelQa.hidden = true;
+      },
+      onClose: () => {
+        setRightTab(state.activeRightTab || 'inspector');
+      },
+      onChanged: () => renderCurrentFrame(),
+      onStatus: (msg, severity) => setStatus(msg, severity === 'error'),
+    });
+  }
+
   if (!state.renderQueuePanel) {
     state.renderQueuePanel = new RenderQueuePanelController({
       buildHeaders: buildCreatorHeaders,
@@ -8219,6 +8331,12 @@ function bindEvents() {
   es.addEventListener('motion-updated', () => {
     state.motionPanel?.handleServerUpdate?.();
   });
+  es.addEventListener('compositor-updated', () => {
+    state.vfxGraphPanel?.handleServerUpdate?.('compositor');
+  });
+  es.addEventListener('graph-updated', () => {
+    state.vfxGraphPanel?.handleServerUpdate?.('graph');
+  });
   es.addEventListener('render-queue-updated', (ev) => {
     let info = null;
     try { info = JSON.parse(ev.data || '{}'); } catch { info = null; }
@@ -8336,6 +8454,10 @@ function bindEvents() {
     if (state.motionPanel) {
       state.motionPanel.dispose();
       state.motionPanel = null;
+    }
+    if (state.vfxGraphPanel) {
+      state.vfxGraphPanel.dispose();
+      state.vfxGraphPanel = null;
     }
     if (state.renderQueuePanel) {
       state.renderQueuePanel.dispose();

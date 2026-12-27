@@ -69,6 +69,7 @@ export * from './primitives/physical-interaction.js';
 export * from './primitives/character-behavior.js';
 export * from './primitives/compositor-pipeline.js';
 export * from './primitives/planar-tracker.js';
+export * from './primitives/procedural-graph-node.js';
 export * from './primitives/ink-stroke.js';
 export * from './primitives/transform-matching-math.js';
 export * from './primitives/code-block.js';
