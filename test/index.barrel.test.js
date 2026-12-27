@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 97 M2-M5 + Wave 2-13 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 100 M2-M5 + Wave 2-13 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,7 +53,7 @@ test('src/index.js re-exports every public named symbol from all 97 M2-M5 + Wave
     }
   }
 
-  assert.equal(moduleCount, 97, `Expected 97 modules across M2-M5 and Wave 2-13, found ${moduleCount}`);
+  assert.equal(moduleCount, 100, `Expected 100 modules across M2-M5 and Wave 2-13, found ${moduleCount}`);
   assert.ok(expectedExports.size >= 200, `Expected >= 200 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
@@ -163,6 +163,15 @@ test('src/index.js re-exports every public named symbol from all 97 M2-M5 + Wave
     'projectPointHomography', 'estimateHomographyRansac', 'warpImageHomography',
     'computeSubdividedQuadTriangles', 'warpQuadProjectiveCanvas',
     'decomposeHomographyToCameraHint', 'exportMatchMoveToCameraSidecar',
+    'GRAPH_PORT_TYPES', 'GRAPH_SCHEMA_VERSION', 'GRAPH_LIMITS',
+    'isGraphTypeCompatible', 'validateProceduralGraphSpec', 'topologicalSortGraph',
+    'validateSubGraphAsset', 'instantiateSubGraph', 'ProceduralGraphEngine', 'createProceduralGraph',
+    'FLUID_CHECKPOINT_INTERVAL', 'FLUID_CHECKPOINT_BUDGET_BYTES', 'FLUID_DEFAULT_JACOBI_ITERS',
+    'FluidSim2D', 'createFluidSim2D',
+    'computePolygonSignedArea', 'computePolygonCentroid', 'isPolygonConvex',
+    'clipPolygonHalfPlane', 'triangulatePolygonEarClip',
+    'ClothMesh2D', 'createClothMesh2D', 'SoftBody2D', 'createSoftBody2D',
+    'VoronoiFracture2D', 'createVoronoiFracture2D',
     'SpringRibbon', 'createVerletRibbon',
     'INK_MODES', 'computeVariableWidthStroke', 'InkStroke',
     'autoInstrumentLatex', 'matchMathTokens', 'matchStructuralElements', 'TransformMatchingMath', 'MathDerivation', 'transformMatchingMath', 'indicatePart', 'circumscribePart',
@@ -255,7 +264,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 98, `Expected >= 98 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 101, `Expected >= 101 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {

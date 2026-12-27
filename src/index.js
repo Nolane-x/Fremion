@@ -27,6 +27,7 @@ export * from './core/animation.js';
 export * from './core/scene.js';
 export * from './core/asset-registry.js';
 export * from './core/plugin-registry.js';
+export * from './core/procedural-graph.js';
 
 // Pre-Baked Simulation Engine (W5-M2)
 export * from './sim/sim-trace.js';
@@ -34,6 +35,8 @@ export * from './sim/physics-world-2d.js';
 export * from './sim/agent-sim-2d.js';
 export * from './sim/algo-trace.js';
 export * from './sim/neural-net-viz.js';
+export * from './sim/fluid-sim-2d.js';
+export * from './sim/cloth-soft-voronoi.js';
 
 // Visual Primitives & Kinetic FX (M3A + M3B)
 export * from './primitives/vector-path.js';

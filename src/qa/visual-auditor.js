@@ -5326,6 +5326,7 @@ import * as GeoTopoMod from '/src/primitives/geo-topo.js';
 import * as GeoProjectionsMod from '/src/primitives/geo-projections.js';
 import * as GeoMap2DMod from '/src/primitives/geo-map-2d.js';
 import * as AssetRegistryMod from '/src/core/asset-registry.js';
+import * as ProceduralGraphMod from '/src/core/procedural-graph.js';
 import * as AmbientScoreMod from '/src/audio/ambient-score.js';
 import * as VoiceoverAdapterMod from '/src/audio/voiceover-adapter.js';
 import * as SimTraceMod from '/src/sim/sim-trace.js';
@@ -5333,6 +5334,8 @@ import * as PhysicsWorld2DMod from '/src/sim/physics-world-2d.js';
 import * as AgentSim2DMod from '/src/sim/agent-sim-2d.js';
 import * as AlgoTraceMod from '/src/sim/algo-trace.js';
 import * as NeuralNetVizMod from '/src/sim/neural-net-viz.js';
+import * as FluidSim2DMod from '/src/sim/fluid-sim-2d.js';
+import * as ClothSoftVoronoiMod from '/src/sim/cloth-soft-voronoi.js';
 ${includeSpatialWorld ? "import * as SpatialWorldMod from '/src/director/spatial-world.js';" : 'const SpatialWorldMod = {};'}
 import * as ChoreographyDirectorMod from '/src/director/choreography-director.js';
 
