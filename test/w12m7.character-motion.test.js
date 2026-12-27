@@ -1,5 +1,5 @@
 /**
- * W12-M7 (ADR-061): Unit, Security, Store, Route Auth, Cache Key & MCP 8/34 tests
+ * W12-M7 (ADR-061): Unit, Security, Store, Route Auth, Cache Key & MCP 10/46 tests
  * for System 4 — Character Motion Designer (`fremion.motion/v2`).
  *
  * CI job: `unit-matrix` (pure Node, ZERO Chrome/FFmpeg/startStudioServer).
@@ -503,8 +503,8 @@ describe('W12-M7: MotionSidecarStore, path-guard, Suppression, Auth & Cache Key'
 });
 
 describe('W12-M7: MCP 10 Resources / 46 Tools Character Motion Contract', () => {
-  it('exposes fremion://character-motion (10 resources) and 6 studio_character_* tools (46 tools) with version 1.12.1', async () => {
-    assert.equal(MCP_SERVER_INFO.version, '1.12.1');
+  it('exposes fremion://character-motion (10 resources) and 6 studio_character_* tools (46 tools) with version 1.13.0', async () => {
+    assert.equal(MCP_SERVER_INFO.version, '1.13.0');
     assert.equal(MCP_RESOURCES.length, 10);
     assert.ok(MCP_RESOURCES.some((r) => r.uri === 'fremion://character-motion'));
     assert.equal(MCP_TOOLS.length, 46);

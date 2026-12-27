@@ -1,0 +1,45 @@
+{
+  "schema": "fremion.compositor/v1",
+  "seq": 1,
+  "enabled": true,
+  "layers": [
+    {
+      "id": "stage_main",
+      "name": "Sân khấu chính Obsidian",
+      "kind": "stage",
+      "enabled": true,
+      "startFrame": 0,
+      "endFrame": 1199,
+      "opacity": 1,
+      "blendMode": "normal",
+      "matteMode": "none",
+      "premultiplied": false,
+      "zIndex": 0
+    }
+  ],
+  "masks": [],
+  "tracks": [],
+  "colorGrade": {
+    "enabled": true,
+    "lift": [0, 0, 0],
+    "gamma": [1, 1, 1],
+    "gain": [1, 1, 1],
+    "saturation": 1
+  },
+  "halation": {
+    "enabled": true,
+    "threshold": 0.85,
+    "radius": 4,
+    "intensity": 0.14,
+    "passes": 2,
+    "tint": [0.92, 0.72, 0.35]
+  },
+  "grain": {
+    "enabled": true,
+    "opacity": 0.02,
+    "grainFps": 24,
+    "grainPhase": 0,
+    "grainSize": 128,
+    "seed": 202613
+  }
+}

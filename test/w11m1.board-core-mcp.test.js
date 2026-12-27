@@ -1521,8 +1521,8 @@ describe('W11-M1: Studio HTTP Board REST/SSE Endpoints & Auth', () => {
 });
 
 describe('W11-M1: MCP Server (`10` resources, `46` tools, storyboard + project + character motion + compositor + graph tools)', () => {
-  it('exposes fremion://board, fremion://projects, fremion://character-motion, fremion://compositor & fremion://graph (10 resources) and 46 tools with version 1.12.1, handling live stdio + mock PNG image block', async () => {
-    assert.equal(MCP_SERVER_INFO.version, '1.12.1');
+  it('exposes fremion://board, fremion://projects, fremion://character-motion, fremion://compositor & fremion://graph (10 resources) and 46 tools with version 1.13.0, handling live stdio + mock PNG image block', async () => {
+    assert.equal(MCP_SERVER_INFO.version, '1.13.0');
     assert.equal(MCP_RESOURCES.length, 10);
     assert.ok(MCP_RESOURCES.some((r) => r.uri === 'fremion://board'));
     assert.ok(MCP_RESOURCES.some((r) => r.uri === 'fremion://projects'));

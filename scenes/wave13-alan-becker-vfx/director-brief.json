@@ -1,0 +1,101 @@
+{
+  "id": "wave13-alan-becker-vfx",
+  "title": "Fremion Wave 13 · Alan Becker 2D+3D, State Machine & VFX Graph",
+  "language": "vi",
+  "domain": "character-vfx-showcase",
+  "fps": 60,
+  "width": 1920,
+  "height": 1080,
+  "durationSec": 20,
+  "totalDurationSec": 20,
+  "hookParadox": "Làm thế nào một engine JavaScript thuần túy không WebGL, không Python, không ML runtime hợp nhất được nhân vật 2D↔3D, máy trạng thái, ném bóng vật lý, retarget, match-move và đồ thị VFX tất định ở 1080p60?",
+  "accentBudget": [
+    "#EAB308",
+    "#60A5FA"
+  ],
+  "chapters": [
+    {
+      "id": "ch_01",
+      "title": "I. Thế Giới 2D↔3D",
+      "startSec": 0
+    },
+    {
+      "id": "ch_02",
+      "title": "II. Máy Trạng Thái & Tương Tác",
+      "startSec": 6.5
+    },
+    {
+      "id": "ch_03",
+      "title": "III. VFX Graph & Vĩ Thanh",
+      "startSec": 13.5
+    }
+  ],
+  "beats": [
+    {
+      "id": "beat_01",
+      "chapter": "ch_01",
+      "start": 0.4,
+      "end": 3.3,
+      "narration": "Nhân vật Alan Becker biến hình mượt từ phẳng hai chiều sang khối ba chiều thuần Canvas2D.",
+      "visualIntent": "Act 1 CharacterRig3D inside Viewport3D morphing spaceBlend 0 to 1 across Mesh3D depth pillar",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "push",
+      "sfx": ["whoosh"]
+    },
+    {
+      "id": "beat_02",
+      "chapter": "ch_01",
+      "start": 3.4,
+      "end": 6.2,
+      "narration": "Pha bước đi theo độ dài cung khóa chân chống trượt kèm ánh nhìn và Foley.",
+      "visualIntent": "ProceduralLocomotion phi(s)=s/strideLength with footLock and CharacterBehavior gaze tracking",
+      "camera": { "x": 0, "y": 0, "zoom": 1.015 },
+      "cameraMotion": "pan",
+      "sfx": ["tick"]
+    },
+    {
+      "id": "beat_03",
+      "chapter": "ch_02",
+      "start": 6.8,
+      "end": 10.0,
+      "narration": "Máy trạng thái không dùng eval kiểm soát guard AST, cây trộn và lớp xương thân trên.",
+      "visualIntent": "Act 2 MotionStateMachine with zero-eval guard AST, 1D blend tree, and STICK_BONE_GROUPS upperBody layer",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "push",
+      "sfx": ["chime"]
+    },
+    {
+      "id": "beat_04",
+      "chapter": "ch_02",
+      "start": 10.1,
+      "end": 13.2,
+      "narration": "Quả cầu rời tay theo quỹ đạo đạn đạo, nối hai diễn viên với stereo.",
+      "visualIntent": "PropGripTimeline grab-throw-release ballistic arc, PhysicsBindingSolver spring, and ChoreographyDirector",
+      "camera": { "x": 0, "y": 0, "zoom": 1.012 },
+      "cameraMotion": "pan",
+      "sfx": ["whoosh", "impact"]
+    },
+    {
+      "id": "beat_05",
+      "chapter": "ch_03",
+      "start": 13.7,
+      "end": 17.3,
+      "narration": "Đồ thị thủ tục hội tụ dòng chảy, vải, thể mềm và phá vỡ Voronoi tất định.",
+      "visualIntent": "Act 3 ProceduralGraphNode (FluidSim2D transparentBg + waveSine DAG edge, ClothMesh2D, SoftBody2D, VoronoiFracture2D) + MotionRetargeter summary + PlanarTracker.trackPlanarQuad & exportMatchMoveToCameraSidecar",
+      "camera": { "x": 0, "y": 0, "zoom": 1.01 },
+      "cameraMotion": "push",
+      "sfx": ["impact", "chime"]
+    },
+    {
+      "id": "beat_06",
+      "chapter": "ch_03",
+      "start": 17.7,
+      "end": 19.6,
+      "narration": "Fremion Wave 13 — một trăm lẻ một mô-đun thuần JS 1080p60.",
+      "visualIntent": "Obsidian editorial finale card and graceful broadcast fade-out",
+      "camera": { "x": 0, "y": 0, "zoom": 1 },
+      "cameraMotion": "hold",
+      "sfx": ["chime"]
+    }
+  ]
+}

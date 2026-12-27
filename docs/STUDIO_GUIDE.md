@@ -87,7 +87,7 @@ Xuất ra `dist/release/` (untracked trong git):
 
 ## 2. Kết Nối Tác Tử AI Qua MCP (`fremion mcp`)
 
-Fremion Studio tích hợp sẵn máy chủ **Model Context Protocol (MCP)** chạy qua `stdio` JSON-RPC 2.0 (zero external dependencies) phiên bản **`1.12.1`** với **34 công cụ** và **8 tài nguyên** (`fremion://scene`, `fremion://collab/state`, `fremion://collab/annotations`, `fremion://collab/proposals`, `fremion://assets`, `fremion://board`, `fremion://projects`, `fremion://character-motion`).
+Fremion Studio tích hợp sẵn máy chủ **Model Context Protocol (MCP)** chạy qua `stdio` JSON-RPC 2.0 (zero external dependencies) phiên bản **`1.13.0`** với **46 công cụ** và **10 tài nguyên** (`fremion://scene`, `fremion://collab/state`, `fremion://collab/annotations`, `fremion://collab/proposals`, `fremion://assets`, `fremion://board`, `fremion://projects`, `fremion://character-motion`, `fremion://compositor`, `fremion://graph`).
 
 > **Mẹo nhanh / Quick Copy:** Mở tab **Cộng tác AI (`AI Co-Op`)** trong Studio và nhấn nút **Sao chép cấu hình MCP (`Copy MCP Config`)** để lấy JSON sẵn có cho phiên Studio đang mở.
 
@@ -133,7 +133,7 @@ Hoặc dùng CLI subcommand (hữu ích khi `fremion` đã được link trên `
 
 Khi Studio chạy, phiên làm việc được đăng ký vào `~/.fremion/studio-sessions.json` (quyền `0o600` trên POSIX). `fremion-mcp.js` tự động tìm phiên đang hoạt động và xác thực bằng `x-fremion-agent-token` trên loopback `127.0.0.1`. Có thể chỉ định tường minh bằng `--url <url> --agent-token <token>`.
 
-### 2.3 Danh sách 34 công cụ MCP (`v1.12.1`)
+### 2.3 Danh sách 46 công cụ MCP (`v1.13.0`)
 
 - **Quan sát & điều khiển:** `studio_status`, `studio_get_scene`, `studio_seek_frame`, `studio_capture_frame`
 - **Cộng tác & ghi chú:** `studio_get_collab_state`, `studio_list_annotations`, `studio_add_annotation`, `studio_update_annotation`, `studio_reply_annotation`, `studio_post_message`, `studio_set_presence`
@@ -142,6 +142,9 @@ Khi Studio chạy, phiên làm việc được đăng ký vào `~/.fremion/studi
 - **Bảng vẽ Storyboard (Wave 11 / `fremion://board`):** `studio_board_get`, `studio_board_draw`, `studio_board_capture_png`, `studio_board_compile`
 - **Quản lý Dự án (Wave 12 / `fremion://projects`):** `studio_project_list`, `studio_project_create`, `studio_project_open`, `studio_project_checkpoint`, `studio_project_integrity`, `studio_project_package`
 - **Hoạt ảnh Nhân vật (Wave 12 / `fremion://character-motion`):** `studio_character_get_rig`, `studio_character_set_pose`, `studio_character_add_keyframe`, `studio_character_apply_action`, `studio_character_save_pose`, `studio_character_capture_preview`
+- **Compositor VFX (Wave 13 / `fremion://compositor`):** `studio_compositor_get`, `studio_compositor_patch`, `studio_compositor_add_layer`, `studio_compositor_add_mask`, `studio_compositor_add_track`
+- **Đồ thị Thủ tục (Wave 13 / `fremion://graph`):** `studio_graph_get`, `studio_graph_patch`, `studio_graph_add_node`, `studio_graph_validate_asset`
+- **Nhân vật & Camera Wave 13:** `studio_character_set_state_machine`, `studio_character_retarget_landmarks`, `studio_camera_apply_match_move`
 
 ---
 
@@ -255,7 +258,20 @@ Wave 12 hoàn thiện toàn bộ 12 hệ thống làm việc sáng tạo trên k
 Nhấn **`Ctrl+K`** (hoặc `Cmd+K`) và gõ tên bố cục (không phân biệt dấu tiếng Việt) để chuyển tức thời giữa `default`, `storyboard`, `character-animation`, `camera-layout`, `preview-review`, và `production`.
 
 ### Render Manager & Bảo toàn `scene.js`
-Mọi tệp cấu hình Wave 12 (`scene.layout.json`, `scene.workspace.json`, `design-system.json`, `scene.camera.json`, `scene.motion.json`, `scene.content.json`, `scene.timings.json`) đều được đưa vào `computeSceneCacheKey()` và áp dụng giống hệt nhau giữa **Browser Studio** và **`fremion render --no-dedup`**.
+Mọi tệp cấu hình Wave 12 & Wave 13 (`scene.layout.json`, `scene.workspace.json`, `design-system.json`, `scene.camera.json`, `scene.motion.json`, `scene.content.json`, `scene.timings.json`, `scene.graph.json`, `scene.compositor.json`) đều được đưa vào `computeSceneCacheKey()` và áp dụng giống hệt nhau giữa **Browser Studio** và **`fremion render --no-dedup`**.
+
+---
+
+## 4.7. Wave 13 — Alan Becker 2D+3D, State Machine, Compositor & VFX Graph (`v1.13.0` / `ADR-067`–`ADR-076`)
+
+Wave 13 hợp nhất **7 trụ cột** vào trong 8 không gian làm việc hiện có của Wave 12.5 và 5 khe `StudioPanelRegistry` (không phình thanh topbar):
+
+- **Ngăn `VFX / Graph` (khe `'right-dock'`):** Truy cập từ thanh tiện ích trái (`Left Utility Rail`) để chỉnh sửa **Compositor** (`fremion.compositor/v1`: lớp blend/matte, Lift/Gamma/Gain, halation, grain từ `Stage._grainTiles`) và **Procedural Graph** (`fremion.graph/v1`: kiểm định `.fremion-graph.json` qua `POST /api/graph/validate-asset`, lưu an toàn kèm `If-Match`).
+- **Tab `Wave 13 (v2)` trong không gian `Nhân vật` (`Character`):** Hiển thị và đồng bộ tóm tắt `CharacterRig3D` (`spaceBlend`), `MotionStateMachine`, `retargetSource`, `behaviorIntent`, `physicsBindings` và `ProceduralLocomotion`.
+- **12 công cụ MCP & 2 tài nguyên mới (`8/34` → `10/46`):**
+  - Tài nguyên: `fremion://compositor`, `fremion://graph`.
+  - Công cụ: `studio_compositor_{get,patch,add_layer,add_mask,add_track}`, `studio_graph_{get,patch,add_node,validate_asset}`, `studio_character_set_state_machine`, `studio_character_retarget_landmarks`, `studio_camera_apply_match_move`.
+  - Mọi thao tác ghi đè/xóa dữ liệu Wave 13 do con người tạo bởi tác tử AI đều được bảo vệ bằng mã **HTTP `403`** (`_assertAgentNonDestructiveSeams`).
 
 ---
 

@@ -160,9 +160,9 @@ async function withTempWorkspace(prefix, fn) {
   }
 }
 
-describe('W13-M9: MCP Schema Inventory (`10/46`, version `1.12.1`)', () => {
-  it('exposes exactly 10 unique resources and 46 unique tools while keeping version 1.12.1', () => {
-    assert.equal(MCP_SERVER_INFO.version, '1.12.1');
+describe('W13-M9: MCP Schema Inventory (`10/46`, version `1.13.0`)', () => {
+  it('exposes exactly 10 unique resources and 46 unique tools with version 1.13.0', () => {
+    assert.equal(MCP_SERVER_INFO.version, '1.13.0');
     assert.equal(MCP_RESOURCES.length, 10);
     assert.equal(MCP_TOOLS.length, 46);
 
@@ -1460,7 +1460,7 @@ describe('W13-M9: Live End-to-End 12 New MCP Tools & 2 New Resources against sta
         }));
         assert.equal(mmWhileDisabled.camera.enabled, false, 'Match-move must preserve human-disabled camera.enabled === false');
 
-        // 7. Real stdio MCP subprocess check (10/46, version 1.12.1)
+        // 7. Real stdio MCP subprocess check (10/46, version 1.13.0)
         const mcpBin = path.join(REPO_ROOT, 'bin', 'fremion-mcp.js');
         const child = spawn(process.execPath, [mcpBin, '--url', studio.url, '--agent-token', agentToken], {
           cwd: REPO_ROOT,
@@ -1496,7 +1496,7 @@ describe('W13-M9: Live End-to-End 12 New MCP Tools & 2 New Resources against sta
         });
         try {
           const init = await rpc('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'w13m9', version: '1.0.0' } });
-          assert.equal(init.result.serverInfo.version, '1.12.1');
+          assert.equal(init.result.serverInfo.version, '1.13.0');
           const rList = await rpc('resources/list', {});
           assert.equal(rList.result.resources.length, 10);
           const tList = await rpc('tools/list', {});

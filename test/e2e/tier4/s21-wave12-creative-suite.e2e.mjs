@@ -1,7 +1,7 @@
 /**
  * Tier 4 Opaque-Box E2E Verification — Wave 12 Complete 12-System Creative Suite (`W12-M9`, `ADR-063`)
  *
- * Exercises ALL 12 Wave 12 Creative Systems + MCP `8` resources / `34` tools (`v1.12.1`)
+ * Exercises ALL 12 Wave 12 Creative Systems + MCP `10` resources / `46` tools (`v1.13.0`)
  * + responsive `#workspace-mode-toggle` single-line visual audit (`1440×900`, `1280×720`, `800×600`, `VI` & `EN`)
  * + real CLI `fremion render --no-dedup` MP4/`ffprobe`/pixel parity preserving `scene.js` byte-for-byte
  * inside an isolated temporary workspace (`projectsRoot`, `packagesRoot`, `userLibraryRoot`, `sessionRegistryPath`).
@@ -294,7 +294,7 @@ export const tests = [
     id: 'S21',
     tier: 4,
     feature: 'Wave 12 Creative Suite (12 Systems)',
-    name: 'All 12 Wave 12 systems + MCP 8/34 (v1.12.1) + Wave 13 seams + responsive VI/EN single-line audit + real fremion render --no-dedup parity',
+    name: 'All 12 Wave 12 systems + MCP 10/46 (v1.13.0) + Wave 13 seams + responsive VI/EN single-line audit + real fremion render --no-dedup parity',
     timeoutMs: 300_000,
     async run(ctx) {
       const screenshotDir = process.env.FREMION_CAPTURE_SCREENSHOT_DIR || '';
@@ -387,7 +387,7 @@ export const tests = [
       process.once('exit', onProcessExit);
 
       try {
-        // 1. Launch real Studio server in isolated workspace + real stdio MCP server (8/34, v1.12.1)
+        // 1. Launch real Studio server in isolated workspace + real stdio MCP server (10/46, v1.13.0)
         studio = await startStudioServer(bootScenePath, {
           port: 0,
           host: '127.0.0.1',
@@ -432,7 +432,7 @@ export const tests = [
         });
         assert.equal(initRes.protocolVersion, '2024-11-05');
         assert.equal(initRes.serverInfo?.name, 'fremion-studio-mcp');
-        assert.equal(initRes.serverInfo?.version, '1.12.1');
+        assert.equal(initRes.serverInfo?.version, '1.13.0');
         mcpClient.notify('notifications/initialized', {});
 
         const resList = await mcpClient.call('resources/list', {});

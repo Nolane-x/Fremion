@@ -642,7 +642,7 @@ describe('W13-M8: Stores, HTTP Routes, If-Match 412, CSRF 403, Cache Key & CLI A
     }
   });
 
-  it('preserves architectural locks: visual-auditor 15 exports / 0 static studio|render imports, acyclic procedural-graph.js, MCP v1.12.1 8/34', async () => {
+  it('preserves architectural locks: visual-auditor 15 exports / 0 static studio|render imports, acyclic procedural-graph.js, MCP v1.13.0 10/46', async () => {
     const vaKeys = Object.keys(VisualAuditorMod);
     assert.equal(vaKeys.length, 15, `Expected 15 visual-auditor runtime exports, got ${vaKeys.length}: ${vaKeys.join(', ')}`);
     const vaSrc = await fs.readFile(path.join(REPO_ROOT, 'src', 'qa', 'visual-auditor.js'), 'utf8');
@@ -655,7 +655,7 @@ describe('W13-M8: Stores, HTTP Routes, If-Match 412, CSRF 403, Cache Key & CLI A
     const pgStaticImports = [...pgSrc.matchAll(/^\s*import\s+[^;]*?from\s+['"]([^'"]+)['"]/gm)].map((m) => m[1]);
     assert.deepEqual(pgStaticImports, ['./prng.js'], 'src/core/procedural-graph.js must stay strictly acyclic (./prng.js only)');
 
-    assert.equal(MCP_SERVER_INFO.version, '1.12.1');
+    assert.equal(MCP_SERVER_INFO.version, '1.13.0');
     assert.equal(MCP_RESOURCES.length, 10);
     assert.equal(MCP_TOOLS.length, 46);
   });

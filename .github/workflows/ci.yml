@@ -580,7 +580,8 @@ jobs:
             test/w13m6.compositor-tracker.test.js \
             test/w13m7.procedural-graph-sims.test.js \
             test/w13m8.graph-node-studio-ui.test.js \
-            test/w13m9.mcp-agent-guards.test.js
+            test/w13m9.mcp-agent-guards.test.js \
+            test/w13m10.flagship-wave13.test.js
 
   linux-integration:
     name: Linux Chrome + FFmpeg Integration (ubuntu-latest / Node 22)

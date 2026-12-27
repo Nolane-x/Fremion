@@ -176,13 +176,13 @@ W13-M1 ─► W13-M7 ───────────────────�
 | **`W13-M7`** | [ADR-073](adr/073-wave13-procedural-graph-fluid-cloth-voronoi.md) | Pillar 6 | Acyclic `src/core/procedural-graph.js` (injected operators), `src/sim/fluid-sim-2d.js` (Stable Fluids, 20-iter Jacobi, 30-frame `128 KB` checkpoints), `src/sim/cloth-soft-voronoi.js` (`ClothMesh2D`, `SoftBody2D`, Sutherland-Hodgman `VoronoiFracture2D`) | `100` | `8/34` | **Completed** |
 | **`W13-M8`** | [ADR-074](adr/074-wave13-graph-node-studio-ui.md) | Pillars 6–7 | `src/primitives/procedural-graph-node.js`, `src/studio/w12/sidecars/graph-sidecar.js` (`fremion.graph/v1`, `.fremion-graph.json`), `compositor`/`graph` stores & routes, Wave 13 VFX/Graph panel in existing `'right-dock'` slot, `Character` `Wave 13 (v2)` summary strip, partial `sidecar-pipeline.js` Studio migration (`renderCurrentFrame()` & `applyTimelineMetaUpdate()`; zero topbar bloat) | `101` | `8/34` | **Completed** |
 | **`W13-M9`** | [ADR-075](adr/075-wave13-mcp-evolution-agent-guards.md) | Pillar 7 | MCP evolution **`8/34` → `10/46`** (`fremion://compositor`, `fremion://graph`, 12 tools; version stays `1.12.1` until `W13-M10`), `_assertAgentNonDestructiveSeams` HTTP `403` guards on Wave 13 `stateMachine`/compositor/graph stores, atomic update of 7 MCP test files (6 matrix + `w13m8`), `test/w13m9.mcp-agent-guards.test.js` | `101` | `10/46` | **Completed** |
-| **`W13-M10`** | `ADR-076` | Pillar 7 | Flagship `scenes/wave13-alan-becker-vfx/`, Tier 4 E2E `S22`, `v1.13.0` version parity, rebuilt `< 200 KB` `dist/fremion-studio.exe`, docs sync | `101` | `10/46` | Planned |
+| **`W13-M10`** | [ADR-076](adr/076-wave13-flagship-showcase-release-v1-13-0.md) | Pillar 7 | Flagship `scenes/wave13-alan-becker-vfx/`, Tier 4 E2E `S22`, `test/w13m10.flagship-wave13.test.js`, `v1.13.0` version parity, rebuilt `< 200 KB` `dist/fremion-studio.exe`, docs sync | `101` | `10/46` | **Completed** |
 
 ---
 
 ## 5. MCP Test-Impact Matrix (All 6 Files — Updated Atomically in `W13-M9`)
 
-When `W13-M9` bumps `bin/fremion-mcp.js` from `8/34` (`v1.12.1`) to `10/46` (`v1.13.0`), these **exact 6 test files** assert counts/versions and MUST update together in the same milestone (untouched in `W13-M1`–`W13-M8`):
+When `W13-M9` bumps `bin/fremion-mcp.js` from `8/34` to `10/46` (version remains `v1.12.1` in `W13-M9`, then `W13-M10` bumps version `v1.12.1` → `v1.13.0`), these **exact 6 test files** assert counts/versions and MUST update together in the same milestone (untouched in `W13-M1`–`W13-M8`):
 
 | # | Test File | Verified Assertion Site(s) (`v1.12.1`) | `W13-M9` Action |
 |---|---|---|---|

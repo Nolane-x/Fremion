@@ -1,0 +1,149 @@
+{
+  "schema": "fremion.graph/v1",
+  "seq": 1,
+  "enabled": true,
+  "mountToStage": true,
+  "nodeId": "__fm_graph_sidecar_node",
+  "id": "w13_ambient_signal_graph",
+  "name": "Wave 13 Ambient Signal Graph",
+  "seed": 202613,
+  "fps": 60,
+  "width": 140,
+  "height": 110,
+  "x": 730,
+  "y": -295,
+  "opacity": 0.75,
+  "stroke": "#A1A1AA",
+  "fill": "#101014",
+  "accentColor": "#60A5FA",
+  "nodes": [
+    {
+      "id": "osc_radius",
+      "op": "waveSine",
+      "label": "Bán kính dao động",
+      "params": {
+        "amplitude": 7,
+        "frequency": 0.45,
+        "phase": 0,
+        "offset": 34
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "value",
+          "type": "number"
+        }
+      ],
+      "enabled": true
+    },
+    {
+      "id": "osc_rot",
+      "op": "waveSine",
+      "label": "Góc xoay pha",
+      "params": {
+        "amplitude": 0.45,
+        "frequency": 0.25,
+        "phase": 0.785,
+        "offset": 0
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "value",
+          "type": "number"
+        }
+      ],
+      "enabled": true
+    },
+    {
+      "id": "hex_emblem",
+      "op": "polygonRing",
+      "label": "Vòng tín hiệu",
+      "params": {
+        "sides": 6,
+        "cx": 0,
+        "cy": 0,
+        "stroke": "#60A5FA"
+      },
+      "inputs": [
+        {
+          "name": "radius",
+          "type": "number",
+          "optional": true
+        },
+        {
+          "name": "rotation",
+          "type": "number",
+          "optional": true
+        }
+      ],
+      "outputs": [
+        {
+          "name": "geometry",
+          "type": "geometry"
+        }
+      ],
+      "enabled": true
+    },
+    {
+      "id": "ambient_fluid",
+      "op": "fluidSim2D",
+      "label": "Dòng chảy phụ trợ",
+      "params": {
+        "nx": 20,
+        "ny": 16,
+        "maxFrame": 1200,
+        "jacobiIters": 12,
+        "vorticity": 1.2,
+        "velocityDissipation": 0.985,
+        "densityDissipation": 0.94,
+        "accentColor": "#60A5FA",
+        "accentWeight": 0.9,
+        "exposure": 0.4,
+        "emitters": [
+          {
+            "x": 0.5,
+            "y": 0.65,
+            "radius": 0.1,
+            "vx": 0,
+            "vy": -14,
+            "density": 0.5,
+            "swirl": 4,
+            "startFrame": 0,
+            "endFrame": 1200
+          }
+        ]
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "field",
+          "type": "field"
+        }
+      ],
+      "enabled": true
+    }
+  ],
+  "edges": [
+    {
+      "id": "edge_radius",
+      "fromNode": "osc_radius",
+      "fromPort": "value",
+      "toNode": "hex_emblem",
+      "toPort": "radius",
+      "order": 0
+    },
+    {
+      "id": "edge_rot",
+      "fromNode": "osc_rot",
+      "fromPort": "value",
+      "toNode": "hex_emblem",
+      "toPort": "rotation",
+      "order": 1
+    }
+  ],
+  "metadata": {
+    "role": "ambient-corner-emblem",
+    "wave": "13"
+  }
+}

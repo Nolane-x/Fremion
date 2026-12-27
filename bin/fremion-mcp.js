@@ -23,7 +23,7 @@ import { validateStateMachine } from '../src/studio/w12/sidecars/motion-sidecar.
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
 export const MCP_SERVER_INFO = Object.freeze({
   name: 'fremion-studio-mcp',
-  version: '1.12.1',
+  version: '1.13.0',
 });
 
 export const MCP_RESOURCES = Object.freeze([
