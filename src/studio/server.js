@@ -69,6 +69,7 @@ import { RenderQueueStore } from './w12/render-queue-store.js';
 import { createRenderQueueRoutes } from './w12/render-routes.js';
 import { WorkspaceLayoutStore } from './w12/workspace-layout-store.js';
 import { createWorkspaceLayoutRoutes } from './w12/workspace-layout-routes.js';
+import { applyCompositorSidecar } from './w12/sidecars/compositor-sidecar.js';
 import { evaluateSidecarsAtFrame } from './w12/sidecars/sidecar-pipeline.js';
 import {
   PROJECT_TEMPLATES,
@@ -293,8 +294,8 @@ export function resolveSidecarPath(scenePath, kind, customPath = null) {
   if (typeof scenePath !== 'string' || !scenePath.trim() || scenePath.includes('\0')) {
     throw makeHttpError(400, 'Invalid scenePath for sidecar resolution');
   }
-  if (kind !== 'layout' && kind !== 'timings' && kind !== 'content' && kind !== 'workspace' && kind !== 'design-system' && kind !== 'camera' && kind !== 'motion') {
-    throw new RangeError(`Sidecar kind must be "layout", "timings", "content", "workspace", "design-system", "camera", or "motion", got ${String(kind)}`);
+  if (kind !== 'layout' && kind !== 'timings' && kind !== 'content' && kind !== 'workspace' && kind !== 'design-system' && kind !== 'camera' && kind !== 'motion' && kind !== 'compositor') {
+    throw new RangeError(`Sidecar kind must be "layout", "timings", "content", "workspace", "design-system", "camera", "motion", or "compositor", got ${String(kind)}`);
   }
 
   const requiredSuffix = `.${kind}.json`;
@@ -2011,6 +2012,7 @@ export async function startStudioServer(scenePath, opts = {}) {
           sceneFps: sceneDef.fps,
           comp,
           compCtx: ctx,
+          applyCompositor: applyCompositorSidecar,
           validate: false,
         });
       }
@@ -8358,9 +8360,10 @@ export async function startStudioServer(scenePath, opts = {}) {
       const contentBase = path.basename(resolveSidecarPath(sceneInfo.absScenePath, 'content'));
       const cameraBase = path.basename(resolveSidecarPath(sceneInfo.absScenePath, 'camera'));
       const motionBase = path.basename(resolveSidecarPath(sceneInfo.absScenePath, 'motion'));
+      const compositorBase = path.basename(resolveSidecarPath(sceneInfo.absScenePath, 'compositor'));
       const isCaseInsensitiveFs = process.platform === 'win32' || process.platform === 'darwin';
       const watchNames = new Set(
-        [sceneBase, layoutBase, timingsBase, contentBase, cameraBase, motionBase].map((n) => (isCaseInsensitiveFs ? n.toLowerCase() : n)),
+        [sceneBase, layoutBase, timingsBase, contentBase, cameraBase, motionBase, compositorBase].map((n) => (isCaseInsensitiveFs ? n.toLowerCase() : n)),
       );
 
       const watcher = fsSync.watch(watchDir, { persistent: false }, (_eventType, rawFilename) => {

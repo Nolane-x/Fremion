@@ -27,7 +27,7 @@ function extractStaticModuleSpecifiers(code) {
   return specifiers;
 }
 
-test('src/index.js re-exports every public named symbol from all 95 M2-M5 + Wave 2-13 modules with zero collisions', async () => {
+test('src/index.js re-exports every public named symbol from all 97 M2-M5 + Wave 2-13 modules with zero collisions', async () => {
   const expectedExports = new Set();
   let moduleCount = 0;
 
@@ -53,7 +53,7 @@ test('src/index.js re-exports every public named symbol from all 95 M2-M5 + Wave
     }
   }
 
-  assert.equal(moduleCount, 95, `Expected 95 modules across M2-M5 and Wave 2-13, found ${moduleCount}`);
+  assert.equal(moduleCount, 97, `Expected 97 modules across M2-M5 and Wave 2-13, found ${moduleCount}`);
   assert.ok(expectedExports.size >= 200, `Expected >= 200 named exports, found ${expectedExports.size}`);
 
   // Key API sanity checks across all layers
@@ -153,6 +153,16 @@ test('src/index.js re-exports every public named symbol from all 95 M2-M5 + Wave
     'evaluateBehaviorAtFrame', 'applyBehaviorToRig', 'CharacterBehavior', 'createCharacterBehavior',
     'DEFAULT_CHOREOGRAPHY_CONFIG', 'resolveActorAudioTarget', 'resolvePersonalSpaceSeparation',
     'computeActorSightlines', 'ChoreographyDirector', 'createChoreographyDirector',
+    'COMPOSITOR_BLEND_MODES', 'MATTE_MODES', 'MASK_FILL_RULES', 'GARBAGE_MASK_MODES',
+    'DEFAULT_COLOR_GRADE', 'DEFAULT_HALATION_CONFIG', 'DEFAULT_GRAIN_CONFIG',
+    'boxBlurAlphaFloat32', 'boxBlurRgbaUint8', 'rasterizeMaskContour', 'RotoscopeMask',
+    'compositeRgbaLayers', 'compositeFrameBuffer', 'gradeBufferLiftGammaGain',
+    'applyHalationPass', 'applyFilmGrainFromStage', 'renderToCanvasCtx', 'CompositorPipeline',
+    'toGrayscaleFloat32', 'buildGrayscalePyramid', 'computeNccScore', 'trackFeaturePoint',
+    'trackPlanarQuad', 'normalizePointsHartley2D', 'solveHomographyDLT', 'invertHomography3x3',
+    'projectPointHomography', 'estimateHomographyRansac', 'warpImageHomography',
+    'computeSubdividedQuadTriangles', 'warpQuadProjectiveCanvas',
+    'decomposeHomographyToCameraHint', 'exportMatchMoveToCameraSidecar',
     'SpringRibbon', 'createVerletRibbon',
     'INK_MODES', 'computeVariableWidthStroke', 'InkStroke',
     'autoInstrumentLatex', 'matchMathTokens', 'matchStructuralElements', 'TransformMatchingMath', 'MathDerivation', 'transformMatchingMath', 'indicatePart', 'circumscribePart',
@@ -245,7 +255,7 @@ test('src/index.js static dependency graph is 100% browser-safe (zero static nod
     }
   }
 
-  assert.ok(visited.size >= 96, `Expected >= 96 files in static dependency graph, checked ${visited.size}`);
+  assert.ok(visited.size >= 98, `Expected >= 98 files in static dependency graph, checked ${visited.size}`);
 });
 
 test('src/index.js runtime smoke test creates Stage, Timeline, Primitives, and Excalidraw round-trip', () => {

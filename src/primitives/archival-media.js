@@ -534,13 +534,11 @@ export class ArchivalMedia extends Node {
         const imgData = gctx.getImageData(0, 0, canvas.width, canvas.height);
         applyBt709Grayscale(imgData.data, desat);
         gctx.putImageData(imgData, 0, 0);
-      } catch {
-        // Fallback when cross-origin image taints pixel readback
-        gctx.clearRect(0, 0, canvas.width, canvas.height);
-        if ('filter' in gctx) {
-          gctx.filter = `grayscale(${Math.round(desat * 100)}%)`;
-        }
-        gctx.drawImage(this._image, 0, 0);
+      } catch (err) {
+        throw new Error(
+          `ArchivalMedia failed to read pixels for deterministic BT.709 grayscale conversion: ${err?.message || err}`,
+          { cause: err },
+        );
       }
     }
     this._processedCanvas = canvas;

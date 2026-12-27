@@ -59,6 +59,7 @@ import {
   renderSceneToMp4,
   resolveSceneSidecars,
 } from '../src/render/headless-renderer.js';
+import { applyCompositorSidecar } from '../src/studio/w12/sidecars/compositor-sidecar.js';
 import { evaluateSidecarsAtFrame } from '../src/studio/w12/sidecars/sidecar-pipeline.js';
 import { launchDesktopStudio } from '../src/studio/desktop-launcher.js';
 import {
@@ -1184,6 +1185,7 @@ async function cmdAudit(args) {
       cameraSidecar: sidecars.camera,
       motionSidecar: sidecars.motion,
       contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
+      compositorSidecar: sidecars.compositor,
     });
 
     if (parsed.options.out !== undefined) {
@@ -1256,6 +1258,7 @@ async function cmdAudit(args) {
       sceneFps: sceneDef.fps,
       comp,
       compCtx,
+      applyCompositor: applyCompositorSidecar,
       validate: false,
     });
   }
@@ -1271,6 +1274,7 @@ async function cmdAudit(args) {
       designSystemSidecar: sidecars.designSystem,
       cameraSidecar: sidecars.camera,
       motionSidecar: sidecars.motion,
+      compositorSidecar: sidecars.compositor,
       contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
       includeSpatialPan: true,
     });
@@ -1430,6 +1434,7 @@ async function cmdAudit(args) {
       designSystemApplied: Boolean(sidecars.designSystem),
       cameraApplied: Boolean(sidecars.camera),
       motionApplied: Boolean(sidecars.motion),
+      compositorApplied: Boolean(sidecars.compositor),
     },
     visual,
     audio,

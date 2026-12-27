@@ -40,6 +40,10 @@ import {
   validateWorkspaceSidecar,
 } from '../studio/w12/sidecars/sidecar-pipeline.js';
 import {
+  applyCompositorSidecar,
+  validateCompositorSidecar,
+} from '../studio/w12/sidecars/compositor-sidecar.js';
+import {
   assertNoExtendedOrDevicePrefix,
   normalizePathKey,
   walkRejectSymlinksBelow,
@@ -858,6 +862,7 @@ async function readAndValidateSidecarFile(filePath, kind, label = `${kind} sidec
   else if (kind === 'designSystem') validated = validateDesignSystemDoc(parsed);
   else if (kind === 'camera') validated = validateCameraSidecar(parsed);
   else if (kind === 'motion') validated = validateMotionSidecar(parsed);
+  else if (kind === 'compositor') validated = validateCompositorSidecar(parsed);
   else validated = validateTimingsSidecar(parsed);
   const sha256 = crypto.createHash('sha256').update(rawBytes).digest('hex');
   return { path: filePath, data: validated, sha256 };
@@ -888,7 +893,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     ...(options.deferNearClip === true ? { deferNearClip: true } : {}),
   };
 
-  const kindLabel = (k) => (k === 'layout' ? 'Layout' : (k === 'content' ? 'Content' : (k === 'workspace' ? 'Workspace' : (k === 'designSystem' ? 'DesignSystem' : (k === 'camera' ? 'Camera' : (k === 'motion' ? 'Motion' : 'Timings'))))));
+  const kindLabel = (k) => (k === 'layout' ? 'Layout' : (k === 'content' ? 'Content' : (k === 'workspace' ? 'Workspace' : (k === 'designSystem' ? 'DesignSystem' : (k === 'camera' ? 'Camera' : (k === 'motion' ? 'Motion' : (k === 'compositor' ? 'Compositor' : 'Timings')))))));
 
   const resolveSingle = async (kind) => {
     const explicitOpt = options[kind];
@@ -915,6 +920,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
       else if (kind === 'designSystem') validated = validateDesignSystemDoc(explicitOpt);
       else if (kind === 'camera') validated = validateCameraSidecar(explicitOpt);
       else if (kind === 'motion') validated = validateMotionSidecar(explicitOpt);
+      else if (kind === 'compositor') validated = validateCompositorSidecar(explicitOpt);
       else validated = validateTimingsSidecar(explicitOpt);
       const sha256 = crypto.createHash('sha256').update(JSON.stringify(validated)).digest('hex');
       return { path: null, data: validated, sha256, source: 'inline' };
@@ -928,14 +934,15 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
       if (typeof rawPath !== 'string' || !rawPath.trim()) {
         throw new TypeError(`Explicit ${kind} sidecar path must be a non-empty string`);
       }
-      if (rawPath.includes('\0') || /%00/i.test(rawPath)) {
+      const trimmed = rawPath.trim();
+      if (trimmed.includes('\0') || /%00/i.test(trimmed)) {
         throw new Error(`Invalid ${kind} sidecar path: null byte is forbidden`);
       }
-      if (/%2e%2e/i.test(rawPath)) {
+      if (/%(?:2e|252e|2f|5c|00)/i.test(trimmed)) {
         throw new Error(`Invalid ${kind} sidecar path: encoded traversal is forbidden`);
       }
-      assertNoExtendedOrDevicePrefix(rawPath, `${kind} sidecar path`);
-      const absExplicit = path.resolve(rawPath);
+      assertNoExtendedOrDevicePrefix(trimmed, `${kind} sidecar path`);
+      const absExplicit = path.resolve(trimmed);
       const rawSceneDir = path.dirname(absScenePath);
       // Only treat `sceneDir` / `rawSceneDir` as a trusted alias prefix when `absExplicit`
       // is literally under it (never match an arbitrary symlink that merely targets `sceneDir`).
@@ -1018,7 +1025,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     return { ...loaded, source: 'auto' };
   };
 
-  const [layoutRes, timingsRes, contentRes, workspaceRes, designSystemRes, cameraRes, motionRes] = await Promise.all([
+  const [layoutRes, timingsRes, contentRes, workspaceRes, designSystemRes, cameraRes, motionRes, compositorRes] = await Promise.all([
     resolveSingle('layout'),
     resolveSingle('timings'),
     resolveSingle('content'),
@@ -1026,6 +1033,7 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     resolveSingle('designSystem'),
     resolveSingle('camera'),
     resolveSingle('motion'),
+    resolveSingle('compositor'),
   ]);
 
   const contentSvgXmlBySrc = contentRes.data
@@ -1061,6 +1069,10 @@ export async function resolveSceneSidecars(scenePath, opts = {}) {
     motionPath: motionRes.path,
     motionSha256: motionRes.sha256,
     motionSource: motionRes.source,
+    compositor: compositorRes.data,
+    compositorPath: compositorRes.path,
+    compositorSha256: compositorRes.sha256,
+    compositorSource: compositorRes.source,
     contentSvgXmlBySrc,
   };
 }
@@ -1090,7 +1102,7 @@ export function applySidecarsToScene(stage, timeline, sidecars = {}) {
     compositor: opts.compositor,
     compositorSidecar: opts.compositorSidecar,
     applyGraph: opts.applyGraph,
-    applyCompositor: opts.applyCompositor,
+    applyCompositor: opts.applyCompositor ?? applyCompositorSidecar,
   });
 }
 
@@ -1104,6 +1116,7 @@ async function initializeHarnessInPage(cdp, {
   designSystemSidecar = null,
   cameraSidecar = null,
   motionSidecar = null,
+  compositorSidecar = null,
   contentSvgXmlBySrc = null,
 }) {
   await cdp.evaluate(
@@ -1123,6 +1136,7 @@ async function initializeHarnessInPage(cdp, {
       activeDesignSystem,
       activeCamera,
       activeMotion,
+      activeCompositor,
     ) => {
       const [{ Composition, normalizeSceneModule }, { Timeline }, { createTimelineAudioBridge }, { quantizeFrame }, sidecarPipeline, sceneMod] = await Promise.all([
         import('/src/core/composition.js'),
@@ -1132,6 +1146,9 @@ async function initializeHarnessInPage(cdp, {
         import('/src/studio/w12/sidecars/sidecar-pipeline.js'),
         import('/__render_scene.js'),
       ]);
+      const compositorMod = activeCompositor
+        ? await import('/src/studio/w12/sidecars/compositor-sidecar.js')
+        : null;
 
       const rawDef = normalizeSceneModule(sceneMod);
 
@@ -1169,6 +1186,8 @@ async function initializeHarnessInPage(cdp, {
         workspace: activeWorkspace ?? null,
         motion: activeMotion ?? null,
         camera: activeCamera ?? null,
+        compositor: activeCompositor ?? null,
+        applyCompositor: compositorMod?.applyCompositorSidecar,
         contentSvgXmlBySrc: activeContentSvgXml || {},
       };
       sidecarPipeline.applyAllSidecarsToScene(ctx.stage, ctx.timeline, activeSidecars, {
@@ -1526,6 +1545,19 @@ async function initializeHarnessInPage(cdp, {
                   : 0,
               }
             : {}),
+          ...(ctx.stage._compositorState
+            ? {
+                compositorState: {
+                  enabled: ctx.stage._compositorState.enabled,
+                  activeLayers: ctx.stage._compositorState.activeLayers,
+                  masks: ctx.stage._compositorState.masks,
+                  tracks: ctx.stage._compositorState.tracks,
+                  colorGrade: ctx.stage._compositorState.colorGrade,
+                  halation: ctx.stage._compositorState.halation,
+                  grain: ctx.stage._compositorState.grain,
+                },
+              }
+            : {}),
           cam: serializedCam,
           root: rootTree,
           hud: hudTree,
@@ -1648,6 +1680,7 @@ async function initializeHarnessInPage(cdp, {
     designSystemSidecar ?? null,
     cameraSidecar ?? null,
     motionSidecar ?? null,
+    compositorSidecar ?? null,
   );
 }
 
@@ -1766,6 +1799,7 @@ async function withSceneCdpHarness(sceneDef, opts, fn) {
       designSystemSidecar: opts.designSystemSidecar ?? null,
       cameraSidecar: opts.cameraSidecar ?? null,
       motionSidecar: opts.motionSidecar ?? null,
+      compositorSidecar: opts.compositorSidecar ?? null,
       contentSvgXmlBySrc: opts.contentSvgXmlBySrc ?? null,
     });
     assertNoPageExceptions(cdp, 'scene setup');
@@ -1816,7 +1850,7 @@ async function mixSceneAudioToWav(sceneDef, props, mixWavPath, range = null, aud
     graph: audioOpts.graph ?? null,
     compositor: audioOpts.compositor ?? null,
     applyGraph: audioOpts.applyGraph,
-    applyCompositor: audioOpts.applyCompositor,
+    applyCompositor: audioOpts.applyCompositor ?? applyCompositorSidecar,
     contentSvgXmlBySrc: audioOpts.contentSvgXmlBySrc ?? {},
   };
   applySidecarsToScene(ctx.stage, ctx.timeline, { ...sidecarBundle, skipDynamic: true });
@@ -1921,6 +1955,8 @@ export async function captureSceneFrames(scenePath, opts = {}) {
     cameraPath: options.cameraPath,
     motion: options.motionSidecar !== undefined ? options.motionSidecar : options.motion,
     motionPath: options.motionPath,
+    compositor: options.compositorSidecar !== undefined ? options.compositorSidecar : options.compositor,
+    compositorPath: options.compositorPath,
     deferNearClip: true,
     repoRoot: options.repoRoot ?? REPO_ROOT,
   });
@@ -1932,6 +1968,7 @@ export async function captureSceneFrames(scenePath, opts = {}) {
     designSystem: resolvedSidecars.designSystem,
     camera: resolvedSidecars.camera,
     motion: resolvedSidecars.motion,
+    compositor: resolvedSidecars.compositor,
     contentSvgXmlBySrc: options.contentSvgXmlBySrc ?? resolvedSidecars.contentSvgXmlBySrc ?? {},
   };
 
@@ -1953,6 +1990,7 @@ export async function captureSceneFrames(scenePath, opts = {}) {
       cameraSidecar: sidecars.camera,
       motionSidecar: sidecars.motion,
       contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
+      compositorSidecar: sidecars.compositor,
     },
     async (cdp) => {
     const captured = [];
@@ -2513,6 +2551,8 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
     cameraPath: params?.cameraPath ?? opts?.cameraPath,
     motion: params?.motion ?? opts?.motion,
     motionPath: params?.motionPath ?? opts?.motionPath,
+    compositor: params?.compositor ?? opts?.compositor,
+    compositorPath: params?.compositorPath ?? opts?.compositorPath,
     deferNearClip: true,
     repoRoot,
   });
@@ -2547,6 +2587,7 @@ export async function computeSceneCacheKey(sceneDef, params, props, opts = {}) {
       designSystemSidecarSha256: sidecars.designSystemSha256 ?? null,
       cameraSidecarSha256: sidecars.cameraSha256 ?? null,
       motionSidecarSha256: sidecars.motionSha256 ?? null,
+      compositorSidecarSha256: sidecars.compositorSha256 ?? null,
       contentSvgXmlSha256: (() => {
         const map = sidecars.contentSvgXmlBySrc;
         if (!map || typeof map !== 'object') return null;
@@ -2894,6 +2935,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
     cameraPath: options.cameraPath,
     motion: options.motion,
     motionPath: options.motionPath,
+    compositor: options.compositor,
+    compositorPath: options.compositorPath,
     deferNearClip: true,
     repoRoot: options.repoRoot ?? REPO_ROOT,
   });
@@ -2930,6 +2973,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
       designSystem: sidecars.designSystem,
       camera: sidecars.camera,
       motion: sidecars.motion,
+      compositor: sidecars.compositor,
       contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
     });
 
@@ -2949,6 +2993,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
           cameraSidecar: sidecars.camera,
           motionSidecar: sidecars.motion,
           contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
+          compositorSidecar: sidecars.compositor,
         },
         async (cdp) => {
         const mux = await startFfmpegMux({
@@ -3056,6 +3101,8 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
         cameraPath: options.cameraPath,
         motion: options.motion,
         motionPath: options.motionPath,
+        compositor: options.compositor,
+        compositorPath: options.compositorPath,
       },
       effectiveProps,
       { repoRoot: options.repoRoot ?? REPO_ROOT },
@@ -3160,6 +3207,7 @@ export async function renderSceneToMp4(scenePath, opts = {}) {
                 cameraSidecar: sidecars.camera,
                 motionSidecar: sidecars.motion,
                 contentSvgXmlBySrc: sidecars.contentSvgXmlBySrc,
+                compositorSidecar: sidecars.compositor,
               },
               async (cdp) => {
                 let batchRendered = 0;
